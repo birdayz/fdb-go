@@ -12,7 +12,7 @@ import (
 // arm, a covering scan matched no case and fell to the default `return false` —
 // "no unique-index point probe is provable" — which is the EXPENSIVE direction:
 // a probe bounded to one row gets priced as a bucket scan, and the IN-list
-// cardinality shortcut that consults it (cost.go, RecordQueryInJoinPlan) stops
+// cardinality shortcut that consults it (cost_joins.go, RecordQueryInJoinPlan) stops
 // firing.
 //
 // The failure is silent in both directions that matter. False-for-everything

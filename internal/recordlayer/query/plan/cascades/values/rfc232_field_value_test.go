@@ -17,7 +17,7 @@ import (
 	"google.golang.org/protobuf/types/dynamicpb"
 )
 
-//go:embed values.go field_value.go value_aggregate.go value_arithmetic.go value_arithmetic_eval.go value_cast.go value_column_name.go value_errors.go value_explain.go value_field.go value_field_path.go value_field_proto.go value_literal.go value_promote.go value_quantified.go value_record.go value_scalar.go value_scalar_eval.go value_scalar_math.go
+//go:embed values.go field_value.go field_value_resolution.go value_aggregate.go value_arithmetic.go value_arithmetic_eval.go value_cast.go value_column_name.go value_errors.go value_explain.go value_field.go value_field_path.go value_field_proto.go value_literal.go value_promote.go value_quantified.go value_record.go value_scalar.go value_scalar_eval.go value_scalar_math.go
 var rfc232FieldValueAPISources embed.FS
 
 type rfc232FieldBinder map[values.CorrelationIdentifier]any
@@ -63,7 +63,7 @@ func TestRFC232FieldValuePublicSurfaceStaysSealed(t *testing.T) {
 		"NewFusedFieldValueOfNestedOrdinal": {}, "FuseNestedSuffix": {},
 	}
 	foundFieldValueInterface := false
-	for _, sourceName := range []string{"values.go", "field_value.go", "value_aggregate.go", "value_arithmetic.go", "value_arithmetic_eval.go", "value_cast.go", "value_column_name.go", "value_errors.go", "value_explain.go", "value_field.go", "value_field_path.go", "value_field_proto.go", "value_literal.go", "value_promote.go", "value_quantified.go", "value_record.go", "value_scalar.go", "value_scalar_eval.go", "value_scalar_math.go"} {
+	for _, sourceName := range []string{"values.go", "field_value.go", "field_value_resolution.go", "value_aggregate.go", "value_arithmetic.go", "value_arithmetic_eval.go", "value_cast.go", "value_column_name.go", "value_errors.go", "value_explain.go", "value_field.go", "value_field_path.go", "value_field_proto.go", "value_literal.go", "value_promote.go", "value_quantified.go", "value_record.go", "value_scalar.go", "value_scalar_eval.go", "value_scalar_math.go"} {
 		source, err := rfc232FieldValueAPISources.ReadFile(sourceName)
 		if err != nil {
 			t.Fatalf("read embedded %s: %v", sourceName, err)

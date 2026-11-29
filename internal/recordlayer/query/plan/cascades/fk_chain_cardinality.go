@@ -617,7 +617,7 @@ func threadPKIdentity(thread pkThread, position int, layout values.Type) (values
 // would otherwise impersonate a real top-level "ID" column. That case now
 // declines structurally rather than by a hand-written guard: values.OrdinalIn
 // refuses a multi-accessor path because its root ordinal addresses the OUTER
-// step. plans/cost.go's correlatedInnerFieldKey is the same shape in the
+// step. plans/cost_joins.go's correlatedInnerFieldKey is the same shape in the
 // unique-key join-cost proof this function mirrors; keep both in lockstep.
 //
 // This also closes the incomparability the old name match existed to work

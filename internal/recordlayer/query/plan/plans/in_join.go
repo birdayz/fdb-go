@@ -164,7 +164,7 @@ func (p *RecordQueryInJoinPlan) IsReverse() bool { return p.reverse }
 // GetInValues returns the LIVE slice; callers must not write through it. inValues is
 // in this plan's structuralKey, so an element write rewrites its identity with the
 // pointer unchanged, which the memo's owner check cannot see. It is not copied here
-// because cost.go reads it per costing call in the planner's hot loop; sharing is
+// because cost_joins.go reads it per costing call in the planner's hot loop; sharing is
 // broken at the write end instead (see WithInValues).
 func (p *RecordQueryInJoinPlan) GetInValues() []any          { return p.inValues }
 func (p *RecordQueryInJoinPlan) GetSourceKind() InSourceKind { return p.sourceKind }
