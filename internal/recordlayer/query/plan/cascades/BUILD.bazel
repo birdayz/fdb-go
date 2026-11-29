@@ -61,6 +61,8 @@ go_library(
         "partial_match.go",
         "partial_match_identity.go",
         "partial_match_ref.go",
+        "partition_select_bipartition.go",
+        "partition_select_correlation.go",
         "physical_key_types.go",
         "physical_wrapper.go",
         "plan_context.go",
@@ -1203,6 +1205,8 @@ go_test(
         "planner_errors.go",
         "planner_extract.go",
         "planner_scheduler.go",
+        "partition_select_bipartition.go",
+        "partition_select_correlation.go",
     ],
     tags = ["resources:cpu:2"],
     deps = [

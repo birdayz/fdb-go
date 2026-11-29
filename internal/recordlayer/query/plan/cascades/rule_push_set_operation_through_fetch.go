@@ -277,6 +277,15 @@ type setOpPush struct {
 	buildWrapper func(plans.RecordQueryPlan, []expressions.Quantifier) (expressions.RelationalExpression, error)
 }
 
+type fetchPushLeg struct {
+	idx           int
+	fw            *plans.RecordQueryFetchFromPartialRecordPlan
+	innerExpr     expressions.RelationalExpression
+	innerPlan     plans.RecordQueryPlan
+	sourceQOV     values.QuantifiedObjectValue
+	outputCarrier values.QuantifiedObjectValue
+}
+
 // pushSetOpThroughFetch pushes a set operation below its children's
 // fetches so the fetch runs once, above the merged (smaller) stream.
 // Port of Java PushSetOperationThroughFetchRule.onMatch: legs over
@@ -287,19 +296,59 @@ type setOpPush struct {
 // Non-pushable legs stay above under a rebuilt outer set-op (Java's
 // "Case 2").
 func pushSetOpThroughFetch(call *ImplementationRuleCall, p setOpPush) {
-	type fetchLeg struct {
-		idx           int
-		fw            *plans.RecordQueryFetchFromPartialRecordPlan
-		innerExpr     expressions.RelationalExpression
-		innerPlan     plans.RecordQueryPlan
-		sourceQOV     values.QuantifiedObjectValue
-		outputCarrier values.QuantifiedObjectValue
+	legs, ok := collectFetchPushLegs(call, p)
+	if !ok {
+		return
 	}
-	var legs []fetchLeg
+	// Java's viability gates: a dynamic set op pushes all legs or none;
+	// otherwise pulling one fetch above fewer than two legs is
+	// meaningless.
+	if !fetchPushViable(p.dynamic, len(legs), len(p.quants)) {
+		return
+	}
+
+	requiredValuesCarriers := []values.QuantifiedObjectValue{p.requiredValuesCarrier}
+	if p.requiredValuesCarrier != nil {
+		for _, leg := range legs {
+			requiredValuesCarriers = append(requiredValuesCarriers, leg.outputCarrier)
+		}
+	}
+	pushable, fetchIndexRecords, ok := filterPushableFetchLegs(call, p, legs, requiredValuesCarriers)
+	if !ok {
+		return
+	}
+
+	var mergedFetchOutputCarrier values.QuantifiedObjectValue
+	combined := buildCombinedFetchTranslator(
+		pushable, p.requiredValuesCarrier, requiredValuesCarriers, &mergedFetchOutputCarrier,
+	)
+
+	newFetchPlan, ok := buildPushedFetchPlan(
+		call, p, pushable, combined, fetchIndexRecords, &mergedFetchOutputCarrier,
+	)
+	if !ok {
+		return
+	}
+	if len(pushable) == len(p.quants) {
+		call.Yield(newFetchPlan)
+		return
+	}
+	yieldResidualOuterSetOp(call, p, pushable, newFetchPlan)
+}
+
+func fetchPushViable(dynamic bool, legCount, totalCount int) bool {
+	if dynamic {
+		return legCount >= totalCount
+	}
+	return legCount > 1
+}
+
+func collectFetchPushLegs(call *ImplementationRuleCall, p setOpPush) ([]fetchPushLeg, bool) {
+	var legs []fetchPushLeg
 	for i, q := range p.quants {
 		ref := q.GetRangesOver()
 		if ref == nil {
-			return
+			return nil, false
 		}
 		var fw *plans.RecordQueryFetchFromPartialRecordPlan
 		for _, m := range ref.AllMembers() {
@@ -330,33 +379,32 @@ func pushSetOpThroughFetch(call *ImplementationRuleCall, p setOpPush) {
 			sourceQOV, err = q.RequireFlowedObjectValue()
 			if err != nil {
 				call.Fail(fmt.Errorf("push intersection through fetch: leg %d source QOV: %w", i, err))
-				return
+				return nil, false
 			}
 			layout, layoutErr := fw.ProvidedOutputLayout()
 			if layoutErr != nil {
 				call.Fail(fmt.Errorf("push intersection through fetch: leg %d output layout: %w", i, layoutErr))
-				return
+				return nil, false
 			}
 			outputCarrier = layout.Carrier()
 		}
-		legs = append(legs, fetchLeg{
+		legs = append(legs, fetchPushLeg{
 			idx: i, fw: fw, innerExpr: innerExpr,
 			innerPlan: ph.GetRecordQueryPlan(), sourceQOV: sourceQOV,
 			outputCarrier: outputCarrier,
 		})
 	}
+	return legs, true
+}
 
-	// Java's viability gates: a dynamic set op pushes all legs or none;
-	// otherwise pulling one fetch above fewer than two legs is
-	// meaningless.
-	if p.dynamic {
-		if len(legs) < len(p.quants) {
-			return
-		}
-	} else if len(legs) <= 1 {
-		return
-	}
-
+// filterPushableFetchLegs filters legs to those whose translation function can
+// answer every required value and validates a uniform fetch mode.
+func filterPushableFetchLegs(
+	call *ImplementationRuleCall,
+	p setOpPush,
+	legs []fetchPushLeg,
+	requiredValuesCarriers []values.QuantifiedObjectValue,
+) ([]fetchPushLeg, plans.FetchIndexRecords, bool) {
 	// tryPushValues (RecordQuerySetPlan.java:128-158), single pass per
 	// required value over the LIVE candidates: a leg whose translation
 	// function cannot answer a value drops out (it survives as a
@@ -379,12 +427,6 @@ func pushSetOpThroughFetch(call *ImplementationRuleCall, p setOpPush) {
 	for _, leg := range legs {
 		alive[leg.idx] = true
 	}
-	requiredValuesCarriers := []values.QuantifiedObjectValue{p.requiredValuesCarrier}
-	if p.requiredValuesCarrier != nil {
-		for _, leg := range legs {
-			requiredValuesCarriers = append(requiredValuesCarriers, leg.outputCarrier)
-		}
-	}
 	for _, rv := range p.requiredValues {
 		var prev values.Value
 		for _, leg := range legs {
@@ -399,7 +441,7 @@ func pushSetOpThroughFetch(call *ImplementationRuleCall, p setOpPush) {
 					rv, requiredValuesCarriers, leg.sourceQOV)
 				if err != nil {
 					call.Fail(fmt.Errorf("push intersection through fetch: comparison key for leg %d: %w", leg.idx, err))
-					return
+					return nil, 0, false
 				}
 				candidateSource = leg.sourceQOV.Correlation()
 			}
@@ -413,7 +455,7 @@ func pushSetOpThroughFetch(call *ImplementationRuleCall, p setOpPush) {
 				continue
 			}
 			if !values.SemanticEqualsUnderAliasMap(prev, tv, values.EmptyAliasMap()) {
-				return
+				return nil, 0, false
 			}
 		}
 	}
@@ -423,39 +465,41 @@ func pushSetOpThroughFetch(call *ImplementationRuleCall, p setOpPush) {
 			pushable = append(pushable, leg)
 		}
 	}
-	if p.dynamic {
-		if len(pushable) < len(p.quants) {
-			return
-		}
-	} else if len(pushable) <= 1 {
-		return
+	if !fetchPushViable(p.dynamic, len(pushable), len(p.quants)) {
+		return nil, 0, false
 	}
-
 	// All pushable legs must share one fetch mode (Java declines on
 	// mismatch rather than splitting further).
 	fetchIndexRecords := pushable[0].fw.GetFetchIndexRecords()
 	for _, leg := range pushable[1:] {
 		if leg.fw.GetFetchIndexRecords() != fetchIndexRecords {
-			return
+			return nil, 0, false
 		}
 	}
+	return pushable, fetchIndexRecords, true
+}
 
-	// Combined translation function: Java RecordQuerySetPlan
-	// .pushValueFunction — a value translates through the merged fetch
-	// iff EVERY leg translates it, and to semantically equal values.
-	var mergedFetchOutputCarrier values.QuantifiedObjectValue
-	combined := func(v values.Value, sa, ta values.CorrelationIdentifier) (values.Value, bool) {
+// buildCombinedFetchTranslator returns Java RecordQuerySetPlan
+// .pushValueFunction — a value translates through the merged fetch
+// iff EVERY leg translates it, and to semantically equal values.
+func buildCombinedFetchTranslator(
+	pushable []fetchPushLeg,
+	requiredValuesCarrier values.QuantifiedObjectValue,
+	requiredValuesCarriers []values.QuantifiedObjectValue,
+	mergedFetchOutputCarrier *values.QuantifiedObjectValue,
+) func(values.Value, values.CorrelationIdentifier, values.CorrelationIdentifier) (values.Value, bool) {
+	return func(v values.Value, sa, ta values.CorrelationIdentifier) (values.Value, bool) {
 		var prev values.Value
 		for _, leg := range pushable {
 			candidateValue := v
 			candidateSource := sa
-			if p.requiredValuesCarrier != nil {
+			if requiredValuesCarrier != nil {
 				moved := false
 				carriers := requiredValuesCarriers
-				if mergedFetchOutputCarrier != nil {
+				if *mergedFetchOutputCarrier != nil {
 					carriers = append(
 						append([]values.QuantifiedObjectValue(nil), carriers...),
-						mergedFetchOutputCarrier,
+						*mergedFetchOutputCarrier,
 					)
 				}
 				var err error
@@ -482,7 +526,16 @@ func pushSetOpThroughFetch(call *ImplementationRuleCall, p setOpPush) {
 		}
 		return prev, true
 	}
+}
 
+func buildPushedFetchPlan(
+	call *ImplementationRuleCall,
+	p setOpPush,
+	pushable []fetchPushLeg,
+	combined func(values.Value, values.CorrelationIdentifier, values.CorrelationIdentifier) (values.Value, bool),
+	fetchIndexRecords plans.FetchIndexRecords,
+	mergedFetchOutputCarrier *values.QuantifiedObjectValue,
+) (*plans.RecordQueryFetchFromPartialRecordPlan, bool) {
 	// Rebuild the set-op PLAN over the pushed INNER plans — Java's
 	// setOperationPlan.withChildrenReferences(newPushedInnerPlans). The
 	// old code passed the stale plan (children still the fetches) into
@@ -502,18 +555,18 @@ func pushSetOpThroughFetch(call *ImplementationRuleCall, p setOpPush) {
 	newSetOpPlan, err := p.rebuildPlan(innerPlans)
 	if err != nil {
 		call.Fail(err)
-		return
+		return nil, false
 	}
 	if newSetOpPlan == nil {
-		return
+		return nil, false
 	}
 	setOpWrapper, err := p.buildWrapper(newSetOpPlan, newQuants)
 	if err != nil {
 		call.Fail(err)
-		return
+		return nil, false
 	}
 	if setOpWrapper == nil {
-		return
+		return nil, false
 	}
 	setOpRef := call.MemoizeFinalExpression(setOpWrapper)
 
@@ -541,25 +594,28 @@ func pushSetOpThroughFetch(call *ImplementationRuleCall, p setOpPush) {
 	)
 	if err != nil {
 		call.Fail(err)
-		return
+		return nil, false
 	}
 	if p.requiredValuesCarrier != nil {
 		layout, layoutErr := newFetchPlan.ProvidedOutputLayout()
 		if layoutErr != nil {
 			call.Fail(fmt.Errorf("push intersection through fetch: merged fetch output layout: %w", layoutErr))
-			return
+			return nil, false
 		}
-		mergedFetchOutputCarrier = layout.Carrier()
+		*mergedFetchOutputCarrier = layout.Carrier()
 	}
+	return newFetchPlan, true
+}
 
-	if len(pushable) == len(p.quants) {
-		call.Yield(newFetchPlan)
-		return
-	}
-
-	// Case 2: the outer set-op survives over the merged fetch plus the
-	// residual legs (Java yields
-	// setOperationPlan.withChildrenReferences(newFetchPlan ++ residuals)).
+// yieldResidualOuterSetOp handles Case 2: the outer set-op survives over the
+// merged fetch plus the residual legs (Java yields
+// setOperationPlan.withChildrenReferences(newFetchPlan ++ residuals)).
+func yieldResidualOuterSetOp(
+	call *ImplementationRuleCall,
+	p setOpPush,
+	pushable []fetchPushLeg,
+	newFetchPlan *plans.RecordQueryFetchFromPartialRecordPlan,
+) {
 	isPushed := make(map[int]bool, len(pushable))
 	for _, leg := range pushable {
 		isPushed[leg.idx] = true
