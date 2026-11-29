@@ -72,6 +72,12 @@ func (r *SelectMergeRule) Matcher() matching.BindingMatcher { return r.matcher }
 // OnlyOnPrunedInputs: Java's SelectMergeRule implements OnPrunedInputsRule.
 func (r *SelectMergeRule) OnlyOnPrunedInputs() bool { return true }
 
+type selectMergeTarget struct {
+	idx       int
+	child     expressions.RelationalExpressionWithPredicates
+	childExpr expressions.RelationalExpression
+}
+
 func (r *SelectMergeRule) OnMatch(call *ImplementationRuleCall) {
 	sel := matching.Get[*expressions.SelectExpression](call.Bindings, r.matcher)
 	if !isFinalMember(call.Reference, sel) {
@@ -101,15 +107,21 @@ func (r *SelectMergeRule) OnMatch(call *ImplementationRuleCall) {
 		return
 	}
 
-	// An EXISTENTIAL WRAP select — exactly ONE ForEach (the box) plus
-	// existential quantifier(s) — must NOT have a POSITIONAL ordinal-seed
-	// box dissolved into it. The wrap is the semi-join shape
-	// implementExistentialSelect plans as FlatMap(box, FirstOrDefault(inner))
-	// with the box SEPARATELY enumerated so its index SARGs and ordinal contract
-	// stay intact. RFC-190 partitions deliberately emitted name-model N-way
-	// existential selects, but that does not make a positional gathered-cluster
-	// seed safe to dissolve into its parent. A parent that already has multiple
-	// ForEach quantifiers is not this wrapper shape and remains mergeable.
+	targets := findSelectMergeTargets(quantifiers, selectIsExistentialWrap(quantifiers))
+	if len(targets) == 0 {
+		return
+	}
+
+	byIndex, order, used, ok := computeSelectMergeOrder(sel, quantifiers, targets)
+	if !ok {
+		return
+	}
+	mergeAndYieldSelect(call, sel, quantifiers, byIndex, order, used)
+}
+
+// selectIsExistentialWrap reports whether quantifiers form an existential wrap:
+// exactly one ForEach quantifier plus existential quantifier(s).
+func selectIsExistentialWrap(quantifiers []expressions.Quantifier) bool {
 	forEachCount, hasExistential := 0, false
 	for _, q := range quantifiers {
 		switch q.Kind() {
@@ -119,121 +131,146 @@ func (r *SelectMergeRule) OnMatch(call *ImplementationRuleCall) {
 			hasExistential = true
 		}
 	}
-	existentialWrap := hasExistential && forEachCount == 1
+	return hasExistential && forEachCount == 1
+}
+
+// findSelectMergeTargets identifies ForEach quantifiers whose child Reference
+// holds a single mergeable RelationalExpressionWithPredicates final member.
+func findSelectMergeTargets(quantifiers []expressions.Quantifier, existentialWrap bool) []selectMergeTarget {
+	// An EXISTENTIAL WRAP select — exactly ONE ForEach (the box) plus
+	// existential quantifier(s) — must NOT have a POSITIONAL ordinal-seed
+	// box dissolved into it. The wrap is the semi-join shape
+	// implementExistentialSelect plans as FlatMap(box, FirstOrDefault(inner))
+	// with the box SEPARATELY enumerated so its index SARGs and ordinal contract
+	// stay intact. RFC-190 partitions deliberately emitted name-model N-way
+	// existential selects, but that does not make a positional gathered-cluster
+	// seed safe to dissolve into its parent. A parent that already has multiple
+	// ForEach quantifiers is not this wrapper shape and remains mergeable.
 
 	// Identify which ForEach quantifiers have a mergeable child.
 	// A child is mergeable if the Reference contains a
 	// RelationalExpressionWithPredicates member (LogicalFilter or Select).
-	type mergeTarget struct {
-		idx       int
-		child     expressions.RelationalExpressionWithPredicates
-		childExpr expressions.RelationalExpression
-	}
-	var targets []mergeTarget
+	var targets []selectMergeTarget
 	for i, q := range quantifiers {
-		if q.Kind() != expressions.QuantifierForEach || q.IsNullOnEmpty() {
+		if target, ok := selectMergeTargetForQuantifier(quantifiers, i, q, existentialWrap); ok {
+			targets = append(targets, target)
+		}
+	}
+	return targets
+}
+
+func selectMergeTargetForQuantifier(
+	quantifiers []expressions.Quantifier,
+	idx int,
+	q expressions.Quantifier,
+	existentialWrap bool,
+) (selectMergeTarget, bool) {
+	if q.Kind() != expressions.QuantifierForEach || q.IsNullOnEmpty() {
+		return selectMergeTarget{}, false
+	}
+	childRef := q.GetRangesOver()
+	if childRef == nil {
+		return selectMergeTarget{}, false
+	}
+	// Java binds a child whose pruned finals hold exactly one mergeable
+	// expression (SelectMergeableProperty, only()).
+	finals := childRef.FinalMembers()
+	mergeable := 0
+	for _, member := range finals {
+		if _, ok := member.(expressions.RelationalExpressionWithPredicates); ok {
+			mergeable++
+		}
+	}
+	if mergeable != 1 {
+		return selectMergeTarget{}, false
+	}
+	for _, member := range finals {
+		// A strict edge inside a child Select/Filter is equally opaque: the
+		// merge would splice it into a wider parent where no implementation
+		// owns its per-outer-row contract.
+		if hasStrictSingleQuantifier(member.GetQuantifiers()) {
 			continue
 		}
-		childRef := q.GetRangesOver()
-		if childRef == nil {
+		// An OUTER-join child SelectExpression is OPAQUE to merging: pulling
+		// its legs up into the parent would discard the child's outer-join
+		// edge (only the PARENT's JoinType is preserved on the merged
+		// SelectExpression), collapsing e.g. `(a LEFT JOIN b) LEFT JOIN c`
+		// into a flat reorderable cross-cluster — which drops the
+		// NULL-padded rows the inner LEFT JOIN must produce. Java's
+		// associativity rules only flatten inner-join-equivalent boxes; an
+		// outer-join box is a hard optimization barrier. Leave it nested.
+		// ChildrenAsSet() = inner-equivalent (INNER or CROSS); a non-set
+		// (outer-join) child box is opaque.
+		if childSel, isChildSel := member.(*expressions.SelectExpression); isChildSel && !childSel.ChildrenAsSet() {
 			continue
 		}
-		// Java binds a child whose pruned finals hold exactly one mergeable
-		// expression (SelectMergeableProperty, only()).
-		finals := childRef.FinalMembers()
-		mergeable := 0
-		for _, member := range finals {
-			if _, ok := member.(expressions.RelationalExpressionWithPredicates); ok {
-				mergeable++
-			}
+		// A lateral chain keeps the FlatMap boundary that binds each collection.
+		if (childRefResultIsNonSeed(childRef) || childRefIsPositionalUnnestSelect(childRef)) &&
+			siblingFreeCorrelatedTo(quantifiers, idx, q.GetAlias()) {
+			break
 		}
-		if mergeable != 1 {
-			continue
-		}
-		for _, member := range finals {
-			// A strict edge inside a child Select/Filter is equally opaque: the
-			// merge would splice it into a wider parent where no implementation
-			// owns its per-outer-row contract.
-			if hasStrictSingleQuantifier(member.GetQuantifiers()) {
+		// The existential-wrap guard (see the header above the target loop):
+		// every lateral-UNNEST child stays nested, independent of its result
+		// representation or window count. Flattening a positional AS+AT seed
+		// exposes its Explode as a direct leg of the three-quantifier
+		// existential Select. Flattening a non-positional record-element seed is
+		// worse: substituting its whole output alias through the child RC can
+		// reinterpret X.EK as the same ordinal of an earlier outer source (for
+		// example T.ID), yielding a cheaper but semantically false correlated
+		// probe. In both cases the nested child is the sole FlatMap boundary that
+		// binds the Explode collection and preserves the authored element owner.
+		// An uncorrelated Explode (such as inline VALUES) is not lateral and stays
+		// mergeable.
+		//
+		// The existing >2-window barrier remains for positional NON-UNNEST
+		// boxes. A two-window scan/join box still merges exactly as before,
+		// so this is not a blanket arity-two optimization barrier. `continue`
+		// skips this member, not the target; all semantically-equal members
+		// share the result contract that the positional checks recognize.
+		if existentialWrap {
+			if childRefIsLateralUnnestSelect(childRef) {
 				continue
 			}
-			childSel, isChildSel := member.(*expressions.SelectExpression)
-			// An OUTER-join child SelectExpression is OPAQUE to merging: pulling
-			// its legs up into the parent would discard the child's outer-join
-			// edge (only the PARENT's JoinType is preserved on the merged
-			// SelectExpression), collapsing e.g. `(a LEFT JOIN b) LEFT JOIN c`
-			// into a flat reorderable cross-cluster — which drops the
-			// NULL-padded rows the inner LEFT JOIN must produce. Java's
-			// associativity rules only flatten inner-join-equivalent boxes; an
-			// outer-join box is a hard optimization barrier. Leave it nested.
-			// ChildrenAsSet() = inner-equivalent (INNER or CROSS); a non-set
-			// (outer-join) child box is opaque.
-			if isChildSel && !childSel.ChildrenAsSet() {
-				continue
-			}
-			// A lateral chain keeps the FlatMap boundary that binds each collection.
-			if (childRefResultIsNonSeed(childRef) || childRefIsPositionalUnnestSelect(childRef)) &&
-				siblingFreeCorrelatedTo(quantifiers, i, q.GetAlias()) {
-				break
-			}
-			// The existential-wrap guard (see the header above the target loop):
-			// every lateral-UNNEST child stays nested, independent of its result
-			// representation or window count. Flattening a positional AS+AT seed
-			// exposes its Explode as a direct leg of the three-quantifier
-			// existential Select. Flattening a non-positional record-element seed is
-			// worse: substituting its whole output alias through the child RC can
-			// reinterpret X.EK as the same ordinal of an earlier outer source (for
-			// example T.ID), yielding a cheaper but semantically false correlated
-			// probe. In both cases the nested child is the sole FlatMap boundary that
-			// binds the Explode collection and preserves the authored element owner.
-			// An uncorrelated Explode (such as inline VALUES) is not lateral and stays
-			// mergeable.
-			//
-			// The existing >2-window barrier remains for positional NON-UNNEST
-			// boxes. A two-window scan/join box still merges exactly as before,
-			// so this is not a blanket arity-two optimization barrier. `continue`
-			// skips this member, not the target; all semantically-equal members
-			// share the result contract that the positional checks recognize.
-			if existentialWrap {
-				if childRefIsLateralUnnestSelect(childRef) {
-					continue
-				}
-				if childSel, isSel := member.(*expressions.SelectExpression); isSel {
-					if rc, isRC := childSel.GetResultValue().(*values.RecordConstructorValue); isRC {
-						if w, _ := values.OrdinalSeedLegWindows(rc); len(w) > 2 {
-							continue
-						}
+			if childSel, isSel := member.(*expressions.SelectExpression); isSel {
+				if rc, isRC := childSel.GetResultValue().(*values.RecordConstructorValue); isRC {
+					if w, _ := values.OrdinalSeedLegWindows(rc); len(w) > 2 {
+						continue
 					}
 				}
 			}
-			if wp, ok := member.(expressions.RelationalExpressionWithPredicates); ok {
-				// An ORDINAL child select merging into a
-				// multi-quantifier parent is LEGITIMATE composition — the
-				// spliced references compose via translateValueCorrelations
-				// over ReplaceLeavesOnceMaybe, and baked-over-baked rebuilds
-				// FUSE into multi-accessor FieldPaths (the fuse arm);
-				// the positive compose pin covers it.
-				targets = append(targets, mergeTarget{
-					idx:       i,
-					child:     wp,
-					childExpr: member,
-				})
-				break
-			}
+		}
+		if wp, ok := member.(expressions.RelationalExpressionWithPredicates); ok {
+			// An ORDINAL child select merging into a
+			// multi-quantifier parent is LEGITIMATE composition — the
+			// spliced references compose via translateValueCorrelations
+			// over ReplaceLeavesOnceMaybe, and baked-over-baked rebuilds
+			// FUSE into multi-accessor FieldPaths (the fuse arm);
+			// the positive compose pin covers it.
+			return selectMergeTarget{idx: idx, child: wp, childExpr: member}, true
 		}
 	}
+	return selectMergeTarget{}, false
+}
 
-	if len(targets) == 0 {
-		return
-	}
-
-	byIndex := make(map[int]mergeTarget, len(targets))
+// computeSelectMergeOrder builds the target index map, initial used-alias set,
+// and correlation-dependency topological order over quantifiers.
+func computeSelectMergeOrder(
+	sel *expressions.SelectExpression,
+	quantifiers []expressions.Quantifier,
+	targets []selectMergeTarget,
+) (
+	byIndex map[int]selectMergeTarget,
+	order []int,
+	used map[values.CorrelationIdentifier]bool,
+	ok bool,
+) {
+	byIndex = make(map[int]selectMergeTarget, len(targets))
 	for _, target := range targets {
 		byIndex[target.idx] = target
 	}
 	indices := make([]int, len(quantifiers))
 	byAlias := make(map[values.CorrelationIdentifier]int, len(quantifiers))
-	used := make(map[values.CorrelationIdentifier]bool)
+	used = make(map[values.CorrelationIdentifier]bool)
 	for i, q := range quantifiers {
 		indices[i] = i
 		byAlias[q.GetAlias()] = i
@@ -267,21 +304,22 @@ func (r *SelectMergeRule) OnMatch(call *ImplementationRuleCall) {
 			}
 		}
 	}
-	order, ok := stableTopologicalOrder(indices, dependencies)
-	if !ok {
-		return
-	}
+	order, ok = stableTopologicalOrder(indices, dependencies)
+	return byIndex, order, used, ok
+}
 
+func mergeAndYieldSelect(
+	call *ImplementationRuleCall,
+	sel *expressions.SelectExpression,
+	quantifiers []expressions.Quantifier,
+	byIndex map[int]selectMergeTarget,
+	order []int,
+	used map[values.CorrelationIdentifier]bool,
+) {
 	tr := newSelectMergeTranslation(call.memo)
 	var newQuantifiers []expressions.Quantifier
 	var newPredicates []predicates.QueryPredicate
 	var newAliases []string
-	fail := func(err error) {
-		var declined *selectMergeDeclinedError
-		if !errors.As(err, &declined) {
-			call.Fail(err)
-		}
-	}
 	for _, i := range order {
 		q := quantifiers[i]
 		parentAlias := ""
@@ -292,69 +330,21 @@ func (r *SelectMergeRule) OnMatch(call *ImplementationRuleCall) {
 		if !merged {
 			translated, err := tr.quantifier(q)
 			if err != nil {
-				fail(err)
+				failUnlessSelectMergeDeclined(call, err)
 				return
 			}
 			newQuantifiers = append(newQuantifiers, translated)
 			newAliases = append(newAliases, parentAlias)
 			continue
 		}
-
-		// Translate dependencies before dissolving this box, as Java's
-		// correlation-order traversal does. Pulled-up bindings must be unique.
-		childQs := target.childExpr.GetQuantifiers()
-		renamed := make(map[values.CorrelationIdentifier]values.CorrelationIdentifier)
-		for _, childQ := range childQs {
-			alias := childQ.GetAlias()
-			if used[alias] {
-				renamed[alias] = values.UniqueCorrelationIdentifier()
-				alias = renamed[alias]
-			}
-			used[alias] = true
-		}
-		childTranslation := tr.withoutBindings(childQs).withAliases(renamed)
-		for j, childQ := range childQs {
-			translated, err := childTranslation.quantifier(childQ)
-			if err != nil {
-				fail(err)
-				return
-			}
-			if alias, changed := renamed[childQ.GetAlias()]; changed {
-				translated = translated.WithAlias(alias)
-			}
-			newQuantifiers = append(newQuantifiers, translated)
-			// A filter passes its row through, so the parent's name is its
-			// source's; a select's name is the row it projects, never a source.
-			alias := parentAlias
-			if childSel, isSelect := target.childExpr.(*expressions.SelectExpression); isSelect {
-				alias = ""
-				if j < len(childSel.GetSourceAliases()) {
-					alias = childSel.GetSourceAliases()[j]
-				}
-			}
-			newAliases = append(newAliases, alias)
-		}
-		childPreds, err := childTranslation.predicates(target.child.GetPredicates())
-		if err != nil {
-			fail(err)
+		if err := mergeSelectTargetChild(q, parentAlias, target, tr, used, &newQuantifiers, &newPredicates, &newAliases); err != nil {
+			failUnlessSelectMergeDeclined(call, err)
 			return
 		}
-		newPredicates = append(newPredicates, childPreds...)
-		childResult, err := childTranslation.value(target.childExpr.GetResultValue())
-		if err != nil {
-			fail(err)
-			return
-		}
-		positionalSeed := false
-		if rc, isRC := childResult.(*values.RecordConstructorValue); isRC && len(childQs) > 1 {
-			windows, _ := values.OrdinalSeedLegWindows(rc)
-			positionalSeed = windows != nil
-		}
-		tr.add(q.GetAlias(), childResult, positionalSeed)
 	}
 	result, err := tr.value(sel.GetResultValue())
 	if err != nil {
-		fail(err)
+		failUnlessSelectMergeDeclined(call, err)
 		return
 	}
 	if expressions.LegTableConflictsWith(call.Reference, result) {
@@ -362,7 +352,7 @@ func (r *SelectMergeRule) OnMatch(call *ImplementationRuleCall) {
 	}
 	parentPreds, err := tr.predicates(sel.GetPredicates())
 	if err != nil {
-		fail(err)
+		failUnlessSelectMergeDeclined(call, err)
 		return
 	}
 	newPredicates = append(newPredicates, parentPreds...)
@@ -375,6 +365,74 @@ func (r *SelectMergeRule) OnMatch(call *ImplementationRuleCall) {
 		return
 	}
 	call.Yield(merged)
+}
+
+func mergeSelectTargetChild(
+	q expressions.Quantifier,
+	parentAlias string,
+	target selectMergeTarget,
+	tr *selectMergeTranslation,
+	used map[values.CorrelationIdentifier]bool,
+	newQuantifiers *[]expressions.Quantifier,
+	newPredicates *[]predicates.QueryPredicate,
+	newAliases *[]string,
+) error {
+	// Translate dependencies before dissolving this box, as Java's
+	// correlation-order traversal does. Pulled-up bindings must be unique.
+	childQs := target.childExpr.GetQuantifiers()
+	renamed := make(map[values.CorrelationIdentifier]values.CorrelationIdentifier)
+	for _, childQ := range childQs {
+		alias := childQ.GetAlias()
+		if used[alias] {
+			renamed[alias] = values.UniqueCorrelationIdentifier()
+			alias = renamed[alias]
+		}
+		used[alias] = true
+	}
+	childTranslation := tr.withoutBindings(childQs).withAliases(renamed)
+	for j, childQ := range childQs {
+		translated, err := childTranslation.quantifier(childQ)
+		if err != nil {
+			return err
+		}
+		if alias, changed := renamed[childQ.GetAlias()]; changed {
+			translated = translated.WithAlias(alias)
+		}
+		*newQuantifiers = append(*newQuantifiers, translated)
+		// A filter passes its row through, so the parent's name is its
+		// source's; a select's name is the row it projects, never a source.
+		alias := parentAlias
+		if childSel, isSelect := target.childExpr.(*expressions.SelectExpression); isSelect {
+			alias = ""
+			if j < len(childSel.GetSourceAliases()) {
+				alias = childSel.GetSourceAliases()[j]
+			}
+		}
+		*newAliases = append(*newAliases, alias)
+	}
+	childPreds, err := childTranslation.predicates(target.child.GetPredicates())
+	if err != nil {
+		return err
+	}
+	*newPredicates = append(*newPredicates, childPreds...)
+	childResult, err := childTranslation.value(target.childExpr.GetResultValue())
+	if err != nil {
+		return err
+	}
+	positionalSeed := false
+	if rc, isRC := childResult.(*values.RecordConstructorValue); isRC && len(childQs) > 1 {
+		windows, _ := values.OrdinalSeedLegWindows(rc)
+		positionalSeed = windows != nil
+	}
+	tr.add(q.GetAlias(), childResult, positionalSeed)
+	return nil
+}
+
+func failUnlessSelectMergeDeclined(call *ImplementationRuleCall, err error) {
+	var declined *selectMergeDeclinedError
+	if !errors.As(err, &declined) {
+		call.Fail(err)
+	}
 }
 
 var _ ImplementationRule = (*SelectMergeRule)(nil)
