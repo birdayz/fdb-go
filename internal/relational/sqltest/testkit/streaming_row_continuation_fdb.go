@@ -15,8 +15,8 @@ import (
 	"database/sql"
 	"testing"
 
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/relapi"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 // PagedConn returns a connection in paginate mode with a small scanned-rows

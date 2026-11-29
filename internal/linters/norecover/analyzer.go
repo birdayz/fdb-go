@@ -43,8 +43,8 @@ var Allowlist = map[string]int{
 	// libfdbc cgo backend — analyzed only under `cgo && libfdbc`; 1 real recover (backend.go:354).
 	"internal/fdbclient/libfdbc/backend.go": 1,
 	// SQL engine: parse / connection / driver boundaries
-	"pkg/relational/core/parser/parser.go":       4,
-	"pkg/relational/core/embedded/connection.go": 2,
+	"internal/relational/parser/parser.go":       4,
+	"internal/relational/embedded/connection.go": 2,
 	"pkg/relational/sqldriver/driver.go":         1,
 	// record layer: tuple.Pack on user-derived comparison keys
 	"pkg/recordlayer/merge_cursor.go": 1,

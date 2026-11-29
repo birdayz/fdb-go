@@ -4,7 +4,7 @@ import (
 	"fmt"
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
-	"fdb.dev/pkg/relational/core/embedded"
+	"fdb.dev/internal/relational/embedded"
 )
 
 // Template is one directed seed: a deterministic case CONSTRUCTED to plan

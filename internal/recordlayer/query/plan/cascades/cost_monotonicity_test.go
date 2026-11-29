@@ -27,7 +27,7 @@ import (
 // future edit that re-applies FilterSelectivity (0.5) to an equality branch (the
 // exact #405 inversion) even if the constants stay correctly ordered. The actual
 // index MIS-PICK it caused is guarded at the plan level by
-// TestCostSelectivity_PrefersEqualityIndex (pkg/relational/core/embedded); this
+// TestCostSelectivity_PrefersEqualityIndex (internal/relational/embedded); this
 // test does not exercise the three callers (physical{,Index}ScanWrapper.HintCost,
 // scanLikeCost) that turn `sel` into a cardinality, nor scanLikeCost's
 // `fullBindUnique` 1-row short-circuit (the low-NDV secondary-index hazard) —

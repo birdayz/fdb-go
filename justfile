@@ -95,7 +95,7 @@ explain-diff OLD NEW:
 # Parse every statement of the vendored Java yamsql corpus
 # (third_party/apple/fdb-record-layer/yaml-tests). Part of `just test` too.
 smoke-yamsql:
-    bazelisk test //pkg/relational/core/parser:parser_test --test_filter=TestYamsqlCorpus \
+    bazelisk test //internal/relational/parser:parser_test --test_filter=TestYamsqlCorpus \
         --test_output=streamed --nocache_test_results
 
 # Regenerate the Relational SQL parser from grammar/*.g4 via Bazel. The
@@ -104,7 +104,7 @@ smoke-yamsql:
 # antlr4-go runtime declared in go.mod. Requires `java` on PATH at run time.
 # Runs gazelle after, since generated .go files may have been added/renamed.
 generate-parser:
-    bazelisk run //pkg/relational/core/parser/grammar:generate_parser
+    bazelisk run //internal/relational/parser/grammar:generate_parser
     bazelisk run //:gazelle
 
 # Build all targets (includes nogo lint)
@@ -244,7 +244,7 @@ fmt:
     #!/usr/bin/env bash
     set -euo pipefail
     GOFUMPT=$(bazelisk run --run_under="echo" @cc_mvdan_gofumpt//:gofumpt 2>/dev/null)
-    find . -name '*.go' -not -path './fdb-record-layer/*' -not -path './bazel-*' -not -path './internal/pb/*' -not -name '*.pb.go' -not -path './cmd/fdb/gen/*' -not -path './pkg/relational/core/parser/gen/*' -not -path './.claude/*' -exec "$GOFUMPT" -w {} +
+    find . -name '*.go' -not -path './fdb-record-layer/*' -not -path './bazel-*' -not -path './internal/pb/*' -not -name '*.pb.go' -not -path './cmd/fdb/gen/*' -not -path './internal/relational/parser/gen/*' -not -path './.claude/*' -exec "$GOFUMPT" -w {} +
 
 # Check Go formatting (fails if any file needs formatting)
 # Uses Bazel-managed gofumpt — same version as nogo linter, no drift.
@@ -252,7 +252,7 @@ lint:
     #!/usr/bin/env bash
     set -euo pipefail
     GOFUMPT=$(bazelisk run --run_under="echo" @cc_mvdan_gofumpt//:gofumpt 2>/dev/null)
-    unformatted=$("$GOFUMPT" -l $(find . -name '*.go' -not -path './fdb-record-layer/*' -not -path './bazel-*' -not -path './internal/pb/*' -not -name '*.pb.go' -not -path './cmd/fdb/gen/*' -not -path './pkg/relational/core/parser/gen/*' -not -path './.claude/*'))
+    unformatted=$("$GOFUMPT" -l $(find . -name '*.go' -not -path './fdb-record-layer/*' -not -path './bazel-*' -not -path './internal/pb/*' -not -name '*.pb.go' -not -path './cmd/fdb/gen/*' -not -path './internal/relational/parser/gen/*' -not -path './.claude/*'))
     if [ -n "$unformatted" ]; then
         echo "Unformatted files:"
         echo "$unformatted"

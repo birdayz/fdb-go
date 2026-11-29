@@ -19,8 +19,8 @@ import (
 
 	"fdb.dev/internal/relational/sqltest/testkit"
 
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/relapi"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 // P1: an intersection whose comparison key is a UUID GROUP BY column must pack

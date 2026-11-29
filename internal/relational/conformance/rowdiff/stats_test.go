@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/properties"
-	"fdb.dev/pkg/relational/core/embedded"
+	"fdb.dev/internal/relational/embedded"
 )
 
 // TestStatsInvariant_PurePlannerSweep is the STATISTICS axis (RFC-184 W1): it

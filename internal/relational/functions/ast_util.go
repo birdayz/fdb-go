@@ -9,9 +9,9 @@ package functions
 import (
 	"strings"
 
+	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/internal/unicode15"
-	antlrgen "fdb.dev/pkg/relational/core/parser/gen"
 )
 
 // NormalizeIdentifier normalizes an identifier's raw parse text to its

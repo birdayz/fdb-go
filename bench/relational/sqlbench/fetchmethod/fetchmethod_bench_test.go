@@ -21,12 +21,12 @@ import (
 	"testing"
 
 	"fdb.dev/internal/fdbclient"
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/keyspace"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/internal/testutil/benchcluster"
 	"fdb.dev/pkg/fdbgo/fdb/subspace"
 	"fdb.dev/pkg/recordlayer"
-	"fdb.dev/pkg/relational/core/embedded"
 	"fdb.dev/pkg/relational/sqldriver"
 )
 

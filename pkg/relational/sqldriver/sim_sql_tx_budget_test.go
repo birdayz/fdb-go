@@ -31,10 +31,10 @@ import (
 
 	"fdb.dev/internal/dst"
 	"fdb.dev/internal/dstwire"
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/internal/simfdb"
 	"fdb.dev/pkg/recordlayer"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 // openSimSchemaWithEnv is openSimSchema plus the dst.Env, for tests that move

@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"fdb.dev/pkg/relational/core/embedded"
+	"fdb.dev/internal/relational/embedded"
 )
 
 // SyncCaptureLogger is a concurrency-safe PlanGenerationLogger for tests.

@@ -9,8 +9,8 @@ import (
 
 	"fdb.dev/internal/relational/sqltest/testkit"
 
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/relapi"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 // TestFDB_UnorderedUnion_Continuation_ResumeAcrossPages is the e2e proof for

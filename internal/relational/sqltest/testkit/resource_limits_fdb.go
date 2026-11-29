@@ -14,7 +14,7 @@ import (
 	"database/sql"
 	"testing"
 
-	"fdb.dev/pkg/relational/core/embedded"
+	"fdb.dev/internal/relational/embedded"
 )
 
 // PinEmbeddedConn pins a single *sql.Conn and hands back its underlying

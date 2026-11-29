@@ -29,7 +29,7 @@ import (
 
 	"fdb.dev/internal/relational/sqltest/testkit"
 
-	"fdb.dev/pkg/relational/core/embedded"
+	"fdb.dev/internal/relational/embedded"
 )
 
 // THE TWO REJECTION ARMS ABOVE PIN A GAP, NOT THE DESIRED BEHAVIOUR.

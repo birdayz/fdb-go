@@ -15,7 +15,7 @@ import (
 //
 // `NormalizeDNFWithoutSimplification` output becomes stored
 // `RecordMetaDataProto.Predicate` bytes through
-// `pkg/relational/core/query/ddl/generator_predicate.go:55`. It is already the
+// `internal/relational/query/ddl/generator_predicate.go:55`. It is already the
 // exact port of Java's `normalize` (not `normalizeAndSimplify` — Java reaches
 // it the same way at `MaterializedViewIndexGenerator.java:675`, which is why
 // the no-absorption variant exists at all). RFC-240 re-expresses its bodies

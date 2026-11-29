@@ -33,7 +33,7 @@ import (
 // rows from no rows.
 //
 // This is the ROW half of TestStructDDL_UnnestStructArrayFieldAccess
-// (pkg/relational/core/embedded/struct_ddl_test.go), which runs these same
+// (internal/relational/embedded/struct_ddl_test.go), which runs these same
 // shapes but can only assert that they plan — its package is a metadata-only
 // harness with no store. That test was the sole coverage of this shape and it
 // was green throughout the defect. If one half moves, move the other.

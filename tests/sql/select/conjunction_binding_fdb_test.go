@@ -10,7 +10,7 @@ import (
 	"fdb.dev/internal/relational/sqltest/testkit"
 
 	"fdb.dev/internal/recordlayer/query/plan/plans"
-	"fdb.dev/pkg/relational/core/embedded"
+	"fdb.dev/internal/relational/embedded"
 )
 
 // conjunctionScanShape reads, off the typed plan, the facts a conjunction's

@@ -7,7 +7,7 @@ go_library(
     visibility = ["//visibility:private"],
     deps = [
         "//internal/recordlayer/query/plan/cascades",
-        "//pkg/relational/core/embedded",
+        "//internal/relational/embedded",
     ],
 )
 

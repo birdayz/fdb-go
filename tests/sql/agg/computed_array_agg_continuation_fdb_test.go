@@ -18,9 +18,9 @@ import (
 	"fdb.dev/pkg/fdbgo/fdb/tuple"
 	"fdb.dev/pkg/recordlayer"
 
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/metadata"
 	"fdb.dev/internal/relational/relapi"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 func TestFDB_ComputedRecordArrayAggContinuation(t *testing.T) {

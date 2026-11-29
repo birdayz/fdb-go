@@ -6,7 +6,7 @@ import (
 
 	"fdb.dev/internal/relational/sqltest/testkit"
 
-	"fdb.dev/pkg/relational/core/embedded"
+	"fdb.dev/internal/relational/embedded"
 )
 
 // The SEARCH SPACE for the three seed-tested name-arm call sites of

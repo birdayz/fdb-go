@@ -9,9 +9,9 @@ import (
 	"testing"
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades"
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/internal/relational/sqltest/testkit"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 // capHitDB creates an isolated db+schema whose ORDERS table carries the same

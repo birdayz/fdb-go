@@ -35,8 +35,8 @@ import (
 	"sort"
 	"strings"
 
-	"fdb.dev/pkg/relational/core/embedded"
-	"fdb.dev/pkg/relational/core/query"
+	"fdb.dev/internal/relational/embedded"
+	"fdb.dev/internal/relational/query"
 )
 
 // Query is a single harness input: a SQL string with a name for

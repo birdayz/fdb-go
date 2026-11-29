@@ -21,13 +21,13 @@ import (
 
 	"fdb.dev/internal/recordlayer/query/executor"
 	"fdb.dev/internal/recordlayer/query/plan/cascades/properties"
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/metadata"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/pkg/fdbgo/fdb"
 	"fdb.dev/pkg/fdbgo/fdb/subspace"
 	"fdb.dev/pkg/fdbgo/fdb/tuple"
 	"fdb.dev/pkg/recordlayer"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 func TestFDB_RuntimeRangeSetLimitThroughFilterAndDistinct(t *testing.T) {

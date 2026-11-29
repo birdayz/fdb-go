@@ -1,0 +1,305 @@
+package embedded
+
+import (
+	"errors"
+	"testing"
+
+	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
+	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
+	"fdb.dev/internal/relational/query/logical"
+	"fdb.dev/internal/relational/query/semantic"
+	"fdb.dev/internal/relational/relapi"
+)
+
+func TestBoundAdmissionKeepsLexicalPolicyWithPrivateParent(t *testing.T) {
+	t.Parallel()
+	for _, shadowing := range []bool{false, true} {
+		t.Run(map[bool]string{false: "private_parent_is_unambiguous", true: "unnest_frame_same_name"}[shadowing], func(t *testing.T) {
+			t.Parallel()
+			owner, md := clauseTestOwner(t)
+			scope := semantic.NewScope(nil)
+			for _, alias := range []string{"O", "P"} {
+				source, ok := exactVirtualScopeSource(alias, logical.NewScan("T", alias), md, nil, nil)
+				if !ok {
+					t.Fatal("missing source type")
+				}
+				source.CorrelationName = "PRIVATE_" + alias
+				source.Shadowing = shadowing
+				if err := scope.AddSource(source); err != nil {
+					t.Fatal(err)
+				}
+			}
+			owner.outerScope, owner.outerScopes = scope, scope.Sources()
+			sql := "SELECT p.id FROM t o, t j WHERE o.id > 0"
+			if shadowing {
+				sql = "SELECT 1 FROM t o, t j WHERE o.id > 0"
+			}
+			q, err := parseQueryFromSelect(t, sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bound, err := owner.bindQuery(q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if bound.correlated() == shadowing {
+				t.Fatal("dependency control did not distinguish admission from correlation")
+			}
+			// A repeated lexical name is not ambiguous beside a private parent
+			// or an UNNEST frame: the inner legs have their own bindings.
+			if _, err = lowerBoundExists(bound); err != nil {
+				t.Fatalf("a repeated lexical name was refused: %v", err)
+			}
+		})
+	}
+}
+
+func TestBoundOnLaterShadowUsesOriginalParentIdentity(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct{ name, source string }{
+		{"catalog", "t"},
+		{"derived", "(SELECT id FROM t)"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			owner, md := clauseTestOwner(t)
+			source, ok := exactVirtualScopeSource("O", logical.NewScan("T", "O"), md, nil, nil)
+			if !ok {
+				t.Fatal("missing source type")
+			}
+			source.CorrelationName = "PRIVATE_O"
+			scope := semantic.NewScope(nil)
+			if err := scope.AddSource(source); err != nil {
+				t.Fatal(err)
+			}
+			owner.outerScope, owner.outerScopes = scope, scope.Sources()
+			q, err := parseQueryFromSelect(t, "SELECT a.id FROM t a JOIN t b ON b.id = o.id JOIN "+test.source+" o ON o.id = a.id")
+			if err != nil {
+				t.Fatal(err)
+			}
+			bound, err := owner.bindQuery(q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var joins []*logical.LogicalJoin
+			var visit func(logical.LogicalOperator)
+			visit = func(op logical.LogicalOperator) {
+				if join, ok := op.(*logical.LogicalJoin); ok {
+					joins = append(joins, join)
+				}
+				for _, child := range op.Children() {
+					visit(child)
+				}
+			}
+			visit(bound.plan)
+			if len(joins) != 2 || joins[1].BoundOn == nil || len(joins[1].BoundOn.VisibleBindings) != 2 {
+				t.Fatalf("lost left-to-current ON origin: %v", joins)
+			}
+			refs := predicates.GetCorrelatedToOfPredicate(joins[1].BoundOn.Predicate)
+			if _, present := refs[values.NamedCorrelationIdentifier("PRIVATE_O")]; !present {
+				t.Fatalf("early ON rebound to later source: %v", refs)
+			}
+			if _, err = lowerBoundExists(bound); err != nil {
+				t.Fatalf("later same-name source was refused: %v", err)
+			}
+		})
+	}
+}
+
+func TestBoundExistsSetOperationAdmission(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, sql string
+		reject    bool
+	}{
+		{"correlated_union_all", "SELECT i.id FROM t i WHERE i.id = o.id UNION ALL SELECT j.id FROM t j WHERE j.id = o.id", false},
+		{"correlated_union_distinct", "SELECT i.id FROM t i WHERE i.id = o.id UNION SELECT j.id FROM t j WHERE j.id = o.id", true},
+		{"correlated_union_cte_envelope", "WITH c AS (SELECT id FROM t) SELECT id FROM c WHERE id = o.id UNION ALL SELECT id FROM t WHERE id = o.id", false},
+		{"independent_union", "SELECT id FROM t UNION ALL SELECT id FROM t", false},
+		{"correlated_derived_union", "SELECT d.id FROM (SELECT id FROM t UNION ALL SELECT id FROM t) d WHERE d.id = o.id", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			owner, _ := clauseTestOwner(t)
+			q, err := parseQueryFromSelect(t, test.sql)
+			if err != nil {
+				t.Fatal(err)
+			}
+			clause := owner.newClause()
+			alias, typ, err := clause.BuildExists(q)
+			if test.reject {
+				// UNION DISTINCT is rejected by the shared query visitor before
+				// correlation classification, matching Java visitSetQuery. A
+				// correlated UNION ALL body is admitted: each branch keeps its
+				// correlation (conformance ExistsInnerShadowJavaProbe union_*).
+				var typed *api.Error
+				if !errors.As(err, &typed) || typed.Code != api.ErrCodeUnsupportedQuery || typed.Message != "only UNION ALL is supported" {
+					t.Fatalf("UNION DISTINCT syntax rejection = %v", err)
+				}
+				if len(clause.subqueries)+len(owner.subqueries)+len(owner.scalarSubqueries)+len(owner.correlatedScalarSubqueries) != 0 {
+					t.Fatal("rejected set operation published an attachment")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			value, err := values.NewExistsValue(alias, typ)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := clause.admitPredicate(predicates.ExistsValueToQueryPredicate(value)); err != nil || len(owner.subqueries) != 1 {
+				t.Fatalf("supported set-operation placement = %v", err)
+			}
+		})
+	}
+}
+
+func TestBoundOnFailureDoesNotPublish(t *testing.T) {
+	t.Parallel()
+	owner, _ := clauseTestOwner(t)
+	q, err := parseQueryFromSelect(t, "SELECT a.id FROM t a JOIN t b ON EXISTS (SELECT 1 FROM t g WHERE g.id = o.id)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clause := owner.newClause()
+	_, _, err = clause.BuildExists(q)
+	var unsupported *CorrelatedExistsError
+	if !errors.As(err, &unsupported) || !unsupported.Unsupported {
+		t.Fatalf("nested EXISTS in a correlated ON = %v", err)
+	}
+	if len(owner.subqueries)+len(owner.scalarSubqueries)+len(owner.correlatedScalarSubqueries) != 0 {
+		t.Fatal("failed ON published an edge")
+	}
+	valid, err := parseQueryFromSelect(t, "SELECT id FROM t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clause = owner.newClause()
+	alias, typ, err := clause.BuildExists(valid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := values.NewExistsValue(alias, typ)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := clause.admitPredicate(predicates.ExistsValueToQueryPredicate(value)); err != nil || len(owner.subqueries) != 1 {
+		t.Fatalf("valid sibling after ON failure = %v", err)
+	}
+	if err := owner.subqueries[0].ValidateAdmission(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An inner source that reuses an outer source's name is admitted, beside an
+// ordinary outer source or an UNNEST frame: the subquery's legs have their
+// own bindings, so the inner reference reads the inner source (Java's inner
+// shadow; conformance "ExistsInnerShadowJavaProbe").
+func TestBoundAdmissionQuotedLexicalNames(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, outer, inner, binding string
+		extraParent                 bool
+	}{
+		{"quoted_outer", `"a"`, "A", "A", false},
+		{"quoted_inner", "A", `"a"`, "A", false},
+		{"identical_quoted", `"a"`, `"a"`, "A", false},
+		{"identical_unquoted", "a", "A", "A", false},
+		{"equivalent_quoted_upper", "A", `"A"`, "A", false},
+		{"private_parent", "A", "A", "PRIVATE_A", false},
+		{"dotless_i_runtime_uppercase", `"ı"`, `"ı"`, "I", false},
+		{"kelvin_is_not_runtime_k", `"K"`, `"K"`, "K", false},
+		{"different_parent_cannot_supply_binding", "A", "A", "PRIVATE_A", true},
+	} {
+		for _, shadowing := range []bool{false, true} {
+			kind := "ordinary"
+			if shadowing {
+				kind = "unnest"
+			}
+			t.Run(test.name+"/"+kind, func(t *testing.T) {
+				t.Parallel()
+				owner, md := clauseTestOwner(t)
+				scope := semantic.NewScope(nil)
+				add := func(alias semantic.Identifier, binding string, shadow bool) {
+					t.Helper()
+					source, ok := exactVirtualScopeSource(alias.Name(), logical.NewScan("T", alias.Name()), md, nil, nil)
+					if !ok {
+						t.Fatal("missing source type")
+					}
+					source.Alias, source.CorrelationName, source.Shadowing = alias, binding, shadow
+					if err := scope.AddSource(source); err != nil {
+						t.Fatal(err)
+					}
+				}
+				add(semantic.New(test.outer, false), test.binding, shadowing)
+				add(semantic.NewUnquoted("P"), "P", false)
+				if test.extraParent {
+					add(semantic.New(`"a"`, false), "A", false)
+				}
+				owner.outerScope, owner.outerScopes = scope, scope.Sources()
+				q, err := parseQueryFromSelect(t, "SELECT p.id FROM t "+test.inner+", t j WHERE "+test.inner+".id > 0")
+				if err != nil {
+					t.Fatal(err)
+				}
+				bound, err := owner.bindQuery(q)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bound.correlated() {
+					t.Fatal("projection must retain the independent P correlation before EXISTS lowering")
+				}
+				_, err = lowerBoundExists(bound)
+				if err != nil {
+					t.Fatalf("same-name inner source was rejected: %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestBoundOnQuotedLaterAlias(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name, outer, later string
+	}{
+		{"quoted_outer", `"a"`, "A"},
+		{"quoted_later", "A", `"a"`},
+		{"identical_quoted", `"a"`, `"a"`},
+		{"identical_unquoted", "a", "A"},
+		{"equivalent_quoted_upper", "A", `"A"`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			owner, md := clauseTestOwner(t)
+			alias := semantic.New(test.outer, false)
+			source, ok := exactVirtualScopeSource(alias.Name(), logical.NewScan("T", alias.Name()), md, nil, nil)
+			if !ok {
+				t.Fatal("missing source type")
+			}
+			source.Alias, source.CorrelationName = alias, "PRIVATE_A"
+			scope := semantic.NewScope(nil)
+			if err := scope.AddSource(source); err != nil {
+				t.Fatal(err)
+			}
+			owner.outerScope, owner.outerScopes = scope, scope.Sources()
+			q, err := parseQueryFromSelect(t, "SELECT x.id FROM t x JOIN t b ON b.id = "+test.outer+".id JOIN t "+test.later+" ON "+test.later+".id = x.id")
+			if err != nil {
+				t.Fatal(err)
+			}
+			bound, err := owner.bindQuery(q)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Java resolves the early ON against the bindings visible at it, so
+			// a later same-name inner source never captures the reference.
+			lowered, err := lowerBoundExists(bound)
+			if err != nil {
+				t.Fatalf("later alias was rejected: %v", err)
+			}
+			if _, found := predicates.GetCorrelatedToOfPredicate(lowered.join)[values.NamedCorrelationIdentifier("PRIVATE_A")]; !found {
+				t.Fatal("early ON lost its actual outer binding")
+			}
+		})
+	}
+}

@@ -17,10 +17,10 @@ import (
 
 	"fdb.dev/internal/pb/demopb"
 	"fdb.dev/internal/recordlayer/keystoretest"
+	"fdb.dev/internal/relational/parser"
+	"fdb.dev/internal/relational/query/semantic"
 	"fdb.dev/internal/unicode15"
 	"fdb.dev/pkg/recordlayer"
-	"fdb.dev/pkg/relational/core/parser"
-	"fdb.dev/pkg/relational/core/query/semantic"
 )
 
 type unicode15JavaFixture struct {

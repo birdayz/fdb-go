@@ -13,8 +13,8 @@ import (
 	"sync"
 
 	"fdb.dev/internal/recordlayer/query/plan/plans"
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/relapi"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 // execQuerier is satisfied by both *sql.DB and a pinned *sql.Conn, so RunCase

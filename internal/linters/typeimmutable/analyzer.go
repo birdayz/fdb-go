@@ -163,8 +163,6 @@ var Allowlist = map[string]map[string]string{
 	"internal/recordlayer/query/plan/cascades/values/qov_source_layout.go":           qovSourceLayoutAllow,
 	"internal/recordlayer/query/plan/cascades/values/ordinal_layout_test.go":         ordinalLayoutTestAllow,
 	"internal/recordlayer/query/plan/cascades/plan_leg_concat_layout_test.go":        planLegConcatLayoutTestAllow,
-	"pkg/relational/core/query/inline_values_translation_test.go":                    inlineValuesTranslationTestAllow,
-	"internal/relational/core/query/inline_values_translation_test.go":               inlineValuesTranslationTestAllow,
 	"internal/relational/query/inline_values_translation_test.go":                    inlineValuesTranslationTestAllow,
 	"internal/recordlayer/query/plan/cascades/values/proto_field_exact_type_test.go": protoFieldExactTypeTestAllow,
 }

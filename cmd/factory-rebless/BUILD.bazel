@@ -10,7 +10,7 @@ go_library(
         "//internal/relational/conformance/factory",
         "//internal/relational/conformance/factorycorpus",
         "//internal/relational/conformance/yamsql",
-        "//pkg/relational/core/embedded",
+        "//internal/relational/embedded",
     ],
 )
 

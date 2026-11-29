@@ -7,8 +7,8 @@ import (
 	"strings"
 	"testing"
 
-	"fdb.dev/pkg/relational/core/parser"
-	antlrgen "fdb.dev/pkg/relational/core/parser/gen"
+	"fdb.dev/internal/relational/parser"
+	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"github.com/antlr4-go/antlr/v4"
 )
 

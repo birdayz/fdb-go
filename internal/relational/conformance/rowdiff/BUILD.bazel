@@ -30,8 +30,8 @@ go_library(
         "//internal/recordlayer/query/plan/cascades/predicates",
         "//internal/recordlayer/query/plan/cascades/values",
         "//internal/recordlayer/query/plan/plans",
+        "//internal/relational/embedded",
         "//internal/relational/relapi",
-        "//pkg/relational/core/embedded",
     ],
 )
 
@@ -129,10 +129,10 @@ go_test(
         "//internal/recordlayer/query/plan/cascades/properties",
         "//internal/recordlayer/query/plan/cascades/values",
         "//internal/recordlayer/query/plan/plans",
+        "//internal/relational/embedded",
         "//internal/relational/keyspace",
         "//internal/simfdb",
         "//pkg/recordlayer",
-        "//pkg/relational/core/embedded",
         "//pkg/relational/sqldriver",
     ],
 )

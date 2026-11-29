@@ -9,7 +9,7 @@ go_library(
         "//internal/relational/conformance/explaindiff",
         "//internal/relational/conformance/factory",
         "//internal/relational/conformance/factorycorpus",
-        "//pkg/relational/core/embedded",
+        "//internal/relational/embedded",
     ],
 )
 

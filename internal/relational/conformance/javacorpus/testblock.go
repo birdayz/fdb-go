@@ -14,7 +14,7 @@ import (
 	"strings"
 
 	"fdb.dev/internal/relational/conformance/javayamsql"
-	"fdb.dev/pkg/relational/core/embedded"
+	"fdb.dev/internal/relational/embedded"
 )
 
 // blockOptions is TestBlock.TestBlockOptions after the defaults < preset <

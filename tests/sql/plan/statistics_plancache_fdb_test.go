@@ -9,8 +9,8 @@ import (
 
 	"fdb.dev/internal/relational/sqltest/testkit"
 
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/pkg/recordlayer"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 // A CACHED PLAN OUTLIVES THE STATISTIC IT WAS PLANNED ON.

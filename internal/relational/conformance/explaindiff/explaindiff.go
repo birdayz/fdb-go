@@ -57,8 +57,8 @@ import (
 	"fdb.dev/internal/recordlayer/query/plan/cascades"
 	"fdb.dev/internal/recordlayer/query/plan/plans"
 	"fdb.dev/internal/relational/conformance/yamsql"
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/relapi"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 // formatVersion is stamped into every baseline header. Bump it when the

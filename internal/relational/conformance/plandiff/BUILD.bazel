@@ -20,9 +20,9 @@ go_library(
         "//internal/relational/conformance:__subpackages__",
     ],
     deps = [
+        "//internal/relational/embedded",
+        "//internal/relational/query",
         "//internal/relational/relapi",
-        "//pkg/relational/core/embedded",
-        "//pkg/relational/core/query",
         "//pkg/relational/sqldriver",
         "@com_github_google_uuid//:uuid",
     ],

@@ -1,0 +1,34 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+package(default_visibility = ["//:__subpackages__"])
+
+go_library(
+    name = "logical",
+    srcs = [
+        "cte_producer.go",
+        "exists_consumer.go",
+        "exists_input.go",
+        "inline_values.go",
+        "operator.go",
+        "operators.go",
+    ],
+    importpath = "fdb.dev/internal/relational/query/logical",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//internal/recordlayer/query/plan/cascades/expressions",
+        "//internal/recordlayer/query/plan/cascades/predicates",
+        "//internal/recordlayer/query/plan/cascades/values",
+        "//internal/unicode15",
+    ],
+)
+
+go_test(
+    name = "logical_test",
+    srcs = [
+        "cte_producer_test.go",
+        "inline_values_test.go",
+        "operators_test.go",
+    ],
+    embed = [":logical"],
+    deps = ["//internal/recordlayer/query/plan/cascades/values"],
+)

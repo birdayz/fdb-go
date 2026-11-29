@@ -6,7 +6,7 @@
 # fallback scan, and that the rows coming back through it are correct.
 #
 # Key-expression semantics are pinned byte-exactly in
-# pkg/relational/core/embedded/index_asselect_generator_test.go; this file is
+# internal/relational/embedded/index_asselect_generator_test.go; this file is
 # the execution-side proof.
 name: value_index_as_select
 schema_template: |

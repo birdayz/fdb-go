@@ -10,11 +10,11 @@ go_library(
     deps = [
         "//internal/dst",
         "//internal/dstwire",
+        "//internal/relational/embedded",
         "//internal/relational/relapi",
         "//internal/simfdb",
         "//internal/simfdb/hunt",
         "//pkg/recordlayer",
-        "//pkg/relational/core/embedded",
         "//pkg/relational/sqldriver",
     ],
 )

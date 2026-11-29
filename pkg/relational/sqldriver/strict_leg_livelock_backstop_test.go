@@ -24,8 +24,8 @@ import (
 	"testing"
 	"time"
 
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/relapi"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 func TestSim_StrictLegTinyBudget_FailsLoudNeverHangs(t *testing.T) {

@@ -7,9 +7,9 @@ import (
 
 	"fdb.dev/internal/pb/demopb"
 	"fdb.dev/internal/relational/metadata"
+	"fdb.dev/internal/relational/parser"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/pkg/recordlayer"
-	"fdb.dev/pkg/relational/core/parser"
 )
 
 // TestIntegration_ParseAndResolveTable wires three packages together:

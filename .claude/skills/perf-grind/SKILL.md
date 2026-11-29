@@ -38,7 +38,7 @@ Pick the RIGHT fix (the one that's architecturally correct), not the quick hack.
 Before touching the stress test, validate plan selection with the planner harness. This is the **primary validation tool** — instant, no FDB, deterministic.
 
 ```bash
-bazelisk test //pkg/relational/core/embedded:embedded_test \
+bazelisk test //internal/relational/embedded:embedded_test \
   --test_output=streamed --test_arg="--test.run=TestPlanHarness" --test_arg="--test.v"
 ```
 
@@ -160,11 +160,11 @@ If the plan looks right but the query is slow, the issue is in the executor (sca
 ## Key files
 
 ```
-pkg/relational/core/embedded/plan_harness.go            — PlanQueryForTest: SQL+schema → plan (no FDB)
-pkg/relational/core/embedded/plan_harness_test.go       — 19+ planner unit tests pinning plan shapes
+internal/relational/embedded/plan_harness.go            — PlanQueryForTest: SQL+schema → plan (no FDB)
+internal/relational/embedded/plan_harness_test.go       — 19+ planner unit tests pinning plan shapes
 bench/relational/stress/stress_test.go                   — 1M stress test (wall-clock validation)
-pkg/relational/core/embedded/cascades_generator.go      — SQL → Cascades entry point + fetchTableStatistics
-pkg/relational/core/query/cascades_translator.go        — logical → Cascades translation
+internal/relational/embedded/cascades_generator.go      — SQL → Cascades entry point + fetchTableStatistics
+internal/relational/query/cascades_translator.go        — logical → Cascades translation
 internal/recordlayer/query/plan/cascades/planner.go          — Cascades planner + WithStatistics
 internal/recordlayer/query/plan/cascades/planning_cost_model.go — 17-criterion cost model + NewPlanningCostModelLess(stats)
 internal/recordlayer/query/plan/cascades/rule_implement_*.go — implementation rules

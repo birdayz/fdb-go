@@ -28,11 +28,11 @@ import (
 
 	"fdb.dev/internal/relational/conformance/javayamsql"
 	"fdb.dev/internal/relational/ddl"
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/metadata"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/pkg/recordlayer"
 	"fdb.dev/pkg/recordlayer/metadatapb"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 // The yaml-tests command pair `load schema template` and `set schema state`:

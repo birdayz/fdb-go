@@ -295,7 +295,7 @@ var compatibilityFiles = []struct {
 	{"fdb.dev/pkg/recordlayer", "pkg/recordlayer/java_parse.go"},
 	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/values.go"},
 	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/uuid_parse.go"},
-	{"fdb.dev/pkg/relational/core/parser", "pkg/relational/core/parser/case_insensitive.go"},
+	{"fdb.dev/internal/relational/parser", "internal/relational/parser/case_insensitive.go"},
 }
 
 func TestCompatibilityCallerMutations(t *testing.T) {
@@ -409,7 +409,6 @@ func TestCompatibilityCallerBoundaries(t *testing.T) {
 		{"fdb.dev/internal/recordlayer", "internal/recordlayer/java_parse.go", 2},
 		{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/values.go", 2},
 		{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/uuid_parse.go", 2},
-		{"fdb.dev/internal/relational/core/parser", "internal/relational/core/parser/case_insensitive.go", 2},
 		{"fdb.dev/internal/relational/parser", "internal/relational/parser/case_insensitive.go", 2},
 		{"fdb.dev/recordlayer", "recordlayer/text_tokenizer.go", 2},
 		{"fdb.dev/recordlayer/query/plan/cascades/values", "recordlayer/query/plan/cascades/values/values.go", 2},

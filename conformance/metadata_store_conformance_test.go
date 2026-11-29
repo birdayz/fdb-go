@@ -17,11 +17,11 @@ import (
 	"fdb.dev/pkg/recordlayer/metadatapb"
 
 	"fdb.dev/internal/pb/demopb"
+	"fdb.dev/internal/relational/embedded"
 	gofdb "fdb.dev/pkg/fdbgo/fdb"
 	"fdb.dev/pkg/fdbgo/fdb/subspace"
 	"fdb.dev/pkg/fdbgo/fdb/tuple"
 	"fdb.dev/pkg/recordlayer"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 var _ = Describe("FDBMetaDataStore Conformance", func() {

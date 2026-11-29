@@ -27,7 +27,7 @@ import (
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
 	"fdb.dev/internal/recordlayer/query/plan/plans"
-	"fdb.dev/pkg/relational/core/embedded"
+	"fdb.dev/internal/relational/embedded"
 )
 
 func TestFDB_PkIntersectionLegBoundComponent(t *testing.T) {

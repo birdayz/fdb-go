@@ -204,7 +204,7 @@ sift_dataset = use_repo_rule("//:sift_repo.bzl", "sift_dataset")
 sift_dataset(name = "sift1m")
 
 # ANTLR4 complete jar (standalone executable with the Tool main class).
-# Used by //pkg/relational/core/parser/grammar:generate_parser to regenerate
+# Used by //internal/relational/parser/grammar:generate_parser to regenerate
 # the Go parser from the .g4 grammar files. Pin must match the antlr4-go
 # runtime declared in go.mod (github.com/antlr4-go/antlr/v4).
 http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")

@@ -9,9 +9,9 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/layers/otel"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 // metrics are the RFC §9 counters, exported through the registry the SDK

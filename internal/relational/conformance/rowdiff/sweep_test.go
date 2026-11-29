@@ -6,7 +6,7 @@ import (
 	"sync/atomic"
 
 	"fdb.dev/internal/recordlayer/query/plan/plans"
-	"fdb.dev/pkg/relational/core/embedded"
+	"fdb.dev/internal/relational/embedded"
 )
 
 // sweepSeeds computes run(seed) for seeds 1..n on every core and hands each

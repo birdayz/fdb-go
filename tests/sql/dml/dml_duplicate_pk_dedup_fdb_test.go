@@ -7,7 +7,7 @@ package sqltest
 // and in every DELETE whose access path does not already prove
 // DistinctRecordsProperty.distinctRecords() (ImplementDeleteRule.java:79-82).
 // The plan shapes are pinned without a store in
-// pkg/relational/core/embedded/dml_pk_dedup_plan_test.go.
+// internal/relational/embedded/dml_pk_dedup_plan_test.go.
 //
 // What only a real store can answer is whether that NEW operator — newly
 // present in the plan of every UPDATE this engine runs — changes the ANSWER.

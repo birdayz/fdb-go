@@ -5,7 +5,7 @@ import "testing"
 // stubColumn / stubIndex / stubTable / stubSchemaTemplate implement
 // the metadata interfaces minimally so we can verify the visitor
 // dispatch shape. The real implementations live later under
-// pkg/relational/core.
+// internal/relational.
 
 type stubColumn struct {
 	name string

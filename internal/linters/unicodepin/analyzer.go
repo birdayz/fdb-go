@@ -121,7 +121,6 @@ func compatibilityCaller(pkg, filename string) bool {
 		"recordlayer/java_parse.go",
 		"recordlayer/query/plan/cascades/values/values.go",
 		"recordlayer/query/plan/cascades/values/uuid_parse.go",
-		"relational/core/parser/case_insensitive.go",
 		"relational/parser/case_insensitive.go":
 		return true
 	}

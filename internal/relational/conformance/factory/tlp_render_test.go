@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"fdb.dev/internal/relational/conformance/factory"
-	"fdb.dev/pkg/relational/core/embedded"
+	"fdb.dev/internal/relational/embedded"
 )
 
 // TestTLPRenderingsPlan is the load-bearing premise of the whole TLP oracle:

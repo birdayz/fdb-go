@@ -17,11 +17,11 @@ go_test(
     ],
     deps = [
         "//internal/fdbclient",
+        "//internal/relational/embedded",
         "//internal/relational/relapi",
         "//internal/relational/sqltest/testkit",
         "//pkg/fdbgo/fdb",
         "//pkg/recordlayer",
-        "//pkg/relational/core/embedded",
         "//pkg/relational/sqldriver",
     ],
 )

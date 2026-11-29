@@ -7,8 +7,8 @@ import (
 
 	"fdb.dev/internal/relational/sqltest/testkit"
 
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/relapi"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 // TestFDB_FlatMap_MidInnerContinuation_NoDrop pins the FlatMap mid-inner

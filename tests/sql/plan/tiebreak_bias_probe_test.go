@@ -9,8 +9,8 @@ import (
 
 	"fdb.dev/internal/relational/sqltest/testkit"
 
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/pkg/recordlayer"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 // WHAT ACTUALLY DECIDES THE JOIN ORDER, AND DOES A STATISTIC CORRECT IT?

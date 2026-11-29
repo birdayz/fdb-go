@@ -32,7 +32,7 @@ package cascades
 // this dependency, so the name-model producer can never be reintroduced with
 // the recovery quietly covering for it.
 //
-// Producer side: TestExplodeCollectionsAreOrdinalBaked (pkg/relational/core/query)
+// Producer side: TestExplodeCollectionsAreOrdinalBaked (internal/relational/query)
 // pins that the translator emits no other collection shape on any routing arm.
 
 import (

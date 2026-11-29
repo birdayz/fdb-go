@@ -45,7 +45,7 @@ type Clock interface {
 
 // Session carries the resource handles and session identifiers a SQL
 // engine needs to plan and run statements. Fields are exported so
-// collaborators in pkg/relational/core/embedded / core/query can
+// collaborators in internal/relational/embedded / core/query can
 // access them without a layer of getters; there is no Session-level
 // invariant to protect beyond single-goroutine access (driver.Conn
 // contract).

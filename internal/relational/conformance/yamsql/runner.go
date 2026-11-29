@@ -8,8 +8,8 @@ import (
 	"fmt"
 	"strings"
 
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/relapi"
-	"fdb.dev/pkg/relational/core/embedded"
 	"gopkg.in/yaml.v3"
 )
 

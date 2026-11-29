@@ -10,12 +10,12 @@ import (
 	"time"
 
 	"fdb.dev/internal/fdbgo/client"
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/pkg/fdbgo/fdb"
 	"fdb.dev/pkg/fdbgo/fdbmetrics"
 	"fdb.dev/pkg/recordlayer"
 	"fdb.dev/pkg/recordlayer/rlmetrics"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 // This file is a COMPILE pin for the operator-facing code in docs/mt-saas.md.
