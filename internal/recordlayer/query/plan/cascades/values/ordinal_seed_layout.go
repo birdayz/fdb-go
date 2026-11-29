@@ -580,7 +580,7 @@ func finalizeSeedWindows(windows map[CorrelationIdentifier]OrdinalSeedLegWindow,
 		//     table this function did not build. That one is an independent
 		//     spelling, and it is the only half the census can actually test.
 		//
-		// The reason for the asymmetry is the one type.go states at its own text
+		// The reason for the asymmetry is the one type_record.go states at its own text
 		// boundary: the buried leg's counterparty is the text a producer wrote, so
 		// re-deriving it from the identity would quietly re-spell it, while a
 		// top-level leg has no such counterparty and the fold is the only name there

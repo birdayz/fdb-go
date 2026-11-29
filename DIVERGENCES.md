@@ -518,7 +518,7 @@ disjunctions in `conformance/or_union_merge_java_probe_test.go`.
 
 Java's `Type.Record.equals` returns true for the same object before it compares
 fields (Type.java:2400-2402). Go's `RecordType.Equals`
-(`internal/recordlayer/query/plan/cascades/values/type.go`) always compares field by
+(`internal/recordlayer/query/plan/cascades/values/type_record.go`) always compares field by
 field. For acyclic record types, the only kind Go builds, the answers agree and
 only the cost differs. Go omits the check on purpose: a record type that reached
 itself would then fail at its first comparison, even with itself, which is why

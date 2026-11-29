@@ -118,39 +118,45 @@ func TestFreshConstructorsReallyAllocate(t *testing.T) {
 	t.Parallel()
 
 	root := repoRootFromHere(t)
-	typeFile := filepath.Join(root, "internal/recordlayer/query/plan/cascades/values/type.go")
-	src, err := os.ReadFile(typeFile)
-	if err != nil {
-		t.Fatalf("reading values/type.go under %s: %v.\nUnder Bazel this file must be a `data` dep of "+
-			"this target — a test that cannot find its input must FAIL, not skip: a "+
-			"skip here would leave freshTypeConstructors unverified while the target "+
-			"still reported green, which is the exact shape this analyzer exists to "+
-			"prevent one level down.", root, err)
+	typeFiles := []string{
+		filepath.Join(root, "internal/recordlayer/query/plan/cascades/values/type.go"),
+		filepath.Join(root, "internal/recordlayer/query/plan/cascades/values/type_record.go"),
+		filepath.Join(root, "internal/recordlayer/query/plan/cascades/values/type_structured.go"),
 	}
 	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, typeFile, src, 0)
-	if err != nil {
-		t.Fatalf("parsing type.go: %v", err)
-	}
-
 	found := map[string]bool{}
-	for _, decl := range file.Decls {
-		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Recv != nil || fn.Body == nil || !freshTypeConstructors[fn.Name.Name] {
-			continue
+	for _, typeFile := range typeFiles {
+		src, err := os.ReadFile(typeFile)
+		if err != nil {
+			t.Fatalf("reading %s: %v.\nUnder Bazel this file must be a `data` dep of "+
+				"this target — a test that cannot find its input must FAIL, not skip: a "+
+				"skip here would leave freshTypeConstructors unverified while the target "+
+				"still reported green, which is the exact shape this analyzer exists to "+
+				"prevent one level down.", typeFile, err)
 		}
-		found[fn.Name.Name] = true
-		if !returnsACompositeLiteral(fn) {
-			t.Errorf("%s is on freshTypeConstructors but its body does not return a "+
-				"composite literal. If it now hands back a cached or interned graph, a "+
-				"caller writing to the result corrupts every value flowing that shape — "+
-				"remove it from the list rather than relaxing this test", fn.Name.Name)
+		file, err := parser.ParseFile(fset, typeFile, src, 0)
+		if err != nil {
+			t.Fatalf("parsing %s: %v", typeFile, err)
+		}
+
+		for _, decl := range file.Decls {
+			fn, ok := decl.(*ast.FuncDecl)
+			if !ok || fn.Recv != nil || fn.Body == nil || !freshTypeConstructors[fn.Name.Name] {
+				continue
+			}
+			found[fn.Name.Name] = true
+			if !returnsACompositeLiteral(fn) {
+				t.Errorf("%s is on freshTypeConstructors but its body does not return a "+
+					"composite literal. If it now hands back a cached or interned graph, a "+
+					"caller writing to the result corrupts every value flowing that shape — "+
+					"remove it from the list rather than relaxing this test", fn.Name.Name)
+			}
 		}
 	}
 	for name := range freshTypeConstructors {
 		if !found[name] {
 			t.Errorf("freshTypeConstructors names %q, which is not a function in "+
-				"values/type.go. A name that resolves to nothing silently admits every "+
+				"values/{type,type_record,type_structured}.go. A name that resolves to nothing silently admits every "+
 				"call spelled that way from any package", name)
 		}
 	}

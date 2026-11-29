@@ -4182,7 +4182,7 @@ func tryAggregateIndexCandidate(idx *recordlayer.Index, md *recordlayer.RecordMe
 	// which folds the candidate and therefore matched fine. It is
 	// rule_aggregate_data_access.go's LookupFieldUnique on the aggregate
 	// operand, which bottoms out in RecordType.fieldNameScan's `f.Name == name`
-	// (values/type.go) — a byte comparison with no fold anywhere near it.
+	// (values/type_record.go) — a byte comparison with no fold anywhere near it.
 	groupCols := make([]string, groupingCount)
 	for i, path := range groupPaths {
 		groupCols[i] = path[len(path)-1]

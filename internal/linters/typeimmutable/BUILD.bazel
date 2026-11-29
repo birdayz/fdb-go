@@ -14,12 +14,14 @@ go_test(
     name = "typeimmutable_test",
     srcs = ["analyzer_test.go"],
     data = [
-        # keep: MODULE.bazel anchors the repo-root walk; type.go is what
-        # TestFreshConstructorsReallyAllocate parses. Both must be present or the
+        # keep: MODULE.bazel anchors the repo-root walk; type.go, type_record.go, and type_structured.go are what
+        # TestFreshConstructorsReallyAllocate parses. All must be present or the
         # test fails — it may not skip, because a skipped constructor check leaves
         # every name on the allowlist unverified under a green target.
         "//:MODULE.bazel",
         "//internal/recordlayer/query/plan/cascades/values:type.go",
+        "//internal/recordlayer/query/plan/cascades/values:type_record.go",
+        "//internal/recordlayer/query/plan/cascades/values:type_structured.go",
     ],
     embed = [":typeimmutable"],
     deps = ["@org_golang_x_tools//go/analysis"],

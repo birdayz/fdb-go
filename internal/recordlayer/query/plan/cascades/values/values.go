@@ -28,7 +28,8 @@
 //     surface used by Values to declare which upstream Quantifier
 //     they depend on; rewrite rules consult this when checking
 //     correlation-shape preservation.
-//   - The Type hierarchy (`type.go`) — the rich `Type`
+//   - The Type hierarchy (`type.go`, `type_record.go`, `type_structured.go`,
+//     `type_vector.go`, `type_promotion.go`, `type_repository.go`) — the rich `Type`
 //     interface + `TypeCode` enum + concrete impls (`PrimitiveType`,
 //     `RecordType`, `ArrayType`, `EnumType`, `RelationType`),
 //     canonical singletons for every primitive (incl. UUID, VERSION,
@@ -39,8 +40,6 @@
 //     `IsArray`, …). Every Value impl's `Type()`
 //     returns the rich `Type` directly — the legacy `ValueType`
 //     enum + `FromValueType` / `ToValueType` bridges are retired.
-//     Once `type.go` exceeds ~1500 LOC it splits into a dedicated
-//     `cascades/typing/` sub-package per RFC-025.
 //
 // Imports: nothing else from `internal/recordlayer/query/plan/cascades/...`.
 // `predicates/`, `matching/`, and root `cascades` all import this

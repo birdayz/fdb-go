@@ -451,7 +451,7 @@ func (q Quantifier) widenFlowedType(found values.Type) (values.Type, error) {
 // string means ANONYMOUS (RecordType.RecordName's own doc), which is the ordinary
 // state of a projection result row that has not been bound to a named struct. Go's
 // own type merge already treats it that way — MaximumType takes the other side's
-// name when one is empty (values/type.go) — so treating "" as a conflict here
+// name when one is empty (values/type_promotion.go) — so treating "" as a conflict here
 // would make this function disagree with the type system it is reducing over, and
 // disagree in the direction that costs a plan: two members of one class, one of
 // them anonymous because inference had no name to give it, reported as flowing
@@ -633,7 +633,7 @@ func legTablesAgree(a, b []values.RecordTypeLeg) bool {
 // calls that an anonymous enum — "rare in real schemas but legal" — a legal schema
 // state rather than an unfilled inference slot, which is the exact opposite of
 // RecordName's "not bound to a named struct yet". Go's own type merge declines
-// anonymous-enum handling for the same reason (values/type.go). So two enums
+// anonymous-enum handling for the same reason (values/type_promotion.go). So two enums
 // either state the same type or they state different ones, and Equals above
 // already decides that. Pinned by
 // TestGetFlowedObjectType_AnAnonymousEnumIsNotUnstated so this stays a decision.
