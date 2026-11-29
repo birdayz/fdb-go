@@ -8,6 +8,7 @@ package recordlayer
 
 import (
 	"fmt"
+	"maps"
 	"sync"
 
 	"fdb.dev/pkg/fdbgo/fdb/subspace"
@@ -113,8 +114,9 @@ type FDBRecordStore struct {
 	stateLoadOnce       sync.Once                // ensures lazy store state load happens exactly once (Build() path)
 	stateLoadErr        error                    // error from lazy load (nil if loaded successfully or not yet attempted)
 	indexStateView      *transactionIndexStateView
-	versionChanged      bool     // true if checkPossiblyRebuild detected a version change
-	maintainerCache     sync.Map // string → IndexMaintainer, cached per-transaction
+	versionChanged      bool                              // true if checkPossiblyRebuild detected a version change
+	maintainerCache     sync.Map                          // string → IndexMaintainer, cached per-transaction
+	maintainerFactories map[string]IndexMaintainerFactory // instance-scoped maintainer overrides
 }
 
 // IsVersionChanged returns true if the metadata version changed during
@@ -163,6 +165,7 @@ func (store *FDBRecordStore) builderFrom(ctx *FDBRecordContext) *StoreBuilder {
 		allowLegacyKeySpaceCutover: store.allowLegacyKeySpaceCutover,
 		pipelineSizer:              store.pipelineSizer,
 		formatVersion:              &formatVersion,
+		maintainerFactories:        maps.Clone(store.maintainerFactories),
 	}
 }
 

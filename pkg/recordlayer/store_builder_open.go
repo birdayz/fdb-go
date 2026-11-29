@@ -140,8 +140,15 @@ func (b *StoreBuilder) openWithPreflight(preflight func(*FDBRecordStore) error) 
 
 	// Load store state via cache (or direct if bypassing locks).
 	// Matches Java's checkVersion() which bypasses cache on full store lock bypass.
-	if err := store.loadStoreState(ExistenceCheckErrorIfNotExists, b.bypassFullStoreLockReason); err != nil {
+	existenceCheck := ExistenceCheckErrorIfNotExists
+	if b.existenceCheck != nil {
+		existenceCheck = *b.existenceCheck
+	}
+	if err := store.loadStoreState(existenceCheck, b.bypassFullStoreLockReason); err != nil {
 		return nil, err
+	}
+	if store.storeHeader == nil {
+		return nil, &RecordStoreDoesNotExistError{}
 	}
 
 	// Validate format version is supported.
@@ -188,7 +195,11 @@ func (b *StoreBuilder) CreateOrOpen() (*FDBRecordStore, error) {
 	store := b.newStore()
 
 	// Load store state via cache (or direct).
-	if err := store.loadStoreState(ExistenceCheckNone, b.bypassFullStoreLockReason); err != nil {
+	existenceCheck := ExistenceCheckNone
+	if b.existenceCheck != nil {
+		existenceCheck = *b.existenceCheck
+	}
+	if err := store.loadStoreState(existenceCheck, b.bypassFullStoreLockReason); err != nil {
 		return nil, err
 	}
 
