@@ -60,19 +60,19 @@ var assignmentTable = []assigned{
 	{"internal/relational/embedded/logical_qualify.go", "globalRankVectorLimit", "Evaluate(nil)", 1, "analysis: a distance-rank QUALIFY's literal K (a K that does not evaluate is the runtime cap)"},
 	{"internal/recordlayer/query/plan/cascades/rule_match_intermediate.go", "narrowPromotedFloatScanBound", "values.EvaluateConstant", 1, "analysis: a FLOAT index scan bound; the residual keeps the promoted predicate"},
 
-	{"internal/relational/query/expr/expr.go", "Resolver.resolveInList", "Evaluate(nil)", 1, "IN (4.1(a)): ResolveIn's constant fork"},
-	{"internal/relational/query/expr/expr.go", "Resolver.resolveInList", "values.EvaluateConstant", 1, "IN (4.1(a)): ENUM promotion of a literal item"},
-	{"internal/relational/query/expr/expr.go", "anyInListItemFoldsToNull", "values.EvaluateConstant", 1, "IN (4.1, 5.4(e)): a NULL-typed IN item refused at plan time"},
+	{"internal/relational/query/expr/resolve_in_like.go", "Resolver.resolveInList", "Evaluate(nil)", 1, "IN (4.1(a)): ResolveIn's constant fork"},
+	{"internal/relational/query/expr/resolve_in_like.go", "Resolver.resolveInList", "values.EvaluateConstant", 1, "IN (4.1(a)): ENUM promotion of a literal item"},
+	{"internal/relational/query/expr/resolve_in_like.go", "anyInListItemFoldsToNull", "values.EvaluateConstant", 1, "IN (4.1, 5.4(e)): a NULL-typed IN item refused at plan time"},
 	{"internal/recordlayer/query/plan/cascades/rule_implement_in_join.go", "extractInValues", "Evaluate(nil)", 1, "IN (4.1): the literal values source"},
 	{"internal/recordlayer/query/plan/cascades/rule_implement_in_union.go", "ImplementInUnionRule.OnMatch", "Evaluate(nil)", 1, "IN (4.1): the IN-union's plan-time sources"},
 	{"internal/recordlayer/query/plan/cascades/rule_in_to_explode.go", "explodableIn", "Evaluate(nil)", 1, "IN (4.1(b)): the explode's comparand"},
-	{"internal/relational/query/expr/expr.go", "Resolver.ResolveStartsWith", "values.EvaluateConstant", 1, "LIKE/STARTS_WITH (section 1): a STARTS_WITH prefix must be constant"},
+	{"internal/relational/query/expr/resolve_in_like.go", "Resolver.ResolveStartsWith", "values.EvaluateConstant", 1, "LIKE/STARTS_WITH (section 1): a STARTS_WITH prefix must be constant"},
 	{"internal/relational/query/expr/text_search.go", "Resolver.walkTextFunction", "values.EvaluateConstant", 2, "Go SQL text extension: distance and tokenizer are literal comparison metadata, never folded runtime operands"},
 
-	{"internal/relational/query/expr/expr.go", "widenConstAgainstDoubleColumn", "values.EvaluateConstant", 1, "coercion: an INT, LONG or FLOAT constant against a DOUBLE column"},
-	{"internal/relational/query/expr/expr.go", "narrowFloatConstAgainstInt", "values.EvaluateConstant", 1, "coercion: a FLOAT or DOUBLE constant against an INT or LONG column"},
-	{"internal/relational/query/expr/expr.go", "narrowConstAgainstFloatColumn", "values.EvaluateConstant", 1, "coercion: the FLOAT-column narrowing"},
-	{"internal/relational/query/expr/expr.go", "isTypedNullConstant", "values.EvaluateConstant", 1, "walk-time NULL: arithmetic over a typed NULL"},
+	{"internal/relational/query/expr/resolve_coercion.go", "widenConstAgainstDoubleColumn", "values.EvaluateConstant", 1, "coercion: an INT, LONG or FLOAT constant against a DOUBLE column"},
+	{"internal/relational/query/expr/resolve_coercion.go", "narrowFloatConstAgainstInt", "values.EvaluateConstant", 1, "coercion: a FLOAT or DOUBLE constant against an INT or LONG column"},
+	{"internal/relational/query/expr/resolve_coercion.go", "narrowConstAgainstFloatColumn", "values.EvaluateConstant", 1, "coercion: the FLOAT-column narrowing"},
+	{"internal/relational/query/expr/resolve_operators.go", "isTypedNullConstant", "values.EvaluateConstant", 1, "walk-time NULL: arithmetic over a typed NULL"},
 
 	{"internal/relational/conformance/rowdiff/oracle.go", "evalLeaf", "Evaluate(nil)", 2, "harness: the rowdiff oracle evaluates its own leaves"},
 }
