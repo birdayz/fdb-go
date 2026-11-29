@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"fdb.dev/internal/relational/conformance/rowdiff"
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/relapi"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 // plandivProgressEvery is how often the plan-diversity sweep reports, in SEEDS.

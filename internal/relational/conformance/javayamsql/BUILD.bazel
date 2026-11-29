@@ -37,8 +37,8 @@ go_test(
     data = ["//third_party/apple/fdb-record-layer:yamsql_corpus"],
     deps = [
         ":javayamsql",
-        "//pkg/relational/core/parser",
-        "//pkg/relational/core/parser/gen",
+        "//internal/relational/parser",
+        "//internal/relational/parser/gen",
         "@com_github_antlr4_go_antlr_v4//:antlr",
     ],
 )

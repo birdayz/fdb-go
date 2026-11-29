@@ -2,7 +2,7 @@ package api
 
 // The Connection / Statement / PreparedStatement / ResultSet /
 // ResultSetMetaData / Driver types in this package are interfaces.
-// Concrete implementations live in pkg/relational/core (later phases).
+// Concrete implementations live in internal/relational (later phases).
 // These tests exist to verify the interfaces compile, document the
 // nominal method set, and pin down user-visible constant values.
 

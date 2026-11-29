@@ -53,6 +53,7 @@ go_test(
         "test-full",
     ],
     deps = [
+        "//internal/relational/embedded",
         "//internal/relational/metadata",
         "//internal/relational/relapi",
         "//internal/relational/sqltest/testkit",
@@ -60,7 +61,6 @@ go_test(
         "//pkg/fdbgo/fdb/subspace",
         "//pkg/fdbgo/fdb/tuple",
         "//pkg/recordlayer",
-        "//pkg/relational/core/embedded",
         "@org_golang_google_protobuf//proto",
         "@org_golang_google_protobuf//reflect/protoreflect",
         "@org_golang_google_protobuf//types/dynamicpb",

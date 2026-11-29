@@ -7345,7 +7345,7 @@ func TestFDB_NotOfUnknownIsUnknown(t *testing.T) {
 	// wrong places at once.
 	//
 	// The rejection is pinned by TestResolver_ResolveLike in
-	// pkg/relational/core/query/expr, which also records WHY it matters: Go's
+	// internal/relational/query/expr, which also records WHY it matters: Go's
 	// runtime answer for `x LIKE NULL` is UNKNOWN while Java's compareLike
 	// throws, and the plan-time refusal is what keeps those from ever
 	// disagreeing on a live query.

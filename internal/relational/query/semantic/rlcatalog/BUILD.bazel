@@ -1,0 +1,30 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+package(default_visibility = ["//:__subpackages__"])
+
+go_library(
+    name = "rlcatalog",
+    srcs = ["rlcatalog.go"],
+    importpath = "fdb.dev/internal/relational/query/semantic/rlcatalog",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//internal/recordlayer/query/plan/cascades/values",
+        "//internal/relational/query/semantic",
+        "//pkg/recordlayer",
+        "@org_golang_google_protobuf//reflect/protoreflect",
+    ],
+)
+
+go_test(
+    name = "rlcatalog_test",
+    srcs = ["rlcatalog_test.go"],
+    deps = [
+        ":rlcatalog",
+        "//internal/pb/demopb",
+        "//internal/relational/query/semantic",
+        "//pkg/recordlayer",
+        "@org_golang_google_protobuf//proto",
+        "@org_golang_google_protobuf//reflect/protodesc",
+        "@org_golang_google_protobuf//types/descriptorpb",
+    ],
+)

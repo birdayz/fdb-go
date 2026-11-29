@@ -230,7 +230,7 @@ func TestFDB_InListWithNonConstantItems(t *testing.T) {
 	// carried.
 	//
 	// The ParameterValue claim is pinned where a ParameterValue exists:
-	// pkg/relational/core/query/expr/in_list_parameter_walk_test.go drives the
+	// internal/relational/query/expr/in_list_parameter_walk_test.go drives the
 	// walker directly, so the `?` survives to become one, and asserts both that
 	// the list takes the runtime fork and that it evaluates against a binding.
 	t.Run("a placeholder among the items, through the driver", func(t *testing.T) {

@@ -23,13 +23,13 @@ import (
 	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
 	"fdb.dev/internal/recordlayer/query/plan/plans"
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/metadata"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/pkg/fdbgo/fdb"
 	"fdb.dev/pkg/fdbgo/fdb/subspace"
 	"fdb.dev/pkg/fdbgo/fdb/tuple"
 	"fdb.dev/pkg/recordlayer"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 func TestFDB_DynamicNaNCompositeIndexKeyFilter(t *testing.T) {

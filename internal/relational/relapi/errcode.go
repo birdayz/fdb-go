@@ -10,7 +10,7 @@
 // It defines the public interfaces and types for the relational (SQL)
 // layer: Connection, Statement, ResultSet, DataType, Options, ErrorCode,
 // and related metadata types. Implementations live under
-// pkg/relational/core (embedded) and pkg/relational/sqldriver
+// internal/relational (embedded) and pkg/relational/sqldriver
 // (database/sql driver adapter).
 package api
 

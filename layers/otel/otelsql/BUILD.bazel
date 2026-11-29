@@ -19,6 +19,7 @@ go_library(
     deps = [
         "//internal/relational/catalog",
         "//internal/relational/ddl",
+        "//internal/relational/embedded",
         "//internal/relational/keyspace",
         "//internal/relational/metadata",
         "//internal/relational/relapi",
@@ -29,7 +30,6 @@ go_library(
         "//pkg/fdbgo/fdb/subspace",
         "//pkg/fdbgo/fdb/tuple",
         "//pkg/recordlayer",
-        "//pkg/relational/core/embedded",
         "@com_github_rivo_uniseg//:uniseg",
         "@io_opentelemetry_go_proto_otlp//common/v1:common",
         "@io_opentelemetry_go_proto_otlp//logs/v1:logs",
@@ -58,6 +58,7 @@ go_test(
     deps = [
         "//internal/relational/catalog",
         "//internal/relational/ddl",
+        "//internal/relational/embedded",
         "//internal/relational/keyspace",
         "//internal/relational/metadata",
         "//internal/relational/relapi",
@@ -67,7 +68,6 @@ go_test(
         "//pkg/fdbgo/fdb/tuple",
         "//pkg/recordlayer",
         "//pkg/recordlayer/metadatapb",
-        "//pkg/relational/core/embedded",
         "//pkg/testcontainers/foundationdb",
         "@io_opentelemetry_go_proto_otlp//common/v1:common",
         "@io_opentelemetry_go_proto_otlp//logs/v1:logs",

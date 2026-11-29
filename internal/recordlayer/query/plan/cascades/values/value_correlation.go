@@ -27,7 +27,7 @@ package values
 // GetCorrelatedToOfValue reports the owner directly — Java's
 // Quantifier.getCorrelatedTo edge, with no recovery step to get wrong.
 //
-// TestExplodeCollectionsAreOrdinalBaked (pkg/relational/core/query) pins the
+// TestExplodeCollectionsAreOrdinalBaked (internal/relational/query) pins the
 // producer side across every routing arm, including that the root ordinal is
 // the owner's WINDOW OFFSET in a merged row rather than a first-match by name.
 // TestGatheredExplodeOwnerEdgeReachesPartitionOrder and

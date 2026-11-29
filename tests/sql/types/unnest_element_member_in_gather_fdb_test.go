@@ -13,7 +13,7 @@ import (
 // TestFDB_UnnestElementMemberInGather is a NEGATIVE result, pinned because the
 // claim it supports is load-bearing and would otherwise be a guess.
 //
-// bakeGatheredGroupValue (pkg/relational/core/query/unnest_gather.go) is the
+// bakeGatheredGroupValue (internal/relational/query/unnest_gather.go) is the
 // GROUP-BY/gathered twin of bakeUnnestElementRefOrdinal: same skip gate
 // (`fv.Resolved != nil && !fv.SourceRelativeBaked()` — return the node
 // untouched), same `elementSlots map[string]int`, same name-keyed slot lookup on

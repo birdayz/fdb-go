@@ -7,8 +7,8 @@ import (
 
 	"fdb.dev/internal/recordlayer/query/executor"
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/pkg/recordlayer"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 // PrebindScalarSubqueries evaluates each planned scalar subquery against the

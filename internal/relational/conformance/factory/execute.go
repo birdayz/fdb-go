@@ -12,8 +12,8 @@ import (
 	"fdb.dev/internal/relational/conformance/explaindiff"
 	"fdb.dev/internal/relational/conformance/factorycorpus"
 	"fdb.dev/internal/relational/conformance/yamsql"
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/relapi"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 // secondPlanDisabledRule is the rule the second-plan oracle turns off.

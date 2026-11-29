@@ -8,10 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/internal/relational/sqltest/testkit"
 	"fdb.dev/pkg/recordlayer"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 func TestFDBFullTextSchemaMacrosKeepPrecedence(t *testing.T) {

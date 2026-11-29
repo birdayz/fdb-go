@@ -28,7 +28,7 @@ package sqltest
 // are covered, because which key last-wins keeps is the GROUP BY order.
 //
 // The step-0 decider itself is pinned as a unit, in
-// //pkg/relational/core/query:group_key_structural_ordinal_test.go — the corpus
+// //internal/relational/query:group_key_structural_ordinal_test.go — the corpus
 // cannot drive it, so a green suite there is not evidence that it works.
 
 import (

@@ -35,7 +35,7 @@ go_test(
         "//internal/recordlayer/query/plan/cascades/values",
         "//internal/recordlayer/query/plan/plans",
         "//internal/relational/conformance/rowdiff",
+        "//internal/relational/embedded",
         "//internal/relational/keyspace",
-        "//pkg/relational/core/embedded",
     ],
 )

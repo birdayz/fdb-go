@@ -124,6 +124,7 @@ go_test(
     deps = [
         "//internal/recordlayer/query/executor",
         "//internal/recordlayer/query/plan/cascades/properties",
+        "//internal/relational/embedded",
         "//internal/relational/metadata",
         "//internal/relational/relapi",
         "//internal/relational/sqltest/testkit",
@@ -131,7 +132,6 @@ go_test(
         "//pkg/fdbgo/fdb/subspace",
         "//pkg/fdbgo/fdb/tuple",
         "//pkg/recordlayer",
-        "//pkg/relational/core/embedded",
         "@com_github_onsi_gomega//:gomega",
         "@org_golang_google_protobuf//proto",
         "@org_golang_google_protobuf//reflect/protodesc",

@@ -7,7 +7,7 @@ import (
 
 	"fdb.dev/internal/relational/sqltest/testkit"
 
-	"fdb.dev/pkg/relational/core/embedded"
+	"fdb.dev/internal/relational/embedded"
 )
 
 // TestFDB_PlanCacheIsEngineWide pins Java's engine-wide RelationalPlanCache:

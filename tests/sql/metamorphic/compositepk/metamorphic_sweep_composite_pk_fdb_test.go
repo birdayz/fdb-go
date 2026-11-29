@@ -39,8 +39,8 @@ import (
 
 	"fdb.dev/internal/relational/sqltest/testkit"
 
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/relapi"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 // mhcpkQuery is one sweep query. A query with a LIMIT must carry a TOTAL

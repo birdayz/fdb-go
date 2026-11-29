@@ -71,6 +71,7 @@ import (
 	"fdb.dev/internal/dst"
 	"fdb.dev/internal/dstwire"
 	"fdb.dev/internal/relational/connknob"
+	"fdb.dev/internal/relational/embedded"
 	relkeyspace "fdb.dev/internal/relational/keyspace"
 	"fdb.dev/internal/relational/metadata"
 	"fdb.dev/internal/relational/relapi"
@@ -80,7 +81,6 @@ import (
 	"fdb.dev/pkg/fdbgo/fdb/tuple"
 	"fdb.dev/pkg/recordlayer"
 	"fdb.dev/pkg/recordlayer/metadatapb"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 // pageRetryRows is the seeded row count, several times pageRetryScanLimit: with

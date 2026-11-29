@@ -80,6 +80,7 @@ go_library(
         "//internal/recordlayer/query/plan/cascades/values",
         "//internal/recordlayer/query/plan/plans",
         "//internal/relational/catalog",
+        "//internal/relational/embedded",
         "//internal/relational/fleet",
         "//internal/relational/keyspace",
         "//internal/relational/metadata",
@@ -89,7 +90,6 @@ go_library(
         "//pkg/fdbgo/fdb/subspace",
         "//pkg/fdbgo/fdb/tuple",
         "//pkg/recordlayer",
-        "//pkg/relational/core/embedded",
         "//pkg/relational/sqldriver",
         "//pkg/testcontainers/foundationdb",
         "@org_golang_google_protobuf//proto",
@@ -104,5 +104,5 @@ go_test(
     name = "testkit_test",
     srcs = ["plan_cache_binding_shapes_test.go"],
     embed = [":testkit"],
-    deps = ["//pkg/relational/core/embedded"],
+    deps = ["//internal/relational/embedded"],
 )

@@ -47,7 +47,7 @@
 //	db := sql.OpenDB(connector)
 //
 // This is the public entry point. Internally it wraps
-// pkg/relational/core which implements the SQL engine over FDB.
+// internal/relational which implements the SQL engine over FDB.
 //
 // The port follows Java's fdb-relational-* modules 1:1 wherever
 // reasonable; database/sql compatibility is the single intentional
@@ -70,12 +70,12 @@ import (
 	wire "fdb.dev/internal/fdbwire"
 	"fdb.dev/internal/relational/catalog"
 	"fdb.dev/internal/relational/ddl"
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/keyspace"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/pkg/fdbgo/fdb"
 	"fdb.dev/pkg/fdbgo/fdb/subspace"
 	"fdb.dev/pkg/recordlayer"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 // DriverName is the database/sql driver name.

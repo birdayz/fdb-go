@@ -36,15 +36,15 @@ import (
 	"fdb.dev/internal/pb/demopb"
 	"fdb.dev/internal/relational/catalog"
 	"fdb.dev/internal/relational/conformance/plandiff"
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/keyspace"
 	"fdb.dev/internal/relational/metadata"
+	"fdb.dev/internal/relational/parser"
+	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/pkg/fdbgo/fdb/subspace"
 	"fdb.dev/pkg/fdbgo/fdb/tuple"
 	"fdb.dev/pkg/recordlayer"
-	"fdb.dev/pkg/relational/core/embedded"
-	"fdb.dev/pkg/relational/core/parser"
-	antlrgen "fdb.dev/pkg/relational/core/parser/gen"
 )
 
 // Live-JVM oracle for RFC-257 WS-J index-definition fidelity, driven by the

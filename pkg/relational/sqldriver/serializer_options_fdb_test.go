@@ -14,10 +14,10 @@ import (
 
 	"fdb.dev/internal/recordlayer/keystoretest"
 	"fdb.dev/internal/relational/ddl"
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/fleet"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/pkg/recordlayer"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 // TestFDB_WritesOverARowTheConnectionCannotRead: a row written encrypted, then

@@ -340,8 +340,8 @@ func TestRules(t *testing.T) {
 		},
 		{
 			name:     "R4 prod relational core importing unallowlisted dst fails",
-			pkgPath:  "fdb.dev/pkg/relational/core/embedded",
-			filename: "pkg/relational/core/embedded/other.go",
+			pkgPath:  "fdb.dev/internal/relational/embedded",
+			filename: "internal/relational/embedded/other.go",
 			src:      srcImporting("embedded", "fdb.dev/pkg/dst"),
 			want:     1,
 		},
@@ -426,8 +426,8 @@ func TestRules(t *testing.T) {
 		},
 		{
 			name:     "R5 unallowlisted external test package importing gomega fails",
-			pkgPath:  "fdb.dev/pkg/relational/core/embedded_test",
-			filename: "pkg/relational/core/embedded/x_test.go",
+			pkgPath:  "fdb.dev/internal/relational/embedded_test",
+			filename: "internal/relational/embedded/x_test.go",
 			src:      srcImporting("embedded_test", "github.com/onsi/gomega"),
 			want:     1,
 		},
@@ -623,8 +623,8 @@ func TestRules(t *testing.T) {
 		},
 		{
 			name:     "L6 prod relational core importing sqldriver fails",
-			pkgPath:  "fdb.dev/pkg/relational/core/embedded",
-			filename: "pkg/relational/core/embedded/conn.go",
+			pkgPath:  "fdb.dev/internal/relational/embedded",
+			filename: "internal/relational/embedded/conn.go",
 			src:      srcImporting("embedded", "fdb.dev/pkg/relational/sqldriver"),
 			want:     1,
 		},
@@ -637,8 +637,8 @@ func TestRules(t *testing.T) {
 		},
 		{
 			name:     "L6 relational core test importing sqldriver passes",
-			pkgPath:  "fdb.dev/pkg/relational/core/embedded",
-			filename: "pkg/relational/core/embedded/x_test.go",
+			pkgPath:  "fdb.dev/internal/relational/embedded",
+			filename: "internal/relational/embedded/x_test.go",
 			src:      srcImporting("embedded", "fdb.dev/pkg/relational/sqldriver"),
 			want:     0,
 		},
@@ -715,7 +715,7 @@ func TestAnalyzerEndToEndMultiFileAndPositions(t *testing.T) {
 
 	t.Run("L6 and R6 exact diagnostic tags and spans", func(t *testing.T) {
 		t.Parallel()
-		l6Diags := analyze(t, "fdb.dev/pkg/relational/core/embedded", "pkg/relational/core/embedded/bad.go",
+		l6Diags := analyze(t, "fdb.dev/internal/relational/embedded", "internal/relational/embedded/bad.go",
 			"package embedded\n\nimport \"fdb.dev/pkg/relational/sqldriver\"\n\nfunc f() { sqldriver.Register() }\n")
 		if len(l6Diags) != 1 || !strings.Contains(l6Diags[0].Message, "archdeps (L6):") {
 			t.Fatalf("L6 diagnostics = %+v, want 1 L6 diagnostic", l6Diags)

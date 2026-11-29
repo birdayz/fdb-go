@@ -6,8 +6,8 @@ go_library(
     importpath = "fdb.dev/layers/otel/otelsql/cmd/genotelv1",
     visibility = ["//visibility:private"],
     deps = [
+        "//internal/relational/embedded",
         "//layers/otel/otelsql/internal/otelddl",
-        "//pkg/relational/core/embedded",
         "@org_golang_google_protobuf//cmd/protoc-gen-go/internal_gengo",
         "@org_golang_google_protobuf//compiler/protogen",
         "@org_golang_google_protobuf//proto",

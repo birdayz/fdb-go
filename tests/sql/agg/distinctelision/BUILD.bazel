@@ -28,12 +28,12 @@ go_test(
         "//internal/pb/continuations",
         "//internal/recordlayer/query/executor",
         "//internal/recordlayer/query/plan/plans",
+        "//internal/relational/embedded",
         "//internal/relational/relapi",
         "//internal/relational/sqltest/testkit",
         "//pkg/fdbgo/fdb",
         "//pkg/fdbgo/fdb/subspace",
         "//pkg/recordlayer",
-        "//pkg/relational/core/embedded",
     ],
 )
 

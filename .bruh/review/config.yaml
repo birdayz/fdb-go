@@ -2,7 +2,7 @@ blocking: medium
 ignore:
   - "internal/pb/**"
   - "internal/fdbwire/types/*_generated.go"
-  - "pkg/relational/core/parser/gen/**"
+  - "internal/relational/parser/gen/**"
   - "**/*.pb.go"
   - "third_party/**"
   # Raw benchmark receipts (JSON evidence, logs, patches); the docs/benchmarks

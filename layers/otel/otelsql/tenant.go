@@ -9,13 +9,13 @@ import (
 
 	"fdb.dev/internal/relational/catalog"
 	"fdb.dev/internal/relational/ddl"
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/keyspace"
 	"fdb.dev/internal/relational/metadata"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/layers/otel/otelsql/otelv1pb"
 	"fdb.dev/pkg/fdbgo/fdb/subspace"
 	"fdb.dev/pkg/recordlayer"
-	"fdb.dev/pkg/relational/core/embedded"
 	"google.golang.org/protobuf/proto"
 )
 

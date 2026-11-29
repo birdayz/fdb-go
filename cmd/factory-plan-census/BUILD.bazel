@@ -8,7 +8,7 @@ go_library(
     deps = [
         "//internal/relational/conformance/factory",
         "//internal/relational/conformance/factorycorpus",
-        "//pkg/relational/core/embedded",
+        "//internal/relational/embedded",
     ],
 )
 

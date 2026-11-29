@@ -1,0 +1,19 @@
+load("@rules_go//go:def.bzl", "go_library")
+
+package(default_visibility = ["//:__subpackages__"])
+
+go_library(
+    name = "gen",
+    srcs = [
+        "fresh_atn.go",
+        "relational_lexer.go",
+        "relational_parser.go",
+        "relationalparser_base_listener.go",
+        "relationalparser_base_visitor.go",
+        "relationalparser_listener.go",
+        "relationalparser_visitor.go",
+    ],
+    importpath = "fdb.dev/internal/relational/parser/gen",
+    visibility = ["//:__subpackages__"],
+    deps = ["@com_github_antlr4_go_antlr_v4//:antlr"],
+)

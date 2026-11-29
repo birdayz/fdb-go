@@ -11,8 +11,8 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/pkg/recordlayer"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 // statsCollectResult is the typed JSON shape of `stats collect -o json`.

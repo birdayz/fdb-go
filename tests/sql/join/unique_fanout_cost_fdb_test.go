@@ -9,9 +9,9 @@ import (
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/properties"
 	"fdb.dev/internal/recordlayer/query/plan/plans"
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/internal/relational/sqltest/testkit"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 // EXISTS stops the SQL cost proof before the leaf's createsDuplicates guard;

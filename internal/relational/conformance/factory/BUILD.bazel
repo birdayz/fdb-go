@@ -29,8 +29,8 @@ go_library(
         "//internal/relational/conformance/factorycorpus",
         "//internal/relational/conformance/rowdiff",
         "//internal/relational/conformance/yamsql",
+        "//internal/relational/embedded",
         "//internal/relational/relapi",
-        "//pkg/relational/core/embedded",
     ],
 )
 
@@ -116,9 +116,9 @@ go_test(
         "//internal/relational/conformance/factorycorpus",
         "//internal/relational/conformance/rowdiff",
         "//internal/relational/conformance/yamsql",
+        "//internal/relational/embedded",
         "//internal/relational/keyspace",
         "//internal/relational/relapi",
-        "//pkg/relational/core/embedded",
         "//pkg/relational/sqldriver",
         "//pkg/testcontainers/foundationdb",
     ],

@@ -7,13 +7,13 @@ import (
 	"strings"
 	"testing"
 
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/layers/otel/otelsql"
 	"fdb.dev/layers/otel/otelsql/otelv1pb"
 	"fdb.dev/pkg/fdbgo/fdb"
 	"fdb.dev/pkg/fdbgo/fdb/subspace"
 	"fdb.dev/pkg/fdbgo/fdb/tuple"
 	"fdb.dev/pkg/recordlayer"
-	"fdb.dev/pkg/relational/core/embedded"
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 )
 

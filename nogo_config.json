@@ -8,7 +8,7 @@
     "exclude_files": {
       "external/gazelle\\+\\+go_deps\\+com_github_apple_foundationdb_bindings_go/": "upstream binding embedded by its decoder regression",
       "internal/pb/": "generated protobuf code",
-      "pkg/relational/core/parser/gen/": "ANTLR-generated parser",
+      "internal/relational/parser/gen/": "ANTLR-generated parser",
       "tools/unicode15gen/": "vendored Unicode 15.0 table generator",
       "\\.pb\\.go$": "generated protobuf code",
       "_vtproto\\.pb\\.go$": "generated vtprotobuf code",
@@ -19,7 +19,7 @@
     "exclude_files": {
       "external/gazelle\\+\\+go_deps\\+com_github_apple_foundationdb_bindings_go/": "upstream binding embedded by its decoder regression",
       "internal/pb/": "generated protobuf code",
-      "pkg/relational/core/parser/gen/": "ANTLR-generated parser",
+      "internal/relational/parser/gen/": "ANTLR-generated parser",
       "tools/unicode15gen/": "vendored Unicode 15.0 table generator",
       "_vtproto\\.pb\\.go$": "generated vtprotobuf code",
       "\\.pb\\.go$": "generated protobuf code"
@@ -29,7 +29,7 @@
     "exclude_files": {
       "external/gazelle\\+\\+go_deps\\+com_github_apple_foundationdb_bindings_go/": "upstream binding embedded by its decoder regression",
       "internal/pb/": "generated protobuf code",
-      "pkg/relational/core/parser/gen/": "ANTLR-generated parser",
+      "internal/relational/parser/gen/": "ANTLR-generated parser",
       "tools/unicode15gen/": "vendored Unicode 15.0 table generator",
       "\\.pb\\.go$": "generated protobuf code"
     }
@@ -42,7 +42,7 @@
   "typeimmutable": {
     "exclude_files": {
       "internal/pb/": "generated protobuf code",
-      "pkg/relational/core/parser/gen/": "ANTLR-generated parser",
+      "internal/relational/parser/gen/": "ANTLR-generated parser",
       "tools/unicode15gen/": "vendored Unicode 15.0 table generator",
       "\\.pb\\.go$": "generated protobuf code"
     }
@@ -75,12 +75,12 @@
   },
   "unreachable": {
     "exclude_files": {
-      "pkg/relational/core/parser/gen/": "ANTLR-generated parser: dead `goto errorExit` is ANTLR's workaround for Go's label-must-be-used rule"
+      "internal/relational/parser/gen/": "ANTLR-generated parser: dead `goto errorExit` is ANTLR's workaround for Go's label-must-be-used rule"
     }
   },
   "SA4006": {
     "exclude_files": {
-      "pkg/relational/core/parser/gen/": "ANTLR-generated parser: spurious _la assignments"
+      "internal/relational/parser/gen/": "ANTLR-generated parser: spurious _la assignments"
     }
   }
 }

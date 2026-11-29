@@ -11,10 +11,10 @@ import (
 
 	"fdb.dev/internal/relational/conformance/javayamsql"
 	"fdb.dev/internal/relational/functions"
+	"fdb.dev/internal/relational/parser"
+	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/pkg/fdbgo/fdb"
-	"fdb.dev/pkg/relational/core/parser"
-	antlrgen "fdb.dev/pkg/relational/core/parser/gen"
 )
 
 // privateFixture is established before any DDL executes. The runner must CREATE

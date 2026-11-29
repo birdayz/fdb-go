@@ -11,7 +11,7 @@ import (
 
 // TestFDB_CorrelatedPrimaryUnnestTableFirstServesRows is the ROW half of
 // TestPlanCorrelatedPrimaryUnnestKeepsTableFirstResolution
-// (pkg/relational/core/embedded/correlated_primary_unnest_test.go), which can
+// (internal/relational/embedded/correlated_primary_unnest_test.go), which can
 // only assert that the plan does NOT contain an Explode — its package is a
 // metadata-only harness with no store.
 //

@@ -38,8 +38,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/relapi"
-	"fdb.dev/pkg/relational/core/embedded"
 
 	// Register the fdbsql driver for blank-import side-effects.
 	_ "fdb.dev/pkg/relational/sqldriver"

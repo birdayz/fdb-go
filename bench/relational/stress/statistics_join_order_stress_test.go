@@ -43,8 +43,8 @@ import (
 	"testing"
 	"time"
 
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/pkg/recordlayer"
-	"fdb.dev/pkg/relational/core/embedded"
 	"fdb.dev/pkg/relational/sqldriver"
 )
 

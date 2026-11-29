@@ -11,7 +11,7 @@ import (
 	"fdb.dev/internal/relational/conformance/explaindiff"
 	"fdb.dev/internal/relational/conformance/factory"
 	"fdb.dev/internal/relational/conformance/factorycorpus"
-	"fdb.dev/pkg/relational/core/embedded"
+	"fdb.dev/internal/relational/embedded"
 )
 
 const corpusDir = "../factorycorpus/testdata"

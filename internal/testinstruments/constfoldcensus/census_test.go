@@ -37,10 +37,10 @@ var assignmentTable = []assigned{
 	{"internal/recordlayer/query/plan/cascades/rule_eliminate_null_on_empty.go", "foldPredicateAtNull", "cascades.Simplify", 1, "simplify: Java's foldPredicateAtNull over ConstantFoldingRuleSet"},
 	{"internal/recordlayer/query/plan/cascades/rule_query_predicate_simplification.go", "QueryPredicateSimplificationRule.OnMatch", "cascades.Simplify", 1, "simplify: Java's QueryPredicateSimplificationRule"},
 	{"internal/recordlayer/query/plan/cascades/rule_predicate_to_logical_union.go", "newPredicateUnionLegs", "cascades.Simplify", 1, "simplify: the default predicate rules normalize a union leg's factor"},
-	{"pkg/relational/core/query/cascades_translator.go", "cascadesTranslator.foldKnownExists", "cascades.Simplify", 1, "Go-only: the translator's decided-EXISTS fold (TranslatorConstantPredicateRules)"},
+	{"internal/relational/query/cascades_translator.go", "cascadesTranslator.foldKnownExists", "cascades.Simplify", 1, "Go-only: the translator's decided-EXISTS fold (TranslatorConstantPredicateRules)"},
 
 	{"internal/recordlayer/query/plan/cascades/predicates/simplifier_predicate_values.go", "EvaluatePredicateComparands", "values.EvaluateConstantComparand", 1, "comparand: the sparse-index predicate's leaves"},
-	{"pkg/relational/core/query/ddl/generator_predicate.go", "generatePredicate", "predicates.EvaluatePredicateComparands", 1, "comparand: the sparse-index predicate stored by DDL"},
+	{"internal/relational/query/ddl/generator_predicate.go", "generatePredicate", "predicates.EvaluatePredicateComparands", 1, "comparand: the sparse-index predicate stored by DDL"},
 	{"internal/recordlayer/query/plan/cascades/values/simplifier_value.go", "simplifyValue", "values.EvaluateConstant", 1, "comparand: evaluate mode only"},
 	{"internal/recordlayer/query/plan/cascades/values/simplifier_value.go", "simplifyChildrenWith", "Evaluate(nil)", 1, "comparand: a PROMOTE over a constant, evaluate mode only"},
 	{"internal/recordlayer/query/plan/cascades/values/simplifier_value.go", "tryCastConstant", "Evaluate(nil)", 1, "comparand: a CAST over a constant, evaluate mode only"},
@@ -57,22 +57,22 @@ var assignmentTable = []assigned{
 	{"internal/recordlayer/query/plan/plans/ordering.go", "isZeroFloatEqualityRange", "values.EvaluateConstant", 1, "analysis: constant ordering keys"},
 	{"internal/recordlayer/query/plan/plans/cost.go", "vectorScanCardinality", "Evaluate(nil)", 1, "analysis: a vector scan's literal K, for its cost"},
 	{"internal/recordlayer/query/plan/cascades/rule_sink_limit_into_vector_scan.go", "vectorScanAdjustedLimit", "Evaluate(nil)", 1, "analysis: a vector scan's literal K, folding the limit into the scan"},
-	{"pkg/relational/core/embedded/logical_qualify.go", "globalRankVectorLimit", "Evaluate(nil)", 1, "analysis: a distance-rank QUALIFY's literal K (a K that does not evaluate is the runtime cap)"},
+	{"internal/relational/embedded/logical_qualify.go", "globalRankVectorLimit", "Evaluate(nil)", 1, "analysis: a distance-rank QUALIFY's literal K (a K that does not evaluate is the runtime cap)"},
 	{"internal/recordlayer/query/plan/cascades/rule_match_intermediate.go", "narrowPromotedFloatScanBound", "values.EvaluateConstant", 1, "analysis: a FLOAT index scan bound; the residual keeps the promoted predicate"},
 
-	{"pkg/relational/core/query/expr/expr.go", "Resolver.resolveInList", "Evaluate(nil)", 1, "IN (4.1(a)): ResolveIn's constant fork"},
-	{"pkg/relational/core/query/expr/expr.go", "Resolver.resolveInList", "values.EvaluateConstant", 1, "IN (4.1(a)): ENUM promotion of a literal item"},
-	{"pkg/relational/core/query/expr/expr.go", "anyInListItemFoldsToNull", "values.EvaluateConstant", 1, "IN (4.1, 5.4(e)): a NULL-typed IN item refused at plan time"},
+	{"internal/relational/query/expr/expr.go", "Resolver.resolveInList", "Evaluate(nil)", 1, "IN (4.1(a)): ResolveIn's constant fork"},
+	{"internal/relational/query/expr/expr.go", "Resolver.resolveInList", "values.EvaluateConstant", 1, "IN (4.1(a)): ENUM promotion of a literal item"},
+	{"internal/relational/query/expr/expr.go", "anyInListItemFoldsToNull", "values.EvaluateConstant", 1, "IN (4.1, 5.4(e)): a NULL-typed IN item refused at plan time"},
 	{"internal/recordlayer/query/plan/cascades/rule_implement_in_join.go", "extractInValues", "Evaluate(nil)", 1, "IN (4.1): the literal values source"},
 	{"internal/recordlayer/query/plan/cascades/rule_implement_in_union.go", "ImplementInUnionRule.OnMatch", "Evaluate(nil)", 1, "IN (4.1): the IN-union's plan-time sources"},
 	{"internal/recordlayer/query/plan/cascades/rule_in_to_explode.go", "explodableIn", "Evaluate(nil)", 1, "IN (4.1(b)): the explode's comparand"},
-	{"pkg/relational/core/query/expr/expr.go", "Resolver.ResolveStartsWith", "values.EvaluateConstant", 1, "LIKE/STARTS_WITH (section 1): a STARTS_WITH prefix must be constant"},
-	{"pkg/relational/core/query/expr/text_search.go", "Resolver.walkTextFunction", "values.EvaluateConstant", 2, "Go SQL text extension: distance and tokenizer are literal comparison metadata, never folded runtime operands"},
+	{"internal/relational/query/expr/expr.go", "Resolver.ResolveStartsWith", "values.EvaluateConstant", 1, "LIKE/STARTS_WITH (section 1): a STARTS_WITH prefix must be constant"},
+	{"internal/relational/query/expr/text_search.go", "Resolver.walkTextFunction", "values.EvaluateConstant", 2, "Go SQL text extension: distance and tokenizer are literal comparison metadata, never folded runtime operands"},
 
-	{"pkg/relational/core/query/expr/expr.go", "widenConstAgainstDoubleColumn", "values.EvaluateConstant", 1, "coercion: an INT, LONG or FLOAT constant against a DOUBLE column"},
-	{"pkg/relational/core/query/expr/expr.go", "narrowFloatConstAgainstInt", "values.EvaluateConstant", 1, "coercion: a FLOAT or DOUBLE constant against an INT or LONG column"},
-	{"pkg/relational/core/query/expr/expr.go", "narrowConstAgainstFloatColumn", "values.EvaluateConstant", 1, "coercion: the FLOAT-column narrowing"},
-	{"pkg/relational/core/query/expr/expr.go", "isTypedNullConstant", "values.EvaluateConstant", 1, "walk-time NULL: arithmetic over a typed NULL"},
+	{"internal/relational/query/expr/expr.go", "widenConstAgainstDoubleColumn", "values.EvaluateConstant", 1, "coercion: an INT, LONG or FLOAT constant against a DOUBLE column"},
+	{"internal/relational/query/expr/expr.go", "narrowFloatConstAgainstInt", "values.EvaluateConstant", 1, "coercion: a FLOAT or DOUBLE constant against an INT or LONG column"},
+	{"internal/relational/query/expr/expr.go", "narrowConstAgainstFloatColumn", "values.EvaluateConstant", 1, "coercion: the FLOAT-column narrowing"},
+	{"internal/relational/query/expr/expr.go", "isTypedNullConstant", "values.EvaluateConstant", 1, "walk-time NULL: arithmetic over a typed NULL"},
 
 	{"internal/relational/conformance/rowdiff/oracle.go", "evalLeaf", "Evaluate(nil)", 2, "harness: the rowdiff oracle evaluates its own leaves"},
 }
@@ -290,7 +290,6 @@ func f(x X) {
 		"Eval(nil)":                          1,
 	}
 	for _, file := range []string{
-		"pkg/relational/core/query/q.go",
 		"internal/relational/query/q.go",
 		"relational/query/q.go",
 		"internal/recordlayer/query/plan/plans/p.go",

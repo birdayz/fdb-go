@@ -17,9 +17,9 @@ go_test(
     ],
     deps = [
         "//internal/recordlayer/query/plan/cascades",
+        "//internal/relational/embedded",
         "//internal/relational/relapi",
         "//internal/relational/sqltest/testkit",
-        "//pkg/relational/core/embedded",
     ],
 )
 

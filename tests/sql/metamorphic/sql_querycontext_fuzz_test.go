@@ -16,7 +16,7 @@ import (
 // boundary recover (connection.go / paginatingRows.Next) converts an internal
 // panic into a generic error, so this target validates the never-panic-to-caller
 // guarantee end to end (a clean error is fine; a crash is a bug). The
-// complementary FuzzSQLPlan (pkg/relational/core/embedded) surfaces the
+// complementary FuzzSQLPlan (internal/relational/embedded) surfaces the
 // underlying planner/semantic panics directly, before the recover.
 //
 // Container-gated + shallow by nature (each input is a real FDB transaction), so

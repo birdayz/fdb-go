@@ -10,7 +10,7 @@ package api
 // SDK callers. Mirrors Java's
 // com.apple.foundationdb.relational.api.ParseTreeInfo.
 //
-// Concrete ANTLR parse-tree types live in pkg/relational/core/parser;
+// Concrete ANTLR parse-tree types live in internal/relational/parser;
 // callers who want the full AST type-assert on the concrete type.
 type ParseTreeInfo interface {
 	// QueryType returns the top-level query kind.

@@ -11,12 +11,12 @@ import (
 
 	"fdb.dev/internal/pb/demopb"
 	"fdb.dev/internal/recordlayer/query/executor"
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/sqltest/testkit"
 	"fdb.dev/pkg/fdbgo/fdb"
 	"fdb.dev/pkg/fdbgo/fdb/subspace"
 	"fdb.dev/pkg/fdbgo/fdb/tuple"
 	"fdb.dev/pkg/recordlayer"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 func TestFDBFullTextOverlappingPrimaryKeyUsesRecordFilter(t *testing.T) {

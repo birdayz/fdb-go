@@ -14,10 +14,10 @@ import (
 
 	"fdb.dev/internal/relational/conformance/explaindiff"
 	"fdb.dev/internal/relational/conformance/yamsql"
+	"fdb.dev/internal/relational/embedded"
+	"fdb.dev/internal/relational/parser"
+	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/relapi"
-	"fdb.dev/pkg/relational/core/embedded"
-	"fdb.dev/pkg/relational/core/parser"
-	antlrgen "fdb.dev/pkg/relational/core/parser/gen"
 )
 
 // identifierAgreementFloor is the minimum number of corpus statements this gate

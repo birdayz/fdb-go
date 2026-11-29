@@ -10,7 +10,7 @@ import (
 	"fdb.dev/internal/recordlayer/query/plan/cascades"
 	"fdb.dev/internal/recordlayer/query/plan/plans"
 	"fdb.dev/internal/relational/conformance/rowdiff"
-	"fdb.dev/pkg/relational/core/embedded"
+	"fdb.dev/internal/relational/embedded"
 )
 
 // ---------------------------------------------------------------------------

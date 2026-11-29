@@ -122,6 +122,7 @@ go_test(
     embed = [":otel"],
     deps = [
         "//internal/relational/catalog",
+        "//internal/relational/embedded",
         "//internal/relational/keyspace",
         "//layers/otel/otelsql",
         "//layers/otel/otelsql/otelv1pb",
@@ -130,7 +131,6 @@ go_test(
         "//pkg/fdbgo/fdb/tuple",
         "//pkg/recordlayer",
         "//pkg/recordlayer/metadatapb",
-        "//pkg/relational/core/embedded",
         "//pkg/relational/sqldriver",
         "//pkg/testcontainers/foundationdb",
         "@com_github_clickhouse_clickhouse_go_v2//:clickhouse-go",

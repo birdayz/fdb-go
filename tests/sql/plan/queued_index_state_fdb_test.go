@@ -11,12 +11,12 @@ import (
 
 	"fdb.dev/internal/recordlayer/vectorcodec"
 	rlddl "fdb.dev/internal/relational/ddl"
+	"fdb.dev/internal/relational/embedded"
 	relkeyspace "fdb.dev/internal/relational/keyspace"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/pkg/fdbgo/fdb"
 	"fdb.dev/pkg/fdbgo/fdb/subspace"
 	"fdb.dev/pkg/recordlayer"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 // TestFDB_QueuedVectorIndexIsWriteOnlyToSQL pins the relational treatment of

@@ -3,7 +3,7 @@ package rowdiff
 import (
 	"testing"
 
-	"fdb.dev/pkg/relational/core/embedded"
+	"fdb.dev/internal/relational/embedded"
 )
 
 // THE FALSE-POSITIVE-FREEDOM CLAIM, PINNED IN BOTH DIRECTIONS.

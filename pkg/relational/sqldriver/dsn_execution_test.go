@@ -20,6 +20,7 @@ import (
 	"fdb.dev/internal/dst"
 	"fdb.dev/internal/dstwire"
 	"fdb.dev/internal/relational/catalog"
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/fleet"
 	"fdb.dev/internal/relational/keyspace"
 	"fdb.dev/internal/relational/relapi"
@@ -27,7 +28,6 @@ import (
 	"fdb.dev/pkg/fdbgo/fdb"
 	"fdb.dev/pkg/fdbgo/fdb/subspace"
 	"fdb.dev/pkg/recordlayer"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 // u has no index, so ORDER BY u.a needs an in-memory sort.

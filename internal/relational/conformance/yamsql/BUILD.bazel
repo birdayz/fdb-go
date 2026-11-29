@@ -38,8 +38,8 @@ go_library(
         "//conformance:__subpackages__",
     ],
     deps = [
+        "//internal/relational/embedded",
         "//internal/relational/relapi",
-        "//pkg/relational/core/embedded",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
@@ -103,11 +103,11 @@ go_test(
         "//internal/recordlayer/query/plan/cascades/values",
         "//internal/relational/conformance/plandiff",
         "//internal/relational/keyspace",
+        "//internal/relational/parser",
+        "//internal/relational/parser/gen",
         "//internal/relational/relapi",
         "//internal/relational/rowstruct",
         "//internal/relational/sqltest/testkit",
-        "//pkg/relational/core/parser",
-        "//pkg/relational/core/parser/gen",
         "//pkg/relational/sqldriver",
         "//pkg/testcontainers/foundationdb",
         "@com_github_antlr4_go_antlr_v4//:antlr",

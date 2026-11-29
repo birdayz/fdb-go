@@ -162,7 +162,7 @@ func NormalizeDNF(pred predicates.QueryPredicate, sizeLimit int) (predicates.Que
 // The distinction is WIRE-VISIBLE and that is why the variant exists. Java's
 // index-predicate producer calls normalize, not normalizeAndSimplify
 // (MaterializedViewIndexGenerator.java:675), and Go's caller is
-// pkg/relational/core/query/ddl/generator_predicate.go:55 — an absorbed clause
+// internal/relational/query/ddl/generator_predicate.go:55 — an absorbed clause
 // would change the stored RecordMetaDataProto.Predicate bytes relative to Java.
 //
 // TestNormalFormWritePath_IsUnchanged holds this path's output against a golden

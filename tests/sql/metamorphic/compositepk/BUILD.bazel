@@ -15,9 +15,9 @@ go_test(
         "test-full",
     ],
     deps = [
+        "//internal/relational/embedded",
         "//internal/relational/relapi",
         "//internal/relational/sqltest/testkit",
-        "//pkg/relational/core/embedded",
     ],
 )
 

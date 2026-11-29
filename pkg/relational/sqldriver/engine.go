@@ -21,12 +21,12 @@ import (
 	"fdb.dev/internal/fdbgo/client"
 	"fdb.dev/internal/relational/catalog"
 	"fdb.dev/internal/relational/ddl"
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/keyspace"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/pkg/fdbgo/fdb"
 	"fdb.dev/pkg/fdbgo/fdb/subspace"
 	"fdb.dev/pkg/recordlayer"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 // PlanCacheEvent classifies how the plan cache participated in a Plan call.

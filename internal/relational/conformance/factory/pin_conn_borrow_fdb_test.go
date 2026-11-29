@@ -7,8 +7,8 @@ import (
 	"testing"
 
 	"fdb.dev/internal/relational/conformance/factory"
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/relapi"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 // PinConn's disabled planner rules last its borrow, over the connector's DSN

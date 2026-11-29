@@ -13,8 +13,8 @@ import (
 	"path/filepath"
 
 	"fdb.dev/internal/relational/conformance/javayamsql"
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/internal/relational/relapi"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 // Java's yaml framework gives every connection the file's preamble

@@ -58,7 +58,7 @@ allowlist + this doc). Test files are exempt. Runs in `just build` / `just test`
   `Alias == ""` fallback is producer-dead and the query is benign (FDB pin:
   `array_unnest_ordinality_fdb_test.go` "AT alias spelling the reserved element name is
   benign"). Defense anyway: the shared `unnestAliasReject` guard
-  (`pkg/relational/core/query/unnest_alias_guard.go`, wired into all four unnest
+  (`internal/relational/query/unnest_alias_guard.go`, wired into all four unnest
   translate/admission sites, deduping the four inline AS==AT checks) rejects the
   reserved-name collision as a producer invariant, so a future producer that skips the
   default hits a typed DuplicateAlias, never the constructor assert. The remaining
@@ -80,8 +80,8 @@ allowlist (file → permitted AST count). Keep the two in sync.
 | `pkg/fdbgo/fdb/panic.go` | 1 | `panicToError` — a panicking user closure becomes a tx error |
 | `pkg/fdbgo/fdb/transaction.go` | 1 | `Transact` closure boundary |
 | `internal/fdbclient/libfdbc/backend.go` | 1 | cgo libfdb_c backend: translate cgo/callback panics to Go errors (`cgo && libfdbc` only) |
-| `pkg/relational/core/parser/parser.go` | 4 | ANTLR bailout panic → syntax error |
-| `pkg/relational/core/embedded/connection.go` | 2 | public SQL connection API: panic → SQL error (`recoverInto`, deferred by every exported connection, transaction, result-set and DirectAccess entry), and `embeddedTx.abortOnContextGoroutine`, the abort a context's `AfterFunc` runs on its own goroutine; both close the connection |
+| `internal/relational/parser/parser.go` | 4 | ANTLR bailout panic → syntax error |
+| `internal/relational/embedded/connection.go` | 2 | public SQL connection API: panic → SQL error (`recoverInto`, deferred by every exported connection, transaction, result-set and DirectAccess entry), and `embeddedTx.abortOnContextGoroutine`, the abort a context's `AfterFunc` runs on its own goroutine; both close the connection |
 | `pkg/relational/sqldriver/driver.go` | 1 | `Connector.Connect`: a panic initializing the connector → SQL internal error; the next `Connect` initializes again |
 | `pkg/recordlayer/merge_cursor.go` | 1 | `tuple.Pack()` on user-derived comparison keys → cursor error |
 | `internal/recordlayer/query/plan/cascades/values/required_bindings.go` | 1 | RFC-232 binding admission: a hostile implementation of the open `Value` interface → typed `LayoutForeignValue` error |
@@ -119,8 +119,8 @@ The load-bearing regression net: a panic in production must mean a genuine bug, 
 The four audit-named boundaries each have a seeded no-panic fuzz target, pinned by the fuzz-net
 guard (§"The gate"):
 
-- **parser** — `FuzzParse` (`pkg/relational/core/parser/fuzz_test.go`)
-- **planner** — `FuzzTranslateToCascades` (`pkg/relational/core/query/cascades_translator_test.go`)
+- **parser** — `FuzzParse` (`internal/relational/parser/fuzz_test.go`)
+- **planner** — `FuzzTranslateToCascades` (`internal/relational/query/cascades_translator_test.go`)
 - **wire decode** — `FuzzNewReader` (`internal/fdbwire/reader_fuzz_test.go`)
 - **tuple decode** — `FuzzUnpack` (`pkg/fdbgo/fdb/tuple/tuple_malformed_test.go`)
 

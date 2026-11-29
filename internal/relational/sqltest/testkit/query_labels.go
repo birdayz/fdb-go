@@ -4,8 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"fdb.dev/internal/relational/embedded"
 	"fdb.dev/pkg/recordlayer"
-	"fdb.dev/pkg/relational/core/embedded"
 )
 
 // QueryLabels are the labels the driver reports for sql's result columns,

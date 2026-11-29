@@ -9,8 +9,8 @@ import (
 	"github.com/antlr4-go/antlr/v4"
 
 	"fdb.dev/internal/relational/conformance/javayamsql"
-	"fdb.dev/pkg/relational/core/parser"
-	antlrgen "fdb.dev/pkg/relational/core/parser/gen"
+	"fdb.dev/internal/relational/parser"
+	antlrgen "fdb.dev/internal/relational/parser/gen"
 )
 
 // The corpus's CREATE INDEX shape census — the instrument behind RFC-202 §3.
