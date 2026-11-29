@@ -10,23 +10,14 @@ package executor
 
 import (
 	"encoding/binary"
-	"encoding/json"
 	"fmt"
 	"math"
 	"math/big"
 	"time"
 
-	cursorpb "fdb.dev/internal/pb/cursor"
-	sortingpb "fdb.dev/internal/pb/sorting"
-	"fdb.dev/internal/recordlayer/query/plan/cascades/expressions"
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
-	"fdb.dev/internal/recordlayer/query/plan/plans"
-	"fdb.dev/internal/recordlayer/vectorcodec"
 	"fdb.dev/pkg/fdbgo/fdb/tuple"
-	"fdb.dev/pkg/recordlayer"
 	"google.golang.org/protobuf/proto"
-	"google.golang.org/protobuf/reflect/protodesc"
-	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/dynamicpb"
 )
 
@@ -306,33 +297,6 @@ func readContValueDepth(b []byte, depth int) (any, []byte, error) {
 			return nil, nil, err
 		}
 		return int32(binary.BigEndian.Uint32(b)), b[4:], nil
-	case contValBigInt:
-		if err := need(1); err != nil {
-			return nil, nil, err
-		}
-		sign := b[0]
-		if sign > 1 {
-			return nil, nil, fmt.Errorf("continuation: bad big.Int sign byte %d (tag %d)", sign, tag)
-		}
-		mag, rest, err := readContBytes(b[1:], tag)
-		if err != nil {
-			return nil, nil, err
-		}
-		n := new(big.Int).SetBytes(mag)
-		if sign == 1 {
-			n.Neg(n)
-		}
-		return n, rest, nil
-	case contValTime:
-		run, rest, err := readContBytes(b, tag)
-		if err != nil {
-			return nil, nil, err
-		}
-		var tm time.Time
-		if uErr := tm.UnmarshalBinary(run); uErr != nil {
-			return nil, nil, fmt.Errorf("continuation: bad time.Time value (tag %d): %w", tag, uErr)
-		}
-		return values.CanonicalTimestampText(tm), rest, nil
 	case contValFloat64:
 		if err := need(8); err != nil {
 			return nil, nil, err
@@ -370,304 +334,106 @@ func readContValueDepth(b []byte, depth int) (any, []byte, error) {
 		var u [16]byte
 		copy(u[:], b[:16])
 		return u, b[16:], nil
+	case contValBigInt:
+		return readContBigIntValue(b, tag)
+	case contValTime:
+		return readContTimeValue(b, tag)
 	case contValList:
-		// The nesting budget: reject a list nested deeper than the cap BEFORE
-		// recursing into its elements (a crafted token of one-element lists
-		// would otherwise recurse once per two payload bytes — stack overflow).
-		if depth >= maxContNestingDepth {
-			return nil, nil, fmt.Errorf("continuation: list nesting exceeds %d levels (tag %d) — corrupt or crafted token", maxContNestingDepth, tag)
-		}
-		cnt, m := binary.Uvarint(b)
-		if m <= 0 {
-			return nil, nil, fmt.Errorf("continuation: bad list-count prefix (tag %d)", tag)
-		}
-		b = b[m:]
-		// Each element consumes at least one tag byte, so a count exceeding the
-		// remaining bytes is corrupt — reject before allocating.
-		if cnt > uint64(len(b)) {
-			return nil, nil, fmt.Errorf("continuation: list count %d exceeds remaining bytes (tag %d)", cnt, tag)
-		}
-		out := make([]any, 0, cnt)
-		for i := uint64(0); i < cnt; i++ {
-			var v any
-			var err error
-			v, b, err = readContValueDepth(b, depth+1)
-			if err != nil {
-				return nil, nil, err
-			}
-			out = append(out, v)
-		}
-		return out, b, nil
+		return readContListValue(b, tag, depth)
 	case contValProtoMsg:
-		// The representation flag: 0 = generated, 1 = *dynamicpb.Message (see
-		// appendContProtoMessage). Any other value is corrupt/crafted.
-		if err := need(1); err != nil {
-			return nil, nil, err
-		}
-		flag := b[0]
-		if flag > 1 {
-			return nil, nil, fmt.Errorf("continuation: bad proto-message representation flag %d (tag %d)", flag, tag)
-		}
-		name, rest, err := readContBytes(b[1:], tag)
-		if err != nil {
-			return nil, nil, err
-		}
-		payload, rest, err := readContBytes(rest, tag)
-		if err != nil {
-			return nil, nil, err
-		}
-		// Copy: payload aliases the proto buffer; the placeholder must own its
-		// bytes (string(name) already copies).
-		own := make([]byte, len(payload))
-		copy(own, payload)
-		// No descriptor here — return the placeholder; the caller MUST resolve
-		// it (resolvePendingProtoValues) or error loudly. It must never leak
-		// into the row domain.
-		return pendingProtoRowValue{TypeName: string(name), Bytes: own, Dynamic: flag == 1}, rest, nil
+		return readContProtoValue(b, tag)
 	default:
 		return nil, nil, fmt.Errorf("continuation: unknown typed-value tag %d", tag)
 	}
 }
 
-// pendingProtoRowValue is the DESCRIPTOR-LESS decode of a contValProtoMsg value
-// (a STRUCT column slot in a buffered sort row). readContValue deliberately does
-// NOT rebuild the message itself: rebuilding is a POLICY decision that differs
-// per decode path — the sort path rebuilds the encoded representation
-// (resolvePendingProtoValues), while the aggregate paths REJECT any
-// placeholder outright (rejectPendingProtoValues — their state is scalar-only,
-// and a resolvable crafted token must not be laundered into a resumed group).
-// Every decode path must do one or the other; a placeholder leaking into the
-// row domain would evaluate as a wrong, mistyped value.
-type pendingProtoRowValue struct {
-	TypeName string // the message's full proto name (the representation-specific lookup key)
-	Bytes    []byte // proto.Marshal payload
-	Dynamic  bool   // the ORIGINAL representation: true = *dynamicpb.Message, false = generated
+func readContBigIntValue(b []byte, tag byte) (any, []byte, error) {
+	if len(b) < 1 {
+		return nil, nil, fmt.Errorf("continuation: truncated typed value (tag %d)", tag)
+	}
+	sign := b[0]
+	if sign > 1 {
+		return nil, nil, fmt.Errorf("continuation: bad big.Int sign byte %d (tag %d)", sign, tag)
+	}
+	mag, rest, err := readContBytes(b[1:], tag)
+	if err != nil {
+		return nil, nil, err
+	}
+	n := new(big.Int).SetBytes(mag)
+	if sign == 1 {
+		n.Neg(n)
+	}
+	return n, rest, nil
 }
 
-// protoDescriptorResolver resolves a proto message full name to its message
-// descriptor. A name the resolver cannot find MUST return an error (never
-// (nil, nil)) — an unresolvable buffered struct value fails the resume loudly.
-type protoDescriptorResolver func(fullName string) (protoreflect.MessageDescriptor, error)
-
-// resolvePendingProtoValues walks a decoded row value RECURSIVELY (lists may
-// contain messages — struct arrays) and replaces every pendingProtoRowValue
-// with the real message, rebuilt as its ENCODED representation:
-//   - flag 0 (generated): the resolver's metadata descriptor, as the compiled
-//     Go type whose descriptor it is (recordlayer.GeneratedMessageType), the
-//     type a fresh record of that metadata holds; dynamicpb over it when the
-//     compiled message only shares its name. A nil resolver or an
-//     unresolvable name is a LOUD error.
-//   - flag 1 (dynamic): the resolver's metadata descriptor +
-//     dynamicpb.NewMessage — the value was a *dynamicpb.Message when encoded (a
-//     dynamic, metadata-built schema — INCLUDING one that imports a compiled
-//     message type, whose rows are still dynamicpb even though the name is
-//     registered). A nil resolver or an unresolvable name is a LOUD error.
-//
-// NEVER across representations: the group/dedup keys (computeGroupKey,
-// packedDedupKey) fall back to %T:%v for composite
-// slots, so a restored slot whose concrete Go type differs from a freshly-
-// materialized row's would never key-match it — equal rows straddling a
-// checkpoint would split into duplicate groups / duplicate DISTINCT rows
-// (wrong results, no error). So a flag-1 slot is never rebuilt as a compiled
-// type, and a flag-0 slot is dynamicpb only when the metadata's descriptor is
-// not compiled, the one form its fresh rows take. A payload that does not
-// unmarshal is a LOUD error too — never a silent nil slot. The list walk
-// shares readContValue's nesting budget (defense in depth: the cap must not
-// depend on the caller having decoded through readContValue).
-func resolvePendingProtoValues(v any, resolve protoDescriptorResolver) (any, error) {
-	return resolvePendingProtoValuesDepth(v, resolve, 0)
+func readContTimeValue(b []byte, tag byte) (any, []byte, error) {
+	run, rest, err := readContBytes(b, tag)
+	if err != nil {
+		return nil, nil, err
+	}
+	var tm time.Time
+	if uErr := tm.UnmarshalBinary(run); uErr != nil {
+		return nil, nil, fmt.Errorf("continuation: bad time.Time value (tag %d): %w", tag, uErr)
+	}
+	return values.CanonicalTimestampText(tm), rest, nil
 }
 
-// resolvePendingProtoValuesDepth is resolvePendingProtoValues with the nesting
-// budget threaded through: depth is the number of enclosing lists.
-func resolvePendingProtoValuesDepth(v any, resolve protoDescriptorResolver, depth int) (any, error) {
-	switch t := v.(type) {
-	case pendingProtoRowValue:
-		if !t.Dynamic {
-			// Flag 0: the encoder saw a generated message. Java parses it with
-			// the metadata's descriptor; it is the compiled type only when that
-			// descriptor is the compiled one, as Build decodes fresh records.
-			if resolve == nil {
-				return nil, fmt.Errorf("continuation: value carries a generated proto message of type %q but no descriptor resolver is available — cannot rebuild it", t.TypeName)
-			}
-			desc, err := resolve(t.TypeName)
-			if err != nil {
-				return nil, fmt.Errorf("continuation: cannot resolve descriptor for proto message type %q: %w", t.TypeName, err)
-			}
-			if desc == nil {
-				return nil, fmt.Errorf("continuation: descriptor resolver returned no descriptor for proto message type %q", t.TypeName)
-			}
-			var msg proto.Message = dynamicpb.NewMessage(desc)
-			if mt := recordlayer.GeneratedMessageType(desc); mt != nil {
-				msg = mt.New().Interface()
-			}
-			// Read as the row it was buffered from read: a record's value, as
-			// protobuf-java parses a record (proto_closed_enums.go), so a closed
-			// enum's undeclared number the row held as unknown stays unknown.
-			if uErr := recordlayer.UnmarshalRecordAsJava(t.Bytes, msg, false); uErr != nil {
-				return nil, fmt.Errorf("continuation: cannot unmarshal buffered proto message of type %q: %w", t.TypeName, uErr)
-			}
-			return msg, nil
-		}
-		// Flag 1: the encoder saw a *dynamicpb.Message, so ONLY the metadata
-		// resolver may rebuild it — even when the name IS registered (a dynamic
-		// schema importing a compiled type still materializes dynamicpb rows).
-		if resolve == nil {
-			return nil, fmt.Errorf("continuation: value carries a dynamic proto message of type %q but no descriptor resolver is available — cannot rebuild it", t.TypeName)
-		}
-		desc, err := resolve(t.TypeName)
+func readContListValue(b []byte, tag byte, depth int) (any, []byte, error) {
+	// The nesting budget: reject a list nested deeper than the cap BEFORE
+	// recursing into its elements (a crafted token of one-element lists
+	// would otherwise recurse once per two payload bytes — stack overflow).
+	if depth >= maxContNestingDepth {
+		return nil, nil, fmt.Errorf("continuation: list nesting exceeds %d levels (tag %d) — corrupt or crafted token", maxContNestingDepth, tag)
+	}
+	cnt, m := binary.Uvarint(b)
+	if m <= 0 {
+		return nil, nil, fmt.Errorf("continuation: bad list-count prefix (tag %d)", tag)
+	}
+	b = b[m:]
+	// Each element consumes at least one tag byte, so a count exceeding the
+	// remaining bytes is corrupt — reject before allocating.
+	if cnt > uint64(len(b)) {
+		return nil, nil, fmt.Errorf("continuation: list count %d exceeds remaining bytes (tag %d)", cnt, tag)
+	}
+	out := make([]any, 0, cnt)
+	for i := uint64(0); i < cnt; i++ {
+		var v any
+		var err error
+		v, b, err = readContValueDepth(b, depth+1)
 		if err != nil {
-			return nil, fmt.Errorf("continuation: cannot resolve descriptor for proto message type %q: %w", t.TypeName, err)
+			return nil, nil, err
 		}
-		if desc == nil {
-			// Defensive: a resolver must error, not return nil — but a nil
-			// descriptor here would panic dynamicpb, so reject it loudly.
-			return nil, fmt.Errorf("continuation: descriptor resolver returned no descriptor for proto message type %q", t.TypeName)
-		}
-		msg := dynamicpb.NewMessage(desc)
-		if uErr := recordlayer.UnmarshalRecordAsJava(t.Bytes, msg, false); uErr != nil {
-			return nil, fmt.Errorf("continuation: cannot unmarshal buffered proto message of type %q: %w", t.TypeName, uErr)
-		}
-		return msg, nil
-	case []any:
-		if depth >= maxContNestingDepth {
-			return nil, fmt.Errorf("continuation: list nesting exceeds %d levels while resolving proto placeholders — corrupt or crafted token", maxContNestingDepth)
-		}
-		for i, e := range t {
-			nv, err := resolvePendingProtoValuesDepth(e, resolve, depth+1)
-			if err != nil {
-				return nil, err
-			}
-			t[i] = nv
-		}
-		return t, nil
-	default:
-		return v, nil
+		out = append(out, v)
 	}
+	return out, b, nil
 }
 
-// rejectPendingProtoValues walks a decoded value (lists recursively) and errors
-// on any pendingProtoRowValue. The aggregate decode paths use it instead of
-// resolvePendingProtoValues: group keys and MIN/MAX partials are never proto
-// messages (the aggregate encoder never writes a contValProtoMsg there), so a
-// tag-14 placeholder is crafted/corrupt input and must be rejected even when
-// its type name IS resolvable — the representation-tagged resolution above
-// would happily rebuild a well-formed token, and that must not launder a
-// crafted token into a resumed group. Recursion depth is bounded by readContValue's
-// decode budget (this helper only ever sees values it decoded).
-func rejectPendingProtoValues(v any) error {
-	switch t := v.(type) {
-	case pendingProtoRowValue:
-		return fmt.Errorf("continuation: unexpected proto message value of type %q (this state only carries scalar values)", t.TypeName)
-	case []any:
-		for _, e := range t {
-			if err := rejectPendingProtoValues(e); err != nil {
-				return err
-			}
-		}
+func readContProtoValue(b []byte, tag byte) (any, []byte, error) {
+	// The representation flag: 0 = generated, 1 = *dynamicpb.Message (see
+	// appendContProtoMessage). Any other value is corrupt/crafted.
+	if len(b) < 1 {
+		return nil, nil, fmt.Errorf("continuation: truncated typed value (tag %d)", tag)
 	}
-	return nil
-}
-
-// validateAggExtremum gates a decoded MIN/MAX partial to exactly what the
-// accumulator can produce: accumulateRow's isNumeric gate + aggMinMax only ever
-// yield int64/int32/int/float64/float32 — or nil for "no non-NULL rows yet".
-// Any other decoded shape (a tag-13 []any, a string, a proto placeholder) is a
-// crafted or corrupt continuation and must error loudly, never seed the fold
-// with a value aggMinMax cannot compare.
-func validateAggExtremum(v any) error {
-	switch v.(type) {
-	case nil, int64, int32, int, float64, float32:
-		return nil
-	default:
-		return fmt.Errorf("continuation: MIN/MAX partial has type %T — the accumulator only produces int64/int32/int/float64/float32 or nil (corrupt or crafted continuation)", v)
+	flag := b[0]
+	if flag > 1 {
+		return nil, nil, fmt.Errorf("continuation: bad proto-message representation flag %d (tag %d)", flag, tag)
 	}
-}
-
-// metadataMessageResolver builds a protoDescriptorResolver over the store's
-// RecordMetaData and optional computed files: a dynamic schema's descriptors are dynamicpb-built
-// from store metadata (usually not in protoregistry.GlobalTypes — and a
-// flag-1 slot must rebuild from metadata even when its name IS registered),
-// so a buffered dynamic STRUCT value's descriptor is found in the metadata's
-// record-type file descriptors — top-level and nested messages, plus
-// transitive imports (a struct column's message type may live in an imported
-// file). The full-name →
-// descriptor index is built ONCE, lazily on the first lookup (a resume without
-// unregistered struct slots never pays the schema walk), then reused — the
-// pre-index resolver re-walked every record type's file tree PER placeholder,
-// O(rows × schema) on a struct-heavy buffer. The returned closure memoizes
-// without a lock: it serves a single sequential decode pass and is NOT safe
-// for concurrent use.
-func metadataMessageResolver(md *recordlayer.RecordMetaData, computedFiles ...protoreflect.FileDescriptor) protoDescriptorResolver {
-	var index map[protoreflect.FullName]protoreflect.MessageDescriptor
-	var indexErr error
-	return func(fullName string) (protoreflect.MessageDescriptor, error) {
-		if md == nil && len(computedFiles) == 0 {
-			return nil, fmt.Errorf("no record metadata or computed types available to resolve message descriptors")
-		}
-		if index == nil {
-			index, indexErr = buildMetadataMessageIndex(md, computedFiles...)
-		}
-		if indexErr != nil {
-			return nil, indexErr
-		}
-		if found, ok := index[protoreflect.FullName(fullName)]; ok {
-			return found, nil
-		}
-		return nil, fmt.Errorf("message type %q not found in the store's record metadata descriptors or the selected plan's computed descriptors", fullName)
+	name, rest, err := readContBytes(b[1:], tag)
+	if err != nil {
+		return nil, nil, err
 	}
-}
-
-// buildMetadataMessageIndex walks the metadata's record-type file descriptors
-// — top-level and nested messages, plus transitive imports — into a full-name
-// → descriptor map, including files bound to the selected plan. Equivalent
-// definitions share the first descriptor; conflicting named shapes are errors.
-func buildMetadataMessageIndex(md *recordlayer.RecordMetaData, computedFiles ...protoreflect.FileDescriptor) (map[protoreflect.FullName]protoreflect.MessageDescriptor, error) {
-	index := make(map[protoreflect.FullName]protoreflect.MessageDescriptor)
-	var conflict error
-	seen := make(map[protoreflect.FileDescriptor]bool)
-	var addMsgs func(msgs protoreflect.MessageDescriptors)
-	addMsgs = func(msgs protoreflect.MessageDescriptors) {
-		for i := 0; i < msgs.Len(); i++ {
-			m := msgs.Get(i)
-			if prior, dup := index[m.FullName()]; !dup {
-				index[m.FullName()] = m
-			} else if conflict == nil && !proto.Equal(protodesc.ToDescriptorProto(prior), protodesc.ToDescriptorProto(m)) {
-				// The token names the message, not its descriptor graph. Two
-				// shapes with that name cannot be decoded unambiguously.
-				conflict = fmt.Errorf("conflicting continuation descriptors for message %q", m.FullName())
-			}
-			addMsgs(m.Messages())
-		}
+	payload, rest, err := readContBytes(rest, tag)
+	if err != nil {
+		return nil, nil, err
 	}
-	var addFile func(fd protoreflect.FileDescriptor)
-	addFile = func(fd protoreflect.FileDescriptor) {
-		if fd == nil || seen[fd] {
-			return
-		}
-		seen[fd] = true
-		addMsgs(fd.Messages())
-		imports := fd.Imports()
-		for i := 0; i < imports.Len(); i++ {
-			addFile(imports.Get(i).FileDescriptor)
-		}
-	}
-	// The metadata's files first: an equivalent computed copy of a message then
-	// resolves to the metadata's descriptor, the one a compiled type has.
-	if md != nil {
-		for _, rt := range md.RecordTypes() {
-			if rt.Descriptor != nil {
-				addFile(rt.Descriptor.ParentFile())
-			}
-		}
-		if ud := md.GetUnionDescriptor(); ud != nil {
-			addFile(ud.ParentFile())
-		}
-	}
-	for _, file := range computedFiles {
-		addFile(file)
-	}
-	return index, conflict
+	// Copy: payload aliases the proto buffer; the placeholder must own its
+	// bytes (string(name) already copies).
+	own := make([]byte, len(payload))
+	copy(own, payload)
+	// No descriptor here — return the placeholder; the caller MUST resolve
+	// it (resolvePendingProtoValues) or error loudly. It must never leak
+	// into the row domain.
+	return pendingProtoRowValue{TypeName: string(name), Bytes: own, Dynamic: flag == 1}, rest, nil
 }
 
 // readContBytes reads a uvarint-length-prefixed byte run, returning a subslice
@@ -724,773 +490,4 @@ func readContSlice(b []byte) ([]any, []byte, error) {
 		out = append(out, v)
 	}
 	return out, b, nil
-}
-
-// decodeAggGroupKey reads the legacy group key: the packed key bytes, then
-// the typed key values.
-func decodeAggGroupKey(b []byte) (groupKey string, keyVals []any, err error) {
-	n, m := binary.Uvarint(b)
-	if m <= 0 {
-		return "", nil, fmt.Errorf("continuation: bad group-key length prefix")
-	}
-	b = b[m:]
-	if uint64(len(b)) < n {
-		return "", nil, fmt.Errorf("continuation: truncated group key")
-	}
-	groupKey = string(b[:n])
-	b = b[n:]
-	keyVals, _, err = readContSlice(b)
-	if err != nil {
-		return "", nil, err
-	}
-	return groupKey, keyVals, nil
-}
-
-// encodeAggregateContinuation is AggregateCursor.AggregateCursorContinuation:
-// the inner cursor position and, for a group in progress, its partial state in
-// Java's payload (see aggregate_state_codec.go).
-func encodeAggregateContinuation(
-	innerCont recordlayer.RecordCursorContinuation,
-	groupingKeys []values.Value,
-	keyVals []any,
-	gs *groupState,
-	aggregates []expressions.AggregateSpec,
-) ([]byte, error) {
-	var innerBytes []byte
-	if innerCont != nil {
-		var err error
-		innerBytes, err = innerCont.ToBytes()
-		if err != nil {
-			return nil, err
-		}
-	}
-	msg := &cursorpb.AggregateCursorContinuation{Continuation: innerBytes}
-	if gs != nil {
-		types, err := newAggregateStateTypes(groupingKeys, aggregates)
-		if err != nil {
-			return nil, fmt.Errorf("aggregate continuation: %w", err)
-		}
-		par, err := types.encodeJavaPartial(keyVals, gs, aggregates)
-		if err != nil {
-			return nil, fmt.Errorf("aggregate continuation: %w", err)
-		}
-		msg.PartialAggregationResults = par
-	}
-	return proto.Marshal(msg)
-}
-
-// decodeAggregateContinuation reads an AggregateCursorContinuation: the inner
-// continuation and the partial group, in Java's payload or in the layout Go
-// wrote before it (one AccumulatorState of 1+6n slots, which Java's one state
-// per aggregate never matches).
-func decodeAggregateContinuation(data []byte, groupingKeys []values.Value, aggregates []expressions.AggregateSpec, resolve protoDescriptorResolver) (
-	innerContinuation []byte,
-	groupKey string,
-	gs *groupState,
-	err error,
-) {
-	msg := &cursorpb.AggregateCursorContinuation{}
-	if err := recordlayer.UnmarshalAsJava(data, msg); err != nil {
-		return nil, "", nil, fmt.Errorf("failed to unmarshal aggregate continuation: %w", err)
-	}
-	innerContinuation = msg.Continuation
-	par := msg.PartialAggregationResults
-	if par == nil {
-		return innerContinuation, "", nil, nil
-	}
-	if isLegacyAggregatePartial(par, aggregates) {
-		groupKey, gs, err = decodeLegacyAggregatePartial(par, aggregates, resolve)
-		if err != nil {
-			return nil, "", nil, err
-		}
-		return innerContinuation, groupKey, gs, nil
-	}
-	types, err := newAggregateStateTypes(groupingKeys, aggregates)
-	if err != nil {
-		return nil, "", nil, fmt.Errorf("aggregate continuation: %w", err)
-	}
-	keyVals, gs, err := types.decodeJavaPartial(par, aggregates)
-	if err != nil {
-		return nil, "", nil, fmt.Errorf("aggregate continuation: %w", err)
-	}
-	if len(groupingKeys) > 0 {
-		if groupKey, err = packGroupKey(keyVals); err != nil {
-			return nil, "", nil, fmt.Errorf("aggregate continuation: %w", err)
-		}
-	}
-	return innerContinuation, groupKey, gs, nil
-}
-
-// legacyAggregateSlots is the slot count of the pre-Java Go layout.
-func legacyAggregateSlots(aggregates []expressions.AggregateSpec) int {
-	want := 1 + 6*len(aggregates)
-	for _, agg := range aggregates {
-		if agg.Function == expressions.AggArrayAgg || agg.Function == expressions.AggBitmapConstructAgg {
-			want++
-		}
-	}
-	return want
-}
-
-func isLegacyAggregatePartial(par *cursorpb.PartialAggregationResult, aggregates []expressions.AggregateSpec) bool {
-	states := par.GetAccumulatorStates()
-	return len(states) == 1 && len(states[0].GetState()) == legacyAggregateSlots(aggregates)
-}
-
-// decodeLegacyAggregatePartial reads the partial group in the layout Go wrote
-// before it wrote Java's: [count] ++ per aggregate [count, sum, sumI, allInt,
-// min, max] ++ one slot per ARRAY_AGG ++ one per BITMAP_CONSTRUCT_AGG, and a
-// group key of the packed key bytes followed by its typed values.
-func decodeLegacyAggregatePartial(par *cursorpb.PartialAggregationResult, aggregates []expressions.AggregateSpec, resolve protoDescriptorResolver) (
-	groupKey string,
-	gs *groupState,
-	err error,
-) {
-	// Decode groupKey + keyVals from the typed payload. Unparseable bytes are a
-	// corrupt continuation and must error: silently coercing them to a raw group
-	// key would resume aggregation under a key that never matches the recomputed
-	// keys (wrong results, no error).
-	var keyVals []any
-	if par.GroupKey != nil {
-		var gkErr error
-		groupKey, keyVals, gkErr = decodeAggGroupKey(par.GroupKey)
-		if gkErr != nil {
-			return "", nil, fmt.Errorf("failed to decode group key in aggregate continuation: %w", gkErr)
-		}
-		// Group keys are SCALARS — the aggregate encoder never writes a
-		// contValProtoMsg key, so a pendingProtoRowValue here is a crafted or
-		// corrupt continuation. It must error loudly via the EXPLICIT rejection
-		// walk (NOT resolvePendingProtoValues, whose representation-tagged
-		// resolution would happily rebuild a resolvable crafted token), never
-		// leak a placeholder into the resumed group's output row.
-		for ki := range keyVals {
-			if gErr := rejectPendingProtoValues(keyVals[ki]); gErr != nil {
-				return "", nil, fmt.Errorf("invalid group-key value %d in aggregate continuation: %w", ki, gErr)
-			}
-		}
-	}
-
-	if len(par.AccumulatorStates) == 0 {
-		return groupKey, nil, nil
-	}
-
-	as := par.AccumulatorStates[0]
-
-	// SHAPE GUARD — the format is GO-ENGINE-PRIVATE (see the file header): the
-	// AggregateCursorContinuation proto SCHEMA is shared with Java, but Go packs
-	// a Go-specific layout into AccumulatorState.state — exactly
-	// [count] ++ per-aggregate[count, sum, sumI, allInt, min, max] = 1+6*numAggs
-	// typed slots. Java's StreamGrouping writes a different layout under the same
-	// schema, so a foreign continuation would proto-Unmarshal cleanly and then be
-	// mis-read positionally — silently zero-filling the partials (wrong
-	// aggregates on resume, no error). Requiring the EXACT Go slot count rejects
-	// any non-Go-format continuation loudly, and also catches internal
-	// encode/decode drift. (Reachable only defensively today: the SQL layer
-	// rejects external continuations with ErrCodeUnsupportedOperation, and the
-	// record-layer executor is Go's own engine — but correct-or-loud, never
-	// silent.)
-	numAggs := len(aggregates)
-	numArrays := 0
-	numBitmaps := 0
-	for _, agg := range aggregates {
-		if agg.Function == expressions.AggBitmapConstructAgg {
-			numBitmaps++
-		}
-		if agg.Function == expressions.AggArrayAgg {
-			numArrays++
-		}
-	}
-	if want := 1 + 6*numAggs + numArrays + numBitmaps; len(as.State) != want {
-		return "", nil, fmt.Errorf(
-			"aggregate continuation: accumulator has %d typed states, expected %d (1 + 6*%d aggregates + %d ARRAY_AGG + %d BITMAP_CONSTRUCT_AGG) — not a Go-format continuation",
-			len(as.State), want, numAggs, numArrays, numBitmaps)
-	}
-
-	gs = &groupState{
-		keyVals: keyVals,
-		counts:  make([]int64, numAggs),
-		sums:    make([]float64, numAggs),
-		sumsI:   make([]int64, numAggs),
-		allInt:  make([]bool, numAggs),
-		mins:    make([]any, numAggs),
-		maxs:    make([]any, numAggs),
-		arrays:  make([][]any, numAggs),
-		bitmaps: make([][]byte, numAggs),
-	}
-
-	// Positional decode, correct-or-loud: each slot MUST carry the type the
-	// encoder wrote. A type mismatch is a foreign/corrupt continuation (the
-	// shape guard above already rejects a wrong slot COUNT; this rejects a wrong
-	// slot TYPE at a matching count) — error, never silently coerce to zero.
-	idx := 0
-	int64At := func(what string) (int64, error) {
-		v, ok := as.State[idx].State.(*cursorpb.OneOfTypedState_Int64State)
-		if !ok {
-			return 0, fmt.Errorf("aggregate continuation: %s slot %d is not int64 — not a Go-format continuation", what, idx)
-		}
-		idx++
-		return v.Int64State, nil
-	}
-	doubleAt := func(what string) (float64, error) {
-		v, ok := as.State[idx].State.(*cursorpb.OneOfTypedState_DoubleState)
-		if !ok {
-			return 0, fmt.Errorf("aggregate continuation: %s slot %d is not double — not a Go-format continuation", what, idx)
-		}
-		idx++
-		return v.DoubleState, nil
-	}
-	if gs.count, err = int64At("count"); err != nil {
-		return "", nil, err
-	}
-	for i := 0; i < numAggs; i++ {
-		if gs.counts[i], err = int64At("agg-count"); err != nil {
-			return "", nil, err
-		}
-		if gs.sums[i], err = doubleAt("agg-sum"); err != nil {
-			return "", nil, err
-		}
-		if gs.sumsI[i], err = int64At("agg-sumI"); err != nil {
-			return "", nil, err
-		}
-		allIntVal, aiErr := int64At("agg-allInt")
-		if aiErr != nil {
-			return "", nil, aiErr
-		}
-		gs.allInt[i] = allIntVal != 0
-		// min_i / max_i: one BYTES slot each (the encoder always writes
-		// BytesState). A non-bytes slot is a foreign/corrupt continuation →
-		// loud, matching the numeric slots above. An EMPTY byte run is the
-		// legitimate "no partial" case (nil min/max); non-empty bytes must
-		// decode and validate.
-		extremum := func(what string) (any, error) {
-			v, ok := as.State[idx].State.(*cursorpb.OneOfTypedState_BytesState)
-			if !ok {
-				return nil, fmt.Errorf("aggregate continuation: %s slot %d is not bytes — not a Go-format continuation", what, idx)
-			}
-			idx++
-			if len(v.BytesState) == 0 {
-				return nil, nil // absent partial
-			}
-			val, _, dErr := readContValue(v.BytesState)
-			if dErr != nil {
-				return nil, fmt.Errorf("failed to decode %s state in aggregate continuation: %w", what, dErr)
-			}
-			// A partial is a scalar NUMERIC or nil — anything else (a []any, a
-			// string, a proto placeholder) is crafted/corrupt.
-			if gErr := validateAggExtremum(val); gErr != nil {
-				return nil, fmt.Errorf("invalid %s state in aggregate continuation: %w", what, gErr)
-			}
-			return val, nil
-		}
-		if gs.mins[i], err = extremum("MIN"); err != nil {
-			return "", nil, err
-		}
-		if gs.maxs[i], err = extremum("MAX"); err != nil {
-			return "", nil, err
-		}
-	}
-	for i, agg := range aggregates {
-		if agg.Function != expressions.AggArrayAgg {
-			continue
-		}
-		v, ok := as.State[idx].State.(*cursorpb.OneOfTypedState_BytesState)
-		if !ok {
-			return "", nil, fmt.Errorf("aggregate continuation: ARRAY_AGG slot %d is not bytes — not a Go-format continuation", idx)
-		}
-		idx++
-		val, _, dErr := readContValue(v.BytesState)
-		if dErr != nil {
-			return "", nil, fmt.Errorf("failed to decode ARRAY_AGG state in aggregate continuation: %w", dErr)
-		}
-		elems, ok := val.([]any)
-		if !ok {
-			return "", nil, fmt.Errorf("aggregate continuation: ARRAY_AGG state is %T, want a list", val)
-		}
-		resolved, rErr := resolvePendingProtoValues(elems, resolve)
-		if rErr != nil {
-			return "", nil, fmt.Errorf("failed to rebuild ARRAY_AGG state in aggregate continuation: %w", rErr)
-		}
-		gs.arrays[i] = resolved.([]any)
-	}
-
-	for i, agg := range aggregates {
-		if agg.Function != expressions.AggBitmapConstructAgg {
-			continue
-		}
-		v, ok := as.State[idx].State.(*cursorpb.OneOfTypedState_BytesState)
-		if !ok {
-			return "", nil, fmt.Errorf("aggregate continuation: bitmap slot %d is not bytes", idx)
-		}
-		idx++
-		size := len(v.BytesState)
-		if (gs.counts[i] == 0 && size != 0) || (gs.counts[i] != 0 && (size < 1250 || size > 31250)) {
-			return "", nil, fmt.Errorf("aggregate continuation: invalid bitmap size %d for count %d", size, gs.counts[i])
-		}
-		gs.bitmaps[i] = append([]byte(nil), v.BytesState...)
-	}
-
-	return groupKey, gs, nil
-}
-
-// sortInnerExhaustedMarker rides the proto's minimum_key field as the Go-owned
-// EMIT-PHASE discriminator: the sort plan is a Go extension on the CASCADES path
-// (Java's Cascades has no physical sort operator; its legacy RecordQueryPlanner
-// does, and mints these tokens — so "Java can neither produce nor consume these
-// continuations" stood here and was false. Go cannot consume a Java-minted one
-// because the payloads differ, which is the property that actually holds), and
-// Go's fill phase never uses minimum_key — in Java's own
-// MemorySortCursor the field's presence likewise means "rows were already
-// emitted". A present marker means the INNER WAS EXHAUSTED when the
-// continuation was taken (a per-row emit-phase continuation): resume must go
-// straight to emit over the restored remaining buffer — re-running the fill
-// loop would re-scan the inner from scratch and duplicate every restored row
-// (Go's buffer is a slice, not Java's key-deduped scratchpad map).
-var sortInnerExhaustedMarker = []byte{1}
-
-// encodeSortContinuation serializes the sort cursor's state using
-// Java's MemorySortContinuation proto. The buffered records are
-// serialized as JSON bytes in the SortedRecord.message field.
-// Java uses protobuf-serialized records; Go serializes each buffered row's
-// positional data (field names + a typed-codec slot blob) as JSON in that
-// Go-owned field.
-//
-// innerExhausted=true is the EMIT-PHASE form (sortEmitContinuation): buf is the
-// REMAINING sorted output and the inner continuation is omitted (the inner is
-// done); the minimum_key marker tells decode to resume in emit phase.
-func encodeSortContinuation(
-	innerCont recordlayer.RecordCursorContinuation,
-	buf []QueryResult,
-	innerExhausted bool,
-) ([]byte, error) {
-	var innerBytes []byte
-	if innerCont != nil && !innerExhausted {
-		var err error
-		innerBytes, err = innerCont.ToBytes()
-		if err != nil {
-			return nil, err
-		}
-	}
-
-	msg := &sortingpb.MemorySortContinuation{
-		Continuation: innerBytes,
-	}
-	if innerExhausted {
-		msg.MinimumKey = sortInnerExhaustedMarker
-	}
-
-	for _, qr := range buf {
-		// Errors are PROPAGATED, never swallowed into a skipped record: a
-		// dropped buffer row would silently vanish from the sorted output on
-		// resume (wrong results, no error).
-		//
-		// PAYLOAD FORMAT (Go-owned): the SortedRecord proto mirrors Java's
-		// byte-for-byte and cannot grow fields, but Go already stores a JSON
-		// datum in `message` where Java stores record-proto bytes — the
-		// payload inside the opaque field is ours to version. The ONE format
-		// is a 3-element JSON array [_, _, positional]; the decoder rejects
-		// every other shape (the pre-release object/2-element tolerances are
-		// deleted). Slot 1 was the QueryResult
-		// .Complete flag, now RETIRED — the field is deleted, decode IGNORES slot 1,
-		// and it is written as a constant `false` dead placeholder purely to keep the
-		// 3-slot array shape wire-identical (no format-version bump).
-		//
-		// The Positional row is the SOLE runtime output row (there is no
-		// name-keyed row), so a resumed sort buffer MUST carry it or the reader
-		// rejects every buffered row after a page boundary. Slot 0 (formerly the
-		// JSON datum) is null, slot 1 is the retired-Complete placeholder, slot 2
-		// is the positional {n:[field names], b:<typed-codec slot blob>}. The slots
-		// ride the typed codec (appendContSlice), NOT JSON: JSON collapses []byte to
-		// a base64 string, every number to float64 (int64>2^53 rounds, a whole
-		// DOUBLE re-narrows to int64), corrupting a BYTES/DOUBLE ORDER BY key whose
-		// buffer straddles a page. `b` is a []byte, so json.Marshal base64-encodes
-		// the blob (invalid UTF-8 in the typed bytes survives). Decode reconstructs
-		// the PositionalRow via positionalTypeFromNames + readContSlice. A
-		// pre-positional binary's object / 2-element payload, or an OLD 3-element
-		// {n, s:[JSON slots]} payload (no `b`), carries no typed blob and is rejected
-		// on decode (fail-closed — its slots are unreconstructable losslessly).
-		// A buffered sort row without a positional layout cannot round-trip:
-		// the strict decoder (rightly) rejects a 2-element payload, so
-		// emitting one would mint a continuation THIS binary cannot resume.
-		// Fail the encode loudly instead.
-		if qr.Positional == nil || qr.Positional.Type == nil {
-			return nil, fmt.Errorf("sort continuation: a buffered row has no positional layout — cannot encode a resumable continuation")
-		}
-		// THESE NAMES ARE values.ProjectionColumnName's OUTPUT, so they move
-		// whenever the naming rule moves — and RFC-229 §2.3 moved them: a nested
-		// projection's slots were spelled after the struct ROOT (`SELECT n.sk,
-		// n.co` wrote ["N","N"]) and are now spelled by the resolved PATH
-		// (["N.SK","N.CO"], or ["T1.N.SK", …] over a multi-source FROM). A token
-		// therefore outlives the rule that minted it, and a binary reading an
-		// older one sees names its own columns do not match.
-		//
-		// THAT BREAK IS ACCEPTED, on three grounds, recorded here because a
-		// continuation change with no explanation is alarming on sight:
-		//
-		//  1. It fails CLOSED. The result set's positionalAligned
-		//     (internal/relational/resultset) is deliberately all-or-nothing,
-		//     so a stale token's row is rejected wholesale and every read returns
-		//     a loud XX000 — there is no arm that repairs slots individually and
-		//     therefore no way to serve N's value for column SK. A break that
-		//     cannot produce a wrong row is categorically different from one that
-		//     can, and the strictness is what buys that. Pinned, with the
-		//     mutation showing a TOLERANT alignment check would start serving the
-		//     wrong column silently, at internal/relational/resultset's
-		//     TestResultSet_PreRFC229SortContinuationNamesFailClosed.
-		//  2. NO JAVA-MINTED TOKEN CARRIES THESE NAMES. Stated carefully, because
-		//     the obvious phrasing — "Java never mints this token" — is FALSE and
-		//     was written here once: MemorySortContinuation is a JAVA proto, and
-		//     Java's MemorySortCursorContinuation.toProto mints it from
-		//     RecordQuerySortPlan, which the LEGACY RecordQueryPlanner constructs.
-		//     What is true is narrower and sufficient. Java's CASCADES never builds
-		//     a physical sort (RemoveSortRule must eliminate the logical sort or
-		//     planning fails), so nothing on the shared planning path produces one;
-		//     and the payload diverged independently of this change — Go writes
-		//     each buffered row's positional datum into SortedRecord.message where
-		//     Java writes record-proto bytes, a Go-owned format Java cannot decode.
-		//     A Java-minted token therefore cannot reach this decoder at all, names
-		//     or no names. The wire-compat hard line covers what the two engines
-		//     SHARE — record and index format, key encoding, and the continuations
-		//     Java mints AND Go reads — and this pairing is not among them.
-		//  3. Pre-release, so a break confined to an in-flight sort continuation
-		//     across a rolling upgrade is an acceptable cost.
-		//
-		// If any of the three stops holding, this needs a format-version bump and a
-		// decode-side reconciliation, not a relaxed alignment check. The condition
-		// to watch for (2) is NOT "if Java ever gains a physical sort" — Java has
-		// had one all along, which is precisely why that tripwire was dead on
-		// arrival. Watch instead for the PAYLOAD converging: if Go ever writes
-		// record-proto bytes into SortedRecord.message, or a Java-minted token
-		// becomes readable here by any route, then these names become an interop
-		// surface and (2) has stopped holding.
-		names := make([]string, len(qr.Positional.Type.Fields))
-		for fi, f := range qr.Positional.Type.Fields {
-			names[fi] = f.Name
-		}
-		blob, bErr := appendContSlice(nil, qr.Positional.Slots)
-		if bErr != nil {
-			return nil, fmt.Errorf("failed to encode sorted record slots for continuation: %w", bErr)
-		}
-		positional := map[string]any{
-			"n": names,
-			"b": blob, // typed-codec slot blob; json.Marshal base64-encodes []byte
-		}
-		// "p" — the per-row MATCH STATE of every null-supplying window, in window
-		// order. It has to be carried because it cannot be recovered: an unmatched
-		// outer-join leg and a matched leg whose columns are all SQL NULL have
-		// identical slots and different meaning, so the slot blob alone cannot
-		// answer the question the binder asks. Without it a resumed row reached
-		// the binder with no match state at all and the read failed loudly
-		// (`null-supplying window has no row match state`) — every buffered row
-		// after a page boundary on a `LEFT JOIN … ORDER BY` was unreadable.
-		//
-		// Omitted entirely when the layout has no null-supplying window, so the
-		// common token is byte-identical to before.
-		if layout := qr.Positional.Layout; layout != nil {
-			if sources := layout.NullSupplyingWindowSources(); len(sources) > 0 {
-				matches := make([]bool, len(sources))
-				for si, source := range sources {
-					if qr.Positional.LayoutPresence == nil {
-						return nil, fmt.Errorf("sort continuation: a buffered row's layout has %d null-supplying window(s) but the row carries no match state — encoding it would mint a token whose resumed rows cannot be read", len(sources))
-					}
-					matched, known := qr.Positional.LayoutPresence.MatchState(source)
-					if !known {
-						return nil, fmt.Errorf("sort continuation: null-supplying window %q has unknown match state — a guess here is an unmatched row served as matched", source.Correlation().Name())
-					}
-					matches[si] = matched
-				}
-				positional["p"] = matches
-			}
-		}
-		payload := []any{nil, false, positional}
-		jsonBytes, jErr := json.Marshal(payload)
-		if jErr != nil {
-			return nil, fmt.Errorf("failed to marshal sorted record for continuation: %w", jErr)
-		}
-		var pkBytes []byte
-		if qr.PrimaryKey != nil {
-			pkBytes = qr.PrimaryKey.Pack()
-		}
-		sr := &sortingpb.SortedRecord{
-			PrimaryKey: pkBytes,
-			Message:    jsonBytes,
-		}
-		srBytes, srErr := proto.Marshal(sr)
-		if srErr != nil {
-			return nil, fmt.Errorf("failed to marshal sorted record for continuation: %w", srErr)
-		}
-		msg.Records = append(msg.Records, srBytes)
-	}
-
-	return proto.Marshal(msg)
-}
-
-// decodeSortContinuation deserializes the MemorySortContinuation proto.
-// Buffered STRUCT column slots (contValProtoMsg placeholders, see
-// pendingProtoRowValue) rebuild as their ENCODED representation over resolve's
-// metadata descriptors (resolvePendingProtoValues). A nil resolve is valid ONLY
-// for buffers with no struct slots — a placeholder with no resolver fails the
-// resume loudly, never silently.
-//
-// innerExhausted reports the emit-phase marker (sortInnerExhaustedMarker in
-// minimum_key): true means the inner was exhausted when the continuation was
-// taken and buf is the remaining SORTED output — the resumed cursor must go
-// straight to emit (loaded=true), never re-run the fill loop.
-func decodeSortContinuation(
-	data []byte,
-	resolve protoDescriptorResolver,
-	expectedLayouts ...values.OrdinalLayout,
-) (innerContinuation []byte, buf []QueryResult, innerExhausted bool, err error) {
-	if len(expectedLayouts) > 1 {
-		return nil, nil, false, fmt.Errorf("sort continuation: %d expected layouts, want at most one", len(expectedLayouts))
-	}
-	var expectedLayout values.OrdinalLayout
-	var expectedType *values.RecordType
-	if len(expectedLayouts) == 1 {
-		expectedLayout = expectedLayouts[0]
-		if expectedLayout == nil || expectedLayout.CarrierKind() != values.OrdinalCarrierRecord || expectedLayout.Carrier() == nil {
-			return nil, nil, false, fmt.Errorf("sort continuation: expected layout is not a concrete record carrier")
-		}
-		var ok bool
-		expectedType, ok = values.PhysicalCarrierType(expectedLayout).(*values.RecordType)
-		if !ok || expectedType == nil {
-			return nil, nil, false, fmt.Errorf("sort continuation: expected record layout carries %T", values.PhysicalCarrierType(expectedLayout))
-		}
-	}
-	msg := &sortingpb.MemorySortContinuation{}
-	if err := recordlayer.UnmarshalAsJava(data, msg); err != nil {
-		return nil, nil, false, fmt.Errorf("failed to unmarshal sort continuation: %w", err)
-	}
-	innerExhausted = len(msg.MinimumKey) > 0
-
-	for i, srBytes := range msg.Records {
-		// Errors are PROPAGATED, never swallowed into a skipped record: a
-		// corrupt buffered record must fail the resume, not silently drop a
-		// row from the sorted output (wrong results, no error).
-		sr := &sortingpb.SortedRecord{}
-		if pErr := recordlayer.UnmarshalAsJava(srBytes, sr); pErr != nil {
-			return nil, nil, false, fmt.Errorf("failed to unmarshal sorted record %d in continuation: %w", i, pErr)
-		}
-		// SINGLE payload format (RFC-180 H6 — the pre-release tolerance
-		// branches for the bare-object datum, the two-element array and the
-		// lossy {n, s:[JSON slots]} form are deleted by the same argument
-		// that deleted JSON tag 15: no shipped binary ever wrote them):
-		// a 3-element JSON array whose slot 2 is {n:[names], b:<typed-codec
-		// slot blob>}. Slots 0/1 are historical placeholders, ignored.
-		// Anything else fails the resume loudly.
-		var wrapper []json.RawMessage
-		if jErr := json.Unmarshal(sr.Message, &wrapper); jErr != nil {
-			return nil, nil, false, fmt.Errorf("failed to unmarshal sorted record %d payload in continuation: %w", i, jErr)
-		}
-		if len(wrapper) != 3 {
-			return nil, nil, false, fmt.Errorf("sorted record %d payload has %d elements, want 3 — not a sort continuation this binary wrote", i, len(wrapper))
-		}
-		var pp struct {
-			N []string `json:"n"`
-			B []byte   `json:"b"` // typed-codec slot blob (base64 in JSON)
-			P []bool   `json:"p"` // null-supplying window match state, in window order
-		}
-		if jErr := json.Unmarshal(wrapper[2], &pp); jErr != nil {
-			return nil, nil, false, fmt.Errorf("failed to unmarshal sorted record %d positional payload in continuation: %w", i, jErr)
-		}
-		// A present positional always encodes at least the uvarint slot
-		// count, so an empty blob is not a shape this binary produces.
-		if len(pp.B) == 0 {
-			return nil, nil, false, fmt.Errorf("sorted record %d has no typed slot blob — not a sort continuation this binary wrote; restart the query", i)
-		}
-		slots, _, sErr := readContSlice(pp.B)
-		if sErr != nil {
-			return nil, nil, false, fmt.Errorf("failed to decode sorted record %d slots in continuation: %w", i, sErr)
-		}
-		if len(slots) != len(pp.N) {
-			return nil, nil, false, fmt.Errorf("sorted record %d: %d slots for %d column names — corrupt continuation", i, len(slots), len(pp.N))
-		}
-		// Rebuild STRUCT column slots (and struct elements inside ARRAY
-		// slots) from their descriptor-less placeholders. Any failure —
-		// no resolver, unresolvable type, bad payload — is a LOUD
-		// error: a placeholder must never leak into the row domain.
-		for si := range slots {
-			rv, rErr := resolvePendingProtoValues(slots[si], resolve)
-			if rErr != nil {
-				return nil, nil, false, fmt.Errorf("failed to rebuild sorted record %d slot %d in continuation: %w", i, si, rErr)
-			}
-			slots[si] = rv
-		}
-		rowType := positionalTypeFromNames(pp.N)
-		if expectedType != nil {
-			if len(expectedType.Fields) != len(pp.N) {
-				return nil, nil, false, fmt.Errorf(
-					"sorted record %d: continuation has %d columns, selected plan expects %d",
-					i, len(pp.N), len(expectedType.Fields),
-				)
-			}
-			for fieldOrdinal := range expectedType.Fields {
-				if expectedType.Fields[fieldOrdinal].Name != pp.N[fieldOrdinal] {
-					return nil, nil, false, fmt.Errorf(
-						"sorted record %d: continuation column %d is %q, selected plan expects %q",
-						i, fieldOrdinal, pp.N[fieldOrdinal], expectedType.Fields[fieldOrdinal].Name,
-					)
-				}
-			}
-			for fieldOrdinal := range slots {
-				if slotErr := validateContinuationDatum(slots[fieldOrdinal], expectedType.Fields[fieldOrdinal].FieldType); slotErr != nil {
-					return nil, nil, false, fmt.Errorf(
-						"sorted record %d column %d (%q): %w",
-						i, fieldOrdinal, expectedType.Fields[fieldOrdinal].Name, slotErr,
-					)
-				}
-			}
-			rowType = expectedType
-		}
-		positional := &PositionalRow{Type: rowType, Slots: slots}
-		if expectedLayout != nil {
-			positional.Layout = expectedLayout
-			// Restore the match state the encoder carried. A null-supplying
-			// window's state is not derivable from the slots — a matched all-NULL
-			// leg and an unmatched leg are identical there — so a row whose layout
-			// needs it and whose token does not carry it is rejected rather than
-			// served with a guess. That is the same fail-closed rule the column
-			// alignment above uses, applied to the one fact the slots cannot state.
-			sources := expectedLayout.NullSupplyingWindowSources()
-			if len(sources) > 0 {
-				if len(pp.P) != len(sources) {
-					return nil, nil, false, fmt.Errorf(
-						"sorted record %d: continuation carries %d null-supplying match state(s), selected plan has %d — restart the query",
-						i, len(pp.P), len(sources))
-				}
-				matches := make([]values.WindowMatch, len(sources))
-				for si, source := range sources {
-					matches[si] = values.WindowMatch{Source: source, Matched: pp.P[si]}
-				}
-				presence, pErr := values.NewWindowMatchPresence(matches)
-				if pErr != nil {
-					return nil, nil, false, fmt.Errorf("sorted record %d match state: %w", i, pErr)
-				}
-				positional.LayoutPresence = presence
-			}
-		}
-		var pk tuple.Tuple
-		if sr.PrimaryKey != nil {
-			var pkErr error
-			pk, pkErr = tuple.Unpack(sr.PrimaryKey)
-			if pkErr != nil {
-				return nil, nil, false, fmt.Errorf("failed to unpack sorted record %d primary key in continuation: %w", i, pkErr)
-			}
-		}
-		buf = append(buf, QueryResult{PrimaryKey: pk, Positional: positional})
-	}
-
-	return msg.Continuation, buf, innerExhausted, nil
-}
-
-func validateContinuationDatum(value any, expected values.Type) error {
-	if expected == nil {
-		return fmt.Errorf("selected plan has no exact field type")
-	}
-	if value == nil {
-		if expected.IsNullable() {
-			return nil
-		}
-		return fmt.Errorf("SQL NULL is not valid for %s", expected)
-	}
-	switch expected.Code() {
-	case values.TypeCodeBoolean:
-		if _, ok := value.(bool); ok {
-			return nil
-		}
-	case values.TypeCodeInt:
-		switch value.(type) {
-		case int, int32, int64:
-			return nil
-		}
-	case values.TypeCodeLong:
-		switch value.(type) {
-		case int, int32, int64, uint64, *big.Int, big.Int:
-			return nil
-		}
-	case values.TypeCodeFloat, values.TypeCodeDouble:
-		switch value.(type) {
-		case float32, float64:
-			return nil
-		}
-	case values.TypeCodeString, values.TypeCodeDate, values.TypeCodeTimestamp:
-		if _, ok := value.(string); ok {
-			return nil
-		}
-	case values.TypeCodeBytes, values.TypeCodeVersion:
-		if _, ok := value.([]byte); ok {
-			return nil
-		}
-	case values.TypeCodeVector:
-		vectorType, ok := expected.(*values.VectorType)
-		if !ok {
-			return fmt.Errorf("selected plan has an erased VECTOR shape")
-		}
-		data, ok := value.([]byte)
-		if !ok {
-			break
-		}
-		// The continuation carries the same tagged RealVector bytes as a
-		// stored field. Match both its precision and its exact component count
-		// to the selected plan before publishing a buffered row.
-		_, payload, stride, ok := vectorcodec.Payload(data)
-		if !ok || stride*8 != vectorType.Precision || len(payload)%stride != 0 || len(payload)/stride != vectorType.Dimensions {
-			return fmt.Errorf("vector payload does not match %s", expected)
-		}
-		return nil
-	case values.TypeCodeUuid:
-		switch value.(type) {
-		case [16]byte, tuple.UUID:
-			return nil
-		}
-	case values.TypeCodeEnum:
-		switch value.(type) {
-		case int, int32, int64:
-			return nil
-		}
-	case values.TypeCodeRecord:
-		if _, ok := value.(proto.Message); ok {
-			return nil
-		}
-		if _, ok := value.(values.OrdinalRow); ok {
-			return nil
-		}
-	case values.TypeCodeArray:
-		array, ok := value.([]any)
-		if !ok {
-			break
-		}
-		arrayType, ok := expected.(*values.ArrayType)
-		if !ok || arrayType.ElementType == nil {
-			return fmt.Errorf("selected plan has an erased ARRAY element type")
-		}
-		for elementIndex := range array {
-			if err := validateContinuationDatum(array[elementIndex], arrayType.ElementType); err != nil {
-				return fmt.Errorf("array element %d: %w", elementIndex, err)
-			}
-		}
-		return nil
-	}
-	return fmt.Errorf("runtime value %T does not match %s", value, expected)
-}
-
-// continuationMessageResolver restores dynamic messages with the descriptors
-// already bound to the selected plan, then falls back to stored metadata.
-// Collection remains lazy: ordinary scalar continuations do not walk the plan.
-func continuationMessageResolver(md *recordlayer.RecordMetaData, plan plans.RecordQueryPlan) protoDescriptorResolver {
-	var resolve protoDescriptorResolver
-	return func(name string) (protoreflect.MessageDescriptor, error) {
-		if resolve == nil {
-			var files []protoreflect.FileDescriptor
-			seen := map[protoreflect.FileDescriptor]bool{}
-			plans.ForEachPlanMessageDescriptor(plan, func(desc protoreflect.MessageDescriptor) {
-				file := desc.ParentFile()
-				if !seen[file] {
-					seen[file] = true
-					files = append(files, file)
-				}
-			})
-			resolve = metadataMessageResolver(md, files...)
-		}
-		return resolve(name)
-	}
 }

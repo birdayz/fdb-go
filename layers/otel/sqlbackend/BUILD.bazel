@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "backend.go",
         "direct.go",
+        "ingest_query.go",
     ],
     importpath = "fdb.dev/layers/otel/sqlbackend",
     visibility = ["//visibility:public"],
