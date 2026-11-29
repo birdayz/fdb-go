@@ -110,7 +110,7 @@ func (oi *OnlineIndexer) buildRangeInTransaction(ctx context.Context, rtx *FDBRe
 	// Matches Java's IndexingBase.scanPropertiesWithLimits().
 	scanProps := ForwardScan()
 	scanProps.ExecuteProperties.ReturnedRowLimit = saturatingAdd(oi.limit, 1)
-	if oi.allTargetIndexesIdempotent() {
+	if oi.allTargetIndexesIdempotentForStore(store) {
 		scanProps.ExecuteProperties.IsolationLevel = IsolationLevelSnapshot
 	}
 
@@ -227,7 +227,7 @@ func (oi *OnlineIndexer) indexScannedRecord(store *FDBRecordStore, rec *FDBStore
 	if len(applicable) == 0 {
 		return false, nil
 	}
-	if oi.allTargetIndexesIdempotent() {
+	if oi.allTargetIndexesIdempotentForStore(store) {
 		if err := store.AddRecordReadConflict(rec.PrimaryKey); err != nil {
 			return false, err
 		}
@@ -302,7 +302,7 @@ func (oi *OnlineIndexer) buildRangeByIndexInTransaction(ctx context.Context, rtx
 	// scannability check below are Java IndexingByIndex.buildRangeOnly's
 	// validateOrThrowEx failures, which the build catcher answers by falling
 	// back to a records scan.
-	if store.GetFormatVersion() < formatVersionCheckIndexBuildType && !isIndexIdempotent(oi.primaryIndex()) {
+	if store.GetFormatVersion() < formatVersionCheckIndexBuildType && !isIndexIdempotentForStore(store, oi.primaryIndex()) {
 		return r, oi.sourceValidationError("target index is not idempotent")
 	}
 
@@ -333,7 +333,7 @@ func (oi *OnlineIndexer) buildRangeByIndexInTransaction(ctx context.Context, rtx
 
 	scanProps := ForwardScan()
 	scanProps.ExecuteProperties.ReturnedRowLimit = saturatingAdd(oi.limit, 1)
-	if oi.allTargetIndexesIdempotent() {
+	if oi.allTargetIndexesIdempotentForStore(store) {
 		scanProps.ExecuteProperties.IsolationLevel = IsolationLevelSnapshot
 	}
 
@@ -368,7 +368,7 @@ func (oi *OnlineIndexer) buildRangeByIndexInTransaction(ctx context.Context, rtx
 			continue
 		}
 
-		if oi.allTargetIndexesIdempotent() {
+		if oi.allTargetIndexesIdempotentForStore(store) {
 			if err := store.AddRecordReadConflict(rec.PrimaryKey); err != nil {
 				return r, err
 			}
@@ -454,6 +454,10 @@ func (oi *OnlineIndexer) finishBuiltSourceRange(store *FDBRecordStore, rtx *FDBR
 // because re-applying the same operation produces the same result.
 // Matches Java's IndexMaintainer.isIdempotent().
 func isIndexIdempotent(index *Index) bool {
+	return isIndexIdempotentForStore(nil, index)
+}
+
+func isIndexIdempotentForStore(store *FDBRecordStore, index *Index) bool {
 	switch canonicalIndexType(index.Type) {
 	case IndexTypeValue,
 		IndexTypeMinEverLong, IndexTypeMaxEverLong,
@@ -476,8 +480,9 @@ func isIndexIdempotent(index *Index) bool {
 		return false
 	default:
 		// A registered factory answers for its own type (Java asks the
-		// maintainer's isIdempotent).
-		if f, err := lookupIndexMaintainerFactory(index); err == nil && f != nil {
+		// maintainer's isIdempotent). When a store is available, consult its
+		// instance-scoped factories before the global registry.
+		if f, err := store.lookupIndexMaintainerFactory(index); err == nil && f != nil {
 			if i, ok := f.(idempotentIndexMaintainerFactory); ok {
 				return i.IsIdempotent(index)
 			}
@@ -493,8 +498,12 @@ func isIndexIdempotent(index *Index) bool {
 // allTargetIndexesIdempotent returns true if all target indexes are idempotent.
 // Matches Java's IndexMaintainer.isIdempotent() per index.
 func (oi *OnlineIndexer) allTargetIndexesIdempotent() bool {
+	return oi.allTargetIndexesIdempotentForStore(nil)
+}
+
+func (oi *OnlineIndexer) allTargetIndexesIdempotentForStore(store *FDBRecordStore) bool {
 	for _, idx := range oi.targetIndexes {
-		if !isIndexIdempotent(idx) {
+		if !isIndexIdempotentForStore(store, idx) {
 			return false
 		}
 	}

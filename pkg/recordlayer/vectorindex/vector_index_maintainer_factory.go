@@ -14,6 +14,15 @@ func init() {
 	recordlayer.RegisterIndexMaintainerFactory(spfreshIndexMaintainerFactory{})
 }
 
+// Maintainers exposes the vector index maintainer factories (HNSW and SPFresh)
+// explicitly for configuration via recordlayer.WithMaintainers(...).
+func Maintainers() []recordlayer.IndexMaintainerFactory {
+	return []recordlayer.IndexMaintainerFactory{
+		vectorIndexMaintainerFactory{},
+		spfreshIndexMaintainerFactory{},
+	}
+}
+
 // vectorIndexMaintainerFactory is Java's VectorIndexMaintainerFactory.
 type vectorIndexMaintainerFactory struct{}
 

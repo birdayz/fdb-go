@@ -306,6 +306,15 @@ func (store *FDBRecordStore) getIndexMaintainerForRawAccess(index *Index) (Index
 	return m, nil
 }
 
+func (store *FDBRecordStore) lookupIndexMaintainerFactory(index *Index) (IndexMaintainerFactory, error) {
+	if store != nil && len(store.maintainerFactories) > 0 {
+		if f, ok := store.maintainerFactories[canonicalIndexType(index.Type)]; ok && f != nil {
+			return f, nil
+		}
+	}
+	return lookupIndexMaintainerFactory(index)
+}
+
 func (store *FDBRecordStore) createIndexMaintainer(index *Index) (IndexMaintainer, error) {
 	idxSubspace := store.indexSubspace(index)
 	tx := store.context.Transaction()
@@ -360,7 +369,7 @@ func (store *FDBRecordStore) createIndexMaintainer(index *Index) (IndexMaintaine
 		}
 		return newMultidimensionalIndexMaintainer(index, idxSubspace, store.indexSecondarySubspace(index), tx, store, numDims)
 	default:
-		factory, err := lookupIndexMaintainerFactory(index)
+		factory, err := store.lookupIndexMaintainerFactory(index)
 		if err != nil {
 			return nil, err
 		}

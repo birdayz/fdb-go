@@ -9,6 +9,9 @@
 package recordlayer
 
 import (
+	"maps"
+	"reflect"
+
 	"fdb.dev/pkg/fdbgo/fdb/subspace"
 )
 
@@ -69,7 +72,9 @@ type StoreBuilder struct {
 	serializer                 *TransformedRecordSerializer // nil = write the bare union message
 	goOnlyCollation            bool                         // see SetGoOnlyCollation
 	allowLegacyKeySpaceCutover bool
-	pipelineSizer              PipelineSizer // nil = DefaultPipelineSizer; see SetPipelineSizer
+	pipelineSizer              PipelineSizer                     // nil = DefaultPipelineSizer; see SetPipelineSizer
+	existenceCheck             *StoreExistenceCheck              // nil = method default (Open vs CreateOrOpen)
+	maintainerFactories        map[string]IndexMaintainerFactory // instance-scoped maintainer overrides
 }
 
 // NewStoreBuilder creates a new store builder
@@ -136,6 +141,11 @@ func (b *StoreBuilder) copyBuilder() *StoreBuilder {
 		goOnlyCollation:            b.goOnlyCollation,
 		allowLegacyKeySpaceCutover: b.allowLegacyKeySpaceCutover,
 		pipelineSizer:              b.pipelineSizer,
+		maintainerFactories:        maps.Clone(b.maintainerFactories),
+	}
+	if b.existenceCheck != nil {
+		ec := *b.existenceCheck
+		c.existenceCheck = &ec
 	}
 	if b.formatVersion != nil {
 		v := *b.formatVersion
@@ -242,6 +252,55 @@ func (b *StoreBuilder) SetSkipPossiblyRebuild(skip bool) *StoreBuilder {
 	return b
 }
 
+// SetExistenceCheck configures the store existence check applied by Open and CreateOrOpen.
+// Note that ExistenceCheckErrorIfExists is only valid with Create or CreateOrOpen, not Open.
+func (b *StoreBuilder) SetExistenceCheck(check StoreExistenceCheck) *StoreBuilder {
+	b.existenceCheck = &check
+	return b
+}
+
+// SetMaintainerFactories configures instance-scoped index maintainer factories
+// for this builder, replacing any previously configured builder factories.
+//
+// Instance-scoped factories govern store-time index maintenance and online
+// indexing on stores built from this builder (checked before the global
+// registry for non-built-in index types; built-in index types always use their
+// canonical maintainers). Metadata build-time option validation
+// (RecordMetaDataBuilder.Build) still consults the global registry via
+// RegisterIndexMaintainerFactory.
+func (b *StoreBuilder) SetMaintainerFactories(factories ...IndexMaintainerFactory) *StoreBuilder {
+	b.maintainerFactories = nil
+	return b.addMaintainerFactories(factories...)
+}
+
+func isNilMaintainerFactory(f IndexMaintainerFactory) bool {
+	if f == nil {
+		return true
+	}
+	v := reflect.ValueOf(f)
+	switch v.Kind() {
+	case reflect.Ptr, reflect.Interface, reflect.Slice, reflect.Map, reflect.Func, reflect.Chan:
+		return v.IsNil()
+	default:
+		return false
+	}
+}
+
+func (b *StoreBuilder) addMaintainerFactories(factories ...IndexMaintainerFactory) *StoreBuilder {
+	for _, f := range factories {
+		if isNilMaintainerFactory(f) {
+			continue
+		}
+		if b.maintainerFactories == nil {
+			b.maintainerFactories = make(map[string]IndexMaintainerFactory)
+		}
+		for _, t := range f.IndexTypes() {
+			b.maintainerFactories[canonicalIndexType(t)] = f
+		}
+	}
+	return b
+}
+
 // SetAssumeAllIndexesReadable pre-populates an empty indexStates map during Build(),
 // making ensureStoreStateLoaded() a complete no-op (zero FDB reads, zero lazy-load).
 // Safe when CreateOrOpen ran at startup and all indexes are known to be READABLE.
@@ -292,6 +351,7 @@ func (b *StoreBuilder) newStore() *FDBRecordStore {
 		goOnlyCollation:            b.goOnlyCollation,
 		allowLegacyKeySpaceCutover: b.allowLegacyKeySpaceCutover,
 		pipelineSizer:              b.pipelineSizer,
+		maintainerFactories:        maps.Clone(b.maintainerFactories),
 	}
 	if b.assumeAllIndexesReadable {
 		store.indexStates = make(map[string]IndexState)
