@@ -294,14 +294,31 @@ var compatibilityFiles = []struct {
 	{"fdb.dev/pkg/recordlayer", "pkg/recordlayer/keystore_key_manager.go"},
 	{"fdb.dev/pkg/recordlayer", "pkg/recordlayer/java_parse.go"},
 	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/values.go"},
+	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_aggregate.go"},
+	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_arithmetic.go"},
+	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_arithmetic_eval.go"},
+	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_cast.go"},
+	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_column_name.go"},
+	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_errors.go"},
+	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_explain.go"},
+	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_field.go"},
+	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_field_path.go"},
+	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_field_proto.go"},
+	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_literal.go"},
+	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_promote.go"},
+	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_quantified.go"},
+	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_record.go"},
+	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_scalar.go"},
+	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_scalar_eval.go"},
+	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_scalar_math.go"},
 	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/uuid_parse.go"},
 	{"fdb.dev/internal/relational/parser", "internal/relational/parser/case_insensitive.go"},
 }
 
 func TestCompatibilityCallerMutations(t *testing.T) {
 	t.Parallel()
-	if len(compatibilityFiles) != 12 {
-		t.Fatalf("compatibility caller controls = %d, want 12", len(compatibilityFiles))
+	if len(compatibilityFiles) != 29 {
+		t.Fatalf("compatibility caller controls = %d, want 29", len(compatibilityFiles))
 	}
 	for _, caller := range compatibilityFiles {
 		t.Run(caller.file, func(t *testing.T) {
@@ -374,6 +391,41 @@ func f() { strings.TrimSpace() }
 			diagnostics, _ = analyze(t, caller.pkg, caller.file, "//go:build go1.27\n\npackage p", nil)
 			requireDiagnostics(t, diagnostics, 0, "")
 		})
+	}
+}
+
+// valuesSplitFiles are the files values.go was split into; together they keep
+// the direct-use policy over everything values.go held.
+var valuesSplitFiles = []string{
+	"values", "value_aggregate", "value_arithmetic", "value_arithmetic_eval", "value_cast", "value_column_name", "value_errors", "value_explain", "value_field", "value_field_path", "value_field_proto", "value_literal", "value_promote", "value_quantified", "value_record", "value_scalar", "value_scalar_eval", "value_scalar_math",
+}
+
+func TestCompatibilityCallerCoversSplitValuesFiles(t *testing.T) {
+	t.Parallel()
+	const pkg = "fdb.dev/internal/recordlayer/query/plan/cascades/values"
+	if len(valuesSplitFiles) != 18 {
+		t.Fatalf("split values files = %d, want 18", len(valuesSplitFiles))
+	}
+	for _, name := range valuesSplitFiles {
+		filename := "internal/recordlayer/query/plan/cascades/values/" + name + ".go"
+		if !compatibilityCaller(pkg, filename) {
+			t.Errorf("%s is not a compatibility caller", filename)
+		}
+		listed := false
+		for _, caller := range compatibilityFiles {
+			listed = listed || (caller.pkg == pkg && caller.file == filename)
+		}
+		if !listed {
+			t.Errorf("%s has no mutation control in compatibilityFiles", filename)
+		}
+		if compatibilityCaller(pkg, "internal/recordlayer/query/plan/cascades/values/"+name+"_test.go") {
+			t.Errorf("%s_test.go must not be a compatibility caller", name)
+		}
+		diagnostics, _ := analyze(t, pkg, filename, "package p; import \"strings\"; var _ = strings.ToLower", nil)
+		requireDiagnostics(t, diagnostics, 1, "Unicode 15 compatibility caller: strings.ToLower")
+	}
+	if compatibilityCaller(pkg, "internal/recordlayer/query/plan/cascades/values/value_andor.go") {
+		t.Error("an unrelated values file must not be a compatibility caller")
 	}
 }
 

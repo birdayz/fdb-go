@@ -27,7 +27,7 @@ A narrower, direct-use policy applies only to these package/file pairs:
 - `internal/recordlayer/rlcrypto/{framing,jce_cipher,pkcs12}.go`
 - `internal/recordlayer/textcmp/tokenizer.go`
 - `pkg/recordlayer/{text_tokenizer,text_index_maintainer,collate_function_key_expression,keystore_key_manager,java_parse}.go`
-- `internal/recordlayer/query/plan/cascades/values/{values,uuid_parse}.go`
+- `internal/recordlayer/query/plan/cascades/values/{uuid_parse,values,value_aggregate,value_arithmetic,value_arithmetic_eval,value_cast,value_column_name,value_errors,value_explain,value_field,value_field_path,value_field_proto,value_literal,value_promote,value_quantified,value_record,value_scalar,value_scalar_eval,value_scalar_math}.go`
 - `internal/relational/parser/case_insensitive.go`
 
 These files reject `unicode`, upstream x/text `cases`, `unicode/norm`, `collate`
