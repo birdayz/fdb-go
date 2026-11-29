@@ -36,6 +36,7 @@ import (
 	"fdb.dev/pkg/fdbgo/fdb"
 	"fdb.dev/pkg/fdbgo/fdb/subspace"
 	"fdb.dev/pkg/fdbgo/fdb/tuple"
+	"google.golang.org/protobuf/proto"
 )
 
 // statisticsFormatVersion is written with every entry so a reader can refuse a
@@ -262,6 +263,17 @@ type CollectionReport struct {
 	RecordsScanned int64
 }
 
+type statsBatchResult struct {
+	counts        map[string]int64
+	scanned       int64
+	version       int64
+	continuation  []byte
+	done          bool
+	capped        map[string]struct{}
+	storeSubspace subspace.Subspace
+	declaredTypes map[string]*RecordType
+}
+
 // CollectStatistics scans a record store and writes per-record-type counts into
 // stats -- exact for a store at rest; see RecordTypeStatistic for what concurrent
 // primary-key moves do to the total.
@@ -299,272 +311,333 @@ func CollectStatistics(
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		// PER-ATTEMPT accumulators. db.Run RETRIES its closure — that is the
-		// whole point of a transactor — and a batch that trips
-		// transaction_too_old after tallying most of its rows re-runs from the
-		// same continuation and re-reads them. Tallying straight into the
-		// durable counters would then add those rows twice.
-		//
-		// It fails in the worst possible direction: a retry is likeliest on the
-		// LONGEST batches, so the inflation lands preferentially on the biggest
-		// tables — the ones a join-order decision is most sensitive to — and it
-		// is silent, because an inflated count is a perfectly well-formed number
-		// that every gate downstream passes through.
-		//
-		// So each attempt accumulates into its own map, RESET at the top of the
-		// closure, and the merge below happens only after Run returns without
-		// error, i.e. exactly once per committed batch.
-		batchDone := false
-		var batchCounts map[string]int64
-		var batchScanned int64
-		// batchVersion is per-attempt for the same reason the counters are: a
-		// retried attempt's reads are DISCARDED, so its read version describes no
-		// observation in the finished set. Merging only after Run returns keeps the
-		// minimum over versions that actually contributed data.
-		var batchVersion int64
-		var batchContinuation []byte
-		var batchCapped map[string]struct{}
-		res, err := db.Run(ctx, func(rtx *FDBRecordContext) (any, error) {
-			if err := applyTags(rtx.Transaction(), opts.Tags); err != nil {
-				return nil, err
-			}
-			batchCounts = make(map[string]int64)
-			batchScanned = 0
-			batchVersion = 0
-			batchContinuation = continuation
-			batchCapped = make(map[string]struct{})
-			batchDone = false
-			store, sErr := storeBuilder(rtx)
-			if sErr != nil {
-				return nil, sErr
-			}
-			if storeSubspace == nil {
-				storeSubspace = store.Subspace()
-			}
-			// The outer variables written inside this closure split into two
-			// groups with different safety arguments. They are ENUMERATED, not
-			// counted, and not left to a grep. A list can be checked against the
-			// code by reading it; every attempt here to state the same thing as a
-			// number or a command has drifted instead — naming three while seven
-			// are written, counting assignments and missing the increments, and two
-			// counting commands that each absorbed something they should not have.
-			// One of those was a write-only `batch` counter that nothing read; it
-			// is deleted now, which is the actual lesson. The arithmetic was never
-			// the thing worth pinning; the grouping is.
-			//
-			// FIVE are the per-attempt accumulators (batchCounts, batchScanned,
-			// batchContinuation, batchDone, batchVersion). They are assigned here
-			// BECAUSE they are reset here; that reset is the fix.
-			//
-			// batchVersion joined them when the run stopped being stamped by its
-			// LAST batch and started being stamped by its OLDEST. As an overwrite it
-			// was idempotent; as a minimum it is an accumulator, and a retried
-			// attempt's version describes reads that were discarded. Merging after
-			// Run returns keeps the minimum over versions that contributed data.
-			//
-			// TWO are not accumulators — storeSubspace above and declaredTypes on
-			// the next line — and they are safe under retry by IDEMPOTENCE: each is
-			// an overwrite with a value the same attempt would produce again. That is
-			// a weaker property than the accumulators get, so it is stated rather
-			// than glossed.
-			//
-			// What is checkable by reading is the narrower claim that matters:
-			// no DURABLE counter is touched in here. Counters ARE incremented —
-			// batchScanned and batchCounts, two lines of the scan loop — but they
-			// are the per-attempt locals reset at the top, and the MERGE into the
-			// durable counts runs only after Run returns without error. So a retry
-			// cannot add anything twice, which is the failure this structure exists
-			// to prevent and the one idempotence would not have covered.
-			//
-			// The merge is what carries that, not the seeding further down: seeding
-			// assigns zero to declared types the scan never saw, so it cannot
-			// double anything and is not part of this argument.
-			// REFUSE UNMODELED SYNTHETIC TYPES HERE, not only at the SQL and fleet
-			// boundaries. RecordTypes() deliberately OMITS joined and unnested
-			// declarations -- this port carries them opaquely -- so for such metadata
-			// the line below returns a PARTIAL view, and a run over it writes a header
-			// vouching for a set that can never be complete. The reader below the
-			// relational layer has no completeness gate to catch that.
-			//
-			// The two callers inside this repo already refuse it before opening a
-			// store, which is cheaper and says so earlier. This is the check that
-			// makes the invariant belong to the COLLECTOR rather than to whoever
-			// happens to call it -- the same reason the entry stamps are set by the
-			// writer instead of trusted from its caller.
-			if md := store.GetRecordMetaData(); md.DeclaresSyntheticRecordTypes() {
-				return nil, &SyntheticRecordTypesNotModeledError{
-					TypeNames: md.SyntheticRecordTypeNames(),
-				}
-			}
-			declaredTypes = store.GetRecordMetaData().RecordTypes()
-			// The read version of the LAST batch stamps the run. Collection
-			// spans transactions, so no single version describes all of it;
-			// this one bounds how recent the newest reading is.
-			//
-			// Propagated, not swallowed, and the argument is stronger here than
-			// on the read side: this version is PERSISTED. Swallowing it stamps
-			// the entry with 0 or with a previous batch's version, the freshness
-			// gate then refuses the schema on every plan, and the operator sees
-			// a silent refusal instead of the cluster's actual error.
-			v, vErr := rtx.ReadTransaction(true).GetReadVersion().Get()
-			if vErr != nil {
-				return nil, vErr
-			}
-			// THE OLDEST batch stamps the run, not the newest.
-			//
-			// Collection spans transactions, so no single version describes all of
-			// it. Recording the LAST one dates the set by its most recent reading,
-			// which makes the whole set look as fresh as its freshest part -- so a
-			// long collection can hold counts already past the freshness bound while
-			// the reader treats the set as good for another full window.
-			//
-			// The oldest is the conservative direction: age is then judged from the
-			// stalest observation in the set, so the gate expires it no later than
-			// the truth and never later than it should.
-			batchVersion = v
-
-			// BOUND THE BATCH BY TIME AND BYTES, NOT ONLY BY ROWS.
-			//
-			// A row limit alone bounds nothing an FDB transaction cares about: a
-			// record can be a hundred bytes or, split across KV pairs, hundreds of
-			// kilobytes, so the default 1000-row batch is anywhere from ~100KB to
-			// hundreds of megabytes. The large end exceeds the 5s limit, db.Run
-			// retries it, and it exceeds the limit again -- so collection fails on
-			// exactly the stores whose size makes it worth collecting.
-			//
-			// FailOnScanLimitReached stays false (the default), so reaching either
-			// limit STOPS the cursor with a continuation rather than erroring. The
-			// loop below already routes HasStoppedBeforeEnd through that
-			// continuation, so a bounded batch resumes in the next transaction and
-			// the total stays exact.
-			//
-			// Built from DefaultExecutePropertiesIn, never a bare struct literal.
-			// The zero value gets three separate behaviours by accident: ScanState
-			// nil (the seeded-simulation seam -- see ScanState's doc comment, which
-			// names the raw-literal case exactly), StreamingModeSmall (the slowest
-			// mode, on a job that is nothing but a full-store scan), and snapshot
-			// isolation.
-			//
-			// Snapshot is right here, so it is set EXPLICITLY rather than inherited:
-			// a serializable full-store scan adds a read conflict range over the
-			// whole store, so any concurrent write would abort a collection that is
-			// by design an offline job running against a live store. Counting is a
-			// read; it must not make writers fail.
-			props := ScanProperties{
-				ExecuteProperties: DefaultExecutePropertiesIn(rtx.Env()).
-					WithIsolationLevel(IsolationLevelSnapshot).
-					WithReturnedRowLimit(opts.batchSize()).
-					WithTimeLimit(opts.timeLimit()).
-					WithScannedBytesLimit(opts.scannedBytesLimit()),
-				CursorStreamingMode: StreamingModeIterator,
-			}
-			cur := store.ScanRecords(batchContinuation, props)
-			defer func() { _ = cur.Close() }()
-
-			for {
-				r, cErr := cur.OnNext(ctx)
-				if cErr != nil {
-					return nil, cErr
-				}
-				if !r.HasNext() {
-					// No next: either the scan is exhausted or the batch limit
-					// stopped it. HasStoppedBeforeEnd distinguishes them, and
-					// conflating the two would silently truncate the count.
-					if !r.HasStoppedBeforeEnd() {
-						batchDone = true
-						return nil, nil
-					}
-					c, bErr := r.GetContinuation().ToBytes()
-					if bErr != nil {
-						return nil, bErr
-					}
-					if c == nil {
-						batchDone = true
-					}
-					batchContinuation = c
-					return nil, nil
-				}
-				rec := r.GetValue()
-				if rec != nil && rec.RecordType != nil {
-					name := rec.RecordType.Name
-					// The cap has to fire DURING the scan or it bounds nothing.
-					// Applying it only to the finished tally — which is what this
-					// did — reads and decodes every row of a million-row type and
-					// then throws the number away, so the knob documented as
-					// limiting work limited only the output.
-					//
-					// Once a type is over, it is ABANDONED: no further counting,
-					// and it lands in Skipped. The count is then meaningless and
-					// is not reported, which is the same contract as before —
-					// absent, never partial — reached without the work.
-					batchCounts[name]++
-					if opts.MaxRecordsPerType > 0 &&
-						counts[name]+batchCounts[name] > opts.MaxRecordsPerType {
-						// Stop here: nothing collected after this point can be
-						// used, so reading it is pure cost.
-						batchCapped[name] = struct{}{}
-						batchScanned++
-						return nil, nil
-					}
-				}
-				batchScanned++
-			}
-		})
-		_ = res
+		batch, err := collectStatisticsBatch(ctx, db, storeBuilder, opts, continuation, counts, storeSubspace)
 		if err != nil {
 			return nil, err
 		}
+		if storeSubspace == nil {
+			storeSubspace = batch.storeSubspace
+		}
+		declaredTypes = batch.declaredTypes
 		// The batch committed: fold its tally in exactly once.
-		for name, c := range batchCounts {
+		for name, c := range batch.counts {
 			counts[name] += c
 		}
-		scanned += batchScanned
-		if batchVersion != 0 && (collectedAtVersion == 0 || batchVersion < collectedAtVersion) {
-			collectedAtVersion = batchVersion
+		scanned += batch.scanned
+		if batch.version != 0 && (collectedAtVersion == 0 || batch.version < collectedAtVersion) {
+			collectedAtVersion = batch.version
 		}
-		for name := range batchCapped {
+		for name := range batch.capped {
 			cappedTypes[name] = struct{}{}
 		}
-		continuation = batchContinuation
+		continuation = batch.continuation
 		if len(cappedTypes) > 0 {
 			// Aborted. Store nothing: a partial pass has partial counts for every
 			// type it had not finished, and writing those would be worse than the
 			// capped type's absence — a wrong number for a table nobody capped.
 			break
 		}
-		if batchDone {
+		if batch.done {
 			break
 		}
 	}
 
 	if len(cappedTypes) > 0 {
-		report := &CollectionReport{
-			Collected:      map[string]RecordTypeStatistic{},
-			Skipped:        map[string]string{},
-			RecordsScanned: scanned,
-		}
-		for name := range cappedTypes {
-			report.Skipped[name] = fmt.Sprintf(
-				"exceeds MaxRecordsPerType (%d); collection aborted and stored nothing",
-				opts.MaxRecordsPerType)
-		}
-		return report, nil
+		return buildAbortedCollectionReport(cappedTypes, scanned, opts.MaxRecordsPerType), nil
 	}
 
-	// SEED EVERY DECLARED TYPE AT ZERO.
+	if storeSubspace == nil {
+		// A successful collection must persist its report; missing the store
+		// subspace is an invariant failure, not an empty successful refresh.
+		return nil, fmt.Errorf(
+			"internal: collection finished without resolving the store subspace, so nothing was persisted")
+	}
+	report := buildCollectionReport(counts, declaredTypes, collectedAtVersion, scanned)
+	nowNanos, wErr := writeStatistics(ctx, db, stats, storeSubspace, report, collectedAtVersion, opts.Tags)
+	if wErr != nil {
+		return nil, wErr
+	}
+	// Stamp the returned report from what was actually PERSISTED, so a caller
+	// reading report.Collected sees the same instant a reader will.
+	for name, st := range report.Collected {
+		st.CollectedAtUnixNanos = nowNanos
+		report.Collected[name] = st
+	}
+	return report, nil
+}
+
+// PER-ATTEMPT accumulators. db.Run RETRIES its closure — that is the
+// whole point of a transactor — and a batch that trips
+// transaction_too_old after tallying most of its rows re-runs from the
+// same continuation and re-reads them. Tallying straight into the
+// durable counters would then add those rows twice.
+//
+// It fails in the worst possible direction: a retry is likeliest on the
+// LONGEST batches, so the inflation lands preferentially on the biggest
+// tables — the ones a join-order decision is most sensitive to — and it
+// is silent, because an inflated count is a perfectly well-formed number
+// that every gate downstream passes through.
+//
+// So each attempt accumulates into its own map, RESET at the top of the
+// closure, and the merge in CollectStatistics happens only after Run returns without
+// error, i.e. exactly once per committed batch.
+//
+// The outer variables written inside this closure split into two
+// groups with different safety arguments. They are ENUMERATED, not
+// counted, and not left to a grep. A list can be checked against the
+// code by reading it; every attempt here to state the same thing as a
+// number or a command has drifted instead — naming three while seven
+// are written, counting assignments and missing the increments, and two
+// counting commands that each absorbed something they should not have.
+// One of those was a write-only batch counter that nothing read; it
+// is deleted now, which is the actual lesson. The arithmetic was never
+// the thing worth pinning; the grouping is.
+//
+// FIVE are the per-attempt accumulators (batchCounts, batchScanned,
+// batchContinuation, batchDone, batchVersion). They are assigned here
+// BECAUSE they are reset here; that reset is the fix.
+//
+// batchVersion joined them when the run stopped being stamped by its
+// LAST batch and started being stamped by its OLDEST. As an overwrite it
+// was idempotent; as a minimum it is an accumulator, and a retried
+// attempt's version describes reads that were discarded. Merging after
+// Run returns keeps the minimum over versions that contributed data.
+//
+// TWO are not accumulators — storeSubspace above and declaredTypes on
+// the next line — and they are safe under retry by IDEMPOTENCE: each is
+// an overwrite with a value the same attempt would produce again. That is
+// a weaker property than the accumulators get, so it is stated rather
+// than glossed.
+//
+// What is checkable by reading is the narrower claim that matters:
+// no DURABLE counter is touched in here. Counters ARE incremented —
+// batchScanned and batchCounts, two lines of the scan loop — but they
+// are the per-attempt locals reset at the top, and the MERGE into the
+// durable counts runs only after Run returns without error. So a retry
+// cannot add anything twice, which is the failure this structure exists
+// to prevent and the one idempotence would not have covered.
+//
+// The merge is what carries that, not the seeding further down: seeding
+// assigns zero to declared types the scan never saw, so it cannot
+// double anything and is not part of this argument.
+func collectStatisticsBatch(
+	ctx context.Context,
+	db *FDBDatabase,
+	storeBuilder func(*FDBRecordContext) (*FDBRecordStore, error),
+	opts CollectOptions,
+	continuation []byte,
+	priorCounts map[string]int64,
+	storeSubspace subspace.Subspace,
+) (statsBatchResult, error) {
+	var res statsBatchResult
+	_, err := db.Run(ctx, func(rtx *FDBRecordContext) (any, error) {
+		if err := applyTags(rtx.Transaction(), opts.Tags); err != nil {
+			return nil, err
+		}
+		res = statsBatchResult{
+			counts:        make(map[string]int64),
+			continuation:  continuation,
+			capped:        make(map[string]struct{}),
+			storeSubspace: storeSubspace,
+		}
+		store, declared, v, err := openStatisticsStoreAndVersion(rtx, storeBuilder, &res.storeSubspace)
+		if err != nil {
+			return nil, err
+		}
+		res.declaredTypes = declared
+		res.version = v
+		props := collectScanProperties(rtx, opts)
+		cur := store.ScanRecords(res.continuation, props)
+		defer func() { _ = cur.Close() }()
+		return nil, scanStatisticsBatch(ctx, cur, priorCounts, &res, opts.MaxRecordsPerType)
+	})
+	return res, err
+}
+
+// REFUSE UNMODELED SYNTHETIC TYPES HERE, not only at the SQL and fleet
+// boundaries. RecordTypes() deliberately OMITS joined and unnested
+// declarations -- this port carries them opaquely -- so for such metadata
+// the line below returns a PARTIAL view, and a run over it writes a header
+// vouching for a set that can never be complete. The reader below the
+// relational layer has no completeness gate to catch that.
+//
+// The two callers inside this repo already refuse it before opening a
+// store, which is cheaper and says so earlier. This is the check that
+// makes the invariant belong to the COLLECTOR rather than to whoever
+// happens to call it -- the same reason the entry stamps are set by the
+// writer instead of trusted from its caller.
+func openStatisticsStoreAndVersion(
+	rtx *FDBRecordContext,
+	storeBuilder func(*FDBRecordContext) (*FDBRecordStore, error),
+	storeSubspace *subspace.Subspace,
+) (*FDBRecordStore, map[string]*RecordType, int64, error) {
+	store, sErr := storeBuilder(rtx)
+	if sErr != nil {
+		return nil, nil, 0, sErr
+	}
+	if *storeSubspace == nil {
+		*storeSubspace = store.Subspace()
+	}
+	if md := store.GetRecordMetaData(); md.DeclaresSyntheticRecordTypes() {
+		return nil, nil, 0, &SyntheticRecordTypesNotModeledError{
+			TypeNames: md.SyntheticRecordTypeNames(),
+		}
+	}
+	declaredTypes := store.GetRecordMetaData().RecordTypes()
+	// The read version of the LAST batch stamps the run. Collection
+	// spans transactions, so no single version describes all of it;
+	// this one bounds how recent the newest reading is.
 	//
-	// Counting only what the scan observed would leave a declared type with no
-	// rows ABSENT — and the reader requires every declared type to be present,
-	// so ONE empty table would refuse statistics for the whole schema,
-	// permanently, until somebody inserted a row. A freshly created schema is
-	// mostly empty tables, so the feature would be off exactly where it had just
-	// been switched on.
+	// Propagated, not swallowed, and the argument is stronger here than
+	// on the read side: this version is PERSISTED. Swallowing it stamps
+	// the entry with 0 or with a previous batch's version, the freshness
+	// gate then refuses the schema on every plan, and the operator sees
+	// a silent refusal instead of the cluster's actual error.
+	v, vErr := rtx.ReadTransaction(true).GetReadVersion().Get()
+	if vErr != nil {
+		return nil, nil, 0, vErr
+	}
+	// THE OLDEST batch stamps the run, not the newest.
 	//
-	// An exact 0 from a full scan is as trustworthy as an exact 5, and it is not
-	// a hazard downstream: NewCollectedStatistics clamps a count below 1 up to 1,
-	// so an empty table costs as a one-row table rather than collapsing every
-	// cost above it to zero. ABSENT stays reserved for "not counted" — a capped
-	// type — which is a different fact from "counted, and there were none".
+	// Collection spans transactions, so no single version describes all of
+	// it. Recording the LAST one dates the set by its most recent reading,
+	// which makes the whole set look as fresh as its freshest part -- so a
+	// long collection can hold counts already past the freshness bound while
+	// the reader treats the set as good for another full window.
+	//
+	// The oldest is the conservative direction: age is then judged from the
+	// stalest observation in the set, so the gate expires it no later than
+	// the truth and never later than it should.
+	return store, declaredTypes, v, nil
+}
+
+// BOUND THE BATCH BY TIME AND BYTES, NOT ONLY BY ROWS.
+//
+// A row limit alone bounds nothing an FDB transaction cares about: a
+// record can be a hundred bytes or, split across KV pairs, hundreds of
+// kilobytes, so the default 1000-row batch is anywhere from ~100KB to
+// hundreds of megabytes. The large end exceeds the 5s limit, db.Run
+// retries it, and it exceeds the limit again -- so collection fails on
+// exactly the stores whose size makes it worth collecting.
+//
+// FailOnScanLimitReached stays false (the default), so reaching either
+// limit STOPS the cursor with a continuation rather than erroring. The
+// loop below already routes HasStoppedBeforeEnd through that
+// continuation, so a bounded batch resumes in the next transaction and
+// the total stays exact.
+//
+// Built from DefaultExecutePropertiesIn, never a bare struct literal.
+// The zero value gets three separate behaviours by accident: ScanState
+// nil (the seeded-simulation seam -- see ScanState's doc comment, which
+// names the raw-literal case exactly), StreamingModeSmall (the slowest
+// mode, on a job that is nothing but a full-store scan), and snapshot
+// isolation.
+//
+// Snapshot is right here, so it is set EXPLICITLY rather than inherited:
+// a serializable full-store scan adds a read conflict range over the
+// whole store, so any concurrent write would abort a collection that is
+// by design an offline job running against a live store. Counting is a
+// read; it must not make writers fail.
+func collectScanProperties(rtx *FDBRecordContext, opts CollectOptions) ScanProperties {
+	return ScanProperties{
+		ExecuteProperties: DefaultExecutePropertiesIn(rtx.Env()).
+			WithIsolationLevel(IsolationLevelSnapshot).
+			WithReturnedRowLimit(opts.batchSize()).
+			WithTimeLimit(opts.timeLimit()).
+			WithScannedBytesLimit(opts.scannedBytesLimit()),
+		CursorStreamingMode: StreamingModeIterator,
+	}
+}
+
+// The cap has to fire DURING the scan or it bounds nothing.
+// Applying it only to the finished tally — which is what this
+// did — reads and decodes every row of a million-row type and
+// then throws the number away, so the knob documented as
+// limiting work limited only the output.
+//
+// Once a type is over, it is ABANDONED: no further counting,
+// and it lands in Skipped. The count is then meaningless and
+// is not reported, which is the same contract as before —
+// absent, never partial — reached without the work.
+func scanStatisticsBatch(
+	ctx context.Context,
+	cur RecordCursor[*FDBStoredRecord[proto.Message]],
+	priorCounts map[string]int64,
+	res *statsBatchResult,
+	maxPerType int64,
+) error {
+	for {
+		r, cErr := cur.OnNext(ctx)
+		if cErr != nil {
+			return cErr
+		}
+		if !r.HasNext() {
+			// No next: either the scan is exhausted or the batch limit
+			// stopped it. HasStoppedBeforeEnd distinguishes them, and
+			// conflating the two would silently truncate the count.
+			if !r.HasStoppedBeforeEnd() {
+				res.done = true
+				return nil
+			}
+			c, bErr := r.GetContinuation().ToBytes()
+			if bErr != nil {
+				return bErr
+			}
+			if c == nil {
+				res.done = true
+			}
+			res.continuation = c
+			return nil
+		}
+		rec := r.GetValue()
+		if rec != nil && rec.RecordType != nil {
+			name := rec.RecordType.Name
+			res.counts[name]++
+			if maxPerType > 0 && priorCounts[name]+res.counts[name] > maxPerType {
+				// Stop here: nothing collected after this point can be
+				// used, so reading it is pure cost.
+				res.capped[name] = struct{}{}
+				res.scanned++
+				return nil
+			}
+		}
+		res.scanned++
+	}
+}
+
+func buildAbortedCollectionReport(cappedTypes map[string]struct{}, scanned, maxPerType int64) *CollectionReport {
+	report := &CollectionReport{
+		Collected:      map[string]RecordTypeStatistic{},
+		Skipped:        map[string]string{},
+		RecordsScanned: scanned,
+	}
+	for name := range cappedTypes {
+		report.Skipped[name] = fmt.Sprintf(
+			"exceeds MaxRecordsPerType (%d); collection aborted and stored nothing",
+			maxPerType)
+	}
+	return report
+}
+
+// SEED EVERY DECLARED TYPE AT ZERO.
+//
+// Counting only what the scan observed would leave a declared type with no
+// rows ABSENT — and the reader requires every declared type to be present,
+// so ONE empty table would refuse statistics for the whole schema,
+// permanently, until somebody inserted a row. A freshly created schema is
+// mostly empty tables, so the feature would be off exactly where it had just
+// been switched on.
+//
+// An exact 0 from a full scan is as trustworthy as an exact 5, and it is not
+// a hazard downstream: NewCollectedStatistics clamps a count below 1 up to 1,
+// so an empty table costs as a one-row table rather than collapsing every
+// cost above it to zero. ABSENT stays reserved for "not counted" — a capped
+// type — which is a different fact from "counted, and there were none".
+func buildCollectionReport(
+	counts map[string]int64,
+	declaredTypes map[string]*RecordType,
+	collectedAtVersion, scanned int64,
+) *CollectionReport {
 	for name := range declaredTypes {
 		if _, seen := counts[name]; !seen {
 			counts[name] = 0
@@ -585,24 +658,7 @@ func CollectStatistics(
 			CollectedAtVersion: collectedAtVersion,
 		}
 	}
-
-	if storeSubspace == nil {
-		// A successful collection must persist its report; missing the store
-		// subspace is an invariant failure, not an empty successful refresh.
-		return nil, fmt.Errorf(
-			"internal: collection finished without resolving the store subspace, so nothing was persisted")
-	}
-	nowNanos, wErr := writeStatistics(ctx, db, stats, storeSubspace, report, collectedAtVersion, opts.Tags)
-	if wErr != nil {
-		return nil, wErr
-	}
-	// Stamp the returned report from what was actually PERSISTED, so a caller
-	// reading report.Collected sees the same instant a reader will.
-	for name, st := range report.Collected {
-		st.CollectedAtUnixNanos = nowNanos
-		report.Collected[name] = st
-	}
-	return report, nil
+	return report
 }
 
 // writeStatistics replaces a store's statistics atomically: the previous set is
@@ -653,276 +709,4 @@ func writeStatistics(
 		return nil, nil
 	})
 	return nanos, err
-}
-
-// ReadRunner runs a read-only body with retries: an *FDBDatabase, or a caller's
-// runner that configures each transaction (timeout, tags) first.
-type ReadRunner interface {
-	RunRead(ctx context.Context, fn func(fdb.ReadTransaction) (any, error)) (any, error)
-}
-
-// ReadStatistics returns the statistics collected for one store, or ok=false if
-// there are none. It is a SNAPSHOT read: a planner read must never add a
-// conflict range, or planning could make a transaction retry.
-//
-// Absent, malformed and unknown-format all return ok=false. There is no partial
-// success: a caller gets a usable set or nothing.
-func ReadStatistics(
-	ctx context.Context,
-	db *FDBDatabase,
-	stats StatisticsSubspace,
-	storeSubspace subspace.Subspace,
-) (StoreStatistics, bool, error) {
-	out, ok, _, err := ReadStatisticsAt(ctx, db, stats, storeSubspace)
-	return out, ok, err
-}
-
-// StatisticsReadRefusal names WHY a statistics read produced no usable set.
-//
-// It exists because a bool cannot: ReadStatisticsAt has seven distinct ways to
-// decline, and collapsing them into ok=false made the refusals
-// INDISTINGUISHABLE TO TESTS. Two separate checks were found dead that way --
-// each pinned by a spec asserting ok==false, each silently superseded by a
-// later check that refused the same fixture first, and nothing went red at the
-// moment either was superseded. Fixtures cannot fix that: an undecodable entry
-// has no stamps BY CONSTRUCTION, so no fixture can make the decode arm the only
-// thing able to refuse it.
-//
-// Asserting the REASON makes the mutation matrix diagonal by construction, and
-// means the next arm added cannot inherit an older arm's test.
-type StatisticsReadRefusal string
-
-const (
-	// StatisticsReadOK — a usable set.
-	StatisticsReadOK StatisticsReadRefusal = ""
-	// StatisticsReadAbsent — nothing is stored here at all: no header AND no
-	// entries. The ordinary "never collected" case, and the ONLY refusal that
-	// means the store is empty.
-	StatisticsReadAbsent StatisticsReadRefusal = "no statistics stored"
-	// StatisticsReadHeaderMissing — per-type entries survive but the header does
-	// not. DISTINCT from Absent: something IS stored, and reporting it as
-	// absence tells an operator the store is empty while it holds orphaned
-	// entries that a collect would clear. The header is what makes a set
-	// vouchable, so entries without one are torn, not missing.
-	StatisticsReadHeaderMissing StatisticsReadRefusal = "entries present with no header"
-	// StatisticsReadUndecodableKey — an entry key this build cannot parse.
-	StatisticsReadUndecodableKey StatisticsReadRefusal = "entry key could not be decoded"
-	// StatisticsReadUnknownIntegerKey — an integer key that is not THE header;
-	// record-type names are strings, so this is corruption or a newer layout.
-	StatisticsReadUnknownIntegerKey StatisticsReadRefusal = "unknown integer entry key"
-	// StatisticsReadNonStringKey — a key element that is neither the header
-	// integer nor a record-type string.
-	StatisticsReadNonStringKey StatisticsReadRefusal = "entry key is neither header nor record type"
-	// StatisticsReadUndecodableValue — an entry value this build cannot decode.
-	StatisticsReadUndecodableValue StatisticsReadRefusal = "entry value could not be decoded"
-	// StatisticsReadCountMismatch — more or fewer entries than the header says
-	// the write put down.
-	StatisticsReadCountMismatch StatisticsReadRefusal = "entry count disagrees with the header"
-	// StatisticsReadVersionMismatch — an entry carrying a version that is not
-	// the header's, so it came from a different collection run.
-	StatisticsReadVersionMismatch StatisticsReadRefusal = "entry version disagrees with the header"
-	// StatisticsReadTimestampMismatch — same, for the timestamp. SPLIT from the
-	// version case deliberately: they are two arms of one condition, and a
-	// single shared reason would leave their specs unable to tell each other
-	// apart -- which is the exact confound this type exists to remove. The
-	// timestamp arm shipped undriven once already because the only spec covering
-	// the pair moved the version.
-	StatisticsReadTimestampMismatch StatisticsReadRefusal = "entry timestamp disagrees with the header"
-)
-
-// ReadStatisticsAtWithRefusal is ReadStatistics plus the cluster version the
-// read was taken at, from the SAME transaction, and why an unusable set was refused.
-//
-// The freshness gate needs both, and taking them separately costs a second
-// round-trip on every uncached plan — for two numbers that are only meaningful
-// relative to each other. Reading them together also removes a real (if narrow)
-// window in which the entry could be replaced between the two reads, which
-// would compare one run's stamp against a version drawn after another run.
-func ReadStatisticsAtWithRefusal(
-	ctx context.Context,
-	db ReadRunner,
-	stats StatisticsSubspace,
-	storeSubspace subspace.Subspace,
-	tags ...string,
-) (StoreStatistics, StatisticsReadRefusal, int64, error) {
-	target := stats.forStore(storeSubspace)
-	var out StoreStatistics
-	var found bool
-	var readVersion int64
-	var refusal StatisticsReadRefusal
-	// headerTypeCount is the entry count the WRITE recorded; it is compared with
-	// what this read actually assembled. Reset per attempt with everything else.
-	var headerTypeCount int64
-	// RunRead, not Run: this is on the PLAN path, and Run opens a read-write
-	// transaction and pays a commit round-trip for a read that writes nothing.
-	//
-	// RunRead RETRIES, exactly as Run does, so everything the closure produces is
-	// RESET at its top. This is the same hazard CollectStatistics guards against
-	// one function away, and it bites differently here: a retry after a
-	// concurrent ClearStatistics would otherwise keep attempt 1's entries and
-	// found=true while taking attempt 2's read version — stale statistics wearing
-	// a fresh stamp, which is precisely what the freshness gate exists to reject.
-	_, err := db.RunRead(ctx, func(rtx fdb.ReadTransaction) (any, error) {
-		if tErr := applyTagsTo(rtx.Options(), tags); tErr != nil {
-			return nil, tErr
-		}
-		out = StoreStatistics{PerType: make(map[string]RecordTypeStatistic)}
-		found = false
-		readVersion = 0
-		refusal = StatisticsReadOK
-		headerTypeCount = 0
-		// Propagate rather than swallow: the freshness gate turns a missing
-		// version into a refusal either way, but an operator asking WHY wants
-		// the cluster's own error, not a generic "no version" sentinel.
-		v, vErr := rtx.GetReadVersion().Get()
-		if vErr != nil {
-			return nil, vErr
-		}
-		readVersion = v
-		begin, end := target.FDBRangeKeys()
-		kvs, rErr := rtx.Snapshot().GetRange(
-			fdb.KeyRange{Begin: fdb.Key(begin.FDBKey()), End: fdb.Key(end.FDBKey())},
-			fdb.RangeOptions{}).GetSliceWithError()
-		if rErr != nil {
-			return nil, rErr
-		}
-		for _, kv := range kvs {
-			key, uErr := target.Unpack(kv.Key)
-			if uErr != nil || len(key) != 1 {
-				// Same reasoning as an undecodable VALUE below: a key this build
-				// cannot parse is a set it cannot vouch for, and skipping it
-				// returns the rest with ok=true — the partial answer the
-				// all-or-nothing contract exists to forbid.
-				refusal = StatisticsReadUndecodableKey
-				return nil, nil
-			}
-			// The header is discriminated by tuple ELEMENT TYPE, not by a
-			// reserved name. A string element is a record type; the integer
-			// element is the header, and no record-type name can produce one.
-			// A reserved string like "__header__" is reachable: Java-authored
-			// metadata may legally declare a type with that exact name, whose
-			// per-type write would then overwrite the header — after which the
-			// type is missing and completeness can never pass.
-			isHeader := false
-			if n, isInt := key[0].(int64); isInt {
-				if hdr, ok := statisticsHeaderKey[0].(int64); !ok || n != hdr {
-					// An integer key that is not THE header cannot be a record
-					// type — names are strings — so it is corruption or a newer
-					// writer's layout. Skipping it and returning the rest is the
-					// same partial answer a malformed value would give.
-					refusal = StatisticsReadUnknownIntegerKey
-					return nil, nil
-				}
-				isHeader = true
-			}
-			name, isStr := key[0].(string)
-			if !isHeader && !isStr {
-				refusal = StatisticsReadNonStringKey
-				return nil, nil
-			}
-			st, ok := unpackStatistic(kv.Value)
-			if !ok {
-				// NOT a skip. This function promises all-or-nothing, and skipping
-				// one malformed entry while the header stays valid returns a
-				// PARTIAL map with ok=true — the shape the completeness gate is
-				// built to make impossible, handed to it pre-broken. A caller
-				// below the relational layer has no gate at all.
-				refusal = StatisticsReadUndecodableValue
-				return nil, nil
-			}
-			if isHeader {
-				out.CollectedAtVersion = st.CollectedAtVersion
-				out.CollectedAtUnixNanos = st.CollectedAtUnixNanos
-				headerTypeCount = st.Count
-				found = true
-				continue
-			}
-			out.PerType[name] = st
-		}
-		return nil, nil
-	})
-	if err != nil {
-		return StoreStatistics{}, StatisticsReadOK, 0, err
-	}
-	// The HEADER is what makes a set usable. Per-type entries without it are a
-	// torn or hand-written state, and the run's own stamps are what expiry is
-	// judged on.
-	if refusal != StatisticsReadOK {
-		// All-or-nothing: a set with an entry this build cannot read is not a
-		// usable set, and reporting the rest of it would be a partial answer
-		// wearing a complete one's shape.
-		return StoreStatistics{}, refusal, readVersion, nil
-	}
-	if !found {
-		// ENTRIES WITHOUT A HEADER ARE TORN, NOT ABSENT. The loop above populates
-		// PerType regardless of whether the header turned up, so a range holding
-		// per-type keys whose header was deleted lands here with a non-empty map
-		// -- and calling that "nothing is stored" is the same absent-versus-stored
-		// conflation this reader exists to remove, at the one arm that had not
-		// been split yet.
-		if len(out.PerType) > 0 {
-			return StoreStatistics{}, StatisticsReadHeaderMissing, readVersion, nil
-		}
-		return StoreStatistics{}, StatisticsReadAbsent, readVersion, nil
-	}
-	// Header and entries are written atomically; a count mismatch identifies
-	// an inconsistent stored set, which must not be reported as absent.
-	if int64(len(out.PerType)) != headerTypeCount {
-		return StoreStatistics{}, StatisticsReadCountMismatch, readVersion, nil
-	}
-	// EVERY ENTRY MUST CARRY THE HEADER'S OWN STAMPS.
-	//
-	// writeStatistics puts the header and every entry down in ONE transaction and
-	// stamps them all with the same version and nanos, so on any set this library
-	// wrote they agree. A disagreement means at least one entry came from a
-	// DIFFERENT collection run.
-	//
-	// The count check above does not catch that: replacing one entry in place
-	// leaves the number of keys unchanged, so the set passes as whole while
-	// mixing an old count with the header's fresh version -- and the freshness
-	// gate, which reads only the header, then judges the stale count fresh. That
-	// is the all-or-nothing contract broken in the one direction the gates above
-	// cannot see, because every one of them is looking at the header.
-	for _, st := range out.PerType {
-		if st.CollectedAtVersion != out.CollectedAtVersion {
-			return StoreStatistics{}, StatisticsReadVersionMismatch, readVersion, nil
-		}
-		if st.CollectedAtUnixNanos != out.CollectedAtUnixNanos {
-			return StoreStatistics{}, StatisticsReadTimestampMismatch, readVersion, nil
-		}
-	}
-	return out, StatisticsReadOK, readVersion, nil
-}
-
-// ClearStatistics removes a store's statistics.
-func ClearStatistics(
-	ctx context.Context,
-	db *FDBDatabase,
-	stats StatisticsSubspace,
-	storeSubspace subspace.Subspace,
-	tags ...string,
-) error {
-	target := stats.forStore(storeSubspace)
-	_, err := db.Run(ctx, func(rtx *FDBRecordContext) (any, error) {
-		if tErr := applyTags(rtx.Transaction(), tags); tErr != nil {
-			return nil, tErr
-		}
-		begin, end := target.FDBRangeKeys()
-		rtx.Transaction().ClearRange(fdb.KeyRange{Begin: fdb.Key(begin.FDBKey()), End: fdb.Key(end.FDBKey())})
-		return nil, nil
-	})
-	return err
-}
-
-// ReadStatisticsAt reduces ReadStatisticsAtWithRefusal to a usability boolean.
-// Use the WithRefusal form to distinguish or report absent, torn, and unreadable sets.
-func ReadStatisticsAt(
-	ctx context.Context,
-	db *FDBDatabase,
-	stats StatisticsSubspace,
-	storeSubspace subspace.Subspace,
-	tags ...string,
-) (StoreStatistics, bool, int64, error) {
-	out, refusal, version, err := ReadStatisticsAtWithRefusal(ctx, db, stats, storeSubspace, tags...)
-	return out, err == nil && refusal == StatisticsReadOK, version, err
 }

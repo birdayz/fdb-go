@@ -224,70 +224,86 @@ func (m *atomicMutationIndexMaintainer) updateInsertOnlyGrouped(
 
 	// Single-field grouping (gc=1): try scalarEvaluator on first child.
 	if gc == 1 {
-		comp, ok := gke.wholeKey.(*CompositeKeyExpression)
-		if !ok {
-			return false, nil
-		}
-		if len(comp.expressions) == 0 {
-			return false, nil
-		}
-		// Try int64Evaluator for zero-alloc group key packing.
-		var fdbKey fdb.Key
-		if ie, ok := comp.expressions[0].(int64Evaluator); ok {
-			groupInt64, valid, err := ie.EvaluateInt64(newRecord, newRecord.Record)
-			if err != nil {
-				return false, nil
-			}
-			if !valid {
-				return false, nil
-			}
-			fdbKey = fdb.Key(tuple.Pack1WithPrefix(m.indexSubspace.Bytes(), groupInt64))
-		} else if se, ok := comp.expressions[0].(scalarEvaluator); ok {
-			groupVal, err := se.EvaluateScalar(newRecord, newRecord.Record)
-			if err != nil {
-				return false, nil
-			}
-			fdbKey = fdb.Key(tuple.Pack1WithPrefix(m.indexSubspace.Bytes(), tuple.TupleElement(groupVal)))
-		} else {
-			return false, nil
-		}
-
-		// For SUM: extract the sum value and apply inline to avoid int64→any boxing.
-		if _, isSumMut := m.mutation.(*sumMutation); isSumMut && len(comp.expressions) > 1 {
-			var sumInt64 int64
-			if ie, ok := comp.expressions[1].(int64Evaluator); ok {
-				val, valid, err := ie.EvaluateInt64(newRecord, newRecord.Record)
-				if err != nil || !valid {
-					return false, nil
-				}
-				sumInt64 = val
-			} else if se2, ok := comp.expressions[1].(scalarEvaluator); ok {
-				val, err := se2.EvaluateScalar(newRecord, newRecord.Record)
-				if err != nil || val == nil {
-					return false, nil
-				}
-				sumInt64, err = toInt64(val)
-				if err != nil {
-					return true, fmt.Errorf("sum index %q: %w", m.index.Name, err)
-				}
-			} else {
-				return false, nil
-			}
-			if err := checkKeyValueSizes(m.index, newRecord.PrimaryKey, fdbKey, nil); err != nil {
-				return true, err
-			}
-			// Inline SUM mutation with stack-allocated param buffer.
-			var sumParam [8]byte
-			binary.LittleEndian.PutUint64(sumParam[:], uint64(sumInt64))
-			m.tx.AddBytes(fdbKey, sumParam[:])
-			m.clearIfZero(fdbKey)
-			return true, nil
-		}
-
-		return m.applyInsertMutation(fdbKey, nil, gc, newRecord, gke)
+		return m.updateInsertOnlySingleGroup(gke, gc, newRecord)
 	}
 
 	// Multi-field grouping (gc > 1): try directPacker on the grouping fields.
+	return m.updateInsertOnlyMultiGroup(gke, gc, newRecord)
+}
+
+func (m *atomicMutationIndexMaintainer) updateInsertOnlySingleGroup(
+	gke *GroupingKeyExpression,
+	gc int,
+	newRecord *FDBStoredRecord[proto.Message],
+) (bool, error) {
+	comp, ok := gke.wholeKey.(*CompositeKeyExpression)
+	if !ok {
+		return false, nil
+	}
+	if len(comp.expressions) == 0 {
+		return false, nil
+	}
+	// Try int64Evaluator for zero-alloc group key packing.
+	var fdbKey fdb.Key
+	if ie, ok := comp.expressions[0].(int64Evaluator); ok {
+		groupInt64, valid, err := ie.EvaluateInt64(newRecord, newRecord.Record)
+		if err != nil {
+			return false, nil
+		}
+		if !valid {
+			return false, nil
+		}
+		fdbKey = fdb.Key(tuple.Pack1WithPrefix(m.indexSubspace.Bytes(), groupInt64))
+	} else if se, ok := comp.expressions[0].(scalarEvaluator); ok {
+		groupVal, err := se.EvaluateScalar(newRecord, newRecord.Record)
+		if err != nil {
+			return false, nil
+		}
+		fdbKey = fdb.Key(tuple.Pack1WithPrefix(m.indexSubspace.Bytes(), tuple.TupleElement(groupVal)))
+	} else {
+		return false, nil
+	}
+
+	// For SUM: extract the sum value and apply inline to avoid int64→any boxing.
+	if _, isSumMut := m.mutation.(*sumMutation); isSumMut && len(comp.expressions) > 1 {
+		var sumInt64 int64
+		if ie, ok := comp.expressions[1].(int64Evaluator); ok {
+			val, valid, err := ie.EvaluateInt64(newRecord, newRecord.Record)
+			if err != nil || !valid {
+				return false, nil
+			}
+			sumInt64 = val
+		} else if se2, ok := comp.expressions[1].(scalarEvaluator); ok {
+			val, err := se2.EvaluateScalar(newRecord, newRecord.Record)
+			if err != nil || val == nil {
+				return false, nil
+			}
+			sumInt64, err = toInt64(val)
+			if err != nil {
+				return true, fmt.Errorf("sum index %q: %w", m.index.Name, err)
+			}
+		} else {
+			return false, nil
+		}
+		if err := checkKeyValueSizes(m.index, newRecord.PrimaryKey, fdbKey, nil); err != nil {
+			return true, err
+		}
+		// Inline SUM mutation with stack-allocated param buffer.
+		var sumParam [8]byte
+		binary.LittleEndian.PutUint64(sumParam[:], uint64(sumInt64))
+		m.tx.AddBytes(fdbKey, sumParam[:])
+		m.clearIfZero(fdbKey)
+		return true, nil
+	}
+
+	return m.applyInsertMutation(fdbKey, nil, gc, newRecord, gke)
+}
+
+func (m *atomicMutationIndexMaintainer) updateInsertOnlyMultiGroup(
+	gke *GroupingKeyExpression,
+	gc int,
+	newRecord *FDBStoredRecord[proto.Message],
+) (bool, error) {
 	comp, ok := gke.wholeKey.(*CompositeKeyExpression)
 	if !ok || len(comp.expressions) < gc {
 		return false, nil
