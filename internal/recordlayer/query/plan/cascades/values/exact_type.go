@@ -827,9 +827,10 @@ func QuantifiedRowShapesAgree(left, right Type) bool {
 // right, whose bit already equals left's. A contract-abiding foreign left with a
 // matching payload therefore answered true before and answers false now.
 //
-// It is unreachable: the six Equals implementations under pkg/ are all in
-// type.go, the interface is satisfied nowhere else, and adding a seventh is what
-// would arm this. It is taken deliberately rather than papered over, because the
+// It is unreachable: the seven Equals implementations under pkg/ are all in
+// type.go, type_record.go, type_structured.go, and type_vector.go; the
+// interface is satisfied nowhere else, and adding an eighth is what would arm
+// this. It is taken deliberately rather than papered over, because the
 // alternative — dispatching an unknown left back through Equals with a rebuilt
 // operand — restores in full the two defects this function exists to remove, and
 // restores them for the one input class that does not exist.

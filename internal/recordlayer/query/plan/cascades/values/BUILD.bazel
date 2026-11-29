@@ -60,6 +60,10 @@ go_library(
         "temporal_text.go",
         "translation_map.go",
         "type.go",
+        "type_promotion.go",
+        "type_record.go",
+        "type_repository.go",
+        "type_structured.go",
         "type_vector.go",
         "uuid_parse.go",
         "value_andor.go",
@@ -484,6 +488,10 @@ go_test(
         "translation_map.go",
         "translation_map_merge_test.go",
         "type.go",
+        "type_promotion.go",
+        "type_record.go",
+        "type_repository.go",
+        "type_structured.go",
         "type_test.go",
         "type_vector.go",
         "type_vector_test.go",
@@ -633,4 +641,8 @@ go_test(
 # TestFreshConstructorsReallyAllocate can parse the constructors its allowlist
 # names. Without it that test fails loudly (it must never skip) rather than
 # leaving freshTypeConstructors unverified under a green target.
-exports_files(["type.go"])
+exports_files([
+    "type.go",
+    "type_record.go",
+    "type_structured.go",
+])

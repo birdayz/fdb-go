@@ -94,7 +94,7 @@ func TestLegColumnOwner_TheDestinationLegTypeCarriesNoLegTable(t *testing.T) {
 //
 // RecordType.Legs' own doc says "Equals/Hash ignore it — layout metadata only",
 // and the sibling test's comment repeated it. There is NO Hash method on
-// RecordType, on Type, or anywhere in values/type.go. So the second half of the
+// RecordType, on Type, or anywhere in values/type*.go. So the second half of the
 // claim named nothing, and a reader verifying it would have found no such method
 // and moved on — the most durable way for an unchecked claim to read as checked.
 //
