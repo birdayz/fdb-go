@@ -14,7 +14,8 @@ import (
 // condition is nobody's function argument and does not flatten (42804); the
 // operand of NOT, AND, OR and XOR, a parenthesised atom and every operand of a
 // comparison, arithmetic, IS, IN, BETWEEN, LIKE, subscript or function call do
-// (22000). A select item is walked as no WHERE clause is, as a HAVING is.
+// (22000). A select item is walked like a HAVING condition, not like a WHERE
+// condition.
 func TestASTWalkerMatchesTheANTLRWalkerOnAnArrayOfAOneFieldRecord(t *testing.T) {
 	t.Parallel()
 	snippets := []string{

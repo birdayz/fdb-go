@@ -1174,9 +1174,7 @@ case names are in backticks. Rows marked "read from source" cite the 4.14.2.0 so
 | `INFORMATION_SCHEMA` | 42703 `Unknown reference INFORMATION_SCHEMA.TABLES` (`information_schema_tables`, `information_schema_columns`); Java's system tables are `DATABASES`, `SCHEMAS` and `TEMPLATES` in `/__SYS` | Working system tables |
 | Date-part functions | 0AF00 `Unsupported operator YEAR` (`date_part_of_integer`); `EXTRACT(YEAR FROM v)` answers `v` unchanged (`extract_year`) | YEAR/MONTH/DAY/HOUR/MINUTE/SECOND/etc. `EXTRACT` is 0AF00 |
 | DATE and TIMESTAMP values | No temporal types: a `DATE`/`TIMESTAMP` column is 42F18 (`date_column`, `timestamp_column`), `CAST(… AS DATE/TIMESTAMP)` is 42601 (`cast_date`, `cast_timestamp`), `CURRENT_DATE`/`CURRENT_TIMESTAMP` are XX000 (`current_date`, `current_timestamp`) | Types of VALUES only (CAST, `CURRENT_DATE`/`CURRENT_TIMESTAMP`, a bound `time.Time`), carried as canonical UTC text in 0000-9999 whose order is the instant order. A DATE meeting a TIMESTAMP (comparison, IN, CASE, COALESCE, IFNULL, GREATEST, LEAST) is promoted to its midnight. A column spelled DATE/TIMESTAMP is STRING (the type is not persisted, so catalog bytes stay Java's), and a value against it compares text. Pinned by `temporal_promotion.yaml` and `expr/temporal_promotion_property_test.go` |
-| Parenthesized WHERE condition (`WHERE (v = 10)`) | `( … )` is a one-field record constructor: 42804 `expected boolean expression but got BOOLEAN AS _0` (`where_paren`). Parenthesized operands of AND/OR answer (`where_paren_compound`) | Evaluated as the condition. The condition is read as an operand, so an array of a one-field record inside it is flattened and refused: `WHERE ([(id)])` is 22000 INCOMPATIBLE_TYPE (Java 42804; probe cases where_paren, where_paren_paren and where_paren_promotion in `conformance/array_one_field_record_java_probe_test.go`) |
-| Bare `HAVING [(a)]` (an array of a one-field record as the whole HAVING condition) | 42803 `Invalid reference to non-grouping expression …`, whose message embeds the plan's generated alias (the array is not a grouping expression) | 42804 `expected boolean expression, got type ARRAY<…>`: the HAVING condition is walked as a predicate, and the lift refuses a non-boolean. The array is nobody's function argument, so it is not flattened (as in Java); only the SQLSTATE and message differ. Pinned by the having_bare case of `conformance/array_one_field_record_java_probe_test.go` and `tests/sql/select/array_one_field_record_fdb_test.go` |
-| Error order when an operand holds an array of a one-field record (`WHERE [(id)] = nosuch`) | Every operand is walked, and only then flattened (`toCallSiteArguments`): the unresolved name is reported first, 42703 | Each operand is flattened as it is walked, so the left operand's flatten failure (22000 INCOMPATIBLE_TYPE) comes before the right operand's unresolved name. With the unresolved name on the left (`nosuch = [(id)]`) both report 42703. Pinned by the where_flatten_before_resolve case of the same two files |
+| Parenthesized WHERE condition (`WHERE (v = 10)`) | `( … )` is a one-field record constructor: 42804 `expected boolean expression but got BOOLEAN AS _0` (`where_paren`). Parenthesized operands of AND/OR answer (`where_paren_compound`) | Evaluated as the condition (an array of a one-field record inside the parentheses is refused; see "An array of a one-field record") |
 | Simple CASE (`CASE expr WHEN val`) | `visitChildren` no-op that compares no WHEN: the ELSE for every row (`simple_case`), the last THEN without an ELSE (`simple_case_no_else`) | Correct evaluation |
 | Symbolic logical operators (`&&`, `\|\|`) | `SqlFunctionCatalogImpl` only registers `and`/`or`; 0AF00 `Unsupported operator &&` / `\|\|` (`symbolic_and`, `symbolic_or`). `\|\|` is logical OR in Java's grammar, not concatenation | Evaluated as AND/OR |
 | `XOR` operator | Not registered in `SqlFunctionCatalogImpl`; 0AF00 `Unsupported operator XOR` (`xor`) | SQL-standard XOR with NULL propagation |
@@ -1248,6 +1246,24 @@ Porting Java's mapping would have been wrong twice over: `ExceptionUtil.recordCo
 Class 54 ("program limit exceeded") is the honest class: the planner gave up because the query exceeded a configured budget, and simplifying it or raising the budget is a real remedy. `54F01` (`EXECUTION_LIMIT_REACHED`) is deliberately NOT reused — it means an *execution*-time limit and is tied to a scan/row continuation reason, so conflating plan-time with it would corrupt a meaning Java owns. `54F02` is unused in Java's enum, leaving room for Java to adopt it should it ever enable the caps.
 
 The Go error carries the counts Java's `addLogInfo` attaches (`max_task_count`/`task_count` and the queue and rule-match equivalents) via `cascades.PlannerBudgetExceededError`. Java's rule-match trip also attaches the rule call (`rule`); Go's does not.
+
+## An array of a one-field record (`ArrayOneFieldRecordJavaProbe`)
+
+`[(x)]` is an array whose element is a one-field record. Java flattens a one-field record
+wherever it is a function argument (`Expressions.toCallSiteArguments(true)`), and rebuilding the
+array around the flattened scalar fails promotion: 22000 INCOMPATIBLE_TYPE (`A value cannot be
+assigned to a variable …`). Go gives that answer on every shape except the rows below. Each Java
+behavior is measured on a live 4.14.2.0 JVM by `ArrayOneFieldRecordJavaProbe`
+(`conformance/array_one_field_record_java_probe_test.go`), which pins Java's and Go's answer per
+case; the case names are in backticks. `tests/sql/select/array_one_field_record_fdb_test.go` pins
+the same shapes end to end. In all three rows both engines refuse the query; only the SQLSTATE or
+the order of the errors differs.
+
+| Shape | Java behavior | Go behavior |
+|---|---|---|
+| The array as a parenthesized WHERE condition (`WHERE ([(id)])`) | 42804: the parentheses are a one-field record constructor, so the condition is not boolean (`where_paren`, `where_paren_paren`, `where_paren_promotion`) | 22000 INCOMPATIBLE_TYPE: Go reads a parenthesized condition as an operand (the parenthesized WHERE condition row of "Go-Only Extensions"), so the array inside it is flattened and refused |
+| Bare `HAVING [(a)]` (the array as the whole HAVING condition) | 42803 `Invalid reference to non-grouping expression …`, whose message embeds the plan's generated alias (`having_bare`) | 42804 `expected boolean expression, got type ARRAY<…>`: the HAVING condition is walked as a predicate and the lift refuses a non-boolean. The array is nobody's function argument, so it is not flattened, as in Java |
+| An operand holding the array next to an unresolved name (`WHERE [(id)] = nosuch`) | Every operand is walked and only then flattened (`toCallSiteArguments`): the unresolved name is reported first, 42703 (`where_flatten_before_resolve`) | Each operand is flattened as it is walked, so the left operand's flatten failure (22000) comes before the right operand's unresolved name. With the unresolved name on the left (`nosuch = [(id)]`) both report 42703 |
 
 ## Java Upstream Bugs (Go is correct, Java is wrong)
 

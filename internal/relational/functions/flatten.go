@@ -113,8 +113,10 @@ const incompatibleTypeMessage = "A value cannot be assigned to a variable becaus
 // its flattened children. A result type the new children cannot be promoted to
 // is Java's INCOMPATIBLE_TYPE: an array constructor refuses an element
 // (ReanchorResultTypeMismatch) and a PromoteValue refuses its new child
-// (*values.PromotionError), as PromoteValue.inject does. Anything else is not a
-// user error.
+// (*values.PromotionError), as PromoteValue.inject does. On this rebuild path a
+// PromotionError can only come from NewPromoteValueChecked over a non-nil
+// flattened child, so in practice it is a type refusal; its other, internal
+// reasons are not expected here. Anything else is not a user error.
 func flattenRebuildError(err error) error {
 	var res *values.ResolutionError
 	var promotion *values.PromotionError
