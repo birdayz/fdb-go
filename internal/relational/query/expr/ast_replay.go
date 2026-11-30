@@ -54,6 +54,9 @@ type Replay struct {
 	ordinalBefore int
 	macroParams   []macroParam
 	funcCat       *semantic.FunctionCatalog
+	// where is that the observed predicate walk was of a WHERE clause's
+	// expression.
+	where bool
 }
 
 // beginReplay snapshots r before a walk.
@@ -86,7 +89,11 @@ func (p *Replay) Run(kind WalkKind, e ast.Expr, b *Bindings, tokens *ast.Tokens)
 	r.trace = func(h Hit) { out.Hits = append(out.Hits, h) }
 	switch kind {
 	case WalkKindPredicate:
-		out.Predicate, out.Err = r.WalkPredicateAST(e)
+		if p.where {
+			out.Predicate, out.Err = r.WalkWherePredicateAST(e)
+		} else {
+			out.Predicate, out.Err = r.WalkPredicateAST(e)
+		}
 	case WalkKindExpression:
 		out.Value, out.Err = r.WalkExpressionAST(e)
 	case WalkKindProjection:

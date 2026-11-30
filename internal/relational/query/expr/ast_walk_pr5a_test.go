@@ -223,8 +223,8 @@ func TestASTWalkerMatchesTheANTLRWalkerOnFunctionsCastsAndAggregates(t *testing.
 	}
 }
 
-// The calls of a later PR stop the AST walker under a family of their own, and
-// the families of this PR are walked.
+// The node kinds a later PR ports stop the AST walker under a family of their
+// own, and the families of this PR are walked.
 func TestASTWalkerPR5aFamiliesAreWalkedAndTheRestAreTalliedApart(t *testing.T) {
 	t.Parallel()
 	ported := map[string]bool{}
@@ -236,34 +236,12 @@ func TestASTWalkerPR5aFamiliesAreWalkedAndTheRestAreTalliedApart(t *testing.T) {
 			t.Errorf("family %q is not ported", f)
 		}
 	}
-	for _, f := range []string{"user-function", "window", "vector-distance", "case", "exists-subquery", "keyword"} {
+	for _, f := range []string{"case", "exists-subquery", "keyword"} {
 		if ported[f] {
 			t.Errorf("family %q is reported ported", f)
 		}
 	}
 	cases := []struct{ where, family string }{
-		{"foo(id) = 1", "user-function"},
-		{"nosuch(id) = 1", "user-function"},
-		{"iif(active, 1, 2) = 1", "user-function"},
-		{"upper(name) = 'A' AND nosuch(name) = 'A'", "user-function"},
-		{"cardinality(array_agg(id)) = 1", "user-function"},
-		{"\"upper\"(name) = 'A'", "user-function"},
-		{"foo(a => id) = 1", "user-function"},
-		{"cardinality(xs) = 1", "user-function"},
-		{"\"$SQL_FUNCTION_ARGUMENT\"(id, CAST(NULL AS INTEGER)) = 1", "user-function"},
-		{"text_contains_any(name, 'a')", "user-function"},
-		{"row_number() OVER (PARTITION BY id ORDER BY id) = 1", "window"},
-		{"lag(id, 1) OVER (ORDER BY id) = 1", "window"},
-		{"euclidean_distance(v, v) = 1", "vector-distance"},
-		{"cosine_distance(v, v) = 1", "vector-distance"},
-		{"dot_product_distance(v, v) = 1", "vector-distance"},
-		{"euclidean_square_distance(v, v) = 1", "vector-distance"},
-		{"abs(cardinality(xs)) = 1", "user-function"},
-		{"count(foo(id)) = 1", "user-function"},
-		{"cast(foo(id) AS STRING) = '1'", "user-function"},
-		{"array_agg(foo(id)) = xs", "user-function"},
-		{"coalesce(id, foo(id)) = 1", "user-function"},
-		{"if(foo(id), 1, 2) = 1", "user-function"},
 		{"cast(CASE WHEN active THEN 1 END AS STRING) = '1'", "case"},
 		{"abs(CASE WHEN active THEN 1 END) = 1", "case"},
 		{"count(EXISTS (SELECT 1 FROM users)) = 1", "exists-subquery"},

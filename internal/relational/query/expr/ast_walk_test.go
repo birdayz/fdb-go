@@ -37,11 +37,22 @@ func walkLegacy(r *expr.Resolver, kind expr.WalkKind, ctx antlrgen.IExpressionCo
 	return o
 }
 
-func walkAST(r *expr.Resolver, kind expr.WalkKind, e ast.Expr) walkOutcome {
+// isWhereExpr is whether ctx is the expression of a WHERE clause, which the AST
+// walker is told by its entry point: an AST expression has no parent.
+func isWhereExpr(ctx antlrgen.IExpressionContext) bool {
+	_, ok := ctx.GetParent().(antlrgen.IWhereExprContext)
+	return ok
+}
+
+func walkAST(r *expr.Resolver, kind expr.WalkKind, e ast.Expr, where bool) walkOutcome {
 	var o walkOutcome
 	switch kind {
 	case expr.WalkKindPredicate:
-		o.p, o.err = r.WalkPredicateAST(e)
+		if where {
+			o.p, o.err = r.WalkWherePredicateAST(e)
+		} else {
+			o.p, o.err = r.WalkPredicateAST(e)
+		}
 	case expr.WalkKindExpression:
 		o.v, o.err = r.WalkExpressionAST(e)
 	default:
@@ -63,7 +74,7 @@ func walkBoth(t *testing.T, kind expr.WalkKind, ctx antlrgen.IExpressionContext,
 	t.Helper()
 	sql, _ := exprshadow.TextOf(ctx)
 	out = walkLegacy(r, kind, ctx)
-	got := walkAST(rAST, kind, e)
+	got := walkAST(rAST, kind, e, isWhereExpr(ctx))
 	if errors.As(got.err, &notPorted) {
 		return out, notPorted
 	}
@@ -187,16 +198,6 @@ func isExpectedUnported(string) bool { return false }
 func TestASTWalkerRefusesUnportedKindsWithTheirFamily(t *testing.T) {
 	t.Parallel()
 	cases := []struct{ where, family string }{
-		{"id + cardinality(xs) = 2", "user-function"},
-		{"id IN (1, cardinality(xs))", "user-function"},
-		{"cardinality(xs) BETWEEN 1 AND 2", "user-function"},
-		{"cardinality(xs) IS NULL", "user-function"},
-		{"id = [cardinality(xs)]", "user-function"},
-		{"[1][cardinality(xs)] = 1", "user-function"},
-		{"(id, cardinality(xs)) = (1, 2)", "user-function"},
-		{"cardinality(xs) = 1", "user-function"},
-		{"count(cardinality(xs)) = 1", "user-function"},
-		{"cast(cardinality(xs) AS STRING) = '1'", "user-function"},
 		{"CASE WHEN active THEN TRUE ELSE FALSE END", "case"},
 		{"EXISTS (SELECT 1 FROM users)", "exists-subquery"},
 		{"id = (SELECT 1)", "exists-subquery"},
@@ -380,7 +381,7 @@ func TestASTWalkerReadsBindingsAndPinsThroughTheTable(t *testing.T) {
 			fork := legacyTable.Fork(nil)
 			rAST := expr.New(a, newScope())
 			rAST.SetBindings(fork)
-			got := walkAST(rAST, expr.WalkKindPredicate, e)
+			got := walkAST(rAST, expr.WalkKindPredicate, e, isWhereExpr(ctx))
 			if err := exprshadow.CompareErrors(sql, "predicate", legacy.err, got.err); err != nil {
 				t.Fatal(err)
 			}

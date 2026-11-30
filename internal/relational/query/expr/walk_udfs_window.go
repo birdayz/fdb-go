@@ -79,6 +79,14 @@ func (r *Resolver) walkMacroCall(udf *antlrgen.UserDefinedScalarFunctionCallCont
 	if err != nil {
 		return nil, true, err
 	}
+	v, err := r.expandMacroCall(macro, name, args, names)
+	return v, true, err
+}
+
+// expandMacroCall binds a macro's parameters to the walked arguments of a call
+// (names is nil for a positional one) and expands its body.
+func (r *Resolver) expandMacroCall(macro *values.MacroFunction, name string, args []values.Value, names []string) (values.Value, error) {
+	var err error
 	// UserDefinedFunctionCatalog.lookup's validateCall: an argument naming no
 	// parameter, a missing parameter without a default, or too many arguments
 	// is no such function.
@@ -86,16 +94,16 @@ func (r *Resolver) walkMacroCall(udf *antlrgen.UserDefinedScalarFunctionCallCont
 	byName := map[string]values.Value{}
 	if names != nil {
 		if !macro.HasNamedParameters() {
-			return nil, true, notFound
+			return nil, notFound
 		}
 		for i, n := range names {
 			if macro.ParamIndex(n) < 0 {
-				return nil, true, notFound
+				return nil, notFound
 			}
 			byName[n] = args[i]
 		}
 	} else if len(args) > len(macro.Params) {
-		return nil, true, notFound
+		return nil, notFound
 	}
 	bound := make([]values.Value, len(macro.Params))
 	for i, param := range macro.Params {
@@ -105,21 +113,20 @@ func (r *Resolver) walkMacroCall(udf *antlrgen.UserDefinedScalarFunctionCallCont
 		}
 		if !given {
 			if macro.Defaults[i] == nil {
-				return nil, true, notFound
+				return nil, notFound
 			}
 			bound[i] = macro.Defaults[i]
 			continue
 		}
 		if bound[i], err = promoteFunctionArgument(functions.FlattenRecordWithOneField(arg), param.FlowedType()); err != nil {
-			return nil, true, err
+			return nil, err
 		}
 	}
 	v, err := macro.Expand(bound)
 	if err != nil {
-		return nil, true, err
+		return nil, err
 	}
-	v, err = r.lowerMacroBody(v)
-	return v, true, err
+	return r.lowerMacroBody(v)
 }
 
 // walkNamedOrUnnamedFunctionArgs is visitNamedOrUnnamedFunctionArgs: the
@@ -174,6 +181,11 @@ func (r *Resolver) walkSQLFunctionArgument(fa antlrgen.INamedOrUnnamedFunctionAr
 	if err != nil {
 		return nil, err
 	}
+	return sqlFunctionArgumentValue(args)
+}
+
+// sqlFunctionArgumentValue is walkSQLFunctionArgument over the walked arguments.
+func sqlFunctionArgumentValue(args []values.Value) (values.Value, error) {
 	if len(args) != 2 {
 		return nil, api.NewError(api.ErrCodeInternalError, "malformed SQL function argument")
 	}
@@ -219,6 +231,11 @@ func (r *Resolver) walkCardinality(fa antlrgen.INamedOrUnnamedFunctionArgsContex
 	if err != nil {
 		return nil, err
 	}
+	return cardinalityValue(args)
+}
+
+// cardinalityValue is walkCardinality over the walked arguments.
+func cardinalityValue(args []values.Value) (values.Value, error) {
 	if len(args) != 1 {
 		return nil, api.NewErrorf(api.ErrCodeCannotConvertType,
 			"CARDINALITY takes exactly one argument, got %d", len(args))
@@ -344,11 +361,7 @@ func (r *Resolver) walkNonAggregateWindowedFunction(fc *antlrgen.NonAggregateFun
 	// before the sort check; a repeat is refused as the options are collected
 	// (CallSiteArguments.Options.putRaw), and each is coerced to its declared
 	// type as row_number is encapsulated.
-	type windowOption struct {
-		name string
-		raw  any
-	}
-	var options []windowOption
+	var options []any
 	if woc, ok := specc.WindowOptionsClause().(*antlrgen.WindowOptionsClauseContext); ok && woc != nil {
 		for _, opt := range woc.AllWindowOption() {
 			optc, ok := opt.(*antlrgen.WindowOptionContext)
@@ -359,15 +372,25 @@ func (r *Resolver) walkNonAggregateWindowedFunction(fc *antlrgen.NonAggregateFun
 			if err != nil {
 				return nil, err
 			}
-			options = append(options, windowOption{name: "hnswEfSearch", raw: raw})
+			options = append(options, raw)
 		}
 	}
+	return rowNumberValue(partitions, ordering, options, unsupportedSort)
+}
+
+// windowEfSearchOption is the call-site option OPTIONS ef_search sets.
+const windowEfSearchOption = "hnswEfSearch"
+
+// rowNumberValue encapsulates ROW_NUMBER over the walked window: the sort check
+// comes after every option value is parsed, then a repeated option is refused as
+// the options are collected, and each is coerced to its declared type.
+func rowNumberValue(partitions []values.Value, ordering []values.WindowOrderingPart, efSearch []any, unsupportedSort bool) (values.Value, error) {
 	if unsupportedSort {
 		return nil, api.NewError(api.ErrCodeUnsupportedSort, "provided sort specification not supported with window function")
 	}
 	builder := values.NewCallSiteOptionsBuilder()
-	for _, o := range options {
-		if err := builder.PutRaw(o.name, o.raw); err != nil {
+	for _, raw := range efSearch {
+		if err := builder.PutRaw(windowEfSearchOption, raw); err != nil {
 			return nil, callSiteOptionError(err)
 		}
 	}

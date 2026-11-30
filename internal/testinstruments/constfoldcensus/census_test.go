@@ -67,7 +67,7 @@ var assignmentTable = []assigned{
 	{"internal/recordlayer/query/plan/cascades/rule_implement_in_union.go", "collectInUnionBindings", "Evaluate(nil)", 1, "IN (4.1): the IN-union's plan-time sources"},
 	{"internal/recordlayer/query/plan/cascades/rule_in_to_explode.go", "explodableIn", "Evaluate(nil)", 1, "IN (4.1(b)): the explode's comparand"},
 	{"internal/relational/query/expr/resolve_in_like.go", "Resolver.ResolveStartsWith", "values.EvaluateConstant", 1, "LIKE/STARTS_WITH (section 1): a STARTS_WITH prefix must be constant"},
-	{"internal/relational/query/expr/text_search.go", "Resolver.walkTextFunction", "values.EvaluateConstant", 2, "Go SQL text extension: distance and tokenizer are literal comparison metadata, never folded runtime operands"},
+	{"internal/relational/query/expr/text_search.go", "Resolver.textFunctionValue", "values.EvaluateConstant", 2, "Go SQL text extension: distance and tokenizer are literal comparison metadata, never folded runtime operands"},
 
 	{"internal/relational/query/expr/resolve_coercion.go", "widenConstAgainstDoubleColumn", "values.EvaluateConstant", 1, "coercion: an INT, LONG or FLOAT constant against a DOUBLE column"},
 	{"internal/relational/query/expr/resolve_coercion.go", "narrowFloatConstAgainstInt", "values.EvaluateConstant", 1, "coercion: a FLOAT or DOUBLE constant against an INT or LONG column"},

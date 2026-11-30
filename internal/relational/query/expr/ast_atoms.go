@@ -23,7 +23,13 @@ func (r *Resolver) boundAt(e ast.Expr) (values.Value, bool) {
 // walkColumnRefAST is walkColumnRef: every segment is carried through as its
 // own Identifier.
 func (r *Resolver) walkColumnRefAST(c *ast.ColumnRefExpr) (values.Value, error) {
-	parts := c.Name().Parts()
+	return r.walkFullIDAST(c.Name())
+}
+
+// walkFullIDAST is walkColumnRef over a qualified name: the column reference
+// of an expression and a PARTITION BY item.
+func (r *Resolver) walkFullIDAST(name ast.QualifiedName) (values.Value, error) {
+	parts := name.Parts()
 	if len(parts) == 0 {
 		return nil, &UnsupportedExpressionShapeError{Shape: "FullId with 0 segments"}
 	}
