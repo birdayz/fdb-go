@@ -185,10 +185,13 @@ func (r *Resolver) walkArrayConstructor(ac antlrgen.IArrayConstructorContext, al
 		}
 		children = append(children, v)
 	}
-	// The untyped empty array `[]` has the type NONE, which has no nullable form
-	// to promote the elements to: `[[]]` is refused, not a panic of the promotion.
-	if elemType != nil && elemType.Code() == values.TypeCodeNone {
-		return nil, api.NewError(api.ErrCodeUnsupportedOperation, "An ARRAY value cannot have an untyped empty array as an element")
+	// The untyped empty array `[]` has the type NONE, which has no nullable form.
+	// Java's injectPromotions takes child.getResultType().nullable() of every
+	// element, so an element of type NONE, alone (`[[]]`) or next to typed ones
+	// (`[[], [1]]`), fails Verify, and the VerifyException surfaces as
+	// INTERNAL_ERROR (XX000). It is that error here, not a panic of the promotion.
+	if err := refuseUntypedEmptyArrayElement(children); err != nil {
+		return nil, err
 	}
 	// injectPromotions: compare with nullability normalized away, as
 	// Java compares child.getResultType().nullable() against
@@ -208,6 +211,20 @@ func (r *Resolver) walkArrayConstructor(ac antlrgen.IArrayConstructorContext, al
 		}
 	}
 	return values.NewArrayConstructorValue(elemType, children), nil
+}
+
+// refuseUntypedEmptyArrayElement is the INTERNAL_ERROR Java raises for an
+// array literal with an element of type NONE: the untyped empty array `[]` as
+// an element (ExpressionVisitor.handleArray, then ArrayFn's injectPromotions
+// calling None.withNullability(true), whose Verify fails; ExceptionUtil maps the
+// VerifyException to INTERNAL_ERROR).
+func refuseUntypedEmptyArrayElement(children []values.Value) error {
+	for _, c := range children {
+		if ct := c.Type(); ct != nil && ct.Code() == values.TypeCodeNone {
+			return api.NewError(api.ErrCodeInternalError, "an untyped empty array cannot be an element of an array literal")
+		}
+	}
+	return nil
 }
 
 // walkRecordConstructorInner resolves a record constructor in EXPRESSION

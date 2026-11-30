@@ -302,9 +302,6 @@ func fuzzColumns(defs []ast.ColumnDef, structs map[string]*ast.StructDef, depth 
 	return cols
 }
 
-// fuzzSchemaAt is schema i of the corpus, modulo their number.
-func fuzzSchemaAt(schemas []*fuzzSchema, i uint8) int { return int(i) % len(schemas) }
-
 // sampleFuzzCases picks about n cases, spread evenly over the corpus, in order.
 func sampleFuzzCases(cases []fuzzCase, n int) []fuzzCase {
 	if len(cases) <= n {

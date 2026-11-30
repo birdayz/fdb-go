@@ -36,6 +36,8 @@ func TestMain(m *testing.M) {
 	env.Buggify = dst.DisabledBuggifier()
 	sim := simfdb.New(env)
 	simBackend = recordlayer.NewFDBDatabaseWithBackend(sim).SetEnv(dstwire.Env(env))
+	// The target is sharded (each shard its own process), so MinCalls is a
+	// per-shard floor: each shard walks about 210k calls.
 	os.Exit(exprshadow.Lane{Name: "exprshadow_factorycorpus_full", MinCalls: 150000}.Run(m.Run))
 }
 

@@ -22,6 +22,7 @@ go_test(
         "array_parameter_elements_fdb_test.go",
         "array_unnest_ordinality_fdb_test.go",
         "array_unnest_struct_fdb_test.go",
+        "array_untyped_empty_element_fdb_test.go",
         "bare_bool_where_probe_test.go",
         "between_edges_probe_test.go",
         "bitmap_function_arity_fdb_test.go",

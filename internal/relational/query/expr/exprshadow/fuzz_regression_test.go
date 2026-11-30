@@ -30,21 +30,23 @@ func TestFuzzFoundOperandPredicateOfAOneFieldTable(t *testing.T) {
 	}
 }
 
-// Found by FuzzExprWalkers: an array of untyped empty arrays panicked in the
-// promotion of its elements (NONE has no nullable form), in both walkers. It is
-// a typed error now, the same one from each.
+// Found by FuzzExprWalkers: an array literal with an untyped empty array as an
+// element panicked in the promotion of its elements (NONE has no nullable
+// form), in both walkers, alone or next to typed elements. It is Java's
+// INTERNAL_ERROR (XX000) now, the same from each.
 func TestFuzzFoundArrayOfUntypedEmptyArrays(t *testing.T) {
 	withHarness(t)
-	for _, sql := range []string{"SELECT [[]] FROM users", "SELECT [[], []] FROM users"} {
+	shapes := []string{"SELECT [[]] FROM users", "SELECT [[], []] FROM users", "SELECT [[], [1]] FROM users", "SELECT [[1], []] FROM users"}
+	for _, sql := range shapes {
 		r := newResolver(t)
 		_, err := r.WalkExpression(firstExpr(t, sql))
 		var apiErr *api.Error
-		if !errors.As(err, &apiErr) || apiErr.Code != api.ErrCodeUnsupportedOperation {
-			t.Errorf("%s: %v, want the unsupported-operation error", sql, err)
+		if !errors.As(err, &apiErr) || apiErr.Code != api.ErrCodeInternalError {
+			t.Errorf("%s: %v, want the internal error (XX000) Java raises", sql, err)
 		}
 	}
 	rep := Snapshot()
-	if rep.Shadow.TotalMismatches() != 0 || rep.Skipped() != 0 || rep.Count(Paired) != 2 {
+	if rep.Shadow.TotalMismatches() != 0 || rep.Skipped() != 0 || rep.Count(Paired) != len(shapes) {
 		t.Errorf("paired %d, mismatches %d, skipped %d:\n%s", rep.Count(Paired), rep.Shadow.TotalMismatches(), rep.Skipped(), rep)
 	}
 }

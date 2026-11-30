@@ -122,10 +122,13 @@ func (r *Resolver) walkArrayConstructorAST(ac *ast.ArrayConstructorExpr, mode wa
 		}
 		children = append(children, v)
 	}
-	// The untyped empty array `[]` has the type NONE, which has no nullable form
-	// to promote the elements to: `[[]]` is refused, not a panic of the promotion.
-	if elemType != nil && elemType.Code() == values.TypeCodeNone {
-		return nil, api.NewError(api.ErrCodeUnsupportedOperation, "An ARRAY value cannot have an untyped empty array as an element")
+	// The untyped empty array `[]` has the type NONE, which has no nullable form.
+	// Java's injectPromotions takes child.getResultType().nullable() of every
+	// element, so an element of type NONE, alone (`[[]]`) or next to typed ones
+	// (`[[], [1]]`), fails Verify, and the VerifyException surfaces as
+	// INTERNAL_ERROR (XX000). It is that error here, not a panic of the promotion.
+	if err := refuseUntypedEmptyArrayElement(children); err != nil {
+		return nil, err
 	}
 	// injectPromotions, with nullability normalized away; an unresolved element
 	// type skips it.
