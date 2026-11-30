@@ -34,6 +34,11 @@
       "\\.pb\\.go$": "generated protobuf code"
     }
   },
+  "publicdoc": {
+    "exclude_files": {
+      "external/": "third-party dependencies"
+    }
+  },
   "archdeps": {
     "exclude_files": {
       "external/": "third-party dependencies"

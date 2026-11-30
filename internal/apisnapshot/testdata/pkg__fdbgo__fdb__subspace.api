@@ -1,0 +1,18 @@
+package fdb.dev/pkg/fdbgo/fdb/subspace
+
+func AllKeys() Subspace
+
+func FromBytes(b []byte) Subspace
+
+func Sub(el ...tuple.TupleElement) Subspace
+
+type Subspace interface {
+	Sub(el ...tuple.TupleElement) Subspace
+	Bytes() []byte
+	Pack(t tuple.Tuple) fdb.Key
+	PackWithVersionstamp(t tuple.Tuple) (fdb.Key, error)
+	Unpack(k fdb.KeyConvertible) (tuple.Tuple, error)
+	Contains(k fdb.KeyConvertible) bool
+	fdb.KeyConvertible
+	fdb.ExactRange
+}

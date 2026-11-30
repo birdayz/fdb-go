@@ -1,0 +1,226 @@
+package fdb.dev/pkg/relational/sqldriver
+
+type ConnConfig struct {
+	Schema string
+	ReadOnly bool
+	RestrictDDLToSessionDatabase bool
+	DryRun bool
+	IsolationLevelSnapshot bool
+	PlannerStatistics bool
+	TransactionTags []string
+	Limits *ResourceLimits
+	PlanHook PlanHook
+	ExecStatsHook ExecStatsHook
+	SlowQueryThreshold time.Duration
+	Options *api.Options
+}
+
+type ConnOption func(*ConnConfig)
+
+type Connector struct {}
+
+func (*Connector) Close() error
+
+func (*Connector) Connect(ctx context.Context) (driver.Conn, error)
+
+func (*Connector) DSN() *DSN
+
+func (*Connector) Driver() driver.Driver
+
+func (*Connector) StoredQueryWarmUp() WarmUpCounts
+
+type DSN struct {
+	Mode Mode
+	Path string
+	Schema string
+	Host string
+	Options map[string]string
+}
+
+func (*DSN) Clone() *DSN
+
+func (*DSN) ConnectionOptions() (*api.Options, error)
+
+func (*DSN) ReadOnly() (bool, error)
+
+func (*DSN) String() string
+
+func DefaultLimits() *ResourceLimits
+
+type Driver struct {}
+
+func (*Driver) Open(name string) (driver.Conn, error)
+
+func (*Driver) OpenConnector(name string) (driver.Connector, error)
+
+const DriverName = "fdbsql"
+
+const DryRunParam = "dry_run"
+
+type Engine struct {}
+
+func (*Engine) Close() error
+
+func (*Engine) Connector(dbPath string, opts ...ConnOption) (driver.Connector, error)
+
+func (*Engine) Metrics() EngineMetrics
+
+func (*Engine) OpenDB(dbPath string, opts ...ConnOption) (*sql.DB, error)
+
+func (*Engine) RegisterDomain(name string)
+
+func (*Engine) RegisteredDomains() []string
+
+func (*Engine) StoreTimer() *recordlayer.StoreTimer
+
+func (*Engine) WarmUp() WarmUpCounts
+
+type EngineConfig struct {
+	ClusterFile string
+	Domains []string
+	Limits *ResourceLimits
+	StoreTimer *recordlayer.StoreTimer
+	DisableStoreTimer bool
+	PlanHook PlanHook
+	ExecStatsHook ExecStatsHook
+	SlowQueryThreshold time.Duration
+	PlanCacheOptions *api.Options
+}
+
+type EngineMetrics struct {
+	StoreTimer map[string]*recordlayer.CounterSnapshot
+	PlanCache PlanCacheMetrics
+	WarmUp WarmUpCounts
+	Client *client.ClientMetricsSnapshot
+}
+
+type EngineOption func(*engineOptions)
+
+type ExecStats struct {
+	SQL string
+	PlanHash uint64
+	ExecutionDuration time.Duration
+	RowsReturned int64
+	RowsAffected int64
+	RecordsScanned int64
+	BytesScanned int64
+	Pages int
+	Retries int
+	SlowQuery bool
+	Err error
+}
+
+type ExecStatsHook func(ctx context.Context, stats ExecStats)
+
+func IsRetryable(err error) bool
+
+const IsolationLevelSnapshotParam = "isolation_level_snapshot"
+
+type Mode int
+
+const ModeEmbedded Mode = iota /* iota=0 */
+
+const ModeRemote Mode = iota /* iota=1 */
+
+func NewConnector(db *recordlayer.FDBDatabase, dsn string) (driver.Connector, error)
+
+func NewEngine(cfg EngineConfig, opts ...EngineOption) (*Engine, error)
+
+func ParseDSN(s string) (*DSN, error)
+
+type PlanCacheEvent int
+
+func (PlanCacheEvent) String() string
+
+const PlanCacheHit PlanCacheEvent = iota /* iota=2 */
+
+const PlanCacheInconclusive PlanCacheEvent = iota /* iota=0 */
+
+type PlanCacheMetrics struct {
+	PrimaryMiss int64
+	SecondaryMiss int64
+	TertiaryHit int64
+	TertiaryMiss int64
+	PrimaryLRUEviction int64
+	SecondaryLRUEviction int64
+	TertiaryLRUEviction int64
+}
+
+const PlanCacheMiss PlanCacheEvent = iota /* iota=3 */
+
+const PlanCacheSkip PlanCacheEvent = iota /* iota=1 */
+
+type PlanHook func(ctx context.Context, info PlanInfo)
+
+type PlanInfo struct {
+	SQL string
+	PlanHash uint64
+	PlanExplain string
+	PlanningDuration time.Duration
+	Cache PlanCacheEvent
+	CacheNumEntries int
+	SlowQuery bool
+	LogQuery bool
+	Err error
+}
+
+const PlannerStatisticsParam = "planner_statistics"
+
+const ReadOnlyParam = "read_only"
+
+type ResourceLimits struct {
+	MaxRows int64
+	ScannedRowsLimit int64
+	ScannedBytesLimit int64
+	PageTimeLimit time.Duration
+	FailOnScanLimitReached bool
+	StatementTimeout time.Duration
+	MaxStatementMemoryBytes int64
+	MaxResultBytes int64
+	TransactionTimeout time.Duration
+}
+
+const RestrictDDLToSessionDatabaseParam = "restrict_ddl_to_session_database"
+
+const Scheme = "fdbsql"
+
+const TransactionTagsParam = "transaction_tags"
+
+func UnboundedJavaCompatLimits() *ResourceLimits
+
+type WarmUpCounts struct {
+	TemplatesProcessed int
+	QueriesProcessed int
+	QueriesFailed int
+	TempFunctionsProcessed int
+	TempFunctionsFailed int
+	Duration time.Duration
+}
+
+func WithConnConfig(cfg ConnConfig) ConnOption
+
+func WithDatabase(db *recordlayer.FDBDatabase) EngineOption
+
+func WithDryRun(dryRun bool) ConnOption
+
+func WithExecStatsHook(hook ExecStatsHook) ConnOption
+
+func WithIsolationLevelSnapshot(snapshot bool) ConnOption
+
+func WithOptions(opts *api.Options) ConnOption
+
+func WithPlanHook(hook PlanHook) ConnOption
+
+func WithPlannerStatistics(enabled bool) ConnOption
+
+func WithReadOnly(readOnly bool) ConnOption
+
+func WithResourceLimits(limits *ResourceLimits) ConnOption
+
+func WithRestrictDDLToSessionDatabase(restrict bool) ConnOption
+
+func WithSchema(schema string) ConnOption
+
+func WithSlowQueryThreshold(d time.Duration) ConnOption
+
+func WithTransactionTags(tags ...string) ConnOption

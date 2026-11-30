@@ -1,0 +1,134 @@
+package fdb.dev/pkg/testcontainers/foundationdb
+
+type Cluster struct {
+	Coordinator *Container
+	Replicas []*Container
+}
+
+func (*Cluster) ClusterFile(ctx context.Context) (string, error)
+
+func (*Cluster) GetContainerID() string
+
+func (*Cluster) InternalClusterFile() string
+
+func (*Cluster) Size() int
+
+func (*Cluster) Terminate(ctx context.Context) error
+
+type Container struct {
+	testcontainers.Container
+}
+
+func (*Container) APIVersion() int
+
+func (*Container) ClusterFile(_ context.Context) (string, error)
+
+func (*Container) ClusterFilePath(_ context.Context) (string, error)
+
+func (*Container) ConnectionString(ctx context.Context) (string, error)
+
+func (*Container) Database() string
+
+func (*Container) FDBCLIExec(ctx context.Context, command string) (string, error)
+
+func (*Container) FDBPort() int
+
+func (*Container) InitializeDatabase(ctx context.Context) error
+
+func (*Container) InternalAddress() string
+
+func (*Container) InternalClusterFile() string
+
+func (*Container) MappedPort() int
+
+func (*Container) MustClusterFile(ctx context.Context) string
+
+func (*Container) NetworkName() string
+
+func (*Container) Pause(ctx context.Context) error
+
+func (*Container) Status(ctx context.Context) (string, error)
+
+func (*Container) Terminate(ctx context.Context) error
+
+func (*Container) Unpause(ctx context.Context) error
+
+func (*Container) Version() string
+
+func (*Container) WaitAvailable(ctx context.Context) error
+
+func CreateNetwork(ctx context.Context) (*testcontainers.DockerNetwork, error)
+
+func DatabaseAvailable(statusMinimal string) bool
+
+type DockerUnavailableError struct {
+	Err error
+}
+
+func (*DockerUnavailableError) Error() string
+
+func (*DockerUnavailableError) Unwrap() error
+
+type Option struct {}
+
+func (Option) Customize(_ *testcontainers.GenericContainerRequest) error
+
+func Run(ctx context.Context, img string, opts ...testcontainers.ContainerCustomizer) (*Container, error)
+
+func RunCluster(ctx context.Context, size int, opts ...testcontainers.ContainerCustomizer) (*Cluster, error)
+
+func SkipWithoutDocker(err error) bool
+
+func Teardown(c Terminator) error
+
+func TeardownT(t interface { Helper() Errorf(string, ...any) }, c Terminator)
+
+func Terminate(ctx context.Context, c Terminator) error
+
+func TerminateT(t interface { Helper() Errorf(string, ...any) }, ctx context.Context, c Terminator)
+
+const TerminateTimeout = 2 * time.Minute
+
+type TerminationError struct {
+	ContainerID string
+	Err error
+}
+
+func (*TerminationError) Error() string
+
+func (*TerminationError) Unwrap() error
+
+type Terminator interface {
+	GetContainerID() string
+	Terminate(context.Context) error
+}
+
+func WithAPIVersion(version int) Option
+
+func WithDataOnDisk() Option
+
+func WithDatabase(name string) Option
+
+func WithDirectIP() Option
+
+func WithFDBPort(port int) Option
+
+func WithKnob(name, value string) Option
+
+func WithNetwork(nw *testcontainers.DockerNetwork, aliases ...string) Option
+
+func WithNetworkAliases(aliases ...string) Option
+
+func WithProcessCount(n int) Option
+
+func WithRedundancyMode(mode string) Option
+
+func WithStartupTimeout(timeout time.Duration) Option
+
+func WithStorageEngine(engine string) Option
+
+func WithTenantMode(mode string) Option
+
+func WithVersion(version string) Option
+
+func WithoutInit() Option

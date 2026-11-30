@@ -1,0 +1,31 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+package(default_visibility = ["//:__pkg__"])
+
+go_library(
+    name = "publicdoc",
+    srcs = ["analyzer.go"],
+    embedsrcs = ["baseline.txt"],
+    importpath = "fdb.dev/internal/linters/publicdoc",
+    visibility = ["//:__pkg__"],
+    deps = ["@org_golang_x_tools//go/analysis"],
+)
+
+go_test(
+    name = "publicdoc_test",
+    srcs = [
+        "analyzer_test.go",
+        "sync_test.go",
+    ],
+    # keep: MODULE.bazel anchors the repo-root walk; sync_test parses the public
+    # packages from the real tree, so the target is local and never cached across
+    # edits made outside this package.
+    data = ["//:MODULE.bazel"],
+    embed = [":publicdoc"],
+    local = True,
+    tags = ["external"],  # keep
+    deps = [
+        "//internal/pkgmanifest",
+        "@org_golang_x_tools//go/analysis",
+    ],
+)

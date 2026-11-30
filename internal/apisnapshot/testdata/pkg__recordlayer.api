@@ -1,0 +1,4341 @@
+package fdb.dev/pkg/recordlayer
+
+func AbsolutizeFieldTypeNames(fd *descriptorpb.FileDescriptorProto)
+
+type AggregateFunctionNotSupportedError struct {
+	Function string
+	Operand string
+}
+
+func (*AggregateFunctionNotSupportedError) Error() string
+
+func (*AggregateFunctionNotSupportedError) JavaRecordCoreException()
+
+const AllTimeLeaderboardType = 0
+
+func AlwaysRebuildPolicy(_ *Index, _ int64, _ bool) IndexState
+
+func AsList[T any](ctx context.Context, cursor RecordCursor[T]) ([]T, error)
+
+func AsListWithContinuation[T any](ctx context.Context, cursor RecordCursor[T]) ([]T, []byte, error)
+
+type AttemptCall struct {
+	Route AttemptRoute
+	Owner string
+	Execution int
+	Attempt int
+	CallID uint64
+}
+
+type AttemptObserver func(call AttemptCall, err error)
+
+type AttemptRoute int
+
+type AttemptTransactor interface {
+	TransactAttempt(ctx context.Context, call AttemptCall, fn func(fdb.WritableTransaction) (any, error)) (any, error)
+	ReadTransactAttempt(ctx context.Context, call AttemptCall, fn func(fdb.ReadTransaction) (any, error)) (any, error)
+}
+
+type BackendCapabilityError struct {
+	Op string
+}
+
+func (*BackendCapabilityError) Error() string
+
+type BatchSaveOptions struct {
+	CoalesceIndexWriteConflicts bool
+}
+
+func BitmapValueEntrySizeOption(index *Index) (int64, error)
+
+func BuildMetaData(fd protoreflect.FileDescriptor, opts ...MetaDataOption) (*RecordMetaData, error)
+
+type BunchedEntry[K any, V any] = rlcollections.BunchedEntry[K, V]
+
+type BunchedMap = rlcollections.BunchedMap
+
+type BunchedMapException = rlcollections.BunchedMapException
+
+type BunchedMapIterator = rlcollections.BunchedMapIterator
+
+type BunchedSerializationError = rlcollections.BunchedSerializationError
+
+type ByDistanceScanner interface {
+	ScanByDistance(TupleRange, []byte, ScanProperties) RecordCursor[*IndexEntry]
+}
+
+const ByteLimitReached NoNextReason = iota /* iota=2 */
+
+type BytesContinuation struct {}
+
+func (*BytesContinuation) IsEnd() bool
+
+func (*BytesContinuation) ToBytes() ([]byte, error)
+
+func CardinalityExpr(arguments KeyExpression) *CardinalityFunctionKeyExpression
+
+type CardinalityFunctionKeyExpression struct {
+	FunctionKeyExpression
+}
+
+func (*CardinalityFunctionKeyExpression) Evaluate(record *FDBStoredRecord[proto.Message], msg proto.Message) ([][]any, error)
+
+func Chained[T any](generator func(prev *T) (*T, error), encode func(T) []byte, decode func([]byte) (T, bool), continuation []byte) RecordCursor[T]
+
+func CheckAnyOngoingOnlineIndexBuilds(tx fdb.ReadTransaction, storeSubspace subspace.Subspace, index *Index, leaseMs int64, nowMs int64) (bool, error)
+
+func CheckAnyOngoingOnlineIndexBuildsForStore(store *FDBRecordStore, index *Index) (bool, error)
+
+type ClassCastError struct {
+	Message string
+}
+
+func (*ClassCastError) Error() string
+
+func ClassifyIndexCarry(stored, rebuilt *metadatapb.Index) (IndexCarryClass, string, error)
+
+func ClearIndexingHeartbeats(tx fdb.WritableTransaction, storeSubspace subspace.Subspace, index *Index, minAgeMs int64, maxIteration int, nowMs int64) (int, error)
+
+func ClearStatistics(ctx context.Context, db *FDBDatabase, stats StatisticsSubspace, storeSubspace subspace.Subspace, tags ...string) error
+
+type Clock interface {
+	Now() time.Time
+}
+
+const CollateFuncICU = "collate_icu"
+
+const CollateFuncJRE = "collate_jre"
+
+const CollateStrengthPrimary = 0
+
+const CollateStrengthSecondary = 1
+
+const CollateStrengthTertiary = 2
+
+type CollectOptions struct {
+	BatchSize int
+	MaxRecordsPerType int64
+	TimeLimit time.Duration
+	ScannedBytesLimit int64
+	Tags []string
+}
+
+func CollectPage[T any](ctx context.Context, cursor RecordCursor[T], limit int) (Page[T], error)
+
+func CollectStatistics(ctx context.Context, db *FDBDatabase, storeBuilder func(*FDBRecordContext) (*FDBRecordStore, error), stats StatisticsSubspace, opts CollectOptions) (*CollectionReport, error)
+
+type CollectionReport struct {
+	Collected map[string]RecordTypeStatistic
+	Skipped map[string]string
+	RecordsScanned int64
+}
+
+type CommitCheckFunc func() error
+
+func CompareTuples(a, b tuple.Tuple) (int, error)
+
+type ComparisonKeyFunc[T any] func(T) (tuple.Tuple, error)
+
+func CompleteVersionFromBytes(b []byte) (*FDBRecordVersion, error)
+
+type CompositeKeyExpression struct {}
+
+func (*CompositeKeyExpression) ColumnSize() int
+
+func (*CompositeKeyExpression) Evaluate(record *FDBStoredRecord[proto.Message], msg proto.Message) ([][]any, error)
+
+func (*CompositeKeyExpression) EvaluateFlat(record *FDBStoredRecord[proto.Message], msg proto.Message) ([]any, error)
+
+func (*CompositeKeyExpression) FieldNames() []string
+
+func (*CompositeKeyExpression) PackDirect(pk *tuple.Packer, record *FDBStoredRecord[proto.Message], msg proto.Message) bool
+
+func (*CompositeKeyExpression) SubKeyExpressions() []KeyExpression
+
+func (*CompositeKeyExpression) ToKeyExpression() *metadatapb.KeyExpression
+
+func Concat(exprs ...KeyExpression) KeyExpression
+
+func ConcatCursors[T any](first, second CursorFactory[T], continuation []byte) RecordCursor[T]
+
+type ContextSessionKey[T any] struct {}
+
+func (ContextSessionKey[T]) Name() string
+
+type ContinuationEncodeError struct {
+	Message string
+}
+
+func (*ContinuationEncodeError) Error() string
+
+func (*ContinuationEncodeError) JavaRecordCoreException()
+
+type ContinuationParseError struct {
+	Message string
+	RawBytes []byte
+	Cause error
+}
+
+func (*ContinuationParseError) Error() string
+
+func (*ContinuationParseError) JavaRecordCoreException()
+
+func (*ContinuationParseError) Unwrap() error
+
+var CountBadIndexEntry = Event{…}
+
+var CountBytesRead = Event{…}
+
+var CountBytesWritten = Event{…}
+
+var CountDeleteIndexKey = Event{…}
+
+var CountDeleteIndexKeyBytes = Event{…}
+
+var CountDeleteIndexValueBytes = Event{…}
+
+var CountDeleteRecordKey = Event{…}
+
+var CountDeleteRecordKeyBytes = Event{…}
+
+var CountLoadIndexKey = Event{…}
+
+var CountLoadIndexKeyBytes = Event{…}
+
+var CountLoadIndexValueBytes = Event{…}
+
+var CountLoadScanEntry = Event{…}
+
+var CountLoadTextEntry = Event{…}
+
+var CountPendingWritesQueueClear = Event{…}
+
+var CountPendingWritesQueueOverflowDisabledIndex = Event{…}
+
+var CountPendingWritesQueueWrite = Event{…}
+
+var CountReads = Event{…}
+
+var CountRemoteFetch = Event{…}
+
+var CountSWDeleteUntracked = Event{…}
+
+var CountSWEvictedRecordMissing = Event{…}
+
+var CountSWItemAddedToEntriesOnly = Event{…}
+
+var CountSWItemAddedToWindowFilling = Event{…}
+
+var CountSWItemPromotedFromOverflow = Event{…}
+
+var CountSWOverflowEntryDeleted = Event{…}
+
+var CountSWPartitionCleared = Event{…}
+
+var CountSWPartitionEmptied = Event{…}
+
+var CountSWPromotedRecordMissing = Event{…}
+
+var CountSWReinsertAlreadyTracked = Event{…}
+
+var CountSWWindowEntryDeleted = Event{…}
+
+var CountSWWindowShrunkNoOverflow = Event{…}
+
+var CountSaveIndexKey = Event{…}
+
+var CountSaveIndexKeyBytes = Event{…}
+
+var CountSaveIndexValueBytes = Event{…}
+
+var CountSaveRecordKey = Event{…}
+
+var CountSaveRecordKeyBytes = Event{…}
+
+var CountSaveRecordValueBytes = Event{…}
+
+var CountTextScanBytes = Event{…}
+
+var CountTextScanKeyValues = Event{…}
+
+var CountTextScanSeeks = Event{…}
+
+var CountTransactionSizeWarning = Event{…}
+
+var CountWrites = Event{…}
+
+type Counter struct {}
+
+func (*Counter) Count() int64
+
+func (*Counter) CumulativeValue() int64
+
+func (*Counter) Event() Event
+
+func (*Counter) Increment(amount int64)
+
+func (*Counter) Record(value int64)
+
+func (*Counter) Reset()
+
+type CounterSnapshot struct {
+	Event Event
+	Count int64
+	CumulativeValue int64
+}
+
+func CreateOrOpenStore(ctx context.Context, rctx *FDBRecordContext, md *RecordMetaData, ss subspace.Subspace, opts ...StoreOption) (*FDBRecordStore, error)
+
+func CreateOrOpenTypedStore[T proto.Message](ctx context.Context, rctx *FDBRecordContext, md *RecordMetaData, ss subspace.Subspace, opts ...StoreOption) (*TypedFDBRecordStore[T], error)
+
+type CursorFactory[T any] func(continuation []byte) RecordCursor[T]
+
+type CursorFunction[T any] func(continuation []byte) RecordCursor[T]
+
+type CursorStreamingMode int
+
+func (CursorStreamingMode) ToFDB() fdb.StreamingMode
+
+func DecodeIntersectionContinuation(data []byte, n int) ([]IntersectionChildResume, error)
+
+func DecodeOnceIfReversible(stored string) string
+
+func DecodeUnionContinuation(data []byte, n int) ([]RecordCursorContinuation, error)
+
+func Dedup[T any](innerFactory CursorFactory[T], equal func(a, b T) bool, pack func(T) []byte, unpack func([]byte) (T, bool), continuation []byte) RecordCursor[T]
+
+const DefaultCipher = rlcrypto.DefaultCipher
+
+const DefaultCollectScannedBytesLimit int64 = 16 << 20
+
+const DefaultCollectTimeLimit = 3 * time.Second
+
+func DefaultExecuteProperties() ExecuteProperties
+
+func DefaultExecutePropertiesIn(env *Env) ExecuteProperties
+
+func DefaultIndexRebuildPolicy(index *Index, recordCount int64, indexOnNewRecordTypes bool) IndexState
+
+const DefaultInitialDelay = 10 * time.Millisecond
+
+const DefaultMaterializationLimit = 100_000
+
+const DefaultMaxAttempts = 10
+
+const DefaultMaxDelay = 1000 * time.Millisecond
+
+func DefaultMetaDataEvolutionValidator() *MetaDataEvolutionValidator
+
+const DefaultPipelineSize = 10
+
+func DefaultPipelineSizer(op PipelineOperation) int
+
+type DefaultTextTokenizer struct {}
+
+func (*DefaultTextTokenizer) MaxVersion() int
+
+func (*DefaultTextTokenizer) MinVersion() int
+
+func (*DefaultTextTokenizer) Name() string
+
+func (*DefaultTextTokenizer) Tokenize(text string, version int, mode TokenizerMode) (TokenIterator, error)
+
+func (*DefaultTextTokenizer) TokenizeToList(text string, version int, mode TokenizerMode) ([]string, error)
+
+func (*DefaultTextTokenizer) TokenizeToMap(text string, version int, mode TokenizerMode) (map[string][]int, error)
+
+type DefaultTextTokenizerFactory struct {}
+
+func (*DefaultTextTokenizerFactory) GetTokenizer() TextTokenizer
+
+func (*DefaultTextTokenizerFactory) Name() string
+
+func DefaultTextTokenizerInstance() *DefaultTextTokenizer
+
+const DefaultTextTokenizerName = textcmp.DefaultTextTokenizerName
+
+const DeferredMaintenanceMerge DeferredMaintenanceStep = iota /* iota=2 */
+
+const DeferredMaintenanceNone DeferredMaintenanceStep = iota /* iota=0 */
+
+const DeferredMaintenanceRepartition DeferredMaintenanceStep = iota /* iota=1 */
+
+type DeferredMaintenanceStep int
+
+const DeflaterBestCompression = rlcrypto.DeflaterBestCompression
+
+const DeflaterDefaultCompression = rlcrypto.DeflaterDefaultCompression
+
+func DeleteStore(ctx *FDBRecordContext, ss subspace.Subspace) error
+
+func DescribeTextIndex(index *Index) (TextIndexLayout, error)
+
+const DesiredActionContinue IndexingDesiredAction = iota /* iota=3 */
+
+const DesiredActionDefault IndexingDesiredAction = iota /* iota=0 */
+
+const DesiredActionError IndexingDesiredAction = iota /* iota=1 */
+
+const DesiredActionMarkReadable IndexingDesiredAction = iota /* iota=4 */
+
+const DesiredActionRebuild IndexingDesiredAction = iota /* iota=2 */
+
+func Dimensions(wholeKey KeyExpression, prefixSize, dimensionsSize int) *DimensionsKeyExpression
+
+type DimensionsKeyExpression struct {
+	WholeKey KeyExpression
+	PrefixSize int
+	DimensionsSize int
+}
+
+func (*DimensionsKeyExpression) ColumnSize() int
+
+func (*DimensionsKeyExpression) Evaluate(record *FDBStoredRecord[proto.Message], msg proto.Message) ([][]any, error)
+
+func (*DimensionsKeyExpression) FieldNames() []string
+
+func (*DimensionsKeyExpression) SplitIndexEntry(entry tuple.Tuple) (prefix, dims, suffix tuple.Tuple)
+
+func (*DimensionsKeyExpression) SuffixSize() int
+
+func (*DimensionsKeyExpression) ToKeyExpression() *metadatapb.KeyExpression
+
+func DirectoryLayerDirectory(name string, db *FDBDatabase) *keyspace.Directory
+
+type DuplicateIndexOptionError struct {
+	Key string
+	First, Second string
+}
+
+func (*DuplicateIndexOptionError) Error() string
+
+func Empty[T any]() RecordCursor[T]
+
+func EmptyKey() KeyExpression
+
+type EmptyKeyExpression struct {}
+
+func (*EmptyKeyExpression) ColumnSize() int
+
+func (*EmptyKeyExpression) Evaluate(_ *FDBStoredRecord[proto.Message], _ proto.Message) ([][]any, error)
+
+func (*EmptyKeyExpression) EvaluateFlat(_ *FDBStoredRecord[proto.Message], _ proto.Message) ([]any, error)
+
+func (*EmptyKeyExpression) FieldNames() []string
+
+func (*EmptyKeyExpression) ToKeyExpression() *metadatapb.KeyExpression
+
+func EncodeUnionContinuation(children []RecordCursorContinuation) ([]byte, error)
+
+type EndContinuation struct {}
+
+func (*EndContinuation) IsEnd() bool
+
+func (*EndContinuation) ToBytes() ([]byte, error)
+
+type EndpointType int
+
+const EndpointTypePrefixString EndpointType = iota /* iota=5 */
+
+const EndpointTypeRangeExclusive EndpointType = iota /* iota=3 */
+
+const EndpointTypeRangeInclusive EndpointType = iota /* iota=2 */
+
+const EndpointTypeTreeEnd EndpointType = iota /* iota=1 */
+
+const EndpointTypeTreeStart EndpointType = iota /* iota=0 */
+
+type Env struct {
+	Clock Clock
+	Random io.Reader
+}
+
+func (*Env) Now() time.Time
+
+func (*Env) Read(p []byte) (int, error)
+
+func (*Env) Since(t time.Time) time.Duration
+
+var ErrReadOnlyTransaction = errors.New(…)
+
+type EvaluatedIndexEntry struct {}
+
+func (EvaluatedIndexEntry) Key() tuple.Tuple
+
+func (EvaluatedIndexEntry) PrimaryKey() tuple.Tuple
+
+func (EvaluatedIndexEntry) Value() tuple.Tuple
+
+type Event struct {
+	Name string
+	Title string
+	Kind Kind
+}
+
+var EventCommit = Event{…}
+
+var EventDeleteRecord = Event{…}
+
+var EventGetReadVersion = Event{…}
+
+var EventLoadRecord = Event{…}
+
+var EventOpenStore = Event{…}
+
+var EventRebuildIndex = Event{…}
+
+var EventRetryDelay = Event{…}
+
+var EventSWBoundaryRescanAfterDelete = Event{…}
+
+var EventSWBoundaryRescanAfterEvict = Event{…}
+
+var EventSWDelegateDelete = Event{…}
+
+var EventSWDelegateInsert = Event{…}
+
+var EventSWEvictAndReplace = Event{…}
+
+var EventSWReElectFromOverflow = Event{…}
+
+var EventSaveRecord = Event{…}
+
+var EventScanIndex = Event{…}
+
+var EventScanRecords = Event{…}
+
+var EventScanRemoteFetchEntry = Event{…}
+
+var EventWaitDeleteStore = Event{…}
+
+type ExecuteProperties struct {
+	IsolationLevel IsolationLevel
+	ReturnedRowLimit int
+	ScannedRecordsLimit int
+	ScannedBytesLimit int64
+	TimeLimit time.Duration
+	DefaultCursorStreamingMode CursorStreamingMode
+	FailOnScanLimitReached bool
+	Skip int
+	MaterializationLimit int
+	State *ExecuteState
+	ScanState *ScanLimiterState
+	DryRun bool
+}
+
+func (ExecuteProperties) ClearRowAndTimeLimits() ExecuteProperties
+
+func (ExecuteProperties) ClearSkipAndAdjustLimit() ExecuteProperties
+
+func (ExecuteProperties) ClearSkipAndLimit() ExecuteProperties
+
+func (ExecuteProperties) GetMaterializationLimit() int
+
+func (ExecuteProperties) WithDryRun(dryRun bool) ExecuteProperties
+
+func (ExecuteProperties) WithIsolationLevel(level IsolationLevel) ExecuteProperties
+
+func (ExecuteProperties) WithMaterializationLimit(limit int) ExecuteProperties
+
+func (ExecuteProperties) WithReturnedRowLimit(limit int) ExecuteProperties
+
+func (ExecuteProperties) WithScannedBytesLimit(limit int64) ExecuteProperties
+
+func (ExecuteProperties) WithScannedRecordsLimit(limit int) ExecuteProperties
+
+func (ExecuteProperties) WithSkip(skip int) ExecuteProperties
+
+func (ExecuteProperties) WithTimeLimit(limit time.Duration) ExecuteProperties
+
+type ExecuteState struct {}
+
+func (*ExecuteState) ChargeMemory(n int64) error
+
+func (*ExecuteState) HasMemLimit() bool
+
+func (*ExecuteState) IncrementRecursionLevel(id any) int
+
+func (*ExecuteState) MemLimit() int64
+
+func (*ExecuteState) MemUsed() int64
+
+func (*ExecuteState) ReleaseMemory(n int64)
+
+func (*ExecuteState) ResetRecursionLevel(id any)
+
+func (*ExecuteState) RestoreRecursionLevels(snapshot map[any]int)
+
+func (*ExecuteState) SnapshotRecursionLevels() map[any]int
+
+const ExistenceCheckErrorIfExists StoreExistenceCheck = iota /* iota=1 */
+
+const ExistenceCheckErrorIfNotExists StoreExistenceCheck = iota /* iota=2 */
+
+const ExistenceCheckNone StoreExistenceCheck = iota /* iota=0 */
+
+type ExtendedDirectoryLayerGlobal struct {}
+
+type FDBClientKnob string
+
+func (FDBClientKnob) KnobName() string
+
+func (FDBClientKnob) ValueType() KnobValueType
+
+func FDBClientKnobFromName(name string) (FDBClientKnob, bool)
+
+type FDBDatabase struct {}
+
+func (*FDBDatabase) CreateTransaction() (fdb.Transaction, error)
+
+func (*FDBDatabase) CreateWritableTransaction() (fdb.WritableTransaction, error)
+
+func (*FDBDatabase) Env() *Env
+
+func (*FDBDatabase) GetStoreStateCache() FDBRecordStoreStateCache
+
+func (*FDBDatabase) InitialDelay() time.Duration
+
+func (*FDBDatabase) LocalityGetBoundaryKeys(r fdb.ExactRange, limit int, readVersion int64) ([]fdb.Key, error)
+
+func (*FDBDatabase) MaxAttempts() int
+
+func (*FDBDatabase) MaxDelay() time.Duration
+
+func (*FDBDatabase) NewRecordContext(tx fdb.WritableTransaction) *FDBRecordContext
+
+func (*FDBDatabase) NewRecordContextIn(ctx context.Context, tx fdb.WritableTransaction) *FDBRecordContext
+
+func (*FDBDatabase) OpenRecordContext(ctx context.Context) (*FDBRecordContext, error)
+
+func (*FDBDatabase) Run(ctx context.Context, fn func(rtx *FDBRecordContext) (any, error)) (any, error)
+
+func (*FDBDatabase) RunClientLoop(ctx context.Context, fn func(rtx *FDBRecordContext) (any, error)) (any, error)
+
+func (*FDBDatabase) RunRead(ctx context.Context, fn func(rtx fdb.ReadTransaction) (any, error)) (any, error)
+
+func (*FDBDatabase) RunWithMaxAttempts(ctx context.Context, maxAttempts int, fn func(rtx *FDBRecordContext) (any, error)) (any, error)
+
+func (*FDBDatabase) RunWithVersionstamp(ctx context.Context, fn func(rtx *FDBRecordContext) (any, error)) (any, []byte, error)
+
+func (*FDBDatabase) RunWithWeakReads(ctx context.Context, weak WeakReadSemantics, fn func(rtx *FDBRecordContext) (any, error)) (any, error)
+
+func (*FDBDatabase) SetAttemptObserver(o AttemptObserver)
+
+func (*FDBDatabase) SetEnv(env *Env) *FDBDatabase
+
+func (*FDBDatabase) SetMaxAttempts(n int) error
+
+func (*FDBDatabase) SetRetryDelays(initial, maxDelay time.Duration) error
+
+func (*FDBDatabase) SetStoreStateCache(cache FDBRecordStoreStateCache)
+
+func (*FDBDatabase) SetTimer(timer *StoreTimer)
+
+func (*FDBDatabase) Timer() *StoreTimer
+
+type FDBDatabaseFactory struct {
+	StoreStateCacheFactory func() FDBRecordStoreStateCache
+}
+
+func (*FDBDatabaseFactory) ClearKnobs() error
+
+func (*FDBDatabaseFactory) GetDatabase(clusterFile string) (*FDBDatabase, error)
+
+func (*FDBDatabaseFactory) Knobs() map[string]string
+
+func (*FDBDatabaseFactory) SetKnob(knob FDBClientKnob, value string) error
+
+func (*FDBDatabaseFactory) SetKnobByName(name, value string) error
+
+type FDBDatabaseRunner struct {
+	MaxAttempts int
+	InitialDelay time.Duration
+	MaxDelay time.Duration
+	ContextConfig *RecordContextConfig
+}
+
+func (*FDBDatabaseRunner) OpenContext(ctx context.Context) (*FDBRecordContext, error)
+
+func (*FDBDatabaseRunner) RunWithRetry(ctx context.Context, fn func(rtx *FDBRecordContext) (any, error)) (any, error)
+
+func (*FDBDatabaseRunner) SetContextConfig(config *RecordContextConfig) *FDBDatabaseRunner
+
+func (*FDBDatabaseRunner) SetInitialDelay(d time.Duration) *FDBDatabaseRunner
+
+func (*FDBDatabaseRunner) SetMaxAttempts(n int) *FDBDatabaseRunner
+
+func (*FDBDatabaseRunner) SetMaxDelay(d time.Duration) *FDBDatabaseRunner
+
+type FDBIndexedRawRecord struct {
+	IndexEntry *IndexEntry
+	RawRecord fdb.MappedKeyValue
+}
+
+type FDBIndexedRecord struct {
+	IndexEntry *IndexEntry
+	Record *FDBStoredRecord[proto.Message]
+}
+
+type FDBMetaDataStore struct {}
+
+func (*FDBMetaDataStore) LoadRecordMetaDataProto(tx fdb.WritableTransaction) (*metadatapb.MetaData, error)
+
+func (*FDBMetaDataStore) LoadRecordMetaDataProtoAtVersion(tx fdb.WritableTransaction, version int32) (*metadatapb.MetaData, error)
+
+func (*FDBMetaDataStore) SaveRecordMetaData(tx fdb.WritableTransaction, metaDataProto *metadatapb.MetaData) error
+
+func (*FDBMetaDataStore) SetEvolutionValidator(v *MetaDataEvolutionValidator)
+
+func (*FDBMetaDataStore) Subspace() subspace.Subspace
+
+type FDBRecordContext struct {}
+
+func (*FDBRecordContext) APIVersion() int
+
+func (*FDBRecordContext) AddCommitCheck(check CommitCheckFunc)
+
+func (*FDBRecordContext) AddPostCommit(hook PostCommitFunc)
+
+func (*FDBRecordContext) AddReadConflictRange(r fdb.ExactRange) error
+
+func (*FDBRecordContext) AddToLocalVersionCache(versionKey []byte, localVersion int)
+
+func (*FDBRecordContext) AddVersionMutation(mutationType VersionMutationType, versionKey []byte, value []byte) []byte
+
+func (*FDBRecordContext) Cancel()
+
+func (*FDBRecordContext) CheckTransactionSize() error
+
+func (*FDBRecordContext) ClaimLocalVersion() int
+
+func (*FDBRecordContext) ClearRange(keyRange fdb.ExactRange)
+
+func (*FDBRecordContext) Commit() error
+
+func (*FDBRecordContext) CommitWithHooks() error
+
+func (*FDBRecordContext) CommitWithVersionstamp() ([]byte, error)
+
+func (*FDBRecordContext) Configure(f TransactionConfigurer) error
+
+func (*FDBRecordContext) Context() context.Context
+
+func (*FDBRecordContext) Env() *Env
+
+func (*FDBRecordContext) GetApproximateTransactionSize() (int64, error)
+
+func (*FDBRecordContext) GetConflictingKeys() []fdb.KeyRange
+
+func (*FDBRecordContext) GetDatabase() *FDBDatabase
+
+func (*FDBRecordContext) GetLocalVersion(versionKey []byte) (int, bool)
+
+func (*FDBRecordContext) GetMetaDataVersionStamp() ([]byte, error)
+
+func (*FDBRecordContext) GetOrCreateCommitCheck(name string, ifNotExists func(string) CommitCheckFunc) CommitCheckFunc
+
+func (*FDBRecordContext) GetReadVersion() (int64, error)
+
+func (*FDBRecordContext) HasDirtyStoreState() bool
+
+func (*FDBRecordContext) HasVersionMutations() bool
+
+func (*FDBRecordContext) HasVersionMutationsInRange(begin, end fdb.Key) bool
+
+func (*FDBRecordContext) PendingWriteQueueOptions() PendingWriteQueueOptions
+
+func (*FDBRecordContext) PutSession(key string, value any)
+
+func (*FDBRecordContext) ReadTransaction(snapshot bool) fdb.ReadTransaction
+
+func (*FDBRecordContext) RemoveLocalVersion(versionKey []byte)
+
+func (*FDBRecordContext) RemoveLocalVersionsInRange(begin, end fdb.Key)
+
+func (*FDBRecordContext) RemoveVersionMutation(versionKey []byte)
+
+func (*FDBRecordContext) RemoveVersionMutationsInRange(begin, end fdb.Key)
+
+func (*FDBRecordContext) Session(key string) any
+
+func (*FDBRecordContext) SetDirtyStoreState(dirty bool)
+
+func (*FDBRecordContext) SetMetaDataVersionStamp()
+
+func (*FDBRecordContext) SetPendingWriteQueueOptions(options PendingWriteQueueOptions)
+
+func (*FDBRecordContext) SetReadVersion(version int64)
+
+func (*FDBRecordContext) SetTimer(timer *StoreTimer)
+
+func (*FDBRecordContext) SetTransactionPriority(priority TransactionPriority) error
+
+func (*FDBRecordContext) Timer() *StoreTimer
+
+func (*FDBRecordContext) Transaction() fdb.WritableTransaction
+
+func (*FDBRecordContext) TransactionID() int64
+
+func (*FDBRecordContext) UpdateVersionMutation(mutationType VersionMutationType, versionKey []byte, value []byte, merge func(oldValue, newValue []byte) []byte)
+
+type FDBRecordStore struct {}
+
+func (*FDBRecordStore) AcquireReadLock(key string)
+
+func (*FDBRecordStore) AcquireWriteLock(key string)
+
+func (*FDBRecordStore) AddBuildProgress(index *Index, count int64)
+
+func (*FDBRecordStore) AddRecordReadConflict(primaryKey tuple.Tuple) error
+
+func (*FDBRecordStore) AddRecordWriteConflict(primaryKey tuple.Tuple) error
+
+func (*FDBRecordStore) AddUniquenessViolation(index *Index, indexKey tuple.Tuple, primaryKey tuple.Tuple) error
+
+func (*FDBRecordStore) AddUniquenessViolationWithExisting(index *Index, indexKey tuple.Tuple, primaryKey tuple.Tuple, existingKey tuple.Tuple) error
+
+func (*FDBRecordStore) AsBuilder() *StoreBuilder
+
+func (*FDBRecordStore) BuildSingleRecord(raw *FDBIndexedRawRecord) (*FDBIndexedRecord, error)
+
+func (*FDBRecordStore) ClearAndMarkIndexWriteOnly(indexName string) (bool, error)
+
+func (*FDBRecordStore) ClearAndMarkIndexWriteOnlyWithQueue(indexName string) (bool, error)
+
+func (*FDBRecordStore) ClearHeaderUserField(key string) error
+
+func (*FDBRecordStore) ClearStoreLockState() error
+
+func (*FDBRecordStore) Context() *FDBRecordContext
+
+func (*FDBRecordStore) CopyBuilder(newContext *FDBRecordContext) *StoreBuilder
+
+func (*FDBRecordStore) CountRecords(ctx context.Context, low, high tuple.Tuple, lowEndpoint, highEndpoint EndpointType, continuation []byte, scanProperties ScanProperties) (int, error)
+
+func (*FDBRecordStore) CreateRemoteFetchMapper(index *Index, commonPrimaryKeyLength int) (tuple.Tuple, error)
+
+func (*FDBRecordStore) DeleteAllRecords() error
+
+func (*FDBRecordStore) DeleteIndexEntries(index *Index)
+
+func (*FDBRecordStore) DeleteIndexEntriesInRange(index *Index, prefix tuple.Tuple) error
+
+func (*FDBRecordStore) DeleteRecord(primaryKey tuple.Tuple) (bool, error)
+
+func (*FDBRecordStore) DeleteRecordsWhere(prefix tuple.Tuple) error
+
+func (*FDBRecordStore) DryRunDeleteRecord(primaryKey tuple.Tuple) (bool, error)
+
+func (*FDBRecordStore) DryRunSaveRecord(record proto.Message, existenceCheck RecordExistenceCheck) (*FDBStoredRecord[proto.Message], error)
+
+func (*FDBRecordStore) Env() *Env
+
+func (*FDBRecordStore) EstimateIndexSize(index *Index) (int64, error)
+
+func (*FDBRecordStore) EstimateRecordsSize() (int64, error)
+
+func (*FDBRecordStore) EstimateRecordsSizeInRange(tupleRange TupleRange) (int64, error)
+
+func (*FDBRecordStore) EstimateStoreSize() (int64, error)
+
+func (*FDBRecordStore) EvaluateAggregateFunction(ctx context.Context, recordTypeNames []string, fn *IndexAggregateFunction, scanRange TupleRange, isolationLevel IsolationLevel) (tuple.Tuple, error)
+
+func (*FDBRecordStore) EvaluateRecordFunction(fn *IndexRecordFunction, record *FDBStoredRecord[proto.Message]) (*int64, error)
+
+func (*FDBRecordStore) EvaluateStoreFunction(fn *StoreRecordFunction, record *FDBStoredRecord[proto.Message]) (any, error)
+
+func (*FDBRecordStore) FetchIndexRecords(entries RecordCursor[*IndexEntry], orphan IndexOrphanBehavior, scanState *ScanLimiterState) RecordCursor[*FDBIndexedRecord]
+
+func (*FDBRecordStore) FirstUnbuiltRange(index *Index) (*RangeSetRange, error)
+
+func (*FDBRecordStore) GetAllIndexStates() map[string]IndexState
+
+func (*FDBRecordStore) GetAllIndexStatesMap() map[string]IndexState
+
+func (*FDBRecordStore) GetCommonPrimaryKeyLength(index *Index) int
+
+func (*FDBRecordStore) GetContext() *FDBRecordContext
+
+func (*FDBRecordStore) GetDisabledIndexes() []*Index
+
+func (*FDBRecordStore) GetEnabledIndexes() []*Index
+
+func (*FDBRecordStore) GetEnabledUniversalIndexes() []*Index
+
+func (*FDBRecordStore) GetFormatVersion() int32
+
+func (*FDBRecordStore) GetHeaderUserField(key string) ([]byte, error)
+
+func (*FDBRecordStore) GetIncarnation() (int32, error)
+
+func (*FDBRecordStore) GetIndexDeferredMaintenanceControl() *IndexDeferredMaintenanceControl
+
+func (*FDBRecordStore) GetIndexMaintainer(index *Index) (IndexMaintainer, error)
+
+func (*FDBRecordStore) GetIndexMaintenanceFilter() IndexMaintenanceFilter
+
+func (*FDBRecordStore) GetIndexState(indexName string) IndexState
+
+func (*FDBRecordStore) GetIndexesToBuild() ([]*Index, error)
+
+func (*FDBRecordStore) GetIndexesToBuildSince(version int) []*Index
+
+func (*FDBRecordStore) GetKeySizeLimit() int
+
+func (*FDBRecordStore) GetMetaData() *RecordMetaData
+
+func (*FDBRecordStore) GetMetaDataVersion() int32
+
+func (*FDBRecordStore) GetPipelineSize(op PipelineOperation) int
+
+func (*FDBRecordStore) GetPipelineSizer() PipelineSizer
+
+func (*FDBRecordStore) GetPrimaryKeyBoundaries(r TupleRange) ([]tuple.Tuple, error)
+
+func (*FDBRecordStore) GetRangeSplitPoints(chunkSize int64) ([]fdb.Key, error)
+
+func (*FDBRecordStore) GetReadableIndexes() []*Index
+
+func (*FDBRecordStore) GetReadableUniversalIndexes() []*Index
+
+func (*FDBRecordStore) GetRecordCount() (int64, error)
+
+func (*FDBRecordStore) GetRecordMetaData() *RecordMetaData
+
+func (*FDBRecordStore) GetRecordStoreState() *RecordStoreState
+
+func (*FDBRecordStore) GetSnapshotRecordCount(countKey tuple.Tuple) (int64, error)
+
+func (*FDBRecordStore) GetSnapshotRecordCountForRecordType(recordTypeName string) (int64, error)
+
+func (*FDBRecordStore) GetStoreHeader() *metadatapb.DataStoreInfo
+
+func (*FDBRecordStore) GetSubspace() subspace.Subspace
+
+func (*FDBRecordStore) GetUserVersion() int32
+
+func (*FDBRecordStore) GetValueSizeLimit() int
+
+func (*FDBRecordStore) GetWriteOnlyIndexes() []*Index
+
+func (*FDBRecordStore) IndexSecondarySubspace(index *Index) subspace.Subspace
+
+func (*FDBRecordStore) IndexStateSubspace() subspace.Subspace
+
+func (*FDBRecordStore) IndexSubspace(index *Index) subspace.Subspace
+
+func (*FDBRecordStore) InsertRecord(record proto.Message) (*FDBStoredRecord[proto.Message], error)
+
+func (*FDBRecordStore) IsCacheable() bool
+
+func (*FDBRecordStore) IsIndexDisabled(indexName string) bool
+
+func (*FDBRecordStore) IsIndexReadable(indexName string) bool
+
+func (*FDBRecordStore) IsIndexReadableUniquePending(indexName string) bool
+
+func (*FDBRecordStore) IsIndexScannable(indexName string) bool
+
+func (*FDBRecordStore) IsIndexWriteOnly(indexName string) bool
+
+func (*FDBRecordStore) IsIndexWriteOnlyNoQueue(indexName string) bool
+
+func (*FDBRecordStore) IsIndexWriteOnlyWithQueue(indexName string) bool
+
+func (*FDBRecordStore) IsStateCacheable() bool
+
+func (*FDBRecordStore) IsVersionChanged() bool
+
+func (*FDBRecordStore) LoadBuildProgress(index *Index) (int64, error)
+
+func (*FDBRecordStore) LoadIndexingTypeStamp(index *Index) (*metadatapb.IndexBuildIndexingStamp, error)
+
+func (*FDBRecordStore) LoadRecord(primaryKey tuple.Tuple) (*FDBStoredRecord[proto.Message], error)
+
+func (*FDBRecordStore) LoadRecordAsync(primaryKey tuple.Tuple, scanState *ScanLimiterState) PendingRead[*FDBStoredRecord[proto.Message]]
+
+func (*FDBRecordStore) LoadRecordVersion(primaryKey tuple.Tuple, snapshot bool) (*FDBRecordVersion, error)
+
+func (*FDBRecordStore) MarkIndexDisabled(indexName string) (bool, error)
+
+func (*FDBRecordStore) MarkIndexReadable(indexName string) (bool, error)
+
+func (*FDBRecordStore) MarkIndexReadableOrUniquePending(indexName string) (bool, error)
+
+func (*FDBRecordStore) MarkIndexWriteOnly(indexName string) (bool, error)
+
+func (*FDBRecordStore) MarkIndexWriteOnlyWithQueue(indexName string) (bool, error)
+
+func (*FDBRecordStore) OverrideLockSaveRecord(record proto.Message, existenceCheck RecordExistenceCheck) (*FDBStoredRecord[proto.Message], error)
+
+func (*FDBRecordStore) OverrideLockSaveRecordWithVersion(record proto.Message, existenceCheck RecordExistenceCheck, version *FDBRecordVersion, behavior VersionstampSaveBehavior) (*FDBStoredRecord[proto.Message], error)
+
+func (*FDBRecordStore) PeekIndexStates() map[string]IndexState
+
+func (*FDBRecordStore) ReadIndexState(indexName string) (IndexState, error)
+
+func (*FDBRecordStore) RebuildAllIndexes() error
+
+func (*FDBRecordStore) RebuildIndex(index *Index) error
+
+func (*FDBRecordStore) RecordExists(primaryKey tuple.Tuple, isolationLevel IsolationLevel) (bool, error)
+
+func (*FDBRecordStore) RecordsSubspace() subspace.Subspace
+
+func (*FDBRecordStore) ReleaseReadLock(key string)
+
+func (*FDBRecordStore) ReleaseWriteLock(key string)
+
+func (*FDBRecordStore) ReloadRecordStoreState() error
+
+func (*FDBRecordStore) ResolveUniquenessViolation(index *Index, indexKey tuple.Tuple, primaryKey tuple.Tuple) error
+
+func (*FDBRecordStore) ResolveUniquenessViolationByDeletion(index *Index, valueKey tuple.Tuple, remainPrimaryKey tuple.Tuple) error
+
+func (*FDBRecordStore) SaveIndexingTypeStamp(index *Index, stamp *metadatapb.IndexBuildIndexingStamp) error
+
+func (*FDBRecordStore) SaveRecord(record proto.Message) (*FDBStoredRecord[proto.Message], error)
+
+func (*FDBRecordStore) SaveRecordBatch(records []proto.Message) ([]*FDBStoredRecord[proto.Message], error)
+
+func (*FDBRecordStore) SaveRecordBatchWithOptions(records []proto.Message, options BatchSaveOptions) ([]*FDBStoredRecord[proto.Message], error)
+
+func (*FDBRecordStore) SaveRecordWithOptions(record proto.Message, existenceCheck RecordExistenceCheck) (*FDBStoredRecord[proto.Message], error)
+
+func (*FDBRecordStore) SaveRecordWithVersion(record proto.Message, existenceCheck RecordExistenceCheck, version *FDBRecordVersion, behavior VersionstampSaveBehavior) (*FDBStoredRecord[proto.Message], error)
+
+func (*FDBRecordStore) SaveRecordsPipelined(records []proto.Message, existenceCheck RecordExistenceCheck) ([]*FDBStoredRecord[proto.Message], error)
+
+func (*FDBRecordStore) ScanIndex(index *Index, scanRange TupleRange, continuation []byte, scanProperties ScanProperties) RecordCursor[*IndexEntry]
+
+func (*FDBRecordStore) ScanIndexByType(index *Index, scanType IndexScanType, scanRange TupleRange, continuation []byte, scanProperties ScanProperties) RecordCursor[*IndexEntry]
+
+func (*FDBRecordStore) ScanIndexRecords(indexName string, scanRange TupleRange, continuation []byte, scanProperties ScanProperties) RecordCursor[*FDBIndexedRecord]
+
+func (*FDBRecordStore) ScanIndexRecordsWithFetchMethod(index *Index, method IndexFetchMethod, scanType IndexScanType, scanRange TupleRange, commonPrimaryKeyLength int, continuation []byte, orphan IndexOrphanBehavior, props ScanProperties) RecordCursor[*FDBIndexedRecord]
+
+func (*FDBRecordStore) ScanIndexRemoteFetch(index *Index, scanType IndexScanType, scanRange TupleRange, commonPrimaryKeyLength int, continuation []byte, props ScanProperties, orphan IndexOrphanBehavior) RecordCursor[*FDBIndexedRecord]
+
+func (*FDBRecordStore) ScanRankIndex(index *Index, bounds RankScanBounds, continuation []byte, props ScanProperties) RecordCursor[*IndexEntry]
+
+func (*FDBRecordStore) ScanRecordKeys(continuation []byte, scanProperties ScanProperties) RecordCursor[tuple.Tuple]
+
+func (*FDBRecordStore) ScanRecords(continuation []byte, scanProperties ScanProperties) RecordCursor[*FDBStoredRecord[proto.Message]]
+
+func (*FDBRecordStore) ScanRecordsByType(recordTypeName string, continuation []byte, scanProperties ScanProperties) RecordCursor[*FDBStoredRecord[proto.Message]]
+
+func (*FDBRecordStore) ScanRecordsInRange(low, high tuple.Tuple, lowEndpoint, highEndpoint EndpointType, continuation []byte, scanProperties ScanProperties) RecordCursor[*FDBStoredRecord[proto.Message]]
+
+func (*FDBRecordStore) ScanTimeWindowLeaderboard(index *Index, scanType IndexScanType, leaderboardType int, leaderboardTimestamp int64, scanRange TupleRange, continuation []byte, scanProperties ScanProperties) RecordCursor[*IndexEntry]
+
+func (*FDBRecordStore) ScanUniquenessViolations(index *Index) ([]UniquenessViolation, error)
+
+func (*FDBRecordStore) ScanUniquenessViolationsForValue(index *Index, valueKey tuple.Tuple) ([]UniquenessViolation, error)
+
+func (*FDBRecordStore) ScanVectorIndex(index *Index, queryVector []float64, k int, efSearch int, continuation []byte, scanProperties ScanProperties) RecordCursor[*IndexEntry]
+
+func (*FDBRecordStore) ScanVectorIndexWithOptions(index *Index, prefix tuple.Tuple, queryVector []float64, k int, opts VectorIndexScanOptions, continuation []byte, scanProperties ScanProperties) RecordCursor[*IndexEntry]
+
+func (*FDBRecordStore) ScanVectorIndexWithPrefix(index *Index, prefix tuple.Tuple, queryVector []float64, k int, efSearch int, continuation []byte, scanProperties ScanProperties) RecordCursor[*IndexEntry]
+
+func (*FDBRecordStore) SearchVectorIndex(index *Index, queryVector []float64, k int, efSearch int) ([]VectorSearchResult, error)
+
+func (*FDBRecordStore) SearchVectorIndexRecords(ctx context.Context, index *Index, queryVector []float64, k int, efSearch int) ([]*FDBIndexedRecord, error)
+
+func (*FDBRecordStore) SearchVectorIndexRecordsWithPrefix(ctx context.Context, index *Index, prefix tuple.Tuple, queryVector []float64, k int, efSearch int) ([]*FDBIndexedRecord, error)
+
+func (*FDBRecordStore) SearchVectorIndexWithPrefix(index *Index, prefix tuple.Tuple, queryVector []float64, k int, efSearch int) ([]VectorSearchResult, error)
+
+func (*FDBRecordStore) SetFormatVersion(version int32) error
+
+func (*FDBRecordStore) SetHeaderUserField(key string, value []byte) error
+
+func (*FDBRecordStore) SetStateCacheability(cacheable bool) (bool, error)
+
+func (*FDBRecordStore) SetStoreLockState(state metadatapb.DataStoreInfo_StoreLockState_State, reason string) error
+
+func (*FDBRecordStore) SetUserVersion(version int32) error
+
+func (*FDBRecordStore) Subspace() subspace.Subspace
+
+func (*FDBRecordStore) UpdateIncarnation(updater func(current int32) int32) error
+
+func (*FDBRecordStore) UpdateRecord(record proto.Message) (*FDBStoredRecord[proto.Message], error)
+
+func (*FDBRecordStore) UpdateRecordCountState(newState metadatapb.DataStoreInfo_RecordCountState) error
+
+func (*FDBRecordStore) VacuumReadableIndexesBuildData()
+
+func (*FDBRecordStore) ValidateIndex(ctx context.Context, index *Index) (*IndexValidationResult, error)
+
+type FDBRecordStoreStateCache interface {
+	Get(store *FDBRecordStore, existenceCheck StoreExistenceCheck) (*FDBRecordStoreStateCacheEntry, error)
+	Clear()
+}
+
+type FDBRecordStoreStateCacheEntry struct {}
+
+func (*FDBRecordStoreStateCacheEntry) GetMetaDataVersionStamp() []byte
+
+func (*FDBRecordStoreStateCacheEntry) GetRecordStoreState() *RecordStoreState
+
+type FDBRecordVersion struct {}
+
+func (*FDBRecordVersion) Equal(other *FDBRecordVersion) bool
+
+func (*FDBRecordVersion) GetDBVersion() (int64, error)
+
+func (*FDBRecordVersion) GetGlobalVersion() ([]byte, error)
+
+func (*FDBRecordVersion) GetLocalVersion() int
+
+func (*FDBRecordVersion) IsComplete() bool
+
+func (*FDBRecordVersion) Less(other *FDBRecordVersion) bool
+
+func (*FDBRecordVersion) Next() (*FDBRecordVersion, error)
+
+func (*FDBRecordVersion) Prev() (*FDBRecordVersion, error)
+
+func (*FDBRecordVersion) String() string
+
+func (*FDBRecordVersion) ToBytes() []byte
+
+func (*FDBRecordVersion) ToVersionstamp() (tuple.Versionstamp, error)
+
+func (*FDBRecordVersion) WithCommittedVersion(committedVersion []byte) (*FDBRecordVersion, error)
+
+type FDBStoredRecord[M proto.Message] struct {
+	PrimaryKey tuple.Tuple
+	RecordType *RecordType
+	Record M
+	Version *FDBRecordVersion
+	Store *FDBRecordStore
+	KeyCount int
+	KeySize int
+	ValueSize int
+	Split bool
+	VersionedInline bool
+}
+
+func (*FDBStoredRecord[M]) HasVersion() bool
+
+func Fallback[T any](inner RecordCursor[T], fallbackFactory func(lastResult *RecordCursorResult[T]) RecordCursor[T]) RecordCursor[T]
+
+func FanOut(name string) KeyExpression
+
+type FanType int
+
+const FanTypeConcatenate FanType = iota /* iota=2 */
+
+const FanTypeFanOut FanType = iota /* iota=1 */
+
+const FanTypeNone FanType = iota /* iota=0 */
+
+func Field(name string) KeyExpression
+
+func FieldConcatenate(name string) KeyExpression
+
+type FieldKeyExpression struct {}
+
+func (*FieldKeyExpression) ColumnSize() int
+
+func (*FieldKeyExpression) Evaluate(_ *FDBStoredRecord[proto.Message], msg proto.Message) ([][]any, error)
+
+func (*FieldKeyExpression) EvaluateFlat(record *FDBStoredRecord[proto.Message], msg proto.Message) ([]any, error)
+
+func (*FieldKeyExpression) EvaluateInt64(record *FDBStoredRecord[proto.Message], msg proto.Message) (int64, bool, error)
+
+func (*FieldKeyExpression) EvaluateScalar(record *FDBStoredRecord[proto.Message], msg proto.Message) (any, error)
+
+func (*FieldKeyExpression) FanType() FanType
+
+func (*FieldKeyExpression) FieldName() string
+
+func (*FieldKeyExpression) FieldNames() []string
+
+func (*FieldKeyExpression) PackDirect(pk *tuple.Packer, _ *FDBStoredRecord[proto.Message], msg proto.Message) bool
+
+func (*FieldKeyExpression) ToKeyExpression() *metadatapb.KeyExpression
+
+func FieldWithNullStandin(name string, fanType FanType, standin NullStandin) KeyExpression
+
+func Filter[T any](seq iter.Seq[T], predicate func(T) bool) iter.Seq[T]
+
+func Filter2[T any](seq iter.Seq2[T, error], predicate func(T) bool) iter.Seq2[T, error]
+
+func FilterCursor[T any](inner RecordCursor[T], predicate func(T) bool) RecordCursor[T]
+
+func First[T any](ctx context.Context, cursor RecordCursor[T]) (*T, error)
+
+func FirstInDBVersion(dbVersion int64) *FDBRecordVersion
+
+func FirstInGlobalVersion(globalVersion []byte) (*FDBRecordVersion, error)
+
+type FixedZeroKeyManager struct {}
+
+func (*FixedZeroKeyManager) GetCipher(keyNumber int32) (string, error)
+
+func (*FixedZeroKeyManager) GetKey(keyNumber int32) ([]byte, error)
+
+func (*FixedZeroKeyManager) GetRandom(keyNumber int32) (io.Reader, error)
+
+func (*FixedZeroKeyManager) GetSerializationKey() int32
+
+func FlatMapPipelined[T, V any](outerFactory CursorFactory[T], innerFactory func(T, []byte) RecordCursor[V], continuation []byte, pipelineSize int) RecordCursor[V]
+
+func FlatMapPipelinedWithCheck[T, V any](outerFactory CursorFactory[T], innerFactory func(T, []byte) RecordCursor[V], checkValueFunc func(T) []byte, continuation []byte, pipelineSize int) RecordCursor[V]
+
+func ForEach[T any](ctx context.Context, cursor RecordCursor[T], fn func(T) error) error
+
+type FormerIndex struct {
+	SubspaceKey any
+	AddedVersion int
+	RemovedVersion int
+	FormerName string
+}
+
+func ForwardScan() ScanProperties
+
+type FoundSplitOutOfOrderError struct {
+	Expected int64
+	Found int64
+	KeyTuple tuple.Tuple
+}
+
+func (*FoundSplitOutOfOrderError) Error() string
+
+func (*FoundSplitOutOfOrderError) JavaRecordCoreException()
+
+func (*FoundSplitOutOfOrderError) Unwrap() error
+
+type FoundSplitWithoutStartError struct {
+	NextIndex int64
+	Reverse bool
+	KeyTuple tuple.Tuple
+}
+
+func (*FoundSplitWithoutStartError) Error() string
+
+func (*FoundSplitWithoutStartError) JavaRecordCoreException()
+
+func FromList[T any](items []T) RecordCursor[T]
+
+func FromListWithContinuation[T any](items []T, continuation []byte) RecordCursor[T]
+
+func FromVersionstamp(vs tuple.Versionstamp) *FDBRecordVersion
+
+type FunctionEvaluator func(record *FDBStoredRecord[proto.Message], msg proto.Message, arguments [][]any) ([][]any, error)
+
+func FunctionExpr(name string, arguments KeyExpression) *FunctionKeyExpression
+
+type FunctionKeyExpression struct {}
+
+func (*FunctionKeyExpression) Arguments() KeyExpression
+
+func (*FunctionKeyExpression) ColumnSize() int
+
+func (*FunctionKeyExpression) Evaluate(record *FDBStoredRecord[proto.Message], msg proto.Message) ([][]any, error)
+
+func (*FunctionKeyExpression) FieldNames() []string
+
+func (*FunctionKeyExpression) Name() string
+
+func (*FunctionKeyExpression) ToKeyExpression() *metadatapb.KeyExpression
+
+const FunctionNameBitmapValue = "bitmap_value"
+
+const FunctionNameCardinality = "cardinality"
+
+const FunctionNameCount = "count"
+
+const FunctionNameCountDistinct = "count_distinct"
+
+const FunctionNameCountNotNull = "count_not_null"
+
+const FunctionNameCountUpdates = "count_updates"
+
+const FunctionNameMax = "max"
+
+const FunctionNameMaxEver = "max_ever"
+
+const FunctionNameMin = "min"
+
+const FunctionNameMinEver = "min_ever"
+
+const FunctionNameRank = "rank"
+
+const FunctionNameRankForScore = "rank_for_score"
+
+const FunctionNameScoreForRank = "score_for_rank"
+
+const FunctionNameScoreForRankElseSkip = "score_for_rank_else_skip"
+
+const FunctionNameScoreForTimeWindowRank = "score_for_time_window_rank"
+
+const FunctionNameScoreForTimeWindowRankElseSkip = "score_for_time_window_rank_else_skip"
+
+const FunctionNameSum = "sum"
+
+const FunctionNameTimeWindowCount = "time_window_count"
+
+const FunctionNameTimeWindowRank = "time_window_rank"
+
+const FunctionNameTimeWindowRankAndEntry = "time_window_rank_and_entry"
+
+const FunctionNameTimeWindowRankForScore = "time_window_rank_for_score"
+
+const FunctionNameVersion = "version"
+
+type FunctionSpec struct {
+	Evaluator FunctionEvaluator
+	MinArguments, MaxArguments int
+	ColumnSize int
+	NullIsNonUnique bool
+}
+
+func GeneratedMessageType(desc protoreflect.MessageDescriptor) protoreflect.MessageType
+
+func GetCount[T any](ctx context.Context, cursor RecordCursor[T]) (int, error)
+
+func GetInSession[T any](rc *FDBRecordContext, key ContextSessionKey[T]) T
+
+func GetIndexingHeartbeats(tx fdb.ReadTransaction, storeSubspace subspace.Subspace, index *Index, maxCount int) (map[uuid.UUID]*metadatapb.IndexBuildHeartbeat, error)
+
+func GetTextTokenizer(name string) (TextTokenizer, error)
+
+func GetTypedRecordStore[T proto.Message](store *FDBRecordStore, recordTypeName string) (*TypedFDBRecordStore[T], error)
+
+type GlobalDirectoryLayer struct {}
+
+const GlobalMinVersion = textcmp.GlobalMinVersion
+
+func GlobalTextTokenizerRegistry() *TextTokenizerRegistry
+
+const GlobalVersionBytes = 10
+
+type GoOnlyCollationError struct {
+	Function string
+	IndexName string
+	RecordTypeName string
+	RecordCountKey bool
+}
+
+func (*GoOnlyCollationError) Error() string
+
+func (*GoOnlyCollationError) JavaRecordCoreException()
+
+func (*GoOnlyCollationError) Unwrap() error
+
+func GroupAll(expr KeyExpression) *GroupingKeyExpression
+
+func GroupBy(grouped KeyExpression, groupBy ...KeyExpression) *GroupingKeyExpression
+
+type GroupingKeyExpression struct {}
+
+func (*GroupingKeyExpression) ColumnSize() int
+
+func (*GroupingKeyExpression) Evaluate(record *FDBStoredRecord[proto.Message], msg proto.Message) ([][]any, error)
+
+func (*GroupingKeyExpression) EvaluateFlat(record *FDBStoredRecord[proto.Message], msg proto.Message) ([]any, error)
+
+func (*GroupingKeyExpression) FieldNames() []string
+
+func (*GroupingKeyExpression) GetGroupedCount() int
+
+func (*GroupingKeyExpression) GetGroupingCount() int
+
+func (*GroupingKeyExpression) ToKeyExpression() *metadatapb.KeyExpression
+
+func HNSWEfSearch(option *int, k int) int
+
+type IllegalArgumentError struct {
+	Message string
+	Cause error
+}
+
+func (*IllegalArgumentError) Error() string
+
+func (*IllegalArgumentError) Unwrap() error
+
+type IllegalStateError struct {
+	Message string
+}
+
+func (*IllegalStateError) Error() string
+
+func IncompleteVersion(localVersion int) (*FDBRecordVersion, error)
+
+type IncompleteVersionstampError struct {
+	Context string
+}
+
+func (*IncompleteVersionstampError) Error() string
+
+type Index struct {
+	Name string
+	Type string
+	RootExpression KeyExpression
+	Options map[string]string
+	AddedVersion int
+	LastModifiedVersion int
+	Predicate IndexPredicate
+}
+
+func (*Index) CanonicalType() string
+
+func (*Index) CreatesDuplicates() bool
+
+func (*Index) EntryPrimaryKey(entryKey tuple.Tuple) tuple.Tuple
+
+func (*Index) EntryPrimaryKeyPositions(primaryKeyLength int) []int
+
+func (*Index) GetBooleanOption(key string, defaultVal bool) bool
+
+func (*Index) GetPredicateProto() *metadatapb.Predicate
+
+func (*Index) GetReplacedByIndexNames() []string
+
+func (*Index) HasExplicitSubspaceKey() bool
+
+func (*Index) HasFilteringPredicate() bool
+
+func (*Index) HasPredicate() bool
+
+func (*Index) HasPrimaryKeyComponentPositions() bool
+
+func (*Index) HasRowNumberWindowPredicate() bool
+
+func (*Index) IsAtomicMutationIndex() bool
+
+func (*Index) IsClearWhenZero() bool
+
+func (*Index) IsUnique() bool
+
+func (*Index) OptionKeys() []string
+
+func (*Index) PrimaryKeyComponentPositions() []int
+
+func (*Index) RootExpressionCreatesDuplicates() bool
+
+func (*Index) RowNumberWindowSpec() (*RowNumberWindowSpec, error)
+
+func (*Index) SetClearWhenZero(clear bool) *Index
+
+func (*Index) SetOption(key, value string) *Index
+
+func (*Index) SetPredicate(p IndexPredicate) *Index
+
+func (*Index) SetPredicateProto(p *metadatapb.Predicate) error
+
+func (*Index) SetSubspaceKey(key any) *Index
+
+func (*Index) SetUnique() *Index
+
+func (*Index) SubspaceKeyError() error
+
+func (*Index) SubspaceTupleKey() any
+
+func (*Index) TrimPrimaryKey(primaryKey tuple.Tuple) (tuple.Tuple, error)
+
+type IndexAggregateFunction struct {
+	Name string
+	Operand KeyExpression
+	Index string
+}
+
+type IndexBuildOutcome int
+
+const IndexBuildOutcomeBuilt IndexBuildOutcome = iota /* iota=1 */
+
+const IndexBuildOutcomeCompletedByPeers IndexBuildOutcome = iota /* iota=4 */
+
+const IndexBuildOutcomeLeftAlone IndexBuildOutcome = iota /* iota=2 */
+
+const IndexBuildOutcomeNone IndexBuildOutcome = iota /* iota=0 */
+
+const IndexBuildOutcomePublished IndexBuildOutcome = iota /* iota=3 */
+
+const IndexBuildSpaceKey = 9
+
+type IndexBuildState struct {
+	State IndexState
+	RecordsScanned *int64
+	RecordsInTotal *int64
+}
+
+type IndexCarryClass int
+
+func (IndexCarryClass) String() string
+
+const IndexChanged IndexCarryClass = iota /* iota=1 */
+
+type IndexDeferredMaintenanceControl struct {}
+
+func (*IndexDeferredMaintenanceControl) GetLastStep() DeferredMaintenanceStep
+
+func (*IndexDeferredMaintenanceControl) GetMergeRequiredIndexes() []*Index
+
+func (*IndexDeferredMaintenanceControl) GetMergeSessionID() *uuid.UUID
+
+func (*IndexDeferredMaintenanceControl) GetMergesFound() int64
+
+func (*IndexDeferredMaintenanceControl) GetMergesLimit() int64
+
+func (*IndexDeferredMaintenanceControl) GetMergesTried() int64
+
+func (*IndexDeferredMaintenanceControl) GetPreCommitCallback() func(*FDBRecordStore) error
+
+func (*IndexDeferredMaintenanceControl) GetRepartitionDocumentCount() int
+
+func (*IndexDeferredMaintenanceControl) GetSizeQuotaBytes() int64
+
+func (*IndexDeferredMaintenanceControl) GetTimeQuotaMillis() int64
+
+func (*IndexDeferredMaintenanceControl) GetTotalMerges() int64
+
+func (*IndexDeferredMaintenanceControl) IsExplicitMergePath() bool
+
+func (*IndexDeferredMaintenanceControl) MergeHadFailed()
+
+func (*IndexDeferredMaintenanceControl) RegisterPreCommit(store *FDBRecordStore, index *Index)
+
+func (*IndexDeferredMaintenanceControl) RepartitionCapped() bool
+
+func (*IndexDeferredMaintenanceControl) SetAutoMergeDuringCommit(value bool)
+
+func (*IndexDeferredMaintenanceControl) SetExplicitMergePath(value bool)
+
+func (*IndexDeferredMaintenanceControl) SetLastStep(value DeferredMaintenanceStep)
+
+func (*IndexDeferredMaintenanceControl) SetMergeRequiredIndexes(index *Index) error
+
+func (*IndexDeferredMaintenanceControl) SetMergeSessionID(id *uuid.UUID)
+
+func (*IndexDeferredMaintenanceControl) SetMergesFound(value int64)
+
+func (*IndexDeferredMaintenanceControl) SetMergesLimit(value int64)
+
+func (*IndexDeferredMaintenanceControl) SetMergesTried(count int64)
+
+func (*IndexDeferredMaintenanceControl) SetPreCommitCallback(value func(*FDBRecordStore) error)
+
+func (*IndexDeferredMaintenanceControl) SetRepartitionCapped(value bool)
+
+func (*IndexDeferredMaintenanceControl) SetRepartitionDocumentCount(value int)
+
+func (*IndexDeferredMaintenanceControl) SetSizeQuotaBytes(value int64)
+
+func (*IndexDeferredMaintenanceControl) SetTimeQuotaMillis(value int64)
+
+func (*IndexDeferredMaintenanceControl) ShouldAutoMergeDuringCommit() bool
+
+type IndexEntry struct {
+	Index *Index
+	Key tuple.Tuple
+	Value tuple.Tuple
+}
+
+func (*IndexEntry) IndexEntryKey() tuple.Tuple
+
+func (*IndexEntry) IndexEntryValue() tuple.Tuple
+
+func (*IndexEntry) IndexValues() tuple.Tuple
+
+func (*IndexEntry) PrimaryKey() tuple.Tuple
+
+const IndexEquivalent IndexCarryClass = iota /* iota=0 */
+
+type IndexFetchMethod int
+
+func (IndexFetchMethod) String() string
+
+const IndexFetchScanAndFetch IndexFetchMethod = iota /* iota=0 */
+
+const IndexFetchUseRemoteFetch IndexFetchMethod = iota /* iota=1 */
+
+const IndexFetchUseRemoteFetchWithFallback IndexFetchMethod = iota /* iota=2 */
+
+const IndexKey = 2
+
+type IndexKeySizeError struct {
+	IndexName string
+	PrimaryKey tuple.Tuple
+	KeySize int
+	Limit int
+}
+
+func (*IndexKeySizeError) Error() string
+
+func (*IndexKeySizeError) JavaRecordCoreException()
+
+type IndexMaintainer interface {
+	MergeIndex() error
+	Update(oldRecord, newRecord *FDBStoredRecord[proto.Message]) error
+	UpdateWhileWriteOnly(oldRecord, newRecord *FDBStoredRecord[proto.Message]) error
+	IsPendingWriteQueueAllowed() bool
+	SerializePendingWriteQueue(oldRecord, newRecord *FDBStoredRecord[proto.Message]) (*anypb.Any, error)
+	UpdateFromQueue(data *anypb.Any) error
+	Scan(scanRange TupleRange, continuation []byte, scanProperties ScanProperties) RecordCursor[*IndexEntry]
+	DeleteWhere(prefix tuple.Tuple) error
+	CanDeleteWhere(prefix tuple.Tuple) error
+}
+
+func IndexMaintainerAs[T any](m IndexMaintainer) (T, bool)
+
+type IndexMaintainerFactory interface {
+	IndexTypes() []string
+	NewIndexMaintainer(state IndexMaintainerState) (IndexMaintainer, error)
+	ValidateIndexOptions(index *Index) error
+	ValidateChangedOptions(oldIndex, newIndex *Index, changed map[string]bool) error
+}
+
+type IndexMaintainerNotLinkedError struct {
+	IndexName string
+	IndexType string
+	Package string
+}
+
+func (*IndexMaintainerNotLinkedError) Error() string
+
+func (*IndexMaintainerNotLinkedError) JavaRecordCoreException()
+
+func (*IndexMaintainerNotLinkedError) Unwrap() error
+
+type IndexMaintainerState struct {
+	Store *FDBRecordStore
+	Context *FDBRecordContext
+	Index *Index
+	IndexSubspace subspace.Subspace
+	Transaction fdb.WritableTransaction
+	Timer *StoreTimer
+}
+
+type IndexMaintenanceFilter interface {
+	MaintainIndex(index *Index, record proto.Message) IndexValues
+	MaintainIndexValue(index *Index, record proto.Message, entry *IndexEntry) bool
+}
+
+var IndexMaintenanceFilterNoNulls IndexMaintenanceFilter
+
+var IndexMaintenanceFilterNormal IndexMaintenanceFilter
+
+type IndexNotBuiltError struct {
+	IndexName string
+	PendingWrites bool
+}
+
+func (*IndexNotBuiltError) Error() string
+
+type IndexNotFoundError struct {
+	IndexName string
+}
+
+func (*IndexNotFoundError) Error() string
+
+func (*IndexNotFoundError) JavaRecordCoreException()
+
+type IndexNotReadableError struct {
+	IndexName string
+	CurrentState IndexState
+}
+
+func (*IndexNotReadableError) Error() string
+
+func (*IndexNotReadableError) JavaRecordCoreException()
+
+const IndexOptionAllowedForQuery = "allowedForQuery"
+
+const IndexOptionBitmapValueEntrySize = "bitmapValueEntrySize"
+
+const IndexOptionClearWhenZero = "clearWhenZero"
+
+const IndexOptionGuardiannBounceConcurrency = "guardiannBounceConcurrency"
+
+const IndexOptionGuardiannCollapseConcurrency = "guardiannCollapseConcurrency"
+
+const IndexOptionGuardiannCollapseMinDuplicates = "guardiannCollapseMinDuplicates"
+
+const IndexOptionGuardiannConstructionCentroidEfOutwardSearch = "guardiannConstructionCentroidEfOutwardSearch"
+
+const IndexOptionGuardiannConstructionCentroidEfRingSearch = "guardiannConstructionCentroidEfRingSearch"
+
+const IndexOptionGuardiannDeleteConcurrency = "guardiannDeleteConcurrency"
+
+const IndexOptionGuardiannDeleteMaxCandidateClusters = "guardiannDeleteMaxCandidateClusters"
+
+const IndexOptionGuardiannDeterministicRandomness = "guardiannDeterministicRandomness"
+
+const IndexOptionGuardiannInsertMaxCandidateClusters = "guardiannInsertMaxCandidateClusters"
+
+const IndexOptionGuardiannKMeansMaxIterations = "guardiannKMeansMaxIterations"
+
+const IndexOptionGuardiannKMeansMaxRestarts = "guardiannKMeansMaxRestarts"
+
+const IndexOptionGuardiannMaxRelativeImbalance = "guardiannMaxRelativeImbalance"
+
+const IndexOptionGuardiannMergeMaxEverFraction = "guardiannMergeMaxEverFraction"
+
+const IndexOptionGuardiannMergeNumNearestClusters = "guardiannMergeNumNearestClusters"
+
+const IndexOptionGuardiannMinChildFraction = "guardiannMinChildFraction"
+
+const IndexOptionGuardiannPrimaryClusterHardMax = "guardiannPrimaryClusterHardMax"
+
+const IndexOptionGuardiannPrimaryClusterMax = "guardiannPrimaryClusterMax"
+
+const IndexOptionGuardiannPrimaryClusterMin = "guardiannPrimaryClusterMin"
+
+const IndexOptionGuardiannReassignConcurrency = "guardiannReassignConcurrency"
+
+const IndexOptionGuardiannReassignNumNeighboringClusters = "guardiannReassignNumNeighboringClusters"
+
+const IndexOptionGuardiannReplicatedClusterMaxWrites = "guardiannReplicatedClusterMaxWrites"
+
+const IndexOptionGuardiannReplicatedClusterTarget = "guardiannReplicatedClusterTarget"
+
+const IndexOptionGuardiannReplicationDistanceRatioWeight = "guardiannReplicationDistanceRatioWeight"
+
+const IndexOptionGuardiannReplicationPriorityMin = "guardiannReplicationPriorityMin"
+
+const IndexOptionGuardiannReplicationStatsMinSampleSize = "guardiannReplicationStatsMinSampleSize"
+
+const IndexOptionGuardiannReplicationZScoreWeight = "guardiannReplicationZScoreWeight"
+
+const IndexOptionGuardiannSampleBatchSize = "guardiannSampleBatchSize"
+
+const IndexOptionGuardiannSplitImbalancePenalty = "guardiannSplitImbalancePenalty"
+
+const IndexOptionGuardiannSplitMergeConcurrency = "guardiannSplitMergeConcurrency"
+
+const IndexOptionGuardiannSplitNumNearestClusters = "guardiannSplitNumNearestClusters"
+
+const IndexOptionGuardiannUnderreplicatedPrimaryClusterMax = "guardiannUnderreplicatedPrimaryClusterMax"
+
+const IndexOptionHNSWEfConstruction = "hnswEfConstruction"
+
+const IndexOptionHNSWEfRepair = "hnswEfRepair"
+
+const IndexOptionHNSWM = "hnswM"
+
+const IndexOptionHNSWMMax = "hnswMMax"
+
+const IndexOptionHNSWMMax0 = "hnswMMax0"
+
+const IndexOptionHNSWMaintainStatsProbability = "hnswMaintainStatsProbability"
+
+const IndexOptionHNSWMaxNumConcurrentDeleteFromLayer = "hnswMaxNumConcurrentDeleteFromLayer"
+
+const IndexOptionHNSWMaxNumConcurrentNeighborhoodFetches = "hnswMaxNumConcurrentNeighborhoodFetches"
+
+const IndexOptionHNSWMaxNumConcurrentNodeFetches = "hnswMaxNumConcurrentNodeFetches"
+
+const IndexOptionHNSWRaBitQNumExBits = "hnswRaBitQNumExBits"
+
+const IndexOptionHNSWSampleVectorStatsProbability = "hnswSampleVectorStatsProbability"
+
+const IndexOptionHNSWStatsThreshold = "hnswStatsThreshold"
+
+const IndexOptionHNSWUseInlining = "hnswUseInlining"
+
+const IndexOptionHNSWUseRaBitQ = "hnswUseRaBitQ"
+
+const IndexOptionPermutedSize = "permutedSize"
+
+const IndexOptionRTreeMaxM = "rtreeMaximumM"
+
+const IndexOptionRTreeMinM = "rtreeMinimumM"
+
+const IndexOptionRTreeSplitS = "rtreeSplitS"
+
+const IndexOptionRTreeStorage = "rtreeStorage"
+
+const IndexOptionRTreeStoreHilbertValues = "rtreeStoreHilbertValues"
+
+const IndexOptionRTreeUseNodeSlotIndex = "rtreeUseNodeSlotIndex"
+
+const IndexOptionRankCountDuplicates = "rankCountDuplicates"
+
+const IndexOptionRankHashFunction = "rankHashFunction"
+
+const IndexOptionRankNLevels = "rankNLevels"
+
+const IndexOptionReplacedByPrefix = "replacedBy"
+
+const IndexOptionSPFreshAlpha = "spfreshAlpha"
+
+const IndexOptionSPFreshBuildAssignCells = "spfreshBuildAssignCells"
+
+const IndexOptionSPFreshCellMax = "spfreshCellMax"
+
+const IndexOptionSPFreshCellTarget = "spfreshCellTarget"
+
+const IndexOptionSPFreshCooldownSec = "spfreshCooldownSec"
+
+const IndexOptionSPFreshKn = "spfreshKn"
+
+const IndexOptionSPFreshLmax = "spfreshLmax"
+
+const IndexOptionSPFreshLminRatio = "spfreshLminRatio"
+
+const IndexOptionSPFreshMetric = "spfreshMetric"
+
+const IndexOptionSPFreshNumDimensions = "spfreshNumDimensions"
+
+const IndexOptionSPFreshRaBitQNumExBits = "spfreshRaBitQNumExBits"
+
+const IndexOptionSPFreshReplication = "spfreshReplication"
+
+const IndexOptionSPFreshSidecar = "spfreshSidecar"
+
+const IndexOptionTextAddAggressiveConflictRanges = "textAddAggressiveConflictRanges"
+
+const IndexOptionTextOmitPositions = "textOmitPositions"
+
+const IndexOptionTextTokenizerName = "textTokenizerName"
+
+const IndexOptionTextTokenizerVersion = "textTokenizerVersion"
+
+const IndexOptionUnique = "unique"
+
+const IndexOptionVectorEngine = "vectorEngine"
+
+const IndexOptionVectorExtendCandidates = "hnswExtendCandidates"
+
+const IndexOptionVectorKeepPrunedConnections = "hnswKeepPrunedConnections"
+
+const IndexOptionVectorMetric = "hnswMetric"
+
+const IndexOptionVectorNumDimensions = "hnswNumDimensions"
+
+type IndexOrphanBehavior int
+
+func (IndexOrphanBehavior) String() string
+
+const IndexOrphanError IndexOrphanBehavior = iota /* iota=0 */
+
+const IndexOrphanReturn IndexOrphanBehavior = iota /* iota=2 */
+
+const IndexOrphanSkip IndexOrphanBehavior = iota /* iota=1 */
+
+type IndexOutOfBoundsError struct {
+	Message string
+}
+
+func (*IndexOutOfBoundsError) Error() string
+
+type IndexPredicate func(msg proto.Message) bool
+
+type IndexRangeClaimLostError struct {
+	IndexName string
+	Begin, End []byte
+}
+
+func (*IndexRangeClaimLostError) Error() string
+
+const IndexRangeSpaceKey = 6
+
+type IndexRebuildPolicy func(index *Index, recordCount int64, indexOnNewRecordTypes bool) IndexState
+
+type IndexRecordFunction struct {
+	Name string
+	Operand KeyExpression
+	Index string
+	TimeWindow *TimeWindowForFunction
+}
+
+const IndexScanByDistance IndexScanType = "BY_DISTANCE"
+
+const IndexScanByDistanceOrderedStream IndexScanType = "BY_DISTANCE_ORDERED_STREAM"
+
+const IndexScanByGroup IndexScanType = "BY_GROUP"
+
+const IndexScanByRank IndexScanType = "BY_RANK"
+
+const IndexScanByTextToken IndexScanType = "BY_TEXT_TOKEN"
+
+const IndexScanByTimeWindow IndexScanType = "BY_TIME_WINDOW"
+
+const IndexScanByValue IndexScanType = "BY_VALUE"
+
+type IndexScanType string
+
+const IndexSecondarySpaceKey = 3
+
+const IndexSlidingWindowSpaceKey = 10
+
+type IndexState int
+
+func (IndexState) IsDisabled() bool
+
+func (IndexState) IsScannable() bool
+
+func (IndexState) IsWriteOnly() bool
+
+func (IndexState) IsWriteOnlyNoQueue() bool
+
+func (IndexState) IsWriteOnlyWithQueue() bool
+
+func (IndexState) String() string
+
+const IndexStateDisabled IndexState = 2
+
+const IndexStateReadable IndexState = 0
+
+const IndexStateReadableUniquePending IndexState = 3
+
+const IndexStateSpaceKey = 5
+
+const IndexStateWriteOnly IndexState = 1
+
+const IndexStateWriteOnlyWithQueue IndexState = 4
+
+type IndexStoreContext interface {
+	readIndexState(indexName string) (IndexState, error)
+	addUniquenessViolation(index *Index, indexKey tuple.Tuple, primaryKey tuple.Tuple, existingKey tuple.Tuple) error
+	removeUniquenessViolations(index *Index, indexKey tuple.Tuple, primaryKey tuple.Tuple) error
+	isKeyInIndexBuildRange(index *Index, primaryKey tuple.Tuple) (bool, error)
+	writeOnlyBuildSource(index *Index) (*Index, error)
+	sourceIndexEntryKey(source *Index, record *FDBStoredRecord[proto.Message]) (tuple.Tuple, error)
+	AcquireWriteLock(key string)
+	ReleaseWriteLock(key string)
+	AcquireReadLock(key string)
+	ReleaseReadLock(key string)
+	Env() *Env
+	indexMaintenanceFilter() IndexMaintenanceFilter
+}
+
+const IndexTypeBitmapValue = "bitmap_value"
+
+const IndexTypeCount = "count"
+
+const IndexTypeCountNotNull = "count_not_null"
+
+const IndexTypeCountUpdates = "count_updates"
+
+const IndexTypeMaxEver = "max_ever"
+
+const IndexTypeMaxEverLong = "max_ever_long"
+
+const IndexTypeMaxEverTuple = "max_ever_tuple"
+
+const IndexTypeMaxEverVersion = "max_ever_version"
+
+const IndexTypeMinEver = "min_ever"
+
+const IndexTypeMinEverLong = "min_ever_long"
+
+const IndexTypeMinEverTuple = "min_ever_tuple"
+
+const IndexTypeMultidimensional = "multidimensional"
+
+const IndexTypePermutedMax = "permuted_max"
+
+const IndexTypePermutedMin = "permuted_min"
+
+const IndexTypeRank = "rank"
+
+const IndexTypeSum = "sum"
+
+const IndexTypeText = "text"
+
+const IndexTypeTimeWindowLeaderboard = "time_window_leaderboard"
+
+const IndexTypeValue = "value"
+
+const IndexTypeVector = "vector"
+
+const IndexTypeVectorSPFresh = "vector_spfresh"
+
+const IndexTypeVersion = "version"
+
+const IndexUniquenessViolationsKey = 7
+
+type IndexValidationEntry struct {
+	IndexKey tuple.Tuple
+	PrimaryKey tuple.Tuple
+}
+
+type IndexValidationResult struct {
+	MissingEntries []IndexValidationEntry
+	OrphanedEntries []IndexValidationEntry
+	TotalRecordsScanned int
+	TotalEntriesScanned int
+}
+
+func (*IndexValidationResult) IsValid() bool
+
+type IndexValueSizeError struct {
+	IndexName string
+	PrimaryKey tuple.Tuple
+	ValueSize int
+	Limit int
+}
+
+func (*IndexValueSizeError) Error() string
+
+func (*IndexValueSizeError) JavaRecordCoreException()
+
+type IndexValues int
+
+const IndexValuesAll IndexValues = iota /* iota=0 */
+
+const IndexValuesNone IndexValues = iota /* iota=1 */
+
+const IndexValuesSome IndexValues = iota /* iota=2 */
+
+const IndexVersionAdded IndexVersionKind = "added"
+
+type IndexVersionKind string
+
+const IndexVersionLastModified IndexVersionKind = "last modified"
+
+type IndexVersionTooNewError struct {
+	IndexName string
+	Kind IndexVersionKind
+	AddedVersion int
+	LastModifiedVersion int
+	MetaDataVersion int
+}
+
+func (*IndexVersionTooNewError) Error() string
+
+func (*IndexVersionTooNewError) JavaRecordCoreException()
+
+func (*IndexVersionTooNewError) Unwrap() error
+
+type IndexingDesiredAction int
+
+type IndexingHeartbeat struct {}
+
+func (*IndexingHeartbeat) CheckAndUpdate(tx fdb.WritableTransaction, storeSubspace subspace.Subspace, index *Index) error
+
+func (*IndexingHeartbeat) Cleanup(tx fdb.WritableTransaction, storeSubspace subspace.Subspace, index *Index)
+
+type IndexingHeartbeatKeyError struct {
+	IndexName string
+	Key []byte
+}
+
+func (*IndexingHeartbeatKeyError) Error() string
+
+type IndexingPolicy struct {
+	IfDisabled IndexingDesiredAction
+	IfWriteOnly IndexingDesiredAction
+	IfReadable IndexingDesiredAction
+	IfMismatchPrevious IndexingDesiredAction
+	ForbidRecordScan bool
+	InitialMergesCountLimit int64
+	ForceStampOverwrite bool
+	AllowUnblock bool
+	AllowUnblockID string
+	AllowedTakeovers map[TakeoverType]bool
+	PendingWriteQueueIndexes map[string]bool
+	PendingWriteQueueIndexesMaxDrainAttempts *int64
+}
+
+func (*IndexingPolicy) GetIfMismatchPrevious() (IndexingDesiredAction, error)
+
+func (*IndexingPolicy) GetPendingWriteQueueIndexesMaxDrainAttempts() int64
+
+func (*IndexingPolicy) GetStateDesiredAction(state IndexState) (IndexingDesiredAction, error)
+
+func (*IndexingPolicy) ShouldAllowTypeConversionContinue(newStamp, savedStamp *metadatapb.IndexBuildIndexingStamp) bool
+
+func (*IndexingPolicy) ShouldAllowUnblock(stampBlockID string) bool
+
+func (*IndexingPolicy) ShouldUsePendingWriteQueue(index *Index) bool
+
+type IndexingRangeSet struct {}
+
+func (*IndexingRangeSet) Clear(tr fdb.WritableTransaction)
+
+func (*IndexingRangeSet) ContainsKey(tr fdb.WritableTransaction, key []byte) (bool, error)
+
+func (*IndexingRangeSet) FirstMissingRange(tr fdb.WritableTransaction) (*RangeSetRange, error)
+
+func (*IndexingRangeSet) FirstMissingRangeInBytes(tr fdb.WritableTransaction, begin, end []byte) (*RangeSetRange, error)
+
+func (*IndexingRangeSet) InsertRange(tr fdb.WritableTransaction, begin, end []byte, requireEmpty bool) (bool, error)
+
+func (*IndexingRangeSet) IsComplete(tr fdb.WritableTransaction) (bool, error)
+
+func (*IndexingRangeSet) ListMissingRanges(tr fdb.WritableTransaction) ([]RangeSetRange, error)
+
+func (*IndexingRangeSet) ListMissingRangesInBytes(tr fdb.WritableTransaction, begin, end []byte) ([]RangeSetRange, error)
+
+type IndexingValidationError struct {
+	Message string
+	IndexName string
+	IndexVersion int
+	IndexState IndexState
+	TargetIndexName string
+	TargetIndexState IndexState
+	SourceIndexName string
+	IndexerID uuid.UUID
+}
+
+func (*IndexingValidationError) Error() string
+
+func (*IndexingValidationError) JavaRecordCoreException()
+
+func InstrumentIndexScanCursor(timer *StoreTimer, inner RecordCursor[*IndexEntry]) RecordCursor[*IndexEntry]
+
+func Intersection[T any](cursors []RecordCursor[T], compKeyFunc ComparisonKeyFunc[T], reverse bool) RecordCursor[T]
+
+type IntersectionChildResume struct {
+	Continuation []byte
+	Started bool
+}
+
+func IntersectionMulti[T any](cursors []RecordCursor[T], compKeyFunc ComparisonKeyFunc[T], reverse bool) RecordCursor[[]T]
+
+func IntersectionMultiResume[T any](cursors []RecordCursor[T], compKeyFunc ComparisonKeyFunc[T], reverse bool, resume []IntersectionChildResume) RecordCursor[[]T]
+
+func IntersectionResume[T any](cursors []RecordCursor[T], compKeyFunc ComparisonKeyFunc[T], reverse bool, resume []IntersectionChildResume) RecordCursor[T]
+
+const InvalidHeartbeatInfo = "<< Invalid Heartbeat >>"
+
+type InvalidNameError struct {
+	Message string
+}
+
+func (*InvalidNameError) Error() string
+
+func (*InvalidNameError) JavaRecordCoreException()
+
+type InvalidUTF8StringError = rlwire.InvalidUTF8StringError
+
+func IsLongArithmeticFunction(name string) bool
+
+func IsMetaDataException(err error) bool
+
+func IsPermutedMinIndex(idx *Index) bool
+
+func IsRecordTypeExpression(expr KeyExpression) bool
+
+func IsRetriable(err error) bool
+
+func IsValueScanCandidateIndexType(indexType string) bool
+
+type IsolationLevel int
+
+func (IsolationLevel) IsSnapshot() bool
+
+func (IsolationLevel) String() string
+
+const IsolationLevelSerializable IsolationLevel = iota /* iota=1 */
+
+const IsolationLevelSnapshot IsolationLevel = iota /* iota=0 */
+
+func JavaParseDouble(s string) (float64, error)
+
+func JavaParseInt(s string) (int32, error)
+
+type KeyAlgorithmReporter = rlcrypto.KeyAlgorithmReporter
+
+type KeyExpression interface {
+	Evaluate(record *FDBStoredRecord[proto.Message], msg proto.Message) ([][]any, error)
+	FieldNames() []string
+	ColumnSize() int
+	ToKeyExpression() *metadatapb.KeyExpression
+}
+
+type KeyExpressionDeserializationError struct {
+	Message string
+}
+
+func (*KeyExpressionDeserializationError) Error() string
+
+func (*KeyExpressionDeserializationError) JavaRecordCoreException()
+
+func (*KeyExpressionDeserializationError) Unwrap() error
+
+type KeyExpressionError struct {
+	Message string
+}
+
+func (*KeyExpressionError) Error() string
+
+func KeyExpressionFromProto(expr *metadatapb.KeyExpression) (KeyExpression, error)
+
+func KeyExpressionHasRecordTypePrefix(expr KeyExpression) bool
+
+type KeyExpressionInvalidResultError struct {
+	Function string
+	Index int
+	ExpectedType string
+	ActualType string
+}
+
+func (*KeyExpressionInvalidResultError) Error() string
+
+func (*KeyExpressionInvalidResultError) JavaRecordCoreException()
+
+type KeySpaceResolver struct {}
+
+func (*KeySpaceResolver) Resolve(ctx context.Context, name string) (int64, error)
+
+func (*KeySpaceResolver) ReverseLookup(ctx context.Context, value int64) (string, bool, error)
+
+func (*KeySpaceResolver) WithTransactionConfigurer(configure TransactionConfigurer) *KeySpaceResolver
+
+type KeyStoreSerializationKeyManager struct {}
+
+func (*KeyStoreSerializationKeyManager) GetCipher(int32) (string, error)
+
+func (*KeyStoreSerializationKeyManager) GetKey(keyNumber int32) ([]byte, error)
+
+func (*KeyStoreSerializationKeyManager) GetRandom(int32) (io.Reader, error)
+
+func (*KeyStoreSerializationKeyManager) GetSerializationKey() int32
+
+func (*KeyStoreSerializationKeyManager) KeyAlgorithm(keyNumber int32) (string, error)
+
+type KeyStoreSerializationKeyManagerBuilder struct {}
+
+func (*KeyStoreSerializationKeyManagerBuilder) Build() (*KeyStoreSerializationKeyManager, error)
+
+func (*KeyStoreSerializationKeyManagerBuilder) SetCipherName(name string) *KeyStoreSerializationKeyManagerBuilder
+
+func (*KeyStoreSerializationKeyManagerBuilder) SetDefaultKeyEntryAlias(a string) *KeyStoreSerializationKeyManagerBuilder
+
+func (*KeyStoreSerializationKeyManagerBuilder) SetKeyEntryAliases(aliases []string) *KeyStoreSerializationKeyManagerBuilder
+
+func (*KeyStoreSerializationKeyManagerBuilder) SetKeyEntryPassword(p string) *KeyStoreSerializationKeyManagerBuilder
+
+func (*KeyStoreSerializationKeyManagerBuilder) SetKeyStoreFileName(name string) *KeyStoreSerializationKeyManagerBuilder
+
+func (*KeyStoreSerializationKeyManagerBuilder) SetKeyStorePassword(p string) *KeyStoreSerializationKeyManagerBuilder
+
+func (*KeyStoreSerializationKeyManagerBuilder) SetRandom(r io.Reader) *KeyStoreSerializationKeyManagerBuilder
+
+func KeyWithValue(inner KeyExpression, splitPoint int) *KeyWithValueExpression
+
+type KeyWithValueExpression struct {}
+
+func (*KeyWithValueExpression) ColumnSize() int
+
+func (*KeyWithValueExpression) Evaluate(record *FDBStoredRecord[proto.Message], msg proto.Message) ([][]any, error)
+
+func (*KeyWithValueExpression) FieldNames() []string
+
+func (*KeyWithValueExpression) InnerKey() KeyExpression
+
+func (*KeyWithValueExpression) SplitEvaluatedKey(fullKey []any) (keyPart []any, valuePart []any)
+
+func (*KeyWithValueExpression) SplitPoint() int
+
+func (*KeyWithValueExpression) ToKeyExpression() *metadatapb.KeyExpression
+
+type Kind uint8
+
+func (Kind) String() string
+
+const KindCount Kind = iota /* iota=2 */
+
+const KindSize Kind = iota /* iota=3 */
+
+const KindSizeDistribution Kind = iota /* iota=4 */
+
+const KindTimed Kind = iota /* iota=1 */
+
+const KindUnspecified Kind = iota /* iota=0 */
+
+const KnobConnectionLogDirectory FDBClientKnob = "connection_log_directory"
+
+const KnobDisableMainthreadTLSHandshake FDBClientKnob = "disable_mainthread_tls_handshake"
+
+const KnobLocationCacheFailedEndpointRetryInterval FDBClientKnob = "location_cache_failed_endpoint_retry_interval"
+
+const KnobLocationCachePeerEvictorDelay FDBClientKnob = "location_cache_peer_evictor_delay"
+
+const KnobLocationCachePeerEvictorEnabled FDBClientKnob = "location_cache_peer_evictor_enabled"
+
+const KnobLocationCachePeerEvictorFailedThreshold FDBClientKnob = "location_cache_peer_evictor_failed_threshold"
+
+const KnobLocationCachePeerEvictorScanChunk FDBClientKnob = "location_cache_peer_evictor_scan_chunk"
+
+const KnobLogConnectionAttemptsEnabled FDBClientKnob = "log_connection_attempts_enabled"
+
+const KnobMaxCommitProxyConnections FDBClientKnob = "max_commit_proxy_connections"
+
+const KnobMaxGRVProxyConnections FDBClientKnob = "max_grv_proxy_connections"
+
+const KnobMaxReconnectionTime FDBClientKnob = "max_reconnection_time"
+
+const KnobPacketLimit FDBClientKnob = "packet_limit"
+
+const KnobPacketWarning FDBClientKnob = "packet_warning"
+
+const KnobReconnectionResetTime FDBClientKnob = "reconnection_reset_time"
+
+const KnobReconnectionTimeGrowthRate FDBClientKnob = "reconnection_time_growth_rate"
+
+const KnobShrinkProxyListClearCacheBelowThreshold FDBClientKnob = "shrink_proxy_list_clear_cache_below_threshold"
+
+const KnobTLSClientConnectionThrottleAttempts FDBClientKnob = "tls_client_connection_throttle_attempts"
+
+const KnobTLSClientConnectionThrottleTimeout FDBClientKnob = "tls_client_connection_throttle_timeout"
+
+const KnobTLSClientHandshakeThreads FDBClientKnob = "tls_client_handshake_threads"
+
+const KnobValueBoolean KnobValueType = "BOOLEAN"
+
+const KnobValueDouble KnobValueType = "DOUBLE"
+
+const KnobValueInt KnobValueType = "INT"
+
+const KnobValueLong KnobValueType = "LONG"
+
+const KnobValueString KnobValueType = "STRING"
+
+type KnobValueType string
+
+func LastInDBVersion(dbVersion int64) *FDBRecordVersion
+
+func LastInGlobalVersion(globalVersion []byte) (*FDBRecordVersion, error)
+
+type LegacyKeySpacePrefixError struct {
+	LegacyPrefix []byte
+	FlatPrefix []byte
+}
+
+func (*LegacyKeySpacePrefixError) Error() string
+
+func Limit[T any](seq iter.Seq[T], n int) iter.Seq[T]
+
+func LimitRowsCursor[T any](cursor RecordCursor[T], n int) RecordCursor[T]
+
+func ListCursorContinuation(pos int) []byte
+
+func ListExpr(children ...KeyExpression) *ListKeyExpression
+
+type ListKeyExpression struct {}
+
+func (*ListKeyExpression) ColumnSize() int
+
+func (*ListKeyExpression) Evaluate(record *FDBStoredRecord[proto.Message], msg proto.Message) ([][]any, error)
+
+func (*ListKeyExpression) FieldNames() []string
+
+func (*ListKeyExpression) GetChildren() []KeyExpression
+
+func (*ListKeyExpression) ToKeyExpression() *metadatapb.KeyExpression
+
+func Literal(value any) *LiteralKeyExpression
+
+type LiteralKeyExpression struct {}
+
+func (*LiteralKeyExpression) ColumnSize() int
+
+func (*LiteralKeyExpression) Evaluate(_ *FDBStoredRecord[proto.Message], _ proto.Message) ([][]any, error)
+
+func (*LiteralKeyExpression) FieldNames() []string
+
+func (*LiteralKeyExpression) GetValue() any
+
+func (*LiteralKeyExpression) ToKeyExpression() *metadatapb.KeyExpression
+
+func LiteralToProtoValue(v any) (*metadatapb.Value, error)
+
+func LoadIndexBuildState(store *FDBRecordStore, index *Index) (*IndexBuildState, error)
+
+func LoadIndexStates(tx fdb.ReadTransaction, ss subspace.Subspace) (map[string]IndexState, error)
+
+type LocatableResolver interface {
+	scopeKey() string
+	read(rctx *FDBRecordContext, name string) (*ResolverResult, error)
+	create(rctx *FDBRecordContext, name string, metadata []byte) (ResolverResult, error)
+	readReverse(rctx *FDBRecordContext, value int64) (string, bool, error)
+	stateKey() fdb.Key
+}
+
+type LocatableResolverLockedError struct {
+	Message string
+}
+
+func (*LocatableResolverLockedError) Error() string
+
+func LookupFunction(name string) (FunctionSpec, bool)
+
+func Map[T, R any](seq iter.Seq[T], fn func(T) R) iter.Seq[R]
+
+func MapCursor[T, R any](cursor RecordCursor[T], fn func(T) R) RecordCursor[R]
+
+func MapErrCursor[T, R any](cursor RecordCursor[T], fn func(T) (R, error)) RecordCursor[R]
+
+func MapPendingRead[T, V any](p PendingRead[T], f func(T, error) (V, error)) PendingRead[V]
+
+func MapPipelined[T, V any](inner RecordCursor[T], issue func(T) PendingRead[V], pipelineSize int) RecordCursor[V]
+
+func MapResult[T, R any](result RecordCursorResult[T], fn func(T) R) RecordCursorResult[R]
+
+const MaxRecordContextTagLen = 16
+
+const MaxRecordContextTags = 5
+
+func MaxVersion() *FDBRecordVersion
+
+type MemoryLimitExceededError struct {
+	Used int64
+	Limit int64
+}
+
+func (*MemoryLimitExceededError) Error() string
+
+type MetaDataError struct {
+	Message string
+	Cause error
+}
+
+func (*MetaDataError) Error() string
+
+func (*MetaDataError) JavaRecordCoreException()
+
+func (*MetaDataError) Unwrap() []error
+
+type MetaDataEvolutionError struct {
+	Message string
+}
+
+func (*MetaDataEvolutionError) Error() string
+
+type MetaDataEvolutionValidator struct {}
+
+func (*MetaDataEvolutionValidator) AsBuilder() *MetaDataEvolutionValidatorBuilder
+
+func (*MetaDataEvolutionValidator) GetIgnoredIndexOptions() []string
+
+func (*MetaDataEvolutionValidator) Validate(oldMetaData, newMetaData *RecordMetaData) error
+
+type MetaDataEvolutionValidatorBuilder struct {}
+
+func (*MetaDataEvolutionValidatorBuilder) Build() *MetaDataEvolutionValidator
+
+func (*MetaDataEvolutionValidatorBuilder) GetIgnoredIndexOptions() []string
+
+func (*MetaDataEvolutionValidatorBuilder) SetAllowDeprecatedFieldRenames(v bool) *MetaDataEvolutionValidatorBuilder
+
+func (*MetaDataEvolutionValidatorBuilder) SetAllowFieldRenames(v bool) *MetaDataEvolutionValidatorBuilder
+
+func (*MetaDataEvolutionValidatorBuilder) SetAllowIndexRebuilds(v bool) *MetaDataEvolutionValidatorBuilder
+
+func (*MetaDataEvolutionValidatorBuilder) SetAllowMissingFormerIndexNames(v bool) *MetaDataEvolutionValidatorBuilder
+
+func (*MetaDataEvolutionValidatorBuilder) SetAllowNoSinceVersion(v bool) *MetaDataEvolutionValidatorBuilder
+
+func (*MetaDataEvolutionValidatorBuilder) SetAllowNoVersionChange(v bool) *MetaDataEvolutionValidatorBuilder
+
+func (*MetaDataEvolutionValidatorBuilder) SetAllowOlderFormerIndexAddedVersion(v bool) *MetaDataEvolutionValidatorBuilder
+
+func (*MetaDataEvolutionValidatorBuilder) SetAllowUndeprecatingFields(v bool) *MetaDataEvolutionValidatorBuilder
+
+func (*MetaDataEvolutionValidatorBuilder) SetAllowUnsplitToSplit(v bool) *MetaDataEvolutionValidatorBuilder
+
+func (*MetaDataEvolutionValidatorBuilder) SetDisallowTypeRenames(v bool) *MetaDataEvolutionValidatorBuilder
+
+func (*MetaDataEvolutionValidatorBuilder) SetIgnoredIndexOptions(options []string) *MetaDataEvolutionValidatorBuilder
+
+type MetaDataOption func(*RecordMetaDataBuilder)
+
+type MetaDataProtoDeserializationError struct {
+	Cause error
+}
+
+func (*MetaDataProtoDeserializationError) Error() string
+
+func (*MetaDataProtoDeserializationError) JavaRecordCoreException()
+
+func (*MetaDataProtoDeserializationError) Unwrap() []error
+
+type MetaDataProtoOption func(*metaDataProtoOptions)
+
+type MetaDataVersionMustIncreaseError struct {
+	OldVersion int32
+	NewVersion int32
+}
+
+func (*MetaDataVersionMustIncreaseError) Error() string
+
+func (*MetaDataVersionMustIncreaseError) JavaRecordCoreException()
+
+type MetaDataVersionStampStoreStateCache struct {}
+
+func (*MetaDataVersionStampStoreStateCache) Clear()
+
+func (*MetaDataVersionStampStoreStateCache) Get(store *FDBRecordStore, existenceCheck StoreExistenceCheck) (*FDBRecordStoreStateCacheEntry, error)
+
+type MetaDataVersionStampStoreStateCacheOption func(*MetaDataVersionStampStoreStateCache)
+
+func MinVersion() *FDBRecordVersion
+
+const MutationTypeSetVersionstampedKey VersionMutationType = iota /* iota=1 */
+
+const MutationTypeSetVersionstampedValue VersionMutationType = iota /* iota=0 */
+
+func Nest(parentField string, child KeyExpression) KeyExpression
+
+func NestFanOut(parentField string, child KeyExpression) KeyExpression
+
+type NestingKeyExpression struct {}
+
+func (*NestingKeyExpression) Child() KeyExpression
+
+func (*NestingKeyExpression) ColumnSize() int
+
+func (*NestingKeyExpression) Evaluate(record *FDBStoredRecord[proto.Message], msg proto.Message) ([][]any, error)
+
+func (*NestingKeyExpression) FanType() FanType
+
+func (*NestingKeyExpression) FieldNames() []string
+
+func (*NestingKeyExpression) ParentField() string
+
+func (*NestingKeyExpression) ToKeyExpression() *metadatapb.KeyExpression
+
+func NewAutoContinuingCursor[T any](runner *FDBDatabaseRunner, generator func(*FDBRecordContext, []byte) RecordCursor[T], maxRetries int) RecordCursor[T]
+
+func NewBitmapValueIndex(name string, rootExpression KeyExpression) *Index
+
+func NewBunchedMap(bunchSize int) *BunchedMap
+
+func NewBytesContinuation(b []byte) *BytesContinuation
+
+func NewCompleteVersion(globalVersion []byte, localVersion int) (*FDBRecordVersion, error)
+
+func NewCountAggregateFunction(operand KeyExpression) *IndexAggregateFunction
+
+func NewCountIndex(name string, rootExpression KeyExpression) *Index
+
+func NewCountNotNullIndex(name string, rootExpression KeyExpression) *Index
+
+func NewCountUpdatesIndex(name string, rootExpression KeyExpression) *Index
+
+func NewErrorCursor[T any](err error) RecordCursor[T]
+
+func NewEvaluatedIndexEntry(key, value, primaryKey tuple.Tuple) EvaluatedIndexEntry
+
+func NewExecuteState(memLimit int64) *ExecuteState
+
+func NewFDBDatabase(db fdb.Database) *FDBDatabase
+
+func NewFDBDatabaseFactory() *FDBDatabaseFactory
+
+func NewFDBDatabaseFromTenant(tenant fdb.Tenant) *FDBDatabase
+
+func NewFDBDatabaseRunner(db *FDBDatabase) *FDBDatabaseRunner
+
+func NewFDBDatabaseWithBackend(backend fdb.BackendDatabase) *FDBDatabase
+
+func NewFDBDatabaseWithTransactor(transactor fdb.Transactor, db fdb.Database) *FDBDatabase
+
+func NewFDBMetaDataStore(ss subspace.Subspace) *FDBMetaDataStore
+
+func NewFDBRecordContext(tx fdb.WritableTransaction, env *Env) *FDBRecordContext
+
+func NewFixedZeroKeyManager(key []byte, cipherName string, random io.Reader) *FixedZeroKeyManager
+
+func NewIndex(name string, rootExpression KeyExpression) *Index
+
+func NewIndexEntry(index *Index, key, value, primaryKey tuple.Tuple) *IndexEntry
+
+func NewIndexingHeartbeat(info string, leaseLengthMs int64, allowMutual bool, env *Env) *IndexingHeartbeat
+
+func NewIndexingRangeSet(storeSubspace subspace.Subspace, index *Index) *IndexingRangeSet
+
+func NewInstrumentedBunchedMap(bunchSize int, timer *StoreTimer) *BunchedMap
+
+func NewKeySpaceResolver(db *FDBDatabase, scope LocatableResolver) *KeySpaceResolver
+
+func NewKeyStoreSerializationKeyManagerBuilder() *KeyStoreSerializationKeyManagerBuilder
+
+func NewMaxAggregateFunction(operand KeyExpression) *IndexAggregateFunction
+
+func NewMaxEverAggregateFunction(operand KeyExpression) *IndexAggregateFunction
+
+func NewMaxEverLongIndex(name string, rootExpression KeyExpression) *Index
+
+func NewMaxEverTupleIndex(name string, rootExpression KeyExpression) *Index
+
+func NewMaxEverVersionIndex(name string, rootExpression KeyExpression) *Index
+
+func NewMetaDataEvolutionValidator() *MetaDataEvolutionValidatorBuilder
+
+func NewMetaDataVersionStampStoreStateCache(opts ...MetaDataVersionStampStoreStateCacheOption) *MetaDataVersionStampStoreStateCache
+
+func NewMinAggregateFunction(operand KeyExpression) *IndexAggregateFunction
+
+func NewMinEverAggregateFunction(operand KeyExpression) *IndexAggregateFunction
+
+func NewMinEverLongIndex(name string, rootExpression KeyExpression) *Index
+
+func NewMinEverTupleIndex(name string, rootExpression KeyExpression) *Index
+
+func NewMultidimensionalIndex(name string, rootExpression KeyExpression) *Index
+
+func NewOnlineIndexerBuilder() *OnlineIndexerBuilder
+
+func NewPendingRead[V any](get func() (V, error), ready func() bool) PendingRead[V]
+
+func NewPendingWritesQueue[T proto.Message](entries, counter subspace.Subspace, maximum int64, prototype T) *PendingWritesQueue[T]
+
+func NewPermutedMaxIndex(name string, rootExpression KeyExpression, permutedSize int) *Index
+
+func NewPermutedMinIndex(name string, rootExpression KeyExpression, permutedSize int) *Index
+
+func NewPipelineOperation(name string) PipelineOperation
+
+func NewRangeSet(ss subspace.Subspace) *RangeSet
+
+func NewRankIndex(name string, rootExpression KeyExpression) *Index
+
+func NewRankScanBounds(scanType IndexScanType, rankRange TupleRange, includeRankAsValue bool) (RankScanBounds, error)
+
+func NewRecordMetaDataBuilder() *RecordMetaDataBuilder
+
+func NewResultNoNext[T any](reason NoNextReason, continuation RecordCursorContinuation) RecordCursorResult[T]
+
+func NewResultWithValue[T any](value T, continuation RecordCursorContinuation) RecordCursorResult[T]
+
+func NewScanLimiterState() *ScanLimiterState
+
+func NewScanLimiterStateIn(env *Env) *ScanLimiterState
+
+func NewScanProperties(executeProps ExecuteProperties) ScanProperties
+
+func NewScopedInterningLayer(base subspace.Subspace) *ScopedInterningLayer
+
+func NewStandardIndexMaintainer(state IndexMaintainerState) *StandardIndexMaintainer
+
+func NewStatisticsSubspace(root subspace.Subspace) StatisticsSubspace
+
+func NewStoreBuilder() *StoreBuilder
+
+func NewStoreTimer() *StoreTimer
+
+func NewSumAggregateFunction(operand KeyExpression) *IndexAggregateFunction
+
+func NewSumIndex(name string, rootExpression KeyExpression) *Index
+
+func NewTextComparison(typ TextComparisonType, tokens string, tokenizerName, fallbackTokenizerName string) *TextComparison
+
+func NewTextComparisonTokens(typ TextComparisonType, tokens []string, tokenizerName, fallbackTokenizerName string) *TextComparison
+
+func NewTextContainsAllPrefixesComparison(tokenPrefixes string, strict bool, expectedRecords int64, falsePositivePercentage float64, tokenizerName, fallbackTokenizerName string) *TextComparison
+
+func NewTextContainsAllPrefixesComparisonTokens(tokenPrefixes []string, strict bool, expectedRecords int64, falsePositivePercentage float64, tokenizerName, fallbackTokenizerName string) *TextComparison
+
+func NewTextIndex(name string, rootExpression KeyExpression) *Index
+
+func NewTextIndexPlan(indexName string, textScan *TextScan, reverse bool) *TextIndexPlan
+
+func NewTextScan(index *Index, groupingKey tuple.Tuple, comparison *TextComparison, suffix *TupleRange) *TextScan
+
+func NewTextWithMaxDistanceComparison(tokens string, maxDistance int, tokenizerName, fallbackTokenizerName string) *TextComparison
+
+func NewTextWithMaxDistanceComparisonTokens(tokens []string, maxDistance int, tokenizerName, fallbackTokenizerName string) *TextComparison
+
+func NewTimeWindowLeaderboardIndex(name string, rootExpression KeyExpression) *Index
+
+func NewTransformedRecordSerializerBuilder() *TransformedRecordSerializerBuilder
+
+func NewTransformedRecordSerializerJCEBuilder() *TransformedRecordSerializerBuilder
+
+func NewTypedRecordStore[T proto.Message](baseStore *FDBRecordStore, recordType *RecordType) (*TypedFDBRecordStore[T], error)
+
+func NewVectorIndex(name string, rootExpression KeyExpression, numDimensions int) *Index
+
+func NewVersionIndex(name string, rootExpression KeyExpression) *Index
+
+type NoNextReason int
+
+func (NoNextReason) IsLimitReached() bool
+
+func (NoNextReason) IsOutOfBand() bool
+
+func (NoNextReason) IsSourceExhausted() bool
+
+type NoSuchElementError struct {
+	Message string
+}
+
+func (*NoSuchElementError) Error() string
+
+func NormalizeKeyForPositions(expr KeyExpression) []KeyExpression
+
+type NullStandin uint8
+
+const NullStandinNotNull NullStandin = iota /* iota=2 */
+
+const NullStandinNull NullStandin = iota /* iota=0 */
+
+const NullStandinNullUnique NullStandin = iota /* iota=1 */
+
+type NumberFormatError struct {
+	Input string
+	Text string
+}
+
+func (*NumberFormatError) As(target any) bool
+
+func (*NumberFormatError) Error() string
+
+type OnlineIndexer struct {}
+
+func (*OnlineIndexer) BlockIndex(ctx context.Context, blockID string, ttl time.Duration) error
+
+func (*OnlineIndexer) BuildIndex(ctx context.Context) (int64, error)
+
+func (*OnlineIndexer) CheckAnyOngoingOnlineIndexBuilds(ctx context.Context) (bool, error)
+
+func (*OnlineIndexer) ClearIndexingHeartbeats(ctx context.Context, minAgeMs int64, maxIteration int) (int, error)
+
+func (*OnlineIndexer) GetIndexingHeartbeats(ctx context.Context, maxCount int) (map[uuid.UUID]*metadatapb.IndexBuildHeartbeat, error)
+
+func (*OnlineIndexer) LastBuildOutcome() IndexBuildOutcome
+
+func (*OnlineIndexer) MarkReadableIfBuilt(ctx context.Context) (bool, error)
+
+func (*OnlineIndexer) MergeIndexes(ctx context.Context) error
+
+func (*OnlineIndexer) QueryIndexingStamps(ctx context.Context) (map[string]*metadatapb.IndexBuildIndexingStamp, error)
+
+func (*OnlineIndexer) UnblockIndex(ctx context.Context, blockID string) error
+
+type OnlineIndexerBuilder struct {}
+
+func (*OnlineIndexerBuilder) AddTargetIndex(index *Index) *OnlineIndexerBuilder
+
+func (*OnlineIndexerBuilder) Build() (*OnlineIndexer, error)
+
+func (*OnlineIndexerBuilder) SetAllowUniquePendingState(allow bool) *OnlineIndexerBuilder
+
+func (*OnlineIndexerBuilder) SetDatabase(db *FDBDatabase) *OnlineIndexerBuilder
+
+func (*OnlineIndexerBuilder) SetEnforcedPostTransactionDelay(ms int) *OnlineIndexerBuilder
+
+func (*OnlineIndexerBuilder) SetFormatVersion(version int32) *OnlineIndexerBuilder
+
+func (*OnlineIndexerBuilder) SetIncreaseLimitAfter(n int) *OnlineIndexerBuilder
+
+func (*OnlineIndexerBuilder) SetIndex(index *Index) *OnlineIndexerBuilder
+
+func (*OnlineIndexerBuilder) SetIndexMaintenanceFilter(filter IndexMaintenanceFilter) *OnlineIndexerBuilder
+
+func (*OnlineIndexerBuilder) SetInitialLimit(limit int) *OnlineIndexerBuilder
+
+func (*OnlineIndexerBuilder) SetLeaseLengthMs(ms int64) *OnlineIndexerBuilder
+
+func (*OnlineIndexerBuilder) SetLimit(limit int) *OnlineIndexerBuilder
+
+func (*OnlineIndexerBuilder) SetLogger(logger *slog.Logger) *OnlineIndexerBuilder
+
+func (*OnlineIndexerBuilder) SetMarkReadable(v bool) *OnlineIndexerBuilder
+
+func (*OnlineIndexerBuilder) SetMaxAttempts(maxAttempts int) *OnlineIndexerBuilder
+
+func (*OnlineIndexerBuilder) SetMaxRetries(maxRetries int) *OnlineIndexerBuilder
+
+func (*OnlineIndexerBuilder) SetMaxWriteLimitBytes(n int64) *OnlineIndexerBuilder
+
+func (*OnlineIndexerBuilder) SetMetaData(md *RecordMetaData) *OnlineIndexerBuilder
+
+func (*OnlineIndexerBuilder) SetMutualIndexing() *OnlineIndexerBuilder
+
+func (*OnlineIndexerBuilder) SetMutualIndexingBoundaries(boundaries [][]byte) *OnlineIndexerBuilder
+
+func (*OnlineIndexerBuilder) SetPolicy(policy *IndexingPolicy) *OnlineIndexerBuilder
+
+func (*OnlineIndexerBuilder) SetProgressLogIntervalMillis(ms int64) *OnlineIndexerBuilder
+
+func (*OnlineIndexerBuilder) SetRecordStore(store *FDBRecordStore) *OnlineIndexerBuilder
+
+func (*OnlineIndexerBuilder) SetRecordStoreBuilder(builder *StoreBuilder) *OnlineIndexerBuilder
+
+func (*OnlineIndexerBuilder) SetRecordTypes(types ...string) *OnlineIndexerBuilder
+
+func (*OnlineIndexerBuilder) SetRecordsPerSecond(rps int) *OnlineIndexerBuilder
+
+func (*OnlineIndexerBuilder) SetSourceIndex(index *Index) *OnlineIndexerBuilder
+
+func (*OnlineIndexerBuilder) SetSubspace(ss subspace.Subspace) *OnlineIndexerBuilder
+
+func (*OnlineIndexerBuilder) SetTargetIndexes(indexes []*Index) *OnlineIndexerBuilder
+
+func (*OnlineIndexerBuilder) SetTimeLimit(d time.Duration) *OnlineIndexerBuilder
+
+func (*OnlineIndexerBuilder) SetTransactionTimeLimitMilliseconds(ms int64) *OnlineIndexerBuilder
+
+func OpenStore(ctx context.Context, rctx *FDBRecordContext, md *RecordMetaData, ss subspace.Subspace, opts ...StoreOption) (*FDBRecordStore, error)
+
+func OpenTypedStore[T proto.Message](ctx context.Context, rctx *FDBRecordContext, md *RecordMetaData, ss subspace.Subspace, opts ...StoreOption) (*TypedFDBRecordStore[T], error)
+
+func OrElse[T any](primary RecordCursor[T], alternative func() RecordCursor[T]) RecordCursor[T]
+
+func OrElseWithContinuation[T any](primaryFactory CursorFactory[T], alternativeFactory CursorFactory[T], continuation []byte) RecordCursor[T]
+
+var OrderAscNullsFirst = OrderDirection{…}
+
+var OrderAscNullsLast = OrderDirection{…}
+
+var OrderDescNullsFirst = OrderDirection{…}
+
+var OrderDescNullsLast = OrderDirection{…}
+
+type OrderDirection struct {
+	Inverted bool
+	CounterflowNulls bool
+}
+
+const OrderFuncAscNullsFirst = "order_asc_nulls_first"
+
+const OrderFuncAscNullsLast = "order_asc_nulls_last"
+
+const OrderFuncDescNullsFirst = "order_desc_nulls_first"
+
+const OrderFuncDescNullsLast = "order_desc_nulls_last"
+
+func OrderFuncExpr(direction string, arguments KeyExpression) *FunctionKeyExpression
+
+type OrderedStreamScanner interface {
+	ScanByDistanceOrderedStream(TupleRange, []byte, ScanProperties) RecordCursor[*IndexEntry]
+}
+
+type OrdinaryIndexScanFunc func(scanRange TupleRange, props ScanProperties) RecordCursor[*IndexEntry]
+
+func OrdinaryIndexScanner(store *FDBRecordStore, index *Index) OrdinaryIndexScanFunc
+
+func OutermostJavaError(err error) error
+
+type Page[T any] struct {
+	Items []T
+	Continuation []byte
+	HasMore bool
+	NoNextReason NoNextReason
+}
+
+type PartlyBuiltError struct {
+	IndexName string
+	SavedStamp string
+	ExpectedStamp string
+	Message string
+	Saved *metadatapb.IndexBuildIndexingStamp
+	Expected *metadatapb.IndexBuildIndexingStamp
+	IndexerID uuid.UUID
+	IndexVersion int
+}
+
+func (*PartlyBuiltError) Error() string
+
+func (*PartlyBuiltError) JavaRecordCoreException()
+
+type PassThroughRecordStoreStateCache struct {}
+
+func (*PassThroughRecordStoreStateCache) Clear()
+
+func (*PassThroughRecordStoreStateCache) Get(store *FDBRecordStore, existenceCheck StoreExistenceCheck) (*FDBRecordStoreStateCacheEntry, error)
+
+func PassThroughStoreStateCache() FDBRecordStoreStateCache
+
+type PendingRead[V any] interface {
+	Get() (V, error)
+	IsReady() bool
+}
+
+func PendingWriteCommitCheckPrefix(ss subspace.Subspace) string
+
+type PendingWriteQueueOptions struct {
+	MaximumSize int64
+	DisableIndexOnOverflow bool
+}
+
+type PendingWritesQueue[T proto.Message] struct {}
+
+func (*PendingWritesQueue[T]) ClearEntry(rc *FDBRecordContext, entry *PendingWritesQueueEntry[T]) error
+
+func (*PendingWritesQueue[T]) Enqueue(rc *FDBRecordContext, payload T, incarnation int32) error
+
+func (*PendingWritesQueue[T]) GetQueueCursor(rc *FDBRecordContext, props ScanProperties, continuation []byte) RecordCursor[*PendingWritesQueueEntry[T]]
+
+func (*PendingWritesQueue[T]) GetQueueSizeNoConflict(rc *FDBRecordContext) (*int64, error)
+
+func (*PendingWritesQueue[T]) IsQueueEmpty(rc *FDBRecordContext) (bool, error)
+
+type PendingWritesQueueEntry[T proto.Message] = rlcollections.PendingWritesQueueEntry[T]
+
+type PendingWritesQueueTooLargeError = rlcollections.PendingWritesQueueTooLargeError
+
+func PermutedMinIgnoringNulls(ctx context.Context, scan OrdinaryIndexScanFunc, indexName string, groupKey tuple.Tuple, valueStart, valueEnd int, callerProps ExecuteProperties) (tuple.Tuple, error)
+
+func PermutedSizeOption(index *Index) (int, error)
+
+type PipelineOperation struct {}
+
+func (PipelineOperation) Name() string
+
+func (PipelineOperation) String() string
+
+var PipelineOperationDelete = NewPipelineOperation(…)
+
+var PipelineOperationInJoin = NewPipelineOperation(…)
+
+var PipelineOperationIndexAsyncFilter = NewPipelineOperation(…)
+
+var PipelineOperationIndexToRecord = NewPipelineOperation(…)
+
+var PipelineOperationInsert = NewPipelineOperation(…)
+
+var PipelineOperationKeyToRecord = NewPipelineOperation(…)
+
+var PipelineOperationRecordAsyncFilter = NewPipelineOperation(…)
+
+var PipelineOperationRecordFunction = NewPipelineOperation(…)
+
+var PipelineOperationResolveUniqueness = NewPipelineOperation(…)
+
+var PipelineOperationSyntheticRecordJoin = NewPipelineOperation(…)
+
+var PipelineOperationTextIndexUpdate = NewPipelineOperation(…)
+
+var PipelineOperationUpdate = NewPipelineOperation(…)
+
+type PipelineSizer func(op PipelineOperation) int
+
+func PlanTextQuery(md *RecordMetaData, index *Index, q TextQuery) (*TextQueryPlan, error)
+
+type PostCommitFunc func()
+
+func PrefetchStoreState(rctx *FDBRecordContext, ss subspace.Subspace) (wait func())
+
+const PriorityBatch TransactionPriority = iota /* iota=1 */
+
+const PriorityDefault TransactionPriority = iota /* iota=0 */
+
+const PrioritySystemImmediate TransactionPriority = iota /* iota=2 */
+
+func ProbableIntersection[T any](compKeyFunc ComparisonKeyFunc[T], fns []CursorFunction[T], expectedResults int64, falsePositivePercentage float64, continuation []byte) (RecordCursor[T], error)
+
+const ProbableIntersectionDefaultExpectedResults int64 = textcmp.ProbableIntersectionDefaultExpectedResults
+
+const ProbableIntersectionDefaultFalsePositivePercentage float64 = textcmp.ProbableIntersectionDefaultFalsePositivePercentage
+
+type QueryInvalidExpressionError struct {
+	Message string
+}
+
+func (*QueryInvalidExpressionError) Error() string
+
+type RangeSet = rlcollections.RangeSet
+
+type RangeSetEmptyKeyError = rlcollections.RangeSetEmptyKeyError
+
+type RangeSetInvertedRangeError = rlcollections.RangeSetInvertedRangeError
+
+type RangeSetKeyTooLargeError = rlcollections.RangeSetKeyTooLargeError
+
+type RangeSetRange = rlcollections.RangeSetRange
+
+type RankQuerier interface {
+	RankForScore(score tuple.Tuple, nullsAreLow bool) (*int64, error)
+	ScoreForRank(rank tuple.Tuple) (tuple.Tuple, error)
+}
+
+type RankScanBounds struct {
+	ScanType IndexScanType
+	RankRange TupleRange
+	IncludeRankAsValue bool
+}
+
+func Read[T any](ctx context.Context, db *FDBDatabase, fn func(*FDBRecordContext) (T, error)) (T, error)
+
+func ReadHeartbeats(tx fdb.ReadTransaction, storeSubspace subspace.Subspace, index *Index) ([]*metadatapb.IndexBuildHeartbeat, []string, error)
+
+func ReadInTransaction(rctx *FDBRecordContext, r LocatableResolver, name string) (ResolverResult, bool, error)
+
+type ReadRunner interface {
+	RunRead(ctx context.Context, fn func(fdb.ReadTransaction) (any, error)) (any, error)
+}
+
+func ReadStatistics(ctx context.Context, db *FDBDatabase, stats StatisticsSubspace, storeSubspace subspace.Subspace) (StoreStatistics, bool, error)
+
+func ReadStatisticsAt(ctx context.Context, db *FDBDatabase, stats StatisticsSubspace, storeSubspace subspace.Subspace, tags ...string) (StoreStatistics, bool, int64, error)
+
+func ReadStatisticsAtWithRefusal(ctx context.Context, db ReadRunner, stats StatisticsSubspace, storeSubspace subspace.Subspace, tags ...string) (StoreStatistics, StatisticsReadRefusal, int64, error)
+
+var ReadableIndexesUpdated = ContextSessionKey[map[string]struct{}]{…}
+
+type RecordAlreadyExistsError struct {
+	Message string
+	PrimaryKey any
+}
+
+func (*RecordAlreadyExistsError) Error() string
+
+func (*RecordAlreadyExistsError) JavaRecordCoreException()
+
+type RecordBatchPrefetch struct {}
+
+func (*RecordBatchPrefetch) Wait() error
+
+type RecordContextConfig struct {
+	TransactionTimeout time.Duration
+	Priority TransactionPriority
+	TransactionID string
+	TransactionSizeWarnBytes int64
+	TransactionSizeErrorBytes int64
+	Tags []string
+	Timer *StoreTimer
+}
+
+func (*RecordContextConfig) SetTags(tags []string) error
+
+type RecordContextNotActiveError struct {
+	Message string
+}
+
+func (*RecordContextNotActiveError) Error() string
+
+func (*RecordContextNotActiveError) JavaRecordCoreException()
+
+func (*RecordContextNotActiveError) Unwrap() error
+
+type RecordCoreArgumentError struct {
+	Message string
+	ScanType IndexScanType
+	IndexName string
+	SubspaceKey any
+	HasSubspaceKey bool
+	Key []byte
+	Subspace []byte
+	Plan string
+	ClientKnobName string
+	ClientKnobValue string
+	Expected string
+	Cause error
+}
+
+func (*RecordCoreArgumentError) Error() string
+
+func (*RecordCoreArgumentError) JavaRecordCoreException()
+
+func (*RecordCoreArgumentError) Unwrap() error
+
+type RecordCoreError struct {
+	IndexOption string
+	Message string
+	IndexName string
+	Cause error
+}
+
+func (*RecordCoreError) Error() string
+
+func (*RecordCoreError) JavaRecordCoreException()
+
+func (*RecordCoreError) Unwrap() error
+
+type RecordCoreException interface {
+	error
+	JavaRecordCoreException()
+}
+
+type RecordCoreInternalError struct {
+	Message string
+}
+
+func (*RecordCoreInternalError) Error() string
+
+func (*RecordCoreInternalError) JavaRecordCoreException()
+
+func RecordCoreMessages(err error) []string
+
+type RecordCoreRetriableTransactionError struct {
+	Message string
+	Cause error
+}
+
+func (*RecordCoreRetriableTransactionError) Error() string
+
+func (*RecordCoreRetriableTransactionError) JavaRecordCoreException()
+
+func (*RecordCoreRetriableTransactionError) Unwrap() error
+
+type RecordCoreStorageError struct {
+	Message string
+	IndexName string
+	PrimaryKey tuple.Tuple
+	IndexKey tuple.Tuple
+	KeyTuple tuple.Tuple
+	Version *int32
+	StoredVersion *int32
+	ExpectedType string
+	ActualType string
+	Cause error
+}
+
+func (*RecordCoreStorageError) Error() string
+
+func (*RecordCoreStorageError) JavaRecordCoreException()
+
+func (*RecordCoreStorageError) Unwrap() error
+
+const RecordCountKey = 4
+
+type RecordCountKeySizeMismatchError struct {
+	KeyColumnSize int
+	ValueSize int
+}
+
+func (*RecordCountKeySizeMismatchError) Error() string
+
+type RecordCursor[T any] interface {
+	OnNext(ctx context.Context) (RecordCursorResult[T], error)
+	Close() error
+	IsClosed() bool
+}
+
+type RecordCursorContinuation interface {
+	ToBytes() ([]byte, error)
+	IsEnd() bool
+}
+
+type RecordCursorResult[T any] struct {}
+
+func (RecordCursorResult[T]) GetContinuation() RecordCursorContinuation
+
+func (RecordCursorResult[T]) GetNoNextReason() NoNextReason
+
+func (RecordCursorResult[T]) GetValue() T
+
+func (RecordCursorResult[T]) HasNext() bool
+
+func (RecordCursorResult[T]) HasStoppedBeforeEnd() bool
+
+func (RecordCursorResult[T]) WithContinuation(continuation RecordCursorContinuation) RecordCursorResult[T]
+
+type RecordDeserializationError struct {
+	PrimaryKey any
+	Cause error
+}
+
+func (*RecordDeserializationError) Error() string
+
+func (*RecordDeserializationError) JavaRecordCoreException()
+
+func (*RecordDeserializationError) Unwrap() error
+
+type RecordDoesNotExistError struct {
+	Message string
+	PrimaryKey any
+}
+
+func (*RecordDoesNotExistError) Error() string
+
+func (*RecordDoesNotExistError) JavaRecordCoreException()
+
+type RecordExistenceCheck int
+
+func (RecordExistenceCheck) ErrorIfExists() bool
+
+func (RecordExistenceCheck) ErrorIfNotExists() bool
+
+func (RecordExistenceCheck) ErrorIfTypeChanged() bool
+
+func (RecordExistenceCheck) String() string
+
+const RecordExistenceCheckErrorIfExists RecordExistenceCheck = iota /* iota=1 */
+
+const RecordExistenceCheckErrorIfNotExists RecordExistenceCheck = iota /* iota=2 */
+
+const RecordExistenceCheckErrorIfNotExistsOrTypeChanged RecordExistenceCheck = iota /* iota=4 */
+
+const RecordExistenceCheckErrorIfTypeChanged RecordExistenceCheck = iota /* iota=3 */
+
+const RecordExistenceCheckNone RecordExistenceCheck = iota /* iota=0 */
+
+type RecordIndexUniquenessViolationError struct {
+	IndexName string
+	IndexKey tuple.Tuple
+	PrimaryKey tuple.Tuple
+	ExistingKey tuple.Tuple
+}
+
+func (*RecordIndexUniquenessViolationError) Error() string
+
+func (*RecordIndexUniquenessViolationError) JavaRecordCoreException()
+
+const RecordKey = 1
+
+type RecordMetaData struct {}
+
+func (*RecordMetaData) AmbiguousDeclaredNames() ([]string, bool)
+
+func (*RecordMetaData) CommonPrimaryKey() KeyExpression
+
+func (*RecordMetaData) CommonPrimaryKeyLength() int
+
+func (*RecordMetaData) DeclaresSyntheticRecordTypes() bool
+
+func (*RecordMetaData) FileDescriptor() protoreflect.FileDescriptor
+
+func (*RecordMetaData) GetAllIndexes() map[string]*Index
+
+func (*RecordMetaData) GetFormerIndexes() []*FormerIndex
+
+func (*RecordMetaData) GetFormerIndexesSince(version int) []*FormerIndex
+
+func (*RecordMetaData) GetIndex(name string) *Index
+
+func (*RecordMetaData) GetIndexFromSubspaceKey(key any) *Index
+
+func (*RecordMetaData) GetIndexesForRecordType(name string) []*Index
+
+func (*RecordMetaData) GetIndexesSince(version int) []*Index
+
+func (*RecordMetaData) GetIndexesToBuildSince(version int) []*Index
+
+func (*RecordMetaData) GetRecordCountKey() KeyExpression
+
+func (*RecordMetaData) GetRecordType(name string) *RecordType
+
+func (*RecordMetaData) GetRecordTypeForDescriptor(descriptor protoreflect.MessageDescriptor) (*RecordType, error)
+
+func (*RecordMetaData) GetRecordTypeFromRecordTypeKey(key any) *RecordType
+
+func (*RecordMetaData) GetSubspaceKeyCounter() int64
+
+func (*RecordMetaData) GetUnionDescriptor() protoreflect.MessageDescriptor
+
+func (*RecordMetaData) GetUnionFieldForRecordType(rt *RecordType) protoreflect.FieldDescriptor
+
+func (*RecordMetaData) GetUniversalIndexes() []*Index
+
+func (*RecordMetaData) HasIndexes() bool
+
+func (*RecordMetaData) IsSplitLongRecords() bool
+
+func (*RecordMetaData) IsStoreRecordVersions() bool
+
+func (*RecordMetaData) PrimaryKeyHasRecordTypePrefix() bool
+
+func (*RecordMetaData) RecordTypes() map[string]*RecordType
+
+func (*RecordMetaData) RecordTypesForIndex(idx *Index) []*RecordType
+
+func (*RecordMetaData) StoredQueries() []*metadatapb.PStoredQuery
+
+func (*RecordMetaData) SyntheticRecordTypeNames() []string
+
+func (*RecordMetaData) ToProto() (*metadatapb.MetaData, error)
+
+func (*RecordMetaData) UserDefinedFunctions() []*metadatapb.PUserDefinedFunction
+
+func (*RecordMetaData) UsesSubspaceKeyCounter() bool
+
+func (*RecordMetaData) Version() int
+
+func (*RecordMetaData) Views() []*metadatapb.PView
+
+func (*RecordMetaData) WithUserDefinedFunctions(fns []*metadatapb.PUserDefinedFunction) *RecordMetaData
+
+type RecordMetaDataBuilder struct {}
+
+func (*RecordMetaDataBuilder) AddIndex(recordTypeName string, index *Index) *RecordMetaDataBuilder
+
+func (*RecordMetaDataBuilder) AddMultiTypeIndex(recordTypeNames []string, index *Index) *RecordMetaDataBuilder
+
+func (*RecordMetaDataBuilder) AddStoredQuery(q *metadatapb.PStoredQuery) *RecordMetaDataBuilder
+
+func (*RecordMetaDataBuilder) AddUniversalIndex(index *Index) *RecordMetaDataBuilder
+
+func (*RecordMetaDataBuilder) AddUserDefinedFunction(fn *metadatapb.PUserDefinedFunction) *RecordMetaDataBuilder
+
+func (*RecordMetaDataBuilder) AddView(name, definition string) *RecordMetaDataBuilder
+
+func (*RecordMetaDataBuilder) Build() (*RecordMetaData, error)
+
+func (*RecordMetaDataBuilder) EnableCounterBasedSubspaceKeys() *RecordMetaDataBuilder
+
+func (*RecordMetaDataBuilder) GetFormerIndexes() []*FormerIndex
+
+func (*RecordMetaDataBuilder) GetRecordCountKey() KeyExpression
+
+func (*RecordMetaDataBuilder) GetRecordType(name string) *RecordTypeBuilder
+
+func (*RecordMetaDataBuilder) GetRecordTypes() map[string]*RecordType
+
+func (*RecordMetaDataBuilder) GetSubspaceKeyCounter() int64
+
+func (*RecordMetaDataBuilder) GetVersion() int
+
+func (*RecordMetaDataBuilder) IsSplitLongRecords() bool
+
+func (*RecordMetaDataBuilder) IsStoreRecordVersions() bool
+
+func (*RecordMetaDataBuilder) RemoveIndex(indexName string) *RecordMetaDataBuilder
+
+func (*RecordMetaDataBuilder) SetDependenciesSourceProtos(files []*descriptorpb.FileDescriptorProto) *RecordMetaDataBuilder
+
+func (*RecordMetaDataBuilder) SetRecordCountKey(key KeyExpression) *RecordMetaDataBuilder
+
+func (*RecordMetaDataBuilder) SetRecords(fd protoreflect.FileDescriptor) *RecordMetaDataBuilder
+
+func (*RecordMetaDataBuilder) SetRecordsSourceProto(fdp *descriptorpb.FileDescriptorProto) *RecordMetaDataBuilder
+
+func (*RecordMetaDataBuilder) SetRecordsWithUnionName(fd protoreflect.FileDescriptor, unionName string) *RecordMetaDataBuilder
+
+func (*RecordMetaDataBuilder) SetSplitLongRecords(split bool) *RecordMetaDataBuilder
+
+func (*RecordMetaDataBuilder) SetStoreRecordVersions(store bool) *RecordMetaDataBuilder
+
+func (*RecordMetaDataBuilder) SetSubspaceKeyCounter(counter int64) *RecordMetaDataBuilder
+
+func (*RecordMetaDataBuilder) SetVersion(version int) *RecordMetaDataBuilder
+
+func (*RecordMetaDataBuilder) UsesSubspaceKeyCounter() bool
+
+func RecordMetaDataFromProto(md *metadatapb.MetaData, opts ...MetaDataProtoOption) (*RecordMetaData, error)
+
+type RecordSerializationError struct {
+	Message string
+	Cause error
+	RetryCount int
+	RetryResult string
+	MetaDataVersion int
+}
+
+func (*RecordSerializationError) Error() string
+
+func (*RecordSerializationError) JavaRecordCoreException()
+
+func (*RecordSerializationError) Unwrap() error
+
+type RecordSerializationValidationError struct {
+	Message string
+	RecordType string
+	PrimaryKey tuple.Tuple
+	Cause error
+}
+
+func (*RecordSerializationValidationError) Error() string
+
+func (*RecordSerializationValidationError) JavaRecordCoreException()
+
+func (*RecordSerializationValidationError) Unwrap() error
+
+type RecordStoreAlreadyExistsError struct {}
+
+func (*RecordStoreAlreadyExistsError) Error() string
+
+func (*RecordStoreAlreadyExistsError) JavaRecordCoreException()
+
+type RecordStoreDoesNotExistError struct {}
+
+func (*RecordStoreDoesNotExistError) Error() string
+
+func (*RecordStoreDoesNotExistError) JavaRecordCoreException()
+
+type RecordStoreNoInfoButNotEmptyError struct {
+	FirstKey []byte
+}
+
+func (*RecordStoreNoInfoButNotEmptyError) Error() string
+
+func (*RecordStoreNoInfoButNotEmptyError) JavaRecordCoreException()
+
+type RecordStoreState struct {
+	StoreHeader *metadatapb.DataStoreInfo
+	IndexStates map[string]IndexState
+}
+
+type RecordStoreStateNotLoadedError struct {}
+
+func (*RecordStoreStateNotLoadedError) Error() string
+
+func (*RecordStoreStateNotLoadedError) JavaRecordCoreException()
+
+type RecordType struct {
+	Name string
+	Descriptor protoreflect.MessageDescriptor
+	PrimaryKey KeyExpression
+	SinceVersion int
+	RecordTypeIndex int
+	UnionFieldDescriptor protoreflect.FieldDescriptor
+}
+
+func (*RecordType) GetAllIndexes() []*Index
+
+func (*RecordType) GetIndexes() []*Index
+
+func (*RecordType) GetMultiTypeIndexes() []*Index
+
+func (*RecordType) GetRecordTypeKey() any
+
+func (*RecordType) HasExplicitRecordTypeKey() bool
+
+func (*RecordType) IsSynthetic() bool
+
+func (*RecordType) PrimaryKeyHasRecordTypePrefix() bool
+
+type RecordTypeBuilder struct {}
+
+func (*RecordTypeBuilder) SetPrimaryKey(keyExpr KeyExpression) *RecordTypeBuilder
+
+func (*RecordTypeBuilder) SetRecordTypeKey(key any) *RecordTypeBuilder
+
+type RecordTypeChangedError struct {
+	Message string
+	PrimaryKey any
+	ActualType string
+	ExpectedType string
+}
+
+func (*RecordTypeChangedError) Error() string
+
+func (*RecordTypeChangedError) JavaRecordCoreException()
+
+func RecordTypeKey() *RecordTypeKeyExpression
+
+type RecordTypeKeyExpression struct {}
+
+func (*RecordTypeKeyExpression) ColumnSize() int
+
+func (*RecordTypeKeyExpression) Evaluate(record *FDBStoredRecord[proto.Message], msg proto.Message) ([][]any, error)
+
+func (*RecordTypeKeyExpression) EvaluateFlat(record *FDBStoredRecord[proto.Message], msg proto.Message) ([]any, error)
+
+func (*RecordTypeKeyExpression) EvaluateScalar(record *FDBStoredRecord[proto.Message], msg proto.Message) (any, error)
+
+func (*RecordTypeKeyExpression) FieldNames() []string
+
+func (*RecordTypeKeyExpression) Nest(expr KeyExpression) KeyExpression
+
+func (*RecordTypeKeyExpression) PackDirect(pk *tuple.Packer, record *FDBStoredRecord[proto.Message], msg proto.Message) bool
+
+func (*RecordTypeKeyExpression) ToKeyExpression() *metadatapb.KeyExpression
+
+type RecordTypeKeyTypeError struct {
+	Key any
+	Reason string
+}
+
+func (*RecordTypeKeyTypeError) Error() string
+
+func (*RecordTypeKeyTypeError) JavaRecordCoreException()
+
+type RecordTypeKeyUnresolvedError struct {
+	MessageType string
+}
+
+func (*RecordTypeKeyUnresolvedError) Error() string
+
+type RecordTypeStatistic struct {
+	Count int64
+	CollectedAtVersion int64
+	CollectedAtUnixNanos int64
+}
+
+const RecordVersionKey = 8
+
+func Reduce[T any, R any](ctx context.Context, cursor RecordCursor[T], initial R, fn func(R, T) R) (R, error)
+
+func RegisterFunction(name string, evaluator FunctionEvaluator)
+
+func RegisterFunctionSpec(name string, spec FunctionSpec)
+
+func RegisterIndexMaintainerFactory(f IndexMaintainerFactory)
+
+type RemoteFetchIndexMaintainer interface {
+	RemoteFetchMapper(scanType IndexScanType, commonPrimaryKeyLength int) (tuple.Tuple, error)
+}
+
+func RemoveCommonEntries(idx *Index, old, new []EvaluatedIndexEntry) ([]EvaluatedIndexEntry, []EvaluatedIndexEntry, error)
+
+func ResolveWithMetadata(rctx *FDBRecordContext, r LocatableResolver, name string) (ResolverResult, error)
+
+type ResolverResult struct {
+	Value int64
+	Metadata []byte
+}
+
+const ReturnLimitReached NoNextReason = iota /* iota=1 */
+
+func ReverseScan() ScanProperties
+
+const RouteAttempt AttemptRoute = iota /* iota=0 */
+
+const RouteClientLoop AttemptRoute = iota /* iota=1 */
+
+const RouteOwnTransaction AttemptRoute = iota /* iota=2 */
+
+const RowNumberWindowAscending RowNumberWindowDirection = iota /* iota=0 */
+
+const RowNumberWindowDescending RowNumberWindowDirection = iota /* iota=1 */
+
+type RowNumberWindowDirection int
+
+func (RowNumberWindowDirection) String() string
+
+type RowNumberWindowSpec struct {
+	OrderingField []string
+	Direction RowNumberWindowDirection
+	Size int
+	PartitionFieldPaths [][]string
+}
+
+func (*RowNumberWindowSpec) OrderingKey() (KeyExpression, error)
+
+func (*RowNumberWindowSpec) PartitionKey() (KeyExpression, error)
+
+func (*RowNumberWindowSpec) PartitionKeyColumnSize() (int, error)
+
+func (*RowNumberWindowSpec) String() string
+
+type RunnerClosedError struct {}
+
+func (*RunnerClosedError) Error() string
+
+func (*RunnerClosedError) JavaRecordCoreException()
+
+type SPFreshSealedPosting struct {
+	CellID, PostingID, Epoch int64
+}
+
+type SPFreshSplitWindowError struct {
+	Sealed []SPFreshSealedPosting
+}
+
+func (*SPFreshSplitWindowError) Error() string
+
+func (*SPFreshSplitWindowError) Unwrap() error
+
+const SPFreshStalledSealBound = 100
+
+type SPFreshStalledSealError struct {
+	Sealed []SPFreshSealedPosting
+	Retries int
+}
+
+func (*SPFreshStalledSealError) Error() string
+
+func SafeDecoderOver(decoded, verbatim []string) func(string) string
+
+const ScanLimitReached NoNextReason = iota /* iota=4 */
+
+type ScanLimitReachedError struct {
+	Reason NoNextReason
+}
+
+func (*ScanLimitReachedError) Error() string
+
+func (*ScanLimitReachedError) JavaRecordCoreException()
+
+type ScanLimiterState struct {}
+
+func (*ScanLimiterState) AddBytesScanned(n int64)
+
+func (*ScanLimiterState) AddRecordScanned()
+
+func (*ScanLimiterState) AnchorAt(t time.Time)
+
+func (*ScanLimiterState) BytesScanned() int64
+
+func (*ScanLimiterState) Elapsed() time.Duration
+
+func (*ScanLimiterState) RecordsScanned() int
+
+func (*ScanLimiterState) StartTime() time.Time
+
+func (*ScanLimiterState) WaitForIssuedRecordLoadCharges()
+
+type ScanProperties struct {
+	ExecuteProperties ExecuteProperties
+	Reverse bool
+	CursorStreamingMode CursorStreamingMode
+}
+
+func (ScanProperties) GetExecuteProperties() ExecuteProperties
+
+func (ScanProperties) IsReverse() bool
+
+func (ScanProperties) WithExecuteProperties(props ExecuteProperties) ScanProperties
+
+func (ScanProperties) WithReverse(reverse bool) ScanProperties
+
+func (ScanProperties) WithStreamingMode(mode CursorStreamingMode) ScanProperties
+
+type ScopedInterningLayer struct {}
+
+func Seq[T any](ctx context.Context, cursor RecordCursor[T]) iter.Seq2[T, error]
+
+func Seq2[T any](cursor RecordCursor[T], ctx context.Context) iter.Seq2[T, error]
+
+const SerializableIsolation = IsolationLevelSerializable
+
+type SerializationKeyManager = rlcrypto.SerializationKeyManager
+
+var SizePendingWritesQueueSize = Event{…}
+
+var SizeSWWindowCount = Event{…}
+
+func SkipCursor[T any](cursor RecordCursor[T], n int) RecordCursor[T]
+
+func SkipThenLimit[T any](cursor RecordCursor[T], skip, limit int) RecordCursor[T]
+
+type SlidingWindowCorruptionError struct {
+	IndexName string
+	Message string
+}
+
+func (*SlidingWindowCorruptionError) Error() string
+
+func (*SlidingWindowCorruptionError) JavaRecordCoreException()
+
+type SlidingWindowDeleteWhereError struct {
+	IndexName string
+	Message string
+}
+
+func (*SlidingWindowDeleteWhereError) Error() string
+
+const SnapshotIsolation = IsolationLevelSnapshot
+
+const SourceExhausted NoNextReason = iota /* iota=0 */
+
+func Split(joined KeyExpression, splitSize int) *SplitKeyExpression
+
+type SplitKeyExpression struct {}
+
+func (*SplitKeyExpression) ColumnSize() int
+
+func (*SplitKeyExpression) Evaluate(record *FDBStoredRecord[proto.Message], msg proto.Message) ([][]any, error)
+
+func (*SplitKeyExpression) FieldNames() []string
+
+func (*SplitKeyExpression) GetJoined() KeyExpression
+
+func (*SplitKeyExpression) GetSplitSize() int
+
+func (*SplitKeyExpression) ToKeyExpression() *metadatapb.KeyExpression
+
+type StaleMetaDataVersionError struct {
+	LocalVersion int
+	StoredVersion int
+}
+
+func (*StaleMetaDataVersionError) Error() string
+
+func (*StaleMetaDataVersionError) JavaRecordCoreException()
+
+type StandardIndexMaintainer struct {}
+
+func (*StandardIndexMaintainer) CanDeleteWhere(prefix tuple.Tuple) error
+
+func (*StandardIndexMaintainer) DeleteWhere(prefix tuple.Tuple) error
+
+func (*StandardIndexMaintainer) FilteredIndexEntries(record *FDBStoredRecord[proto.Message]) ([]EvaluatedIndexEntry, error)
+
+func (*StandardIndexMaintainer) Index() *Index
+
+func (*StandardIndexMaintainer) IndexSubspace() subspace.Subspace
+
+func (*StandardIndexMaintainer) IsPendingWriteQueueAllowed() bool
+
+func (*StandardIndexMaintainer) MergeIndex() error
+
+func (*StandardIndexMaintainer) ReadTransaction(scanProperties ScanProperties) fdb.ReadTransaction
+
+func (*StandardIndexMaintainer) RemoteFetchMapper(scanType IndexScanType, commonPrimaryKeyLength int) (tuple.Tuple, error)
+
+func (*StandardIndexMaintainer) Scan(scanRange TupleRange, continuation []byte, scanProperties ScanProperties) RecordCursor[*IndexEntry]
+
+func (*StandardIndexMaintainer) SerializePendingWriteQueue(_, _ *FDBStoredRecord[proto.Message]) (*anypb.Any, error)
+
+func (*StandardIndexMaintainer) Store() IndexStoreContext
+
+func (*StandardIndexMaintainer) Transaction() fdb.WritableTransaction
+
+func (*StandardIndexMaintainer) Update(oldRecord, newRecord *FDBStoredRecord[proto.Message]) error
+
+func (*StandardIndexMaintainer) UpdateFromQueue(_ *anypb.Any) error
+
+func (*StandardIndexMaintainer) UpdateWhileWriteOnly(oldRecord, newRecord *FDBStoredRecord[proto.Message]) error
+
+type StartContinuation struct {}
+
+func (*StartContinuation) IsEnd() bool
+
+func (*StartContinuation) ToBytes() ([]byte, error)
+
+const StatisticsReadAbsent StatisticsReadRefusal = "no statistics stored"
+
+const StatisticsReadCountMismatch StatisticsReadRefusal = "entry count disagrees with the header"
+
+const StatisticsReadHeaderMissing StatisticsReadRefusal = "entries present with no header"
+
+const StatisticsReadNonStringKey StatisticsReadRefusal = "entry key is neither header nor record type"
+
+const StatisticsReadOK StatisticsReadRefusal = ""
+
+type StatisticsReadRefusal string
+
+const StatisticsReadTimestampMismatch StatisticsReadRefusal = "entry timestamp disagrees with the header"
+
+const StatisticsReadUndecodableKey StatisticsReadRefusal = "entry key could not be decoded"
+
+const StatisticsReadUndecodableValue StatisticsReadRefusal = "entry value could not be decoded"
+
+const StatisticsReadUnknownIntegerKey StatisticsReadRefusal = "unknown integer entry key"
+
+const StatisticsReadVersionMismatch StatisticsReadRefusal = "entry version disagrees with the header"
+
+type StatisticsSubspace struct {}
+
+func Stopped[T any](reason NoNextReason, continuation RecordCursorContinuation) RecordCursor[T]
+
+type StoreBuilder struct {}
+
+func (*StoreBuilder) Build() (*FDBRecordStore, error)
+
+func (*StoreBuilder) Create() (*FDBRecordStore, error)
+
+func (*StoreBuilder) CreateOrOpen() (*FDBRecordStore, error)
+
+func (*StoreBuilder) GetIndexMaintenanceFilter() IndexMaintenanceFilter
+
+func (*StoreBuilder) GetPipelineSizer() PipelineSizer
+
+func (*StoreBuilder) Open() (*FDBRecordStore, error)
+
+func (*StoreBuilder) PrefetchRecordBatch(records []proto.Message) *RecordBatchPrefetch
+
+func (*StoreBuilder) SetAllowLegacyKeySpaceCutover(allow bool) *StoreBuilder
+
+func (*StoreBuilder) SetAssumeAllIndexesReadable(assume bool) *StoreBuilder
+
+func (*StoreBuilder) SetBypassFullStoreLockReason(reason string) *StoreBuilder
+
+func (*StoreBuilder) SetContext(ctx *FDBRecordContext) *StoreBuilder
+
+func (*StoreBuilder) SetDatabase(db *FDBDatabase) *StoreBuilder
+
+func (*StoreBuilder) SetExistenceCheck(check StoreExistenceCheck) *StoreBuilder
+
+func (*StoreBuilder) SetFormatVersion(version int32) *StoreBuilder
+
+func (*StoreBuilder) SetGoOnlyCollation(goOnly bool) *StoreBuilder
+
+func (*StoreBuilder) SetIndexMaintenanceFilter(filter IndexMaintenanceFilter) *StoreBuilder
+
+func (*StoreBuilder) SetIndexRebuildPolicy(policy IndexRebuildPolicy) *StoreBuilder
+
+func (*StoreBuilder) SetMaintainerFactories(factories ...IndexMaintainerFactory) *StoreBuilder
+
+func (*StoreBuilder) SetMetaDataProvider(metaData *RecordMetaData) *StoreBuilder
+
+func (*StoreBuilder) SetPipelineSizer(sizer PipelineSizer) *StoreBuilder
+
+func (*StoreBuilder) SetSerializer(s *TransformedRecordSerializer) *StoreBuilder
+
+func (*StoreBuilder) SetSkipPossiblyRebuild(skip bool) *StoreBuilder
+
+func (*StoreBuilder) SetStoreStateCache(cache FDBRecordStoreStateCache) *StoreBuilder
+
+func (*StoreBuilder) SetSubspace(subspace subspace.Subspace) *StoreBuilder
+
+type StoreExistenceCheck int
+
+const StoreInfoKey = 0
+
+type StoreIsFullyLockedError struct {
+	Reason string
+	Timestamp int64
+}
+
+func (*StoreIsFullyLockedError) Error() string
+
+func (*StoreIsFullyLockedError) JavaRecordCoreException()
+
+type StoreIsLockedForRecordUpdatesError struct {
+	Reason string
+	Timestamp int64
+}
+
+func (*StoreIsLockedForRecordUpdatesError) Error() string
+
+func (*StoreIsLockedForRecordUpdatesError) JavaRecordCoreException()
+
+type StoreOption func(*StoreBuilder)
+
+type StoreRecordFunction struct {
+	Name string
+}
+
+type StoreStatistics struct {
+	PerType map[string]RecordTypeStatistic
+	CollectedAtVersion int64
+	CollectedAtUnixNanos int64
+}
+
+type StoreTimer struct {}
+
+func (*StoreTimer) Add(other *StoreTimer)
+
+func (*StoreTimer) GetCount(event Event) int64
+
+func (*StoreTimer) GetCounter(event Event) *Counter
+
+func (*StoreTimer) GetTimeNanos(event Event) int64
+
+func (*StoreTimer) Increment(event Event)
+
+func (*StoreTimer) IncrementBy(event Event, amount int64)
+
+func (*StoreTimer) KeysAndValues() map[string]int64
+
+func (*StoreTimer) Record(event Event, timeNanos int64)
+
+func (*StoreTimer) RecordSince(event Event, startTime time.Time)
+
+func (*StoreTimer) RecordSize(event Event, size int64)
+
+func (*StoreTimer) Reset()
+
+func (*StoreTimer) Snapshot() map[string]*CounterSnapshot
+
+const StreamingModeIterator CursorStreamingMode = iota /* iota=5 */
+
+const StreamingModeLarge CursorStreamingMode = iota /* iota=2 */
+
+const StreamingModeMedium CursorStreamingMode = iota /* iota=1 */
+
+const StreamingModeSerial CursorStreamingMode = iota /* iota=3 */
+
+const StreamingModeSmall CursorStreamingMode = iota /* iota=0 */
+
+const StreamingModeWantAll CursorStreamingMode = iota /* iota=4 */
+
+func SupportsRemoteFetch(apiVersion int) bool
+
+type SynchronizedSessionLockedError struct {
+	IndexerID uuid.UUID
+	ExistingIndexerID string
+	ExistingInfo string
+	HeartbeatAgeMs int64
+	LeaseLengthMs int64
+}
+
+func (*SynchronizedSessionLockedError) Error() string
+
+type SyntheticRecordTypesNotModeledError struct {
+	TypeNames []string
+}
+
+func (*SyntheticRecordTypesNotModeledError) Error() string
+
+type TagValidationError struct {
+	Message string
+	Tag string
+}
+
+func (*TagValidationError) Error() string
+
+const TakeoverByRecordsToMutual TakeoverType = iota /* iota=2 */
+
+const TakeoverMultiTargetToSingle TakeoverType = iota /* iota=0 */
+
+const TakeoverMutualToSingle TakeoverType = iota /* iota=1 */
+
+type TakeoverType int
+
+type TextComparison struct {}
+
+func (*TextComparison) Comparand() any
+
+func (*TextComparison) Eval(value any) (*bool, error)
+
+func (*TextComparison) ExpectedRecords() int64
+
+func (*TextComparison) FallbackTokenizerName() string
+
+func (*TextComparison) FalsePositivePercentage() float64
+
+func (*TextComparison) IsStrict() bool
+
+func (*TextComparison) MaxDistance() int
+
+func (*TextComparison) String() string
+
+func (*TextComparison) TokenizerName() string
+
+func (*TextComparison) Type() TextComparisonType
+
+type TextComparisonType = textcmp.TextComparisonType
+
+const TextContainsAll = textcmp.TextContainsAll
+
+const TextContainsAllPrefixes = textcmp.TextContainsAllPrefixes
+
+const TextContainsAllWithin = textcmp.TextContainsAllWithin
+
+const TextContainsAny = textcmp.TextContainsAny
+
+const TextContainsAnyPrefix = textcmp.TextContainsAnyPrefix
+
+const TextContainsPhrase = textcmp.TextContainsPhrase
+
+const TextContainsPrefix = textcmp.TextContainsPrefix
+
+type TextIndexBunchedSerializer = rlcollections.TextIndexBunchedSerializer
+
+func TextIndexBunchedSerializerInstance() *TextIndexBunchedSerializer
+
+type TextIndexLayout struct {
+	Tokenizer TextTokenizer
+	TokenizerVersion int
+	TextPosition int
+	TokenizedPrimaryKey bool
+}
+
+type TextIndexPlan struct {
+	IndexName string
+	TextScan *TextScan
+	Reverse bool
+}
+
+func (*TextIndexPlan) Execute(store *FDBRecordStore, continuation []byte, props ExecuteProperties) (RecordCursor[*FDBIndexedRecord], error)
+
+func (*TextIndexPlan) ExecuteEntries(store *FDBRecordStore, continuation []byte, props ExecuteProperties) (RecordCursor[*IndexEntry], error)
+
+func (*TextIndexPlan) String() string
+
+type TextQuery struct {
+	RecordTypes []string
+	GroupingKey tuple.Tuple
+	Comparison *TextComparison
+	Reverse bool
+	KeepDuplicates bool
+}
+
+type TextQueryPlan struct {
+	TextPlan *TextIndexPlan
+	TypeFilter []string
+	StrictFilter bool
+	RemovesDuplicates bool
+}
+
+func (*TextQueryPlan) Execute(store *FDBRecordStore, continuation []byte, props ExecuteProperties) (RecordCursor[*FDBIndexedRecord], error)
+
+type TextQueryPlanError struct {
+	IndexName string
+	Reason string
+}
+
+func (*TextQueryPlanError) Error() string
+
+type TextScan struct {
+	Index *Index
+	GroupingKey tuple.Tuple
+	Comparison *TextComparison
+	Suffix *TupleRange
+}
+
+func (*TextScan) CreatesDuplicates() bool
+
+func (*TextScan) Scan(store *FDBRecordStore, continuation []byte, props ScanProperties) (RecordCursor[*IndexEntry], error)
+
+func (*TextScan) String() string
+
+type TextTokenizer = textcmp.TextTokenizer
+
+type TextTokenizerFactory = textcmp.TextTokenizerFactory
+
+type TextTokenizerRegistry struct {}
+
+func (*TextTokenizerRegistry) GetTokenizer(name string) (TextTokenizer, error)
+
+func (*TextTokenizerRegistry) Register(factory TextTokenizerFactory) error
+
+func (*TextTokenizerRegistry) Reset()
+
+type TimeLimitExceededError struct {
+	TimeLimit time.Duration
+	Elapsed time.Duration
+}
+
+func (*TimeLimitExceededError) Error() string
+
+func (*TimeLimitExceededError) JavaRecordCoreException()
+
+const TimeLimitReached NoNextReason = iota /* iota=3 */
+
+type TimeWindowForFunction struct {
+	LeaderboardType int
+	LeaderboardTimestamp int64
+}
+
+type TimeWindowLeaderboardWindowUpdate struct {
+	UpdateTimestamp int64
+	HighScoreFirst bool
+	DeleteBefore int64
+	AllTime bool
+	Specs []TimeWindowSpec
+	NLevels int
+	Rebuild TimeWindowRebuild
+}
+
+type TimeWindowRebuild int
+
+const TimeWindowRebuildAlways TimeWindowRebuild = 1
+
+const TimeWindowRebuildIfOverlappingChanged TimeWindowRebuild = 2
+
+const TimeWindowRebuildNever TimeWindowRebuild = 0
+
+type TimeWindowSpec struct {
+	Type int
+	BaseTimestamp int64
+	StartIncrement int64
+	Duration int64
+	Count int
+}
+
+func ToProtoBufCompliantName(name string) (string, error)
+
+func ToUserIdentifier(protoIdentifier string) string
+
+type TokenIterator = textcmp.TokenIterator
+
+type TokenizerMode = textcmp.TokenizerMode
+
+const TokenizerModeIndex = textcmp.TokenizerModeIndex
+
+const TokenizerModeQuery = textcmp.TokenizerModeQuery
+
+func Transact[T any](ctx context.Context, db *FDBDatabase, fn func(*FDBRecordContext) (T, error)) (T, error)
+
+type TransactionConfigurer func(fdb.TransactionOptions) error
+
+type TransactionPriority int
+
+type TransactionSizeExceededError struct {
+	CurrentBytes int64
+	LimitBytes int64
+}
+
+func (*TransactionSizeExceededError) Error() string
+
+type TransformedRecordSerializer struct {}
+
+type TransformedRecordSerializerBuilder struct {}
+
+func (*TransformedRecordSerializerBuilder) Build() (*TransformedRecordSerializer, error)
+
+func (*TransformedRecordSerializerBuilder) SetCipherName(name string) *TransformedRecordSerializerBuilder
+
+func (*TransformedRecordSerializerBuilder) SetCompressWhenSerializing(v bool) *TransformedRecordSerializerBuilder
+
+func (*TransformedRecordSerializerBuilder) SetCompressionLevel(level int) *TransformedRecordSerializerBuilder
+
+func (*TransformedRecordSerializerBuilder) SetDeserializeReattemptCount(n int) *TransformedRecordSerializerBuilder
+
+func (*TransformedRecordSerializerBuilder) SetEncryptWhenSerializing(v bool) *TransformedRecordSerializerBuilder
+
+func (*TransformedRecordSerializerBuilder) SetEncryptionKey(key []byte) *TransformedRecordSerializerBuilder
+
+func (*TransformedRecordSerializerBuilder) SetFailOnDeserializeReattempt(v bool) *TransformedRecordSerializerBuilder
+
+func (*TransformedRecordSerializerBuilder) SetGoOnlyBrotliCompression(level int) *TransformedRecordSerializerBuilder
+
+func (*TransformedRecordSerializerBuilder) SetKeyManager(km SerializationKeyManager) *TransformedRecordSerializerBuilder
+
+func (*TransformedRecordSerializerBuilder) SetRandom(r io.Reader) *TransformedRecordSerializerBuilder
+
+func (*TransformedRecordSerializerBuilder) SetWriteEncryptionValidationRatio(r float64) *TransformedRecordSerializerBuilder
+
+func (*TransformedRecordSerializerBuilder) SetWriteValidationRatio(r float64) *TransformedRecordSerializerBuilder
+
+func TranslateTextCmpError(err error) error
+
+type TupleComparisonError = rlcollections.TupleComparisonError
+
+type TupleRange struct {
+	Low tuple.Tuple
+	High tuple.Tuple
+	LowEndpoint EndpointType
+	HighEndpoint EndpointType
+}
+
+func (TupleRange) Contains(t tuple.Tuple) bool
+
+func (TupleRange) Prepend(prefix tuple.Tuple) TupleRange
+
+func (TupleRange) ToFDBRange(ss subspace.Subspace) fdb.KeyRange
+
+var TupleRangeAll = TupleRange{…}
+
+func TupleRangeAllOf(prefix tuple.Tuple) TupleRange
+
+func TupleRangeBetween(low, high tuple.Tuple) TupleRange
+
+func TupleRangeBetweenInclusive(low, high tuple.Tuple) TupleRange
+
+func TupleRangePrefixString(token string) TupleRange
+
+type TypedFDBRecordStore[T proto.Message] struct {
+	typedRecordSerializer
+}
+
+func (*TypedFDBRecordStore[T]) AddRecordReadConflict(primaryKey tuple.Tuple) error
+
+func (*TypedFDBRecordStore[T]) AddRecordWriteConflict(primaryKey tuple.Tuple) error
+
+func (*TypedFDBRecordStore[T]) Context() *FDBRecordContext
+
+func (*TypedFDBRecordStore[T]) DeleteAllRecords() error
+
+func (*TypedFDBRecordStore[T]) DeleteRecord(primaryKey tuple.Tuple) (bool, error)
+
+func (*TypedFDBRecordStore[T]) GetRecordCount() (int64, error)
+
+func (*TypedFDBRecordStore[T]) GetSnapshotRecordCount(countKey tuple.Tuple) (int64, error)
+
+func (*TypedFDBRecordStore[T]) InsertRecord(record T) (*FDBStoredRecord[T], error)
+
+func (*TypedFDBRecordStore[T]) LoadRecord(primaryKey tuple.Tuple) (*FDBStoredRecord[T], error)
+
+func (*TypedFDBRecordStore[T]) RecordExists(primaryKey tuple.Tuple, isolationLevel IsolationLevel) (bool, error)
+
+func (*TypedFDBRecordStore[T]) SaveRecord(record T) (*FDBStoredRecord[T], error)
+
+func (*TypedFDBRecordStore[T]) SaveRecordWithOptions(record T, existenceCheck RecordExistenceCheck) (*FDBStoredRecord[T], error)
+
+func (*TypedFDBRecordStore[T]) SaveRecordWithVersion(record T, existenceCheck RecordExistenceCheck, version *FDBRecordVersion, behavior VersionstampSaveBehavior) (*FDBStoredRecord[T], error)
+
+func (*TypedFDBRecordStore[T]) ScanRecords(continuation []byte, scanProperties ScanProperties) RecordCursor[*FDBStoredRecord[T]]
+
+func (*TypedFDBRecordStore[T]) Subspace() subspace.Subspace
+
+func (*TypedFDBRecordStore[T]) UpdateRecord(record T) (*FDBStoredRecord[T], error)
+
+type UnexpectedReadableError struct {
+	AllReadable bool
+	Message string
+	IndexNames []string
+	IndexStates []IndexState
+}
+
+func (*UnexpectedReadableError) Error() string
+
+func (*UnexpectedReadableError) JavaRecordCoreException()
+
+func Ungrouped(expr KeyExpression) *GroupingKeyExpression
+
+func Union[T any](compKeyFunc ComparisonKeyFunc[T], reverse bool, fns []CursorFunction[T], continuation []byte) (RecordCursor[T], error)
+
+type UniquenessViolation struct {
+	IndexName string
+	IndexKey tuple.Tuple
+	PrimaryKey tuple.Tuple
+	ExistingKey tuple.Tuple
+}
+
+type UnknownIndexTypeError struct {
+	IndexName string
+	IndexType string
+}
+
+func (*UnknownIndexTypeError) Error() string
+
+func (*UnknownIndexTypeError) JavaRecordCoreException()
+
+func (*UnknownIndexTypeError) Unwrap() error
+
+type UnknownOrElseCursorStateError struct {}
+
+func (*UnknownOrElseCursorStateError) Error() string
+
+func (*UnknownOrElseCursorStateError) JavaRecordCoreException()
+
+type UnknownStoreLockStateError struct {
+	LockStateValue int32
+	UnknownFields []byte
+}
+
+func (*UnknownStoreLockStateError) Error() string
+
+func (*UnknownStoreLockStateError) JavaRecordCoreException()
+
+func UnmarshalAsJava(b []byte, m proto.Message) error
+
+func UnmarshalPendingQueueAny(data *anypb.Any, message proto.Message) error
+
+func UnmarshalRecordAsJava(b []byte, m proto.Message, partial bool) error
+
+func UnmarshalVTAsJava(m interface { proto.Message UnmarshalVT([]byte) error }, b []byte) error
+
+func UnorderedUnion[T any](fns []CursorFunction[T], continuation []byte) (RecordCursor[T], error)
+
+type UnsupportedFeatureForFormatVersionError struct {
+	Feature string
+	Version int32
+	RequiredVersion int32
+}
+
+func (*UnsupportedFeatureForFormatVersionError) Error() string
+
+func (*UnsupportedFeatureForFormatVersionError) JavaRecordCoreException()
+
+type UnsupportedFormatVersionError struct {
+	Version int32
+	MaxVersion int32
+}
+
+func (*UnsupportedFormatVersionError) Error() string
+
+func (*UnsupportedFormatVersionError) JavaRecordCoreException()
+
+type UnsupportedMethodError struct {
+	Message string
+}
+
+func (*UnsupportedMethodError) Error() string
+
+func (*UnsupportedMethodError) JavaRecordCoreException()
+
+type UnsupportedOperationError struct {
+	Message string
+}
+
+func (*UnsupportedOperationError) Error() string
+
+type UnsupportedRemoteFetchIndexError struct {
+	Message string
+	IndexName string
+}
+
+func (*UnsupportedRemoteFetchIndexError) Error() string
+
+func (*UnsupportedRemoteFetchIndexError) JavaRecordCoreException()
+
+type UnsupportedValueTypeError struct {
+	JavaClass string
+}
+
+func (*UnsupportedValueTypeError) Error() string
+
+func (*UnsupportedValueTypeError) JavaRecordCoreException()
+
+func UpdateWhileWriteOnlyNonIdempotent(oldRecord, newRecord *FDBStoredRecord[proto.Message], index *Index, store IndexStoreContext, update func(oldRecord, newRecord *FDBStoredRecord[proto.Message]) error) error
+
+func UserDefinedFunctionName(f *metadatapb.PUserDefinedFunction) string
+
+func ValidateEvolution(oldMetaData, newMetaData *RecordMetaData) error
+
+func ValidateTags(tags []string) ([]string, error)
+
+func ValidateTokenizerVersion(t TextTokenizer, version int) error
+
+func VectorDistanceScanRange(queryVector []float64, k, efSearch int) TupleRange
+
+func VectorDistanceScanRangeOrdered(queryVector []float64, k, efSearch, cRerank int, prefix tuple.Tuple) TupleRange
+
+func VectorDistanceScanRangeWithPrefix(queryVector []float64, k, efSearch int, prefix tuple.Tuple) TupleRange
+
+type VectorIndexScanOptions struct {
+	ReturnVectors *bool
+	EfSearch *int
+	GuardiannCandidatePoolFactor *float64
+	GuardiannSearchMaxClusters *int
+	GuardiannSearchMinClustersBeforePruning *int
+	GuardiannSearchDistanceRatioCutoff *float64
+	GuardiannCentroidEfRingSearch *int
+	GuardiannCentroidEfOutwardSearch *int
+	GuardiannSearchConcurrency *int
+}
+
+func (VectorIndexScanOptions) ToProto() (*metadatapb.PVectorIndexScanOptions, error)
+
+func VectorIndexScanOptionsFromProto(p *metadatapb.PVectorIndexScanOptions) (VectorIndexScanOptions, error)
+
+type VectorIndexSearcher interface {
+	SearchKNN(prefix tuple.Tuple, queryVector []float64, k, efSearch int) ([]VectorSearchResult, error)
+	ScanVectorIndex(prefix tuple.Tuple, queryVector []float64, k int, opts VectorIndexScanOptions, continuation []byte, scanProperties ScanProperties) RecordCursor[*IndexEntry]
+}
+
+type VectorSearchResult struct {
+	PrimaryKey tuple.Tuple
+	Distance float64
+}
+
+const VersionBytes = 12
+
+func VersionKey() *VersionKeyExpression
+
+type VersionKeyExpression struct {}
+
+func (*VersionKeyExpression) ColumnSize() int
+
+func (*VersionKeyExpression) Evaluate(record *FDBStoredRecord[proto.Message], _ proto.Message) ([][]any, error)
+
+func (*VersionKeyExpression) FieldNames() []string
+
+func (*VersionKeyExpression) ToKeyExpression() *metadatapb.KeyExpression
+
+type VersionMutationType int
+
+type VersionstampSaveBehavior int
+
+func (VersionstampSaveBehavior) String() string
+
+const VersionstampSaveBehaviorDefault VersionstampSaveBehavior = iota /* iota=0 */
+
+const VersionstampSaveBehaviorIfPresent VersionstampSaveBehavior = iota /* iota=3 */
+
+const VersionstampSaveBehaviorNoVersion VersionstampSaveBehavior = iota /* iota=1 */
+
+const VersionstampSaveBehaviorWithVersion VersionstampSaveBehavior = iota /* iota=2 */
+
+type WeakReadSemantics struct {
+	MinVersion int64
+	StalenessBoundMillis int64
+	IsCausalReadRisky bool
+}
+
+func WithEvolutionValidator(v *MetaDataEvolutionValidator) MetaDataProtoOption
+
+func WithExistenceCheck(check StoreExistenceCheck) StoreOption
+
+func WithExpireAfterAccess(d time.Duration) MetaDataVersionStampStoreStateCacheOption
+
+func WithFormatVersion(version int32) StoreOption
+
+func WithIndex(recordType string, index *Index) MetaDataOption
+
+func WithIndexRebuildPolicy(policy IndexRebuildPolicy) StoreOption
+
+func WithLocalFileDescriptor(local protoreflect.FileDescriptor) MetaDataProtoOption
+
+func WithMaintainers(factories ...IndexMaintainerFactory) StoreOption
+
+func WithMaxSize(n int) MetaDataVersionStampStoreStateCacheOption
+
+func WithMetaDataVersion(v int) MetaDataOption
+
+func WithRecordPrimaryKey(recordType string, pk KeyExpression) MetaDataOption
+
+func WithSerializer(s *TransformedRecordSerializer) StoreOption
+
+func WithSkipPossiblyRebuild() StoreOption
+
+func WithSplitLongRecords(enabled bool) MetaDataOption
+
+func WithStoreRecordVersions(enabled bool) MetaDataOption
+
+func WriteOnlyIfTooLargePolicy(index *Index, recordCount int64, indexOnNewRecordTypes bool) IndexState
+
+var WriteOnlyIndexesUpdated = ContextSessionKey[map[string]struct{}]{…}
+
+var WriteOnlyWithQueueIndexesUpdated = ContextSessionKey[map[string]struct{}]{…}
+
+func WriteRecordMetaData(meta *RecordMetaData, w io.Writer) error

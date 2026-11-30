@@ -1,0 +1,27 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+package(default_visibility = ["//:__subpackages__"])
+
+go_library(
+    name = "pkgmanifest",
+    srcs = ["pkgmanifest.go"],
+    embedsrcs = ["packages.txt"],
+    importpath = "fdb.dev/internal/pkgmanifest",
+    visibility = [
+        "//:__pkg__",
+        "//internal/apisnapshot:__pkg__",
+        "//internal/linters/publicdoc:__pkg__",
+    ],
+)
+
+go_test(
+    name = "pkgmanifest_test",
+    srcs = ["pkgmanifest_test.go"],
+    # keep: MODULE.bazel anchors the repo-root walk; local = True and
+    # tags = ["external"] make the real tree readable and stop a cached pass
+    # from hiding a package added or moved elsewhere.
+    data = ["//:MODULE.bazel"],
+    embed = [":pkgmanifest"],
+    local = True,
+    tags = ["external"],  # keep
+)

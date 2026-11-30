@@ -1,0 +1,75 @@
+package fdb.dev/pkg/fdbgo/fdb/tuple
+
+func AppendString(dst []byte, s string) []byte
+
+type DecodeError struct {
+	Offset int
+	Cause error
+}
+
+func (*DecodeError) Error() string
+
+func (*DecodeError) Unwrap() error
+
+func GetPacker() *Packer
+
+func IncompleteVersionstamp(userVersion uint16) Versionstamp
+
+func Pack1ConcatWithPrefix(prefix []byte, elem TupleElement, suffix Tuple) []byte
+
+func Pack1WithPrefix(prefix []byte, elem TupleElement) []byte
+
+func PackConcatWithPrefix(prefix []byte, tuples ...Tuple) []byte
+
+type Packer struct {}
+
+func (*Packer) AppendInto(buf *[]byte, prefix []byte) []byte
+
+func (*Packer) EncodeElement(e TupleElement)
+
+func (*Packer) EncodeInt(val int64)
+
+func (*Packer) EncodeString(val string)
+
+func (*Packer) EncodeTuple(t Tuple)
+
+func (*Packer) Reset()
+
+func PutPacker(pk *Packer)
+
+type Tuple []TupleElement
+
+func (Tuple) FDBKey() fdb.Key
+
+func (Tuple) FDBRangeKeySelectors() (fdb.Selectable, fdb.Selectable)
+
+func (Tuple) FDBRangeKeys() (fdb.KeyConvertible, fdb.KeyConvertible)
+
+func (Tuple) HasIncompleteVersionstamp() (bool, error)
+
+func (Tuple) Pack() []byte
+
+func (Tuple) PackWithPrefix(prefix []byte) []byte
+
+func (Tuple) PackWithVersionstamp(prefix []byte) ([]byte, error)
+
+func (Tuple) String() string
+
+type TupleElement any
+
+type UUID [16]byte
+
+func (UUID) String() string
+
+func Unpack(b []byte) (Tuple, error)
+
+func UnpackStrict(b []byte) (Tuple, error)
+
+type Versionstamp struct {
+	TransactionVersion [10]byte
+	UserVersion uint16
+}
+
+func (Versionstamp) Bytes() []byte
+
+func (Versionstamp) String() string

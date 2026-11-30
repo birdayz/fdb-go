@@ -1,0 +1,23 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+package(default_visibility = ["//:__subpackages__"])
+
+go_library(
+    name = "apisnapshot",
+    srcs = ["apisnapshot.go"],
+    importpath = "fdb.dev/internal/apisnapshot",
+    visibility = ["//:__pkg__"],
+)
+
+go_test(
+    name = "apisnapshot_test",
+    srcs = ["apisnapshot_test.go"],
+    # keep: MODULE.bazel anchors the repo-root walk; the public packages' sources
+    # are read from the real tree, so the target is local and never served from
+    # cache after an edit elsewhere.
+    data = ["//:MODULE.bazel"],
+    embed = [":apisnapshot"],
+    local = True,
+    tags = ["external"],  # keep
+    deps = ["//internal/pkgmanifest"],
+)

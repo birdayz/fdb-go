@@ -1,0 +1,11 @@
+package fdb.dev/pkg/recordlayer/rlmetrics
+
+func Handler(src TimerSource) http.Handler
+
+const Namespace = "fdb_recordlayer_"
+
+type TimerSource interface {
+	Snapshot() map[string]*recordlayer.CounterSnapshot
+}
+
+func WriteText(w io.Writer, snap map[string]*recordlayer.CounterSnapshot) error

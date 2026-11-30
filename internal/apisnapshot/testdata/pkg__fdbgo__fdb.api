@@ -1,0 +1,835 @@
+package fdb.dev/pkg/fdbgo/fdb
+
+func APIVersion(version int) error
+
+type AccessMode uint8
+
+func (AccessMode) String() string
+
+const AccessNormal AccessMode = iota /* iota=0 */
+
+const AccessReadSystemKeys AccessMode = iota /* iota=1 */
+
+const AccessSystemKeys AccessMode = iota /* iota=2 */
+
+func ApplyTxConfig(tx ReadTransaction, cfg TxConfig) error
+
+type BackendDatabase interface {
+	Transactor
+	CreateWritableTransaction() (WritableTransaction, error)
+	LocalityGetBoundaryKeys(r ExactRange, limit int, readVersion int64) ([]Key, error)
+	Close() error
+}
+
+const ByteLimitUnlimited = -1
+
+type ClusterFile struct {
+	Description string
+	ID string
+	Coordinators []string
+	UseTLS bool
+}
+
+func (*ClusterFile) String() string
+
+type Config struct {
+	ClusterFile string
+	APIVersion int
+	TLSConfig *tls.Config
+	Logger *slog.Logger
+	Tracer Tracer
+	DialFunc DialFunc
+	TransactionTimeout time.Duration
+	TransactionRetryLimit int64
+	Options []Option
+}
+
+type CtxReadTransactor interface {
+	ReadTransactCtx(ctx context.Context, f func(ReadTransaction) (any, error)) (any, error)
+}
+
+type CtxTransactor interface {
+	TransactCtx(ctx context.Context, f func(WritableTransaction) (any, error)) (any, error)
+}
+
+type Database struct {}
+
+func (Database) Close() error
+
+func (Database) CreateTenant(name KeyConvertible) error
+
+func (Database) CreateTransaction() (Transaction, error)
+
+func (Database) CreateWritableTransaction() (WritableTransaction, error)
+
+func (Database) DeleteTenant(name KeyConvertible) error
+
+func (Database) GetClientStatus() ([]byte, error)
+
+func (Database) HedgeEnabled() bool
+
+func (Database) InvalidateGRVCache()
+
+func (Database) IsValid() bool
+
+func (Database) ListTenants() ([]Key, error)
+
+func (Database) LocalityGetBoundaryKeys(r ExactRange, limit int, readVersion int64) ([]Key, error)
+
+func (Database) Metrics() MetricsSnapshot
+
+func (Database) OpenTenant(name KeyConvertible) (Tenant, error)
+
+func (Database) OpenTenantById(id int64) Tenant
+
+func (Database) Options() DatabaseOptions
+
+func (Database) ReadTransact(f func(ReadTransaction) (any, error)) (any, error)
+
+func (Database) ReadTransactCtx(ctx context.Context, f func(ReadTransaction) (any, error)) (any, error)
+
+func (Database) RebootWorker(_ string, _ bool, _ int) error
+
+func (Database) SetHedgeEnabled(enabled bool)
+
+func (Database) Transact(f func(WritableTransaction) (any, error)) (any, error)
+
+func (Database) TransactCtx(ctx context.Context, f func(WritableTransaction) (any, error)) (any, error)
+
+type DatabaseOptions struct {}
+
+func (DatabaseOptions) SetDatacenterId(_ string) error
+
+func (DatabaseOptions) SetLocationCacheSize(_ int64) error
+
+func (DatabaseOptions) SetMachineId(_ string) error
+
+func (DatabaseOptions) SetMaxWatches(n int64) error
+
+func (DatabaseOptions) SetReadSystemKeys() error
+
+func (DatabaseOptions) SetSnapshotRywDisable() error
+
+func (DatabaseOptions) SetSnapshotRywEnable() error
+
+func (DatabaseOptions) SetTestCausalReadRisky(_ int64) error
+
+func (DatabaseOptions) SetTransactionAutomaticIdempotency() error
+
+func (DatabaseOptions) SetTransactionBypassUnreadable() error
+
+func (DatabaseOptions) SetTransactionCausalReadRisky() error
+
+func (DatabaseOptions) SetTransactionIncludePortInAddress() error
+
+func (DatabaseOptions) SetTransactionLoggingMaxFieldLength(_ int64) error
+
+func (DatabaseOptions) SetTransactionMaxRetryDelay(ms int64) error
+
+func (DatabaseOptions) SetTransactionReportConflictingKeys() error
+
+func (DatabaseOptions) SetTransactionRetryLimit(retries int64) error
+
+func (DatabaseOptions) SetTransactionSizeLimit(bytes int64) error
+
+func (DatabaseOptions) SetTransactionTimeout(ms int64) error
+
+func (DatabaseOptions) SetTransactionUsedDuringCommitProtectionDisable() error
+
+func (DatabaseOptions) SetUseConfigDatabase() error
+
+type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+
+func EffectiveRowLimit(limit int) int
+
+type Error struct {
+	Code int
+}
+
+func (Error) Error() string
+
+func (Error) IsMaybeCommitted() bool
+
+func (Error) Retryable() bool
+
+func ErrorCode(err error) (int, bool)
+
+type ExactRange interface {
+	FDBRangeKeys() (begin, end KeyConvertible)
+	Range
+}
+
+func FirstGreaterOrEqual(key KeyConvertible) KeySelector
+
+func FirstGreaterThan(key KeyConvertible) KeySelector
+
+type Future[T any] interface {
+	Get() (T, error)
+	MustGet() T
+	IsReady() bool
+	Cancel()
+}
+
+type FutureByteSlice interface {
+	Get() ([]byte, error)
+	MustGet() []byte
+	RawFuture
+}
+
+type FutureInt64 interface {
+	Get() (int64, error)
+	MustGet() int64
+	RawFuture
+}
+
+type FutureKey interface {
+	Get() (Key, error)
+	MustGet() Key
+	RawFuture
+}
+
+type FutureKeyArray interface {
+	Get() ([]Key, error)
+	MustGet() []Key
+	RawFuture
+}
+
+type FutureNil interface {
+	Get() error
+	MustGet()
+	RawFuture
+}
+
+func FutureOf[T any](raw RawFuture, decode func() (T, error)) Future[T]
+
+type FutureStringSlice interface {
+	Get() ([]string, error)
+	MustGet() []string
+	RawFuture
+}
+
+const GRVCacheDefault GRVCacheMode = iota /* iota=0 */
+
+type GRVCacheMode uint8
+
+func (GRVCacheMode) String() string
+
+const GRVCacheSkip GRVCacheMode = iota /* iota=2 */
+
+const GRVCacheUse GRVCacheMode = iota /* iota=1 */
+
+func GetAPIVersion() (int, error)
+
+func IsAPIVersionSelected() bool
+
+func IsMaybeCommitted(err error) bool
+
+func IsOnErrorRetryable(code int) bool
+
+func IsRetryable(code int) bool
+
+func IsRetryableError(err error) bool
+
+type Key []byte
+
+func (Key) FDBKey() Key
+
+func (Key) String() string
+
+type KeyConvertible interface {
+	FDBKey() Key
+}
+
+type KeyRange struct {
+	Begin KeyConvertible
+	End KeyConvertible
+}
+
+func (KeyRange) FDBRangeKeySelectors() (Selectable, Selectable)
+
+func (KeyRange) FDBRangeKeys() (KeyConvertible, KeyConvertible)
+
+type KeySelector struct {
+	Key KeyConvertible
+	OrEqual bool
+	Offset int
+}
+
+func (KeySelector) FDBKeySelector() KeySelector
+
+type KeyValue struct {
+	Key Key
+	Value []byte
+}
+
+func LastLessOrEqual(key KeyConvertible) KeySelector
+
+func LastLessThan(key KeyConvertible) KeySelector
+
+type LatencyStats struct {
+	Count int64
+	Sum float64
+	Mean float64
+	Median float64
+	P90 float64
+	P99 float64
+	Min float64
+	Max float64
+}
+
+const LockAware LockMode = iota /* iota=1 */
+
+type LockMode uint8
+
+func (LockMode) String() string
+
+const LockNormal LockMode = iota /* iota=0 */
+
+const LockReadAware LockMode = iota /* iota=2 */
+
+func MapFuture[In, Out any](f Future[In], mapFn func(In) (Out, error)) Future[Out]
+
+type MappedGetRange struct {
+	Begin MappedKeySelector
+	End MappedKeySelector
+	Rows []KeyValue
+	More bool
+}
+
+type MappedGetValue struct {
+	Key []byte
+	Value []byte
+	Present bool
+}
+
+type MappedKeySelector struct {
+	Key []byte
+	OrEqual bool
+	Offset int32
+}
+
+type MappedKeyValue struct {
+	Key []byte
+	Value []byte
+	Kind MappedResultKind
+	GetValue MappedGetValue
+	GetRange MappedGetRange
+}
+
+type MappedRangeIterator interface {
+	Advance() bool
+	Get() (MappedKeyValue, error)
+	MustGet() MappedKeyValue
+	SetTraceLog(fn func(iteration, requested, returned int, more bool, err error))
+}
+
+type MappedRangeReader interface {
+	GetMappedRange(r ExactRange, mapper []byte, options RangeOptions) MappedRangeResult
+}
+
+type MappedRangeResult interface {
+	GetSliceWithError() ([]MappedKeyValue, error)
+	GetSliceOrPanic() []MappedKeyValue
+	Iterator() MappedRangeIterator
+}
+
+type MappedRangeSkipReader interface {
+	GetMappedRangeWithSkip(r ExactRange, mapper []byte, options RangeOptions, skip int32) MappedRangeResult
+}
+
+const MappedResultGetRange MappedResultKind = 2
+
+const MappedResultGetValue MappedResultKind = 1
+
+type MappedResultKind uint8
+
+func (MappedResultKind) String() string
+
+const MappedResultNone MappedResultKind = 0
+
+type MetricsSnapshot struct {
+	TransactionsCommitStarted int64
+	TransactionsCommitCompleted int64
+	TransactionsNotCommitted int64
+	TransactionsMaybeCommitted int64
+	TransactionsResourceConstrained int64
+	TransactionsProcessBehind int64
+	TransactionsThrottled int64
+	TransactionsTooOld int64
+	TransactionsFutureVersions int64
+	TransactionReadVersionsCompleted int64
+	TransactionBatchReadVersionsCompleted int64
+	TransactionDefaultReadVersionsCompleted int64
+	TransactionImmediateReadVersionsCompleted int64
+	GRVCacheHits int64
+	GRVInBandMaybeDelivered int64
+	TransactionRetries int64
+	TransactionGetRangeRequests int64
+	RecoveredPanics int64
+	RecoveredPanicsConsecutiveMax int64
+	ClientConnectionFailures int64
+	CoordinatorChanges int64
+	ReadLatency LatencyStats
+	CommitLatency LatencyStats
+	GRVLatency LatencyStats
+	TransactionLatency LatencyStats
+}
+
+func ModeTargetBytes(mode StreamingMode, iteration int) (int, error)
+
+func MustAPIVersion(version int)
+
+func MustGetAPIVersion() int
+
+func MustOpen(clusterFile string, _ []byte) Database
+
+func MustOpenDatabase(clusterFile string) Database
+
+func MustOpenDefault() Database
+
+func Open(ctx context.Context, cfg Config) (Database, error)
+
+func OpenDatabase(clusterFile string, opts ...Option) (Database, error)
+
+func OpenDatabaseFromConfig(ctx context.Context, cf *ClusterFile, opts ...Option) (Database, error)
+
+func OpenDefault() (Database, error)
+
+func OpenWithConnectionString(connStr string, opts ...Option) (Database, error)
+
+type Option func(*openOptions)
+
+func ParseClusterFile(path string) (*ClusterFile, error)
+
+func ParseClusterString(s string) (*ClusterFile, error)
+
+func PrefixRange(prefix []byte) (KeyRange, error)
+
+func Printable(b []byte) string
+
+type Priority uint8
+
+func (Priority) String() string
+
+const PriorityBatch Priority = iota /* iota=1 */
+
+const PriorityDefault Priority = iota /* iota=0 */
+
+const PrioritySystemImmediate Priority = iota /* iota=2 */
+
+type Range interface {
+	FDBRangeKeySelectors() (begin, end Selectable)
+}
+
+type RangeIterator interface {
+	Advance() bool
+	Get() (KeyValue, error)
+	MustGet() KeyValue
+	SetTraceLog(fn func(iteration, requested, returned int, more bool, err error))
+}
+
+type RangeMaterializationLimitError struct {
+	LimitBytes int64
+	ReachedBytes int64
+	Cause error
+}
+
+func (*RangeMaterializationLimitError) Error() string
+
+func (*RangeMaterializationLimitError) Unwrap() error
+
+type RangeOptions struct {
+	Limit int
+	Mode StreamingMode
+	Reverse bool
+}
+
+type RangeResult interface {
+	GetSliceWithError() ([]KeyValue, error)
+	GetSliceOrPanic() []KeyValue
+	Iterator() RangeIterator
+}
+
+type RawFuture interface {
+	BlockUntilReady()
+	IsReady() bool
+	Cancel()
+}
+
+func ReadTransact[T any](ctx context.Context, db ReadTransactor, fn func(ReadTransaction) (T, error)) (T, error)
+
+type ReadTransaction interface {
+	Get(key KeyConvertible) FutureByteSlice
+	GetKey(sel Selectable) FutureKey
+	GetRange(r Range, options RangeOptions) RangeResult
+	GetReadVersion() FutureInt64
+	Snapshot() ReadTransaction
+	GetEstimatedRangeSizeBytes(r ExactRange) FutureInt64
+	GetRangeSplitPoints(r ExactRange, chunkSize int64) FutureKeyArray
+	Options() TransactionOptions
+	ReadTransactor
+}
+
+type ReadTransactor interface {
+	ReadTransact(func(ReadTransaction) (any, error)) (any, error)
+}
+
+type ReadVersionInstantReporter interface {
+	ReadVersionInstant() (time.Time, bool)
+}
+
+func ReadyFuture[T any](val T, err error) Future[T]
+
+type Selectable interface {
+	FDBKeySelector() KeySelector
+}
+
+type SelectorRange struct {
+	Begin Selectable
+	End Selectable
+}
+
+func (SelectorRange) FDBRangeKeySelectors() (Selectable, Selectable)
+
+type Snapshot struct {}
+
+func (Snapshot) Cancel()
+
+func (Snapshot) Get(key KeyConvertible) FutureByteSlice
+
+func (Snapshot) GetDatabase() Database
+
+func (Snapshot) GetEstimatedRangeSizeBytes(r ExactRange) FutureInt64
+
+func (Snapshot) GetKey(sel Selectable) FutureKey
+
+func (Snapshot) GetRange(r Range, options RangeOptions) RangeResult
+
+func (Snapshot) GetRangeSplitPoints(r ExactRange, chunkSize int64) FutureKeyArray
+
+func (Snapshot) GetReadVersion() FutureInt64
+
+func (Snapshot) Options() TransactionOptions
+
+func (Snapshot) ReadTransact(f func(ReadTransaction) (any, error)) (any, error)
+
+func (Snapshot) Snapshot() ReadTransaction
+
+func StartNetwork() error
+
+func StopNetwork() error
+
+type StreamingMode int
+
+const StreamingModeExact StreamingMode = 1
+
+const StreamingModeIterator StreamingMode = 0
+
+const StreamingModeLarge StreamingMode = 4
+
+const StreamingModeMedium StreamingMode = 3
+
+const StreamingModeSerial StreamingMode = 5
+
+const StreamingModeSmall StreamingMode = 2
+
+const StreamingModeWantAll StreamingMode = -1
+
+func Strinc(prefix []byte) ([]byte, error)
+
+type Tenant struct {}
+
+func (Tenant) CreateTransaction() (Transaction, error)
+
+func (Tenant) ID() int64
+
+func (Tenant) ReadTransact(f func(ReadTransaction) (any, error)) (any, error)
+
+func (Tenant) ReadTransactCtx(ctx context.Context, f func(ReadTransaction) (any, error)) (any, error)
+
+func (Tenant) Transact(f func(WritableTransaction) (any, error)) (any, error)
+
+func (Tenant) TransactCtx(ctx context.Context, f func(WritableTransaction) (any, error)) (any, error)
+
+type TenantOptionError struct {
+	Option string
+}
+
+func (*TenantOptionError) Error() string
+
+func (*TenantOptionError) FDBCode() int
+
+type Tracer = oteltrace.Tracer
+
+func Transact[T any](ctx context.Context, db Transactor, fn func(WritableTransaction) (T, error)) (T, error)
+
+type Transaction struct {}
+
+func (Transaction) Add(key KeyConvertible, param []byte)
+
+func (Transaction) AddBytes(key, param []byte)
+
+func (Transaction) AddReadConflictKey(key KeyConvertible) error
+
+func (Transaction) AddReadConflictKeyBytes(key []byte) error
+
+func (Transaction) AddReadConflictRange(er ExactRange) error
+
+func (Transaction) AddReadConflictRangeBytes(begin, end []byte) error
+
+func (Transaction) AddWriteConflictKey(key KeyConvertible) error
+
+func (Transaction) AddWriteConflictKeyBytes(key []byte) error
+
+func (Transaction) AddWriteConflictRange(er ExactRange) error
+
+func (Transaction) AddWriteConflictRangeBytes(begin, end []byte) error
+
+func (Transaction) And(key KeyConvertible, param []byte)
+
+func (Transaction) AppendIfFits(key KeyConvertible, param []byte)
+
+func (Transaction) AppendIfFitsBytes(key, param []byte)
+
+func (Transaction) BitAnd(key KeyConvertible, param []byte)
+
+func (Transaction) BitOr(key KeyConvertible, param []byte)
+
+func (Transaction) BitXor(key KeyConvertible, param []byte)
+
+func (Transaction) ByteMax(key KeyConvertible, param []byte)
+
+func (Transaction) ByteMin(key KeyConvertible, param []byte)
+
+func (Transaction) Cancel()
+
+func (Transaction) Clear(key KeyConvertible)
+
+func (Transaction) ClearBytes(key []byte)
+
+func (Transaction) ClearRange(er ExactRange)
+
+func (Transaction) Commit() FutureNil
+
+func (Transaction) CompareAndClear(key KeyConvertible, param []byte)
+
+func (Transaction) CompareAndClearBytes(key, param []byte)
+
+func (Transaction) CreateTenant(name KeyConvertible) error
+
+func (Transaction) DeleteTenant(name KeyConvertible) error
+
+func (Transaction) Get(key KeyConvertible) FutureByteSlice
+
+func (Transaction) GetApproximateSize() FutureInt64
+
+func (Transaction) GetCommittedVersion() (int64, error)
+
+func (Transaction) GetDatabase() Database
+
+func (Transaction) GetEstimatedRangeSizeBytes(r ExactRange) FutureInt64
+
+func (Transaction) GetKey(sel Selectable) FutureKey
+
+func (Transaction) GetMappedRange(r ExactRange, mapper []byte, options RangeOptions) MappedRangeResult
+
+func (Transaction) GetMappedRangeWithSkip(r ExactRange, mapper []byte, options RangeOptions, skip int32) MappedRangeResult
+
+func (Transaction) GetRange(r Range, options RangeOptions) RangeResult
+
+func (Transaction) GetRangeSplitPoints(r ExactRange, chunkSize int64) FutureKeyArray
+
+func (Transaction) GetReadVersion() FutureInt64
+
+func (Transaction) GetVersionstamp() FutureKey
+
+func (Transaction) ListTenants() ([]Key, error)
+
+func (Transaction) LocalityGetAddressesForKey(key KeyConvertible) FutureStringSlice
+
+func (Transaction) Max(key KeyConvertible, param []byte)
+
+func (Transaction) MaxBytes(key, param []byte)
+
+func (Transaction) Min(key KeyConvertible, param []byte)
+
+func (Transaction) MinBytes(key, param []byte)
+
+func (Transaction) OnError(e Error) FutureNil
+
+func (Transaction) Options() TransactionOptions
+
+func (Transaction) Or(key KeyConvertible, param []byte)
+
+func (Transaction) ReadTransact(f func(ReadTransaction) (any, error)) (r any, e error)
+
+func (Transaction) ReadVersionInstant() (time.Time, bool)
+
+func (Transaction) Reset()
+
+func (Transaction) Set(key KeyConvertible, value []byte)
+
+func (Transaction) SetBytes(key, value []byte)
+
+func (Transaction) SetReadVersion(version int64)
+
+func (Transaction) SetVersionstampedKey(key KeyConvertible, param []byte)
+
+func (Transaction) SetVersionstampedValue(key KeyConvertible, param []byte)
+
+func (Transaction) Snapshot() ReadTransaction
+
+func (Transaction) Transact(f func(WritableTransaction) (any, error)) (r any, e error)
+
+func (Transaction) Watch(key KeyConvertible) FutureNil
+
+func (Transaction) Xor(key KeyConvertible, param []byte)
+
+type TransactionOptions interface {
+	SetTimeout(milliseconds int64) error
+	SetRetryLimit(retries int64) error
+	SetPriorityBatch() error
+	SetPrioritySystemImmediate() error
+	SetDebugTransactionIdentifier(id string) error
+	SetNextWriteNoWriteConflictRange() error
+	SetCausalReadRisky() error
+	SetReadYourWritesDisable() error
+	EnsureMutationCapacity(n int)
+	SetWriteConflictsDisabled()
+	SetAccessSystemKeys() error
+	SetReadSystemKeys() error
+	SetLockAware() error
+	SetReadLockAware() error
+	SetLogTransaction() error
+	SetTransactionLoggingEnable(id string) error
+	SetSizeLimit(limit int64) error
+	SetMaxRetryDelay(ms int64) error
+	SetSnapshotRywEnable() error
+	SetSnapshotRywDisable() error
+	SetUseGrvCache() error
+	SetSkipGrvCache() error
+	SetAutoThrottleTag(tag string) error
+	SetTag(tag string) error
+	SetReportConflictingKeys() error
+	SetSpecialKeySpaceRelaxed() error
+	SetSpecialKeySpaceEnableWrites() error
+	SetRawAccess() error
+	SetBypassUnreadable() error
+	SetAutomaticIdempotency() error
+	SetDebugRetryLogging(loggerName string) error
+	SetIncludePortInAddress() error
+	SetCausalReadDisable() error
+	SetCausalWriteRisky() error
+	SetDurabilityRisky() error
+	SetDurabilityDatacenter() error
+	SetDurabilityDevNullIsWebScale() error
+	SetTransactionLoggingMaxFieldLength(maxFieldLength int64) error
+	SetServerRequestTracing() error
+	SetUsedDuringCommitProtectionDisable() error
+	SetReadAheadDisable() error
+	SetReadPriorityHigh() error
+	SetReadPriorityLow() error
+	SetReadPriorityNormal() error
+	SetReadServerSideCacheEnable() error
+	SetReadServerSideCacheDisable() error
+	SetUseProvisionalProxies() error
+	SetBypassStorageQuota() error
+	SetInitializeNewDatabase() error
+	SetAuthorizationToken(token string) error
+	SetSpanParent(parent []byte) error
+	SetExpensiveClearCostEstimationEnable() error
+}
+
+type Transactor interface {
+	Transact(func(WritableTransaction) (any, error)) (any, error)
+	ReadTransactor
+}
+
+type TxConfig struct {
+	Timeout time.Duration
+	RetryLimit int64
+	Priority Priority
+	Access AccessMode
+	Lock LockMode
+	GRVCache GRVCacheMode
+	CausalReadRisky bool
+	DisableReadYourWrites bool
+	DisableWriteConflicts bool
+	DebugID string
+	LogTransaction bool
+}
+
+type UnsupportedOptionError struct {
+	Option string
+}
+
+func (*UnsupportedOptionError) Error() string
+
+func (*UnsupportedOptionError) FDBCode() int
+
+func WithAdaptiveLinger(d time.Duration) Option
+
+func WithCoalesceDelay(minDelay, maxDelay time.Duration) Option
+
+func WithDialFunc(fn DialFunc) Option
+
+func WithLogger(l *slog.Logger) Option
+
+func WithRangeByteCeiling(n int64) Option
+
+func WithTLSConfig(cfg *tls.Config) Option
+
+func WithTracer(t oteltrace.Tracer) Option
+
+func WithTracingSampleRate(rate float64) Option
+
+func WrapDatabase(db *client.Database) Database
+
+func WrapDatabaseContext(ctx context.Context, db *client.Database) Database
+
+func WrapTransaction(tx *client.Transaction, db Database) Transaction
+
+type WritableTransaction interface {
+	ReadTransaction
+	Set(key KeyConvertible, value []byte)
+	Clear(key KeyConvertible)
+	ClearRange(er ExactRange)
+	Add(key KeyConvertible, param []byte)
+	And(key KeyConvertible, param []byte)
+	BitAnd(key KeyConvertible, param []byte)
+	Or(key KeyConvertible, param []byte)
+	BitOr(key KeyConvertible, param []byte)
+	Xor(key KeyConvertible, param []byte)
+	BitXor(key KeyConvertible, param []byte)
+	Max(key KeyConvertible, param []byte)
+	Min(key KeyConvertible, param []byte)
+	ByteMax(key KeyConvertible, param []byte)
+	ByteMin(key KeyConvertible, param []byte)
+	AppendIfFits(key KeyConvertible, param []byte)
+	CompareAndClear(key KeyConvertible, param []byte)
+	SetVersionstampedKey(key KeyConvertible, param []byte)
+	SetVersionstampedValue(key KeyConvertible, param []byte)
+	SetBytes(key, value []byte)
+	ClearBytes(key []byte)
+	AddBytes(key, param []byte)
+	MaxBytes(key, param []byte)
+	MinBytes(key, param []byte)
+	AppendIfFitsBytes(key, param []byte)
+	CompareAndClearBytes(key, param []byte)
+	AddReadConflictRange(er ExactRange) error
+	AddReadConflictRangeBytes(begin, end []byte) error
+	AddReadConflictKey(key KeyConvertible) error
+	AddReadConflictKeyBytes(key []byte) error
+	AddWriteConflictRange(er ExactRange) error
+	AddWriteConflictRangeBytes(begin, end []byte) error
+	AddWriteConflictKey(key KeyConvertible) error
+	AddWriteConflictKeyBytes(key []byte) error
+	Commit() FutureNil
+	Cancel()
+	Reset()
+	OnError(e Error) FutureNil
+	SetReadVersion(version int64)
+	GetCommittedVersion() (int64, error)
+	GetVersionstamp() FutureKey
+	GetApproximateSize() FutureInt64
+}

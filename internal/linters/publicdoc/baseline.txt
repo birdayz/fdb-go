@@ -1,0 +1,28 @@
+# Exported symbols of public packages that had no doc comment when the publicdoc
+# gate was introduced. "importpath<TAB>kind<TAB>name" (methods are Recv.Name).
+# A listed symbol may stay undocumented; stale entries (now documented or
+# removed) are tolerated. Never add a line: document the symbol instead.
+# Prune with: just publicdoc-prune
+fdb.dev/pkg/fdbgo/fdb/tuple	func	GetPacker
+fdb.dev/pkg/fdbgo/fdb/tuple	func	PutPacker
+fdb.dev/pkg/fdbgo/fdb/tuple	method	DecodeError.Error
+fdb.dev/pkg/fdbgo/fdb/tuple	method	DecodeError.Unwrap
+fdb.dev/pkg/fdbgo/fdb/tuple	method	Packer.AppendInto
+fdb.dev/pkg/fdbgo/fdb/tuple	method	Packer.EncodeElement
+fdb.dev/pkg/fdbgo/fdb/tuple	method	Packer.EncodeInt
+fdb.dev/pkg/fdbgo/fdb/tuple	method	Packer.EncodeString
+fdb.dev/pkg/fdbgo/fdb/tuple	method	Packer.EncodeTuple
+fdb.dev/pkg/fdbgo/fdb/tuple	method	Packer.Reset
+fdb.dev/pkg/fdbgo/fdb/tuple	method	UUID.String
+fdb.dev/pkg/relational/sqlapi	method	CrossDatabaseDDLError.Error
+fdb.dev/pkg/relational/sqlapi	method	SchemaTemplateDDLRestrictedError.Error
+fdb.dev/pkg/relational/sqlapi	method	TransactionTimeLimitError.Error
+fdb.dev/pkg/relational/sqlapi	type	TransactionTimeLimitError
+fdb.dev/pkg/relational/sqldriver	const	PlanCacheHit
+fdb.dev/pkg/relational/sqldriver	const	PlanCacheInconclusive
+fdb.dev/pkg/relational/sqldriver	const	PlanCacheMiss
+fdb.dev/pkg/relational/sqldriver	const	PlanCacheSkip
+fdb.dev/pkg/testcontainers/foundationdb	method	DockerUnavailableError.Error
+fdb.dev/pkg/testcontainers/foundationdb	method	DockerUnavailableError.Unwrap
+fdb.dev/pkg/testcontainers/foundationdb	method	TerminationError.Error
+fdb.dev/pkg/testcontainers/foundationdb	method	TerminationError.Unwrap

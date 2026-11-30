@@ -200,6 +200,24 @@ golden-update:
     GOLDEN_UPDATE=1 bazelisk run //internal/simfdb/hunt/golden:golden_test -- -test.run '^TestGolden$'
     @echo "review the baseline diff:  git diff internal/simfdb/hunt/golden/testdata/"
 
+# Rewrite the package manifest (internal/pkgmanifest/packages.txt): new directories are
+# added with a suggested class (review each added line), vanished ones dropped.
+manifest-update:
+    bazelisk run //internal/pkgmanifest:pkgmanifest_test -- -update -test.run '^TestManifestCompleteness$'
+    @echo "review:  git diff internal/pkgmanifest/packages.txt"
+
+# Rewrite the exported-API snapshots (internal/apisnapshot/testdata) after an INTENTIONAL
+# public API change, then REVIEW the diff: every changed line is an API change.
+api-update:
+    bazelisk run //internal/apisnapshot:apisnapshot_test -- -update -test.run '^TestPublicAPISnapshot$'
+    @echo "review:  git diff internal/apisnapshot/testdata/"
+
+# Prune internal/linters/publicdoc/baseline.txt after documenting baselined symbols
+# (the diff must be deletions only), then lower the ceilings in sync_test.go.
+publicdoc-prune:
+    bazelisk run //internal/linters/publicdoc:publicdoc_test -- -update -test.run '^TestBaselineMatchesTree$'
+    @echo "review (deletions only):  git diff internal/linters/publicdoc/baseline.txt"
+
 # Re-resolve the Java oracle's Maven dependencies into maven_install.json after changing
 # maven.install in MODULE.bazel; commit both. A stale lock file fails the build.
 maven-repin:
