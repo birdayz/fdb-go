@@ -102,7 +102,7 @@ func (r *Resolver) ResolveComparison(op predicates.ComparisonType, left, right v
 		return nil, api.NewErrorf(api.ErrCodeUnsupportedQuery,
 			"a comparison operand of complex type (record) is not supported")
 	}
-	left, right = specializeCrossTypeComparands(left, right)
+	left, right = r.specializeCrossTypeComparands(left, right)
 	left, right = widenConstAgainstDoubleColumn(op, left, right)
 	op, left, right = narrowFloatConstAgainstInt(op, left, right)
 	left, right = promoteColumnColumnNumeric(left, right)

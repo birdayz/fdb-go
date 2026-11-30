@@ -5,6 +5,10 @@ package(default_visibility = ["//:__subpackages__"])
 go_library(
     name = "expr",
     srcs = [
+        "ast_atoms.go",
+        "ast_logic.go",
+        "ast_replay.go",
+        "ast_walk.go",
         "bindings.go",
         "bindings_observer.go",
         "doc.go",
@@ -42,6 +46,7 @@ go_library(
     deps = [
         "//internal/recordlayer/query/plan/cascades/predicates",
         "//internal/recordlayer/query/plan/cascades/values",
+        "//internal/relational/ast",
         "//internal/relational/functions",
         "//internal/relational/parser/gen",
         "//internal/relational/query/semantic",
@@ -55,6 +60,7 @@ go_library(
 go_test(
     name = "expr_test",
     srcs = [
+        "ast_walk_test.go",
         "bench_test.go",
         "bindings_test.go",
         "column_ref_mint_arms_test.go",
@@ -90,6 +96,8 @@ go_test(
         "//internal/recordlayer/query/plan/cascades",
         "//internal/recordlayer/query/plan/cascades/predicates",
         "//internal/recordlayer/query/plan/cascades/values",
+        "//internal/relational/ast",
+        "//internal/relational/ast/parse",
         "//internal/relational/keyspace",
         "//internal/relational/parser",
         "//internal/relational/parser/gen",
