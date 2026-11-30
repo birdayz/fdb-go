@@ -9,7 +9,11 @@
 
 package seedcorpus
 
-import "fdb.dev/internal/relational/conformance/plandiff"
+import (
+	"slices"
+
+	"fdb.dev/internal/relational/conformance/plandiff"
+)
 
 // SeedCorpus is the small RFC-022 §4.-1 baseline set: 35 queries
 // hand-picked to exercise the planner shapes the existing 11-branch
@@ -30,6 +34,11 @@ import "fdb.dev/internal/relational/conformance/plandiff"
 // but think twice before removing one whose Status is currently
 // AGREE; that's a regression sentinel.
 func SeedCorpus() []plandiff.Query {
+	return slices.Concat(seedScanQueries(), seedJoinQueries(), seedSubqueryQueries(), seedCatalogQueries())
+}
+
+// seedScanQueries returns the bare-scan, filter, sort/limit and aggregation entries of SeedCorpus.
+func seedScanQueries() []plandiff.Query {
 	return []plandiff.Query{
 		// --- Bare scans ----------------------------------------------------
 		{
@@ -107,6 +116,12 @@ func SeedCorpus() []plandiff.Query {
 			Name: "select_group_by_having",
 			SQL:  "SELECT status, COUNT(*) FROM orders GROUP BY status HAVING COUNT(*) > 5",
 		},
+	}
+}
+
+// seedJoinQueries returns the join, DML/DDL, compound-shape and projection entries of SeedCorpus.
+func seedJoinQueries() []plandiff.Query {
+	return []plandiff.Query{
 		// --- Joins ---------------------------------------------------------
 		{
 			Name: "select_inner_join",
@@ -168,6 +183,12 @@ func SeedCorpus() []plandiff.Query {
 			Name: "select_with_case_when",
 			SQL:  "SELECT id, CASE WHEN price > 100 THEN 'high' ELSE 'low' END FROM orders",
 		},
+	}
+}
+
+// seedSubqueryQueries returns the subquery and multi-aggregate entries of SeedCorpus.
+func seedSubqueryQueries() []plandiff.Query {
+	return []plandiff.Query{
 		// --- Subqueries ----------------------------------------------------
 		// There is deliberately NO `x IN (SELECT …)` entry here. One used to
 		// exist and TestSeedCorpus_GoEngineSucceedsOnAll was green on it, which
@@ -191,6 +212,12 @@ func SeedCorpus() []plandiff.Query {
 			Name: "select_group_by_multi_agg",
 			SQL:  "SELECT status, COUNT(*), SUM(price), AVG(price) FROM orders GROUP BY status",
 		},
+	}
+}
+
+// seedCatalogQueries returns the catalog-aware entries of SeedCorpus.
+func seedCatalogQueries() []plandiff.Query {
+	return []plandiff.Query{
 		// --- Catalog-aware shapes (RFC-022 §4.-1 Phase 3) -----------------
 		// These queries carry a SchemaTemplate so the Go side routes
 		// through buildLogicalPlanFor*WithCatalog and emits real

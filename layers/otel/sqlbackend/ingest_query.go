@@ -39,95 +39,167 @@ func (b *Backend) Ingest(ctx context.Context) (otel.Statistics, error) {
 	if err := b.create(ctx); err != nil {
 		return otel.Statistics{}, err
 	}
-	stores := make([]*otelsql.TenantStore, b.cfg.Tenants)
-	rows := make([]*otelsql.SpanRows, b.cfg.Tenants)
-	inserts := make([]*sql.DB, b.cfg.Tenants)
-	writers := make([]*otel.SpanWriter, b.cfg.Tenants)
 	compiled := b.opts.Ingest == IngestDirect && b.opts.Rows != RowsDynamic
 	// Compiled batch saves are the Exporter's write path, so otelbench
 	// measures production code: rows, admission, prefetch, bulk index
 	// conflicts, the size guard and the exporter's transaction policy.
 	production := compiled && b.cfg.SaveMode == "batch"
-	for t := range stores {
+	r := &ingestRun{
+		b:          b,
+		compiled:   compiled,
+		production: production,
+		stores:     make([]*otelsql.TenantStore, b.cfg.Tenants),
+		rows:       make([]*otelsql.SpanRows, b.cfg.Tenants),
+		inserts:    make([]*sql.DB, b.cfg.Tenants),
+		writers:    make([]*otel.SpanWriter, b.cfg.Tenants),
+	}
+	defer r.closeInserts()
+	if err := r.open(ctx); err != nil {
+		return otel.Statistics{}, err
+	}
+	workCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	r.cancel = cancel
+	jobs := make(chan *batch, b.cfg.Workers)
+	var wg sync.WaitGroup
+	for w := 0; w < b.cfg.Workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r.work(workCtx, jobs)
+		}()
+	}
+	produceErr := r.produce(workCtx, jobs)
+	close(jobs)
+	wg.Wait()
+	stats := r.statistics()
+	if produceErr != nil {
+		return stats, produceErr
+	}
+	if r.firstErr != nil {
+		return stats, r.firstErr
+	}
+	if r.count != int64(b.cfg.Count) {
+		return stats, otel.NewError("operation", "sqlbackend ingest", "incomplete source population", nil)
+	}
+	return stats, ctx.Err()
+}
+
+// ingestRun is the state Ingest shares with its batch workers and producer.
+type ingestRun struct {
+	b          *Backend
+	compiled   bool
+	production bool
+	cancel     context.CancelFunc
+	stores     []*otelsql.TenantStore
+	rows       []*otelsql.SpanRows
+	inserts    []*sql.DB
+	writers    []*otel.SpanWriter
+
+	mu                      sync.Mutex
+	firstErr                error
+	count, batches, logical int64
+}
+
+// open opens every tenant's store, row builder and (per the ingest mode)
+// SpanWriter or insert connection.
+func (r *ingestRun) open(ctx context.Context) error {
+	b := r.b
+	for t := range r.stores {
 		var err error
 		open := otelsql.OpenTenantStore
-		if compiled {
+		if r.compiled {
 			open = otelsql.OpenTenantStoreCompiled
 		}
-		if stores[t], err = open(ctx, b.db, b.dbPath, tenantSchema(t), b.writeSer); err != nil {
-			return otel.Statistics{}, err
+		if r.stores[t], err = open(ctx, b.db, b.dbPath, tenantSchema(t), b.writeSer); err != nil {
+			return err
 		}
-		if rows[t], err = otelsql.NewSpanRows(stores[t].MetaData); err != nil {
-			return otel.Statistics{}, err
+		if r.rows[t], err = otelsql.NewSpanRows(r.stores[t].MetaData); err != nil {
+			return err
 		}
-		if production {
-			writers[t] = otel.NewSpanWriter(b.db, stores[t], otel.SpanWriterOptions{
+		if r.production {
+			r.writers[t] = otel.NewSpanWriter(b.db, r.stores[t], otel.SpanWriterOptions{
 				BatchSize: b.cfg.Batch, Workers: 1, BulkIndexConflicts: b.cfg.BulkIndexConflicts,
 				TransactionTimeout: otel.DefaultExporterConfig().TransactionTimeout,
 			})
 		}
 		if b.opts.Ingest == IngestInsert {
-			if inserts[t], err = b.openDB(tenantSchema(t)); err != nil {
-				return otel.Statistics{}, err
+			if r.inserts[t], err = b.openDB(tenantSchema(t)); err != nil {
+				return err
 			}
-			defer inserts[t].Close()
 		}
 	}
-	workCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	jobs := make(chan *batch, b.cfg.Workers)
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	var firstErr, produceErr error
-	var count, batches, logical int64
-	for w := 0; w < b.cfg.Workers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for bt := range jobs {
-				// done and txns are the batch's committed spans and
-				// transactions. The SpanWriter commits its own partition of
-				// the batch in order on one worker, so a failed Write's
-				// committed spans are a prefix; the other saves commit the
-				// batch in one transaction or not at all.
-				var err error
-				var done, txns int64
-				switch {
-				case b.opts.Ingest == IngestInsert:
-					err = b.insertBatch(workCtx, inserts[bt.tenant], bt)
-				case production:
-					var st otel.ExportStats
-					st, err = b.spanWrite(writers[bt.tenant], workCtx, bt.rss)
-					done, txns = st.Spans, st.Batches
-				default:
-					err = b.save(workCtx, stores[bt.tenant], bt)
-				}
-				if err == nil && !production {
-					done, txns = int64(len(bt.spans)), 1
-				}
-				mu.Lock()
-				if err != nil && firstErr == nil {
-					firstErr = err
-					cancel()
-				}
-				count += done
-				batches += txns
-				for _, n := range bt.sizes[:done] {
-					logical += n
-				}
-				mu.Unlock()
-			}
-		}()
+	return nil
+}
+
+// closeInserts closes the opened insert connections, last opened first.
+func (r *ingestRun) closeInserts() {
+	for t := len(r.inserts) - 1; t >= 0; t-- {
+		if r.inserts[t] != nil {
+			r.inserts[t].Close()
+		}
 	}
+}
+
+// work commits batches from jobs and folds their outcome into the run.
+func (r *ingestRun) work(workCtx context.Context, jobs <-chan *batch) {
+	for bt := range jobs {
+		done, txns, err := r.commit(workCtx, bt)
+		r.mu.Lock()
+		if err != nil && r.firstErr == nil {
+			r.firstErr = err
+			r.cancel()
+		}
+		r.count += done
+		r.batches += txns
+		for _, n := range bt.sizes[:done] {
+			r.logical += n
+		}
+		r.mu.Unlock()
+	}
+}
+
+// commit writes one batch by the ingest mode; done and txns are its
+// committed spans and transactions.
+func (r *ingestRun) commit(workCtx context.Context, bt *batch) (done, txns int64, err error) {
+	b := r.b
+	// done and txns are the batch's committed spans and
+	// transactions. The SpanWriter commits its own partition of
+	// the batch in order on one worker, so a failed Write's
+	// committed spans are a prefix; the other saves commit the
+	// batch in one transaction or not at all.
+	switch {
+	case b.opts.Ingest == IngestInsert:
+		err = b.insertBatch(workCtx, r.inserts[bt.tenant], bt)
+	case r.production:
+		var st otel.ExportStats
+		st, err = b.spanWrite(r.writers[bt.tenant], workCtx, bt.rss)
+		done, txns = st.Spans, st.Batches
+	default:
+		err = b.save(workCtx, r.stores[bt.tenant], bt)
+	}
+	if err == nil && !r.production {
+		done, txns = int64(len(bt.spans)), 1
+	}
+	return done, txns, err
+}
+
+// send queues bt for the workers; it reports false once workCtx is done.
+func (r *ingestRun) send(workCtx context.Context, jobs chan<- *batch, bt *batch) bool {
+	select {
+	case jobs <- bt:
+		return true
+	case <-workCtx.Done():
+		return false
+	}
+}
+
+// produce generates the fixture spans into per-tenant batches and sends them
+// to jobs; it returns the first generation error.
+func (r *ingestRun) produce(workCtx context.Context, jobs chan<- *batch) error {
+	b := r.b
+	var produceErr error
 	pending := make([]*batch, b.cfg.Tenants)
-	send := func(bt *batch) bool {
-		select {
-		case jobs <- bt:
-			return true
-		case <-workCtx.Done():
-			return false
-		}
-	}
 produce:
 	for i := 0; i < b.cfg.Count; i++ {
 		s := otel.Generate(b.cfg, i)
@@ -137,7 +209,7 @@ produce:
 		}
 		bt := pending[s.Tenant]
 		if bt != nil && (len(bt.spans) == b.cfg.Batch || bt.estimate+cost > 300000) {
-			if !send(bt) {
+			if !r.send(workCtx, jobs, bt) {
 				break produce
 			}
 			bt = nil
@@ -154,7 +226,7 @@ produce:
 		bt.spans = append(bt.spans, s)
 		bt.sizes = append(bt.sizes, int64(len(wire)))
 		bt.estimate += cost
-		if production {
+		if r.production {
 			rs, _, err := otel.FixtureOTLP(s)
 			if err != nil {
 				produceErr = err
@@ -162,7 +234,7 @@ produce:
 			}
 			bt.rss = append(bt.rss, rs)
 		} else if b.opts.Ingest == IngestDirect {
-			m, err := buildRow(rows[s.Tenant], compiled, s)
+			m, err := buildRow(r.rows[s.Tenant], r.compiled, s)
 			if err != nil {
 				produceErr = err
 				break
@@ -171,30 +243,24 @@ produce:
 		}
 	}
 	for _, bt := range pending {
-		if bt != nil && len(bt.spans) > 0 && produceErr == nil && !send(bt) {
+		if bt != nil && len(bt.spans) > 0 && produceErr == nil && !r.send(workCtx, jobs, bt) {
 			break
 		}
 	}
-	close(jobs)
-	wg.Wait()
-	stats := otel.Statistics{Rows: count, Attributes: count * int64(b.cfg.Attributes), LogicalPayloadBytes: logical, Details: map[string]string{
+	return produceErr
+}
+
+// statistics reports the committed rows, logical bytes and batches.
+func (r *ingestRun) statistics() otel.Statistics {
+	b := r.b
+	return otel.Statistics{Rows: r.count, Attributes: r.count * int64(b.cfg.Attributes), LogicalPayloadBytes: r.logical, Details: map[string]string{
 		"ingest":             "OTEL_V1 tenant schema stores; " + b.opts.Ingest,
-		"write_path":         map[bool]string{true: "otel.SpanWriter", false: "sqlbackend"}[production],
-		"committed_batches":  strconv.FormatInt(batches, 10),
+		"write_path":         map[bool]string{true: "otel.SpanWriter", false: "sqlbackend"}[r.production],
+		"committed_batches":  strconv.FormatInt(r.batches, 10),
 		"save_mode":          b.cfg.SaveMode,
 		"workers":            strconv.Itoa(b.cfg.Workers),
 		"record_compression": b.effectiveCompression(),
 	}}
-	if produceErr != nil {
-		return stats, produceErr
-	}
-	if firstErr != nil {
-		return stats, firstErr
-	}
-	if count != int64(b.cfg.Count) {
-		return stats, otel.NewError("operation", "sqlbackend ingest", "incomplete source population", nil)
-	}
-	return stats, ctx.Err()
 }
 
 func buildRow(r *otelsql.SpanRows, compiled bool, s otel.Span) (proto.Message, error) {

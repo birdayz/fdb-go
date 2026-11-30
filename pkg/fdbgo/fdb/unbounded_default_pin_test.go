@@ -54,7 +54,7 @@ func TestBareTransactHasNoInternalDeadline(t *testing.T) {
 			"The package doc at fdb.dev/pkg/fdbgo/fdb tells migrators the default is unbounded "+
 			"(matching libfdb_c's timeoutInSeconds=0.0 / maxRetries=-1, "+
 			"ReadYourWrites.actor.cpp:2078-2082) and that they must supply a bound. "+
-			"If an internal deadline is added here, update doc.go, key.go and database.go too.", dl)
+			"If an internal deadline is added here, update doc.go, key.go and database_transact.go too.", dl)
 	}
 	if db.d.ctx.Done() != nil {
 		t.Fatal("the no-context Transact path must use a context that never cancels " +

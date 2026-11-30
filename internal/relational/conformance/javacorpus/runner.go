@@ -122,6 +122,13 @@ func Run(ctx context.Context, corpus *javayamsql.Corpus, path string, cfg Config
 
 	runErr := r.execute(ctx, file)
 
+	classifyRun(path, file, runErr, &res)
+	return res
+}
+
+// classifyRun books the outcome of executing file into res: a counted skip, a
+// failure, or a pass.
+func classifyRun(path string, file *javayamsql.File, runErr error, res *FileResult) {
 	// A block that cannot run at all takes the file with it, as a counted
 	// skip. Java does the same through Assumptions.assumeTrue, which aborts
 	// rather than fails.
@@ -130,7 +137,7 @@ func Run(ctx context.Context, corpus *javayamsql.Corpus, path string, cfg Config
 		res.Status = StatusSkip
 		res.SkipClass = skipErr.class
 		res.Skips = append(res.Skips, Skip{Class: skipErr.class, Where: path, Detail: skipErr.detail})
-		return res
+		return
 	}
 	// A failure this run has already measured, booked, and pinned to its exact
 	// rejection (a DDL one included). Any OTHER failure in the same file stays a hard failure.
@@ -138,7 +145,7 @@ func Run(ctx context.Context, corpus *javayamsql.Corpus, path string, cfg Config
 		res.Status = StatusSkip
 		res.SkipClass = gap.Class
 		res.Skips = append(res.Skips, Skip{Class: gap.Class, Where: path, GapBooking: gap.Booking, Detail: gap.Booking + ": " + runErr.Error()})
-		return res
+		return
 	}
 	// A schema_template the engine will not create is an engine gap with a
 	// name, not a corpus regression — that is what the DDL skip classes are.
@@ -148,7 +155,7 @@ func Run(ctx context.Context, corpus *javayamsql.Corpus, path string, cfg Config
 		res.Status = StatusSkip
 		res.SkipClass = class
 		res.Skips = append(res.Skips, Skip{Class: class, Where: path, Detail: ddl.Error()})
-		return res
+		return
 	}
 
 	// A fixed-version meta-test has no Java stream on the current version, so
@@ -169,66 +176,21 @@ func Run(ctx context.Context, corpus *javayamsql.Corpus, path string, cfg Config
 				"reclassify it as Positive",
 				javayamsql.Manifest[path].Reason, res.QueriesRun)
 		}
-		return res
+		return
 	}
 
 	// Execution-level negatives are the corpus's own meta-tests: upstream
 	// asserts they FAIL. Their pin is therefore inverted — a clean run is the
 	// bug, not the success.
 	if javayamsql.PolarityOf(path) == javayamsql.NegativeExecution {
-		// …but ANY error is not the error. A negative that dies in its `setup:`
-		// block never reached the directive upstream expects to trip, so
-		// crediting it would book an engine gap as a corpus result — the same
-		// mistake in the opposite direction from crediting a suppressed
-		// assertion. The failure has to come from the test block for the
-		// inverted pin to mean anything.
-		_, expectedInSetup := SetupNegatives[path]
-		var setupErr *setupError
-		if errors.As(runErr, &setupErr) && !expectedInSetup {
-			runErr = fmt.Errorf("file is classified negative(execution) — upstream asserts its TEST BLOCK "+
-				"fails (%s) — but it died in setup before any assertion ran, so the expected failure was "+
-				"never reached: %w", javayamsql.Manifest[path].Reason, runErr)
-			if gap, ok := gapFor(path, runErr); ok {
-				res.Status = StatusSkip
-				res.SkipClass = gap.Class
-				res.Skips = append(res.Skips, Skip{Class: gap.Class, Where: path, GapBooking: gap.Booking, Detail: gap.Booking + ": " + runErr.Error()})
-				return res
-			}
-			res.Status = StatusFail
-			res.Err = runErr
-			return res
-		}
-		if runErr != nil {
-			res.Status = StatusSkip
-			res.SkipClass = SkipPolarityNegativeExecution
-			// The failure is recorded, not just the class: a negative credited
-			// for failing the WRONG way still reads as green in the census, and
-			// this line is where that is visible.
-			res.Skips = append(res.Skips, Skip{
-				Class: SkipPolarityNegativeExecution, Where: path, Detail: runErr.Error(),
-			})
-			return res
-		}
-		// A negative that ran clean is only a finding if the assertion
-		// upstream expects to trip was actually reached. When the directive
-		// carrying it was skipped for a capability reason, the file was never
-		// evaluated at all, and calling that a passed negative would credit a
-		// gap as a result.
-		if class, ok := suppressedBy(res.Skips); ok {
-			res.Status = StatusSkip
-			res.SkipClass = class
-			return res
-		}
-		res.Status = StatusFail
-		res.Err = fmt.Errorf("file is classified negative(execution) — upstream asserts it fails (%s) — but it ran clean",
-			javayamsql.Manifest[path].Reason)
-		return res
+		classifyNegativeExecution(path, runErr, res)
+		return
 	}
 
 	if runErr != nil {
 		res.Status = StatusFail
 		res.Err = runErr
-		return res
+		return
 	}
 	// A positive file that asserted nothing is not a pass. Reporting it as one
 	// is how a skipped dimension reads as covered.
@@ -239,10 +201,59 @@ func Run(ctx context.Context, corpus *javayamsql.Corpus, path string, cfg Config
 		} else {
 			res.SkipClass = SkipVacuous
 		}
-		return res
+		return
 	}
 	res.Status = StatusPass
-	return res
+}
+
+// classifyNegativeExecution books the outcome of a negative(execution) file.
+func classifyNegativeExecution(path string, runErr error, res *FileResult) {
+	// …but ANY error is not the error. A negative that dies in its `setup:`
+	// block never reached the directive upstream expects to trip, so
+	// crediting it would book an engine gap as a corpus result — the same
+	// mistake in the opposite direction from crediting a suppressed
+	// assertion. The failure has to come from the test block for the
+	// inverted pin to mean anything.
+	_, expectedInSetup := SetupNegatives[path]
+	var setupErr *setupError
+	if errors.As(runErr, &setupErr) && !expectedInSetup {
+		runErr = fmt.Errorf("file is classified negative(execution) — upstream asserts its TEST BLOCK "+
+			"fails (%s) — but it died in setup before any assertion ran, so the expected failure was "+
+			"never reached: %w", javayamsql.Manifest[path].Reason, runErr)
+		if gap, ok := gapFor(path, runErr); ok {
+			res.Status = StatusSkip
+			res.SkipClass = gap.Class
+			res.Skips = append(res.Skips, Skip{Class: gap.Class, Where: path, GapBooking: gap.Booking, Detail: gap.Booking + ": " + runErr.Error()})
+			return
+		}
+		res.Status = StatusFail
+		res.Err = runErr
+		return
+	}
+	if runErr != nil {
+		res.Status = StatusSkip
+		res.SkipClass = SkipPolarityNegativeExecution
+		// The failure is recorded, not just the class: a negative credited
+		// for failing the WRONG way still reads as green in the census, and
+		// this line is where that is visible.
+		res.Skips = append(res.Skips, Skip{
+			Class: SkipPolarityNegativeExecution, Where: path, Detail: runErr.Error(),
+		})
+		return
+	}
+	// A negative that ran clean is only a finding if the assertion
+	// upstream expects to trip was actually reached. When the directive
+	// carrying it was skipped for a capability reason, the file was never
+	// evaluated at all, and calling that a passed negative would credit a
+	// gap as a result.
+	if class, ok := suppressedBy(res.Skips); ok {
+		res.Status = StatusSkip
+		res.SkipClass = class
+		return
+	}
+	res.Status = StatusFail
+	res.Err = fmt.Errorf("file is classified negative(execution) — upstream asserts it fails (%s) — but it ran clean",
+		javayamsql.Manifest[path].Reason)
 }
 
 // SuppressesAssertion reports whether a skip class removed a result assertion

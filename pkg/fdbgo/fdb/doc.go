@@ -56,7 +56,7 @@
 // # Where this client is STRICTER than libfdb_c
 //
 // Bootstrap — the initial coordinator connection — is internally bounded here at
-// defaultBootstrapTimeout (60s, fdb/database.go:139-153) whenever the caller
+// defaultBootstrapTimeout (60s, fdb/database_open.go:11-28) whenever the caller
 // supplies no deadline of its own. libfdb_c has no equivalent bound: a C-client
 // open against an unreachable cluster waits indefinitely. So [OpenDatabase]
 // fails fast where libfdb_c would not. Only the LIVE database (post-open
