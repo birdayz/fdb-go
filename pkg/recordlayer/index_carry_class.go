@@ -33,6 +33,7 @@ const (
 	IndexChanged
 )
 
+// String returns "EQUIVALENT", "CHANGED", or a numeric fallback for unknown values.
 func (c IndexCarryClass) String() string {
 	switch c {
 	case IndexEquivalent:

@@ -25,10 +25,12 @@ type MetaDataError struct {
 	Cause error
 }
 
+// Error implements the error interface.
 func (e *MetaDataError) Error() string {
 	return e.Message
 }
 
+// JavaRecordCoreException marks MetaDataError as a Java RecordCoreException.
 func (*MetaDataError) JavaRecordCoreException() {}
 
 // Unwrap reports this as the RecordCoreError Java's MetaDataException is (it
@@ -96,6 +98,7 @@ type MetaDataProtoDeserializationError struct {
 	Cause error
 }
 
+// Error implements the error interface.
 func (e *MetaDataProtoDeserializationError) Error() string { return "Error converting from protobuf" }
 
 // Unwrap reports it as the MetaDataError Java's exception is, and its cause.
@@ -103,6 +106,7 @@ func (e *MetaDataProtoDeserializationError) Unwrap() []error {
 	return []error{&MetaDataError{Message: e.Error(), Cause: e.Cause}, e.Cause}
 }
 
+// JavaRecordCoreException marks MetaDataProtoDeserializationError as a Java RecordCoreException.
 func (*MetaDataProtoDeserializationError) JavaRecordCoreException() {}
 
 // MetaDataEvolutionError describes a schema evolution violation.
@@ -110,6 +114,7 @@ type MetaDataEvolutionError struct {
 	Message string
 }
 
+// Error implements the error interface.
 func (e *MetaDataEvolutionError) Error() string {
 	return e.Message
 }
@@ -126,10 +131,12 @@ type MetaDataVersionMustIncreaseError struct {
 	NewVersion int32
 }
 
+// Error implements the error interface, formatting the old and new metadata versions.
 func (e *MetaDataVersionMustIncreaseError) Error() string {
 	return fmt.Sprintf("meta-data version must increase (old: %d, new: %d)", e.OldVersion, e.NewVersion)
 }
 
+// JavaRecordCoreException marks MetaDataVersionMustIncreaseError as a Java RecordCoreException.
 func (*MetaDataVersionMustIncreaseError) JavaRecordCoreException() {}
 
 // RecordTypeKeyTypeError reports a record type key whose Go type cannot be a
@@ -148,6 +155,7 @@ type RecordTypeKeyTypeError struct {
 	Reason string
 }
 
+// Error returns a message describing why the record type key value or type is invalid.
 func (e *RecordTypeKeyTypeError) Error() string {
 	if e.Reason != "" {
 		return fmt.Sprintf("record type key %v (%T) cannot be used: %s", e.Key, e.Key, e.Reason)
@@ -155,6 +163,7 @@ func (e *RecordTypeKeyTypeError) Error() string {
 	return fmt.Sprintf("only primitive types are allowed as record type key, got %T (%v)", e.Key, e.Key)
 }
 
+// JavaRecordCoreException marks RecordTypeKeyTypeError as a RecordCoreException.
 func (*RecordTypeKeyTypeError) JavaRecordCoreException() {}
 
 // RecordTypeKeyUnresolvedError reports an evaluation of a record type key
@@ -172,6 +181,7 @@ type RecordTypeKeyUnresolvedError struct {
 	MessageType string
 }
 
+// Error implements the error interface, formatting the unresolved message type.
 func (e *RecordTypeKeyUnresolvedError) Error() string {
 	return fmt.Sprintf("record type key evaluated without a resolved record type (message type %q): "+
 		"the caller must supply the FDBStoredRecord's RecordType", e.MessageType)
@@ -242,6 +252,7 @@ type GoOnlyCollationError struct {
 	RecordCountKey bool   // the legacy record-count expression is refused
 }
 
+// Error implements the error interface, naming the refused index, primary key, or record count key and collation function.
 func (e *GoOnlyCollationError) Error() string {
 	subject := fmt.Sprintf("index %q", e.IndexName)
 	if e.RecordCountKey {
@@ -254,8 +265,10 @@ func (e *GoOnlyCollationError) Error() string {
 		subject, e.Function)
 }
 
+// JavaRecordCoreException marks GoOnlyCollationError as a Java RecordCoreException.
 func (*GoOnlyCollationError) JavaRecordCoreException() {}
 
+// Unwrap returns a MetaDataError with the same message so callers matching *MetaDataError catch it.
 func (e *GoOnlyCollationError) Unwrap() error {
 	return &MetaDataError{Message: e.Error()}
 }

@@ -9,10 +9,15 @@ import "fdb.dev/internal/recordlayer/rlcollections"
 
 type (
 	bunchedSerializer[K any, V any] = rlcollections.BunchedSerializer[K, V]
-	BunchedEntry[K any, V any]      = rlcollections.BunchedEntry[K, V]
-	TextIndexBunchedSerializer      = rlcollections.TextIndexBunchedSerializer
-	BunchedSerializationError       = rlcollections.BunchedSerializationError
-	BunchedMapException             = rlcollections.BunchedMapException
+	// BunchedEntry is a key-value pair in a BunchedMap.
+	BunchedEntry[K any, V any] = rlcollections.BunchedEntry[K, V]
+	// TextIndexBunchedSerializer serializes Tuple keys and position lists ([]int) for TEXT indexes.
+	// See rlcollections.TextIndexBunchedSerializer.
+	TextIndexBunchedSerializer = rlcollections.TextIndexBunchedSerializer
+	// BunchedSerializationError is returned when bunched map serialization/deserialization fails.
+	BunchedSerializationError = rlcollections.BunchedSerializationError
+	// BunchedMapException is the error type for BunchedMap operations.
+	BunchedMapException = rlcollections.BunchedMapException
 )
 
 // TextIndexBunchedSerializerInstance returns the singleton serializer.

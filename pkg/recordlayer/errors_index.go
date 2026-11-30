@@ -22,10 +22,12 @@ type IndexNotReadableError struct {
 	CurrentState IndexState
 }
 
+// Error implements the error interface, formatting the index name and current state.
 func (e *IndexNotReadableError) Error() string {
 	return fmt.Sprintf("index is not readable: %s is %s", e.IndexName, e.CurrentState)
 }
 
+// JavaRecordCoreException marks IndexNotReadableError as a Java RecordCoreException.
 func (*IndexNotReadableError) JavaRecordCoreException() {}
 
 // IndexNotFoundError is returned when an index name is not found in the metadata.
@@ -34,10 +36,12 @@ type IndexNotFoundError struct {
 	IndexName string
 }
 
+// Error implements the error interface, formatting the missing index name.
 func (e *IndexNotFoundError) Error() string {
 	return fmt.Sprintf("index not found in metadata: %s", e.IndexName)
 }
 
+// JavaRecordCoreException marks IndexNotFoundError as a Java RecordCoreException.
 func (*IndexNotFoundError) JavaRecordCoreException() {}
 
 // IndexNotBuiltError is returned when trying to mark an index as readable but it has
@@ -47,6 +51,7 @@ type IndexNotBuiltError struct {
 	PendingWrites bool
 }
 
+// Error implements the error interface, reporting the index name and whether pending writes or unbuilt ranges remain.
 func (e *IndexNotBuiltError) Error() string {
 	if e.PendingWrites {
 		return fmt.Sprintf("index is not built: %q has pending writes", e.IndexName)
@@ -80,10 +85,12 @@ type UnknownIndexTypeError struct {
 	IndexType string
 }
 
+// Error implements the error interface, formatting the unknown index type and index name.
 func (e *UnknownIndexTypeError) Error() string {
 	return fmt.Sprintf("Unknown index type %q for index %q", e.IndexType, e.IndexName)
 }
 
+// JavaRecordCoreException marks UnknownIndexTypeError as a Java RecordCoreException.
 func (*UnknownIndexTypeError) JavaRecordCoreException() {}
 
 // Unwrap reports this as a metadata failure. Java's exception IS a
@@ -123,6 +130,7 @@ type IndexVersionTooNewError struct {
 	MetaDataVersion     int
 }
 
+// Error implements the error interface, formatting the index name, offending version, and metadata version.
 func (e *IndexVersionTooNewError) Error() string {
 	offending := e.AddedVersion
 	if e.Kind == IndexVersionLastModified {
@@ -133,6 +141,7 @@ func (e *IndexVersionTooNewError) Error() string {
 		e.IndexName, e.Kind, offending, e.MetaDataVersion)
 }
 
+// JavaRecordCoreException marks IndexVersionTooNewError as a Java RecordCoreException.
 func (*IndexVersionTooNewError) JavaRecordCoreException() {}
 
 // Unwrap reports this as a metadata validation failure so that callers matching
@@ -151,6 +160,7 @@ type DuplicateIndexOptionError struct {
 	First, Second string
 }
 
+// Error implements the error interface, formatting the duplicate option key and conflicting values.
 func (e *DuplicateIndexOptionError) Error() string {
 	return fmt.Sprintf("Multiple entries with same key: %s=%s and %s=%s", e.Key, e.Second, e.Key, e.First)
 }
@@ -164,11 +174,13 @@ type IndexKeySizeError struct {
 	Limit      int
 }
 
+// Error implements the error interface, reporting the index name, primary key, key size, and limit.
 func (e *IndexKeySizeError) Error() string {
 	return fmt.Sprintf("index entry key too large for index %q (pk=%v): %d bytes exceeds limit %d",
 		e.IndexName, e.PrimaryKey, e.KeySize, e.Limit)
 }
 
+// JavaRecordCoreException marks IndexKeySizeError as a Java RecordCoreException.
 func (*IndexKeySizeError) JavaRecordCoreException() {}
 
 // IndexValueSizeError indicates an index entry value exceeds the FDB value size limit.
@@ -180,11 +192,13 @@ type IndexValueSizeError struct {
 	Limit      int
 }
 
+// Error implements the error interface, reporting the index name, primary key, value size, and limit.
 func (e *IndexValueSizeError) Error() string {
 	return fmt.Sprintf("index entry value too large for index %q (pk=%v): %d bytes exceeds limit %d",
 		e.IndexName, e.PrimaryKey, e.ValueSize, e.Limit)
 }
 
+// JavaRecordCoreException marks IndexValueSizeError as a Java RecordCoreException.
 func (*IndexValueSizeError) JavaRecordCoreException() {}
 
 // RecordIndexUniquenessViolationError indicates a unique index constraint violation.
@@ -196,11 +210,13 @@ type RecordIndexUniquenessViolationError struct {
 	ExistingKey tuple.Tuple
 }
 
+// Error implements the error interface, reporting the index name, colliding index key, and primary keys.
 func (e *RecordIndexUniquenessViolationError) Error() string {
 	return fmt.Sprintf("uniqueness violation for index %q: value %v already exists for record %v (new record: %v)",
 		e.IndexName, e.IndexKey, e.ExistingKey, e.PrimaryKey)
 }
 
+// JavaRecordCoreException marks RecordIndexUniquenessViolationError as a Java RecordCoreException.
 func (*RecordIndexUniquenessViolationError) JavaRecordCoreException() {}
 
 // IndexMaintainerNotLinkedError is raised when an index's type is implemented
@@ -212,11 +228,13 @@ type IndexMaintainerNotLinkedError struct {
 	Package   string
 }
 
+// Error returns the formatted error naming the unlinked index type and package.
 func (e *IndexMaintainerNotLinkedError) Error() string {
 	return fmt.Sprintf("index %q has type %q, implemented by package %s, which this binary does not link: add import _ %q",
 		e.IndexName, e.IndexType, e.Package, e.Package)
 }
 
+// JavaRecordCoreException marks this error as a Java RecordCoreException equivalent.
 func (*IndexMaintainerNotLinkedError) JavaRecordCoreException() {}
 
 // Unwrap reports this as a metadata failure.
@@ -231,15 +249,19 @@ type UnsupportedRemoteFetchIndexError struct {
 	IndexName string
 }
 
+// Error implements the error interface.
 func (e *UnsupportedRemoteFetchIndexError) Error() string { return e.Message }
 
+// JavaRecordCoreException marks UnsupportedRemoteFetchIndexError as a Java RecordCoreException.
 func (*UnsupportedRemoteFetchIndexError) JavaRecordCoreException() {}
 
 // UnsupportedMethodError is Java's UnsupportedMethodException.
 type UnsupportedMethodError struct{ Message string }
 
+// Error implements the error interface.
 func (e *UnsupportedMethodError) Error() string { return e.Message }
 
+// JavaRecordCoreException marks UnsupportedMethodError as a Java RecordCoreException.
 func (*UnsupportedMethodError) JavaRecordCoreException() {}
 
 // AggregateFunctionNotSupportedError is Java's AggregateFunctionNotSupportedException
@@ -256,10 +278,12 @@ type AggregateFunctionNotSupportedError struct {
 	Operand  string
 }
 
+// Error returns the formatted aggregate-function-not-supported error message.
 func (e *AggregateFunctionNotSupportedError) Error() string {
 	return fmt.Sprintf("Aggregate function requires appropriate index: function=%s, operand=%s", e.Function, e.Operand)
 }
 
+// JavaRecordCoreException marks this error as a Java RecordCoreException equivalent.
 func (*AggregateFunctionNotSupportedError) JavaRecordCoreException() {}
 
 // TextQueryPlanError reports that an index cannot satisfy a text query,
@@ -269,6 +293,7 @@ type TextQueryPlanError struct {
 	Reason    string
 }
 
+// Error implements the error interface, formatting the index name and rejection reason.
 func (e *TextQueryPlanError) Error() string {
 	return fmt.Sprintf("text index %q cannot satisfy the query: %s", e.IndexName, e.Reason)
 }
@@ -288,6 +313,7 @@ type SynchronizedSessionLockedError struct {
 	LeaseLengthMs     int64
 }
 
+// Error implements the error interface, formatting the active holder's ID, info, heartbeat age, and lease length.
 func (e *SynchronizedSessionLockedError) Error() string {
 	return fmt.Sprintf(
 		"index build session locked by another indexer (id=%s, info=%s, age=%dms, lease=%dms)",
@@ -303,6 +329,7 @@ type IndexingHeartbeatKeyError struct {
 	Key       []byte
 }
 
+// Error implements the error interface, formatting the incompatible key and index name.
 func (e *IndexingHeartbeatKeyError) Error() string {
 	return fmt.Sprintf("incompatible indexing heartbeat key %x for index %q: fence legacy builders and clean heartbeat keys before starting UUID-only builders", e.Key, e.IndexName)
 }
@@ -326,8 +353,10 @@ type IndexingValidationError struct {
 	IndexerID uuid.UUID
 }
 
+// Error implements the error interface.
 func (e *IndexingValidationError) Error() string { return e.Message }
 
+// JavaRecordCoreException marks IndexingValidationError as a Java RecordCoreException.
 func (*IndexingValidationError) JavaRecordCoreException() {}
 
 // UnexpectedReadableError matches Java's IndexingBase.UnexpectedReadableException:
@@ -342,8 +371,10 @@ type UnexpectedReadableError struct {
 	IndexStates []IndexState
 }
 
+// Error implements the error interface.
 func (e *UnexpectedReadableError) Error() string { return e.Message }
 
+// JavaRecordCoreException marks UnexpectedReadableError as a Java RecordCoreException.
 func (*UnexpectedReadableError) JavaRecordCoreException() {}
 
 // IndexRangeClaimLostError prevents committing staged index writes when a
@@ -354,6 +385,7 @@ type IndexRangeClaimLostError struct {
 	Begin, End []byte
 }
 
+// Error implements the error interface, formatting the index name and claimed byte range.
 func (e *IndexRangeClaimLostError) Error() string {
 	return fmt.Sprintf("index %q build range [%x,%x) was already claimed", e.IndexName, e.Begin, e.End)
 }
@@ -370,10 +402,12 @@ type SlidingWindowCorruptionError struct {
 	Message   string
 }
 
+// Error implements the error interface, formatting the index name and corruption message.
 func (e *SlidingWindowCorruptionError) Error() string {
 	return fmt.Sprintf("sliding window index %q: %s", e.IndexName, e.Message)
 }
 
+// JavaRecordCoreException marks SlidingWindowCorruptionError as a Java RecordCoreException.
 func (*SlidingWindowCorruptionError) JavaRecordCoreException() {}
 
 // SlidingWindowDeleteWhereError reports a deleteRecordsWhere the sliding window
@@ -385,6 +419,7 @@ type SlidingWindowDeleteWhereError struct {
 	Message   string
 }
 
+// Error implements the error interface, formatting the index name and failure reason.
 func (e *SlidingWindowDeleteWhereError) Error() string {
 	return fmt.Sprintf("deleteRecordsWhere not supported by index %q: %s", e.IndexName, e.Message)
 }
@@ -399,10 +434,12 @@ type SPFreshSplitWindowError struct {
 	Sealed []SPFreshSealedPosting
 }
 
+// Error implements the error interface, formatting the sealed postings and underlying FDB error.
 func (e *SPFreshSplitWindowError) Error() string {
 	return fmt.Sprintf("SPFresh write met only sealed postings %v: %v", e.Sealed, e.Unwrap())
 }
 
+// Unwrap returns the underlying retryable FDB not_committed (1020) error.
 func (e *SPFreshSplitWindowError) Unwrap() error { return fdb.Error{Code: 1020} }
 
 // SPFreshStalledSealError fails a call whose SPFresh write met the same sealed
@@ -414,6 +451,7 @@ type SPFreshStalledSealError struct {
 	Retries int
 }
 
+// Error implements the error interface, formatting the sealed postings and retry count.
 func (e *SPFreshStalledSealError) Error() string {
 	return fmt.Sprintf("SPFresh write stalled: postings %v stayed sealed across %d retries", e.Sealed, e.Retries)
 }

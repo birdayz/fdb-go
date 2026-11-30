@@ -17,8 +17,11 @@ import (
 type DeferredMaintenanceStep int
 
 const (
+	// DeferredMaintenanceNone indicates no deferred maintenance step has been recorded.
 	DeferredMaintenanceNone DeferredMaintenanceStep = iota
+	// DeferredMaintenanceRepartition indicates the last step was repartitioning.
 	DeferredMaintenanceRepartition
+	// DeferredMaintenanceMerge indicates the last step was merging.
 	DeferredMaintenanceMerge
 )
 
@@ -43,114 +46,133 @@ type IndexDeferredMaintenanceControl struct {
 	preCommitCallback        func(*FDBRecordStore) error
 }
 
+// ShouldAutoMergeDuringCommit reports whether deferred index merges should run automatically during commit.
 func (c *IndexDeferredMaintenanceControl) ShouldAutoMergeDuringCommit() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.autoMergeDuringCommit
 }
 
+// SetAutoMergeDuringCommit sets whether deferred index merges run automatically during commit.
 func (c *IndexDeferredMaintenanceControl) SetAutoMergeDuringCommit(value bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.autoMergeDuringCommit = value
 }
 
+// IsExplicitMergePath reports whether deferred maintenance is running via an explicit merge call.
 func (c *IndexDeferredMaintenanceControl) IsExplicitMergePath() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.explicitMergePath
 }
 
+// SetExplicitMergePath sets whether deferred maintenance is running via an explicit merge call.
 func (c *IndexDeferredMaintenanceControl) SetExplicitMergePath(value bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.explicitMergePath = value
 }
 
+// GetMergesLimit returns the maximum number of merges permitted in this attempt.
 func (c *IndexDeferredMaintenanceControl) GetMergesLimit() int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.mergesLimit
 }
 
+// SetMergesLimit sets the maximum number of merges permitted in this attempt.
 func (c *IndexDeferredMaintenanceControl) SetMergesLimit(value int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.mergesLimit = value
 }
 
+// GetMergesFound returns the number of merge candidates found.
 func (c *IndexDeferredMaintenanceControl) GetMergesFound() int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.mergesFound
 }
 
+// SetMergesFound records the number of merge candidates found.
 func (c *IndexDeferredMaintenanceControl) SetMergesFound(value int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.mergesFound = value
 }
 
+// GetTimeQuotaMillis returns the time budget for deferred maintenance in milliseconds.
 func (c *IndexDeferredMaintenanceControl) GetTimeQuotaMillis() int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.timeQuotaMillis
 }
 
+// SetTimeQuotaMillis sets the time budget for deferred maintenance in milliseconds.
 func (c *IndexDeferredMaintenanceControl) SetTimeQuotaMillis(value int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.timeQuotaMillis = value
 }
 
+// GetSizeQuotaBytes returns the size budget for deferred maintenance in bytes.
 func (c *IndexDeferredMaintenanceControl) GetSizeQuotaBytes() int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.sizeQuotaBytes
 }
 
+// SetSizeQuotaBytes sets the size budget for deferred maintenance in bytes.
 func (c *IndexDeferredMaintenanceControl) SetSizeQuotaBytes(value int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.sizeQuotaBytes = value
 }
 
+// GetRepartitionDocumentCount returns the target document count for repartitioning.
 func (c *IndexDeferredMaintenanceControl) GetRepartitionDocumentCount() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.repartitionDocumentCount
 }
 
+// SetRepartitionDocumentCount sets the target document count for repartitioning.
 func (c *IndexDeferredMaintenanceControl) SetRepartitionDocumentCount(value int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.repartitionDocumentCount = value
 }
 
+// RepartitionCapped reports whether repartitioning was capped during the attempt.
 func (c *IndexDeferredMaintenanceControl) RepartitionCapped() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.repartitionCapped
 }
 
+// SetRepartitionCapped sets whether repartitioning was capped during the attempt.
 func (c *IndexDeferredMaintenanceControl) SetRepartitionCapped(value bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.repartitionCapped = value
 }
 
+// GetLastStep returns the most recent deferred maintenance step executed.
 func (c *IndexDeferredMaintenanceControl) GetLastStep() DeferredMaintenanceStep {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.lastStep
 }
 
+// SetLastStep records the most recent deferred maintenance step executed.
 func (c *IndexDeferredMaintenanceControl) SetLastStep(value DeferredMaintenanceStep) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.lastStep = value
 }
 
+// GetMergeSessionID returns a copy of the active merge session UUID, or nil if unset.
 func (c *IndexDeferredMaintenanceControl) GetMergeSessionID() *uuid.UUID {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -161,6 +183,7 @@ func (c *IndexDeferredMaintenanceControl) GetMergeSessionID() *uuid.UUID {
 	return &id
 }
 
+// SetMergeSessionID stores a copy of id as the active merge session UUID, or clears it when nil.
 func (c *IndexDeferredMaintenanceControl) SetMergeSessionID(id *uuid.UUID) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -171,18 +194,21 @@ func (c *IndexDeferredMaintenanceControl) SetMergeSessionID(id *uuid.UUID) {
 	}
 }
 
+// GetPreCommitCallback returns the pre-commit callback registered on this control, or nil.
 func (c *IndexDeferredMaintenanceControl) GetPreCommitCallback() func(*FDBRecordStore) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.preCommitCallback
 }
 
+// SetPreCommitCallback sets the pre-commit callback to be registered on write transactions.
 func (c *IndexDeferredMaintenanceControl) SetPreCommitCallback(value func(*FDBRecordStore) error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.preCommitCallback = value
 }
 
+// GetMergeRequiredIndexes returns the indexes recorded as requiring a merge.
 func (c *IndexDeferredMaintenanceControl) GetMergeRequiredIndexes() []*Index {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -193,6 +219,7 @@ func (c *IndexDeferredMaintenanceControl) GetMergeRequiredIndexes() []*Index {
 	return indexes
 }
 
+// SetMergeRequiredIndexes records index as requiring a merge, returning an error if index is nil.
 func (c *IndexDeferredMaintenanceControl) SetMergeRequiredIndexes(index *Index) error {
 	if index == nil {
 		return &RecordCoreError{Message: "merge request requires an index"}
@@ -206,12 +233,14 @@ func (c *IndexDeferredMaintenanceControl) SetMergeRequiredIndexes(index *Index) 
 	return nil
 }
 
+// GetMergesTried returns the number of merges attempted in the current step.
 func (c *IndexDeferredMaintenanceControl) GetMergesTried() int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.mergesTried
 }
 
+// SetMergesTried records count as the number of merges tried and adds it to total merges.
 func (c *IndexDeferredMaintenanceControl) SetMergesTried(count int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -219,12 +248,14 @@ func (c *IndexDeferredMaintenanceControl) SetMergesTried(count int64) {
 	c.totalMerges += count
 }
 
+// GetTotalMerges returns the cumulative number of merges recorded across attempts.
 func (c *IndexDeferredMaintenanceControl) GetTotalMerges() int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.totalMerges
 }
 
+// MergeHadFailed subtracts the current attempt's tried merge count from total merges after a failure.
 func (c *IndexDeferredMaintenanceControl) MergeHadFailed() {
 	c.mu.Lock()
 	defer c.mu.Unlock()

@@ -15,13 +15,20 @@ import (
 type TextComparisonType = textcmp.TextComparisonType
 
 const (
-	TextContainsAll         = textcmp.TextContainsAll
-	TextContainsAllWithin   = textcmp.TextContainsAllWithin
-	TextContainsAny         = textcmp.TextContainsAny
-	TextContainsPhrase      = textcmp.TextContainsPhrase
-	TextContainsPrefix      = textcmp.TextContainsPrefix
+	// TextContainsAll matches records containing all query tokens.
+	TextContainsAll = textcmp.TextContainsAll
+	// TextContainsAllWithin matches records containing all query tokens within a maximum token distance.
+	TextContainsAllWithin = textcmp.TextContainsAllWithin
+	// TextContainsAny matches records containing at least one query token.
+	TextContainsAny = textcmp.TextContainsAny
+	// TextContainsPhrase matches records containing the query tokens consecutively in phrase order.
+	TextContainsPhrase = textcmp.TextContainsPhrase
+	// TextContainsPrefix matches records containing a token with the given prefix.
+	TextContainsPrefix = textcmp.TextContainsPrefix
+	// TextContainsAllPrefixes matches records containing tokens matching all given prefixes.
 	TextContainsAllPrefixes = textcmp.TextContainsAllPrefixes
-	TextContainsAnyPrefix   = textcmp.TextContainsAnyPrefix
+	// TextContainsAnyPrefix matches records containing a token matching at least one given prefix.
+	TextContainsAnyPrefix = textcmp.TextContainsAnyPrefix
 )
 
 // TranslateTextCmpError maps internal textcmp errors to public recordlayer error types.

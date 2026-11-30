@@ -17,10 +17,14 @@ import (
 )
 
 var (
-	CountPendingWritesQueueWrite                 = Event{"pending_writes_queue_write", "Pending writes queue write", KindCount}
-	CountPendingWritesQueueClear                 = Event{"pending_writes_queue_clear", "Pending writes queue clear", KindCount}
+	// CountPendingWritesQueueWrite counts entries enqueued to a pending writes queue.
+	CountPendingWritesQueueWrite = Event{"pending_writes_queue_write", "Pending writes queue write", KindCount}
+	// CountPendingWritesQueueClear counts entries cleared from a pending writes queue.
+	CountPendingWritesQueueClear = Event{"pending_writes_queue_clear", "Pending writes queue clear", KindCount}
+	// CountPendingWritesQueueOverflowDisabledIndex counts indexes disabled because their pending writes queue overflowed.
 	CountPendingWritesQueueOverflowDisabledIndex = Event{"pending_writes_queue_overflow_disabled_index", "Index disabled because pending writes queue overflowed", KindCount}
-	SizePendingWritesQueueSize                   = Event{"pending_writes_queue_size", "Pending writes queue size", KindSizeDistribution}
+	// SizePendingWritesQueueSize records observed pending writes queue sizes.
+	SizePendingWritesQueueSize = Event{"pending_writes_queue_size", "Pending writes queue size", KindSizeDistribution}
 )
 
 func newPendingWritesQueueCursor[T proto.Message](inner *rlcollections.PendingWritesQueue[T], rc *FDBRecordContext, props ScanProperties, continuation []byte) RecordCursor[*PendingWritesQueueEntry[T]] {
@@ -105,6 +109,7 @@ func (rc *FDBRecordContext) SetPendingWriteQueueOptions(options PendingWriteQueu
 	rc.pendingWriteQueueOptions.Store(&options)
 }
 
+// PendingWriteQueueOptions returns the context-scoped queue options, defaulting to a maximum size of 100000 and disabling on overflow.
 func (rc *FDBRecordContext) PendingWriteQueueOptions() PendingWriteQueueOptions {
 	if options := rc.pendingWriteQueueOptions.Load(); options != nil {
 		return *options
@@ -112,6 +117,7 @@ func (rc *FDBRecordContext) PendingWriteQueueOptions() PendingWriteQueueOptions 
 	return PendingWriteQueueOptions{MaximumSize: 100000, DisableIndexOnOverflow: true}
 }
 
+// PendingWriteCommitCheckPrefix returns the commit-check name prefix scoped to store subspace ss.
 func PendingWriteCommitCheckPrefix(ss subspace.Subspace) string {
 	return fmt.Sprintf("pendingIndexWrite:%x:", ss.Bytes())
 }

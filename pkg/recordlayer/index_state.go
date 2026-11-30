@@ -49,7 +49,10 @@ func (s IndexState) IsWriteOnly() bool {
 	return s.IsWriteOnlyNoQueue() || s.IsWriteOnlyWithQueue()
 }
 
-func (s IndexState) IsWriteOnlyNoQueue() bool   { return s == IndexStateWriteOnly }
+// IsWriteOnlyNoQueue reports whether s is IndexStateWriteOnly.
+func (s IndexState) IsWriteOnlyNoQueue() bool { return s == IndexStateWriteOnly }
+
+// IsWriteOnlyWithQueue reports whether s is IndexStateWriteOnlyWithQueue.
 func (s IndexState) IsWriteOnlyWithQueue() bool { return s == IndexStateWriteOnlyWithQueue }
 
 // IsDisabled returns true if this index is in DISABLED state.
@@ -57,6 +60,7 @@ func (s IndexState) IsDisabled() bool {
 	return s == IndexStateDisabled
 }
 
+// String returns Java's IndexState enum name.
 func (s IndexState) String() string {
 	switch s {
 	case IndexStateReadable:
@@ -126,10 +130,12 @@ func (store *FDBRecordStore) IsIndexWriteOnly(indexName string) bool {
 	return store.GetIndexState(indexName).IsWriteOnly()
 }
 
+// IsIndexWriteOnlyNoQueue reports whether the named index is in IndexStateWriteOnly.
 func (store *FDBRecordStore) IsIndexWriteOnlyNoQueue(indexName string) bool {
 	return store.GetIndexState(indexName).IsWriteOnlyNoQueue()
 }
 
+// IsIndexWriteOnlyWithQueue reports whether the named index is in IndexStateWriteOnlyWithQueue.
 func (store *FDBRecordStore) IsIndexWriteOnlyWithQueue(indexName string) bool {
 	return store.GetIndexState(indexName).IsWriteOnlyWithQueue()
 }
@@ -338,6 +344,7 @@ func (store *FDBRecordStore) ClearAndMarkIndexWriteOnly(indexName string) (bool,
 	return store.clearAndMarkIndexWriteOnly(indexName, IndexStateWriteOnly)
 }
 
+// ClearAndMarkIndexWriteOnlyWithQueue clears all index data and transitions the index to IndexStateWriteOnlyWithQueue, reporting whether the state changed.
 func (store *FDBRecordStore) ClearAndMarkIndexWriteOnlyWithQueue(indexName string) (bool, error) {
 	return store.clearAndMarkIndexWriteOnly(indexName, IndexStateWriteOnlyWithQueue)
 }

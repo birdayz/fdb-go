@@ -21,36 +21,60 @@ type FDBClientKnob string
 
 // The typed client knobs, FDBClientKnob.java:88-211.
 const (
-	KnobPacketLimit                              FDBClientKnob = "packet_limit"
-	KnobPacketWarning                            FDBClientKnob = "packet_warning"
-	KnobTLSClientHandshakeThreads                FDBClientKnob = "tls_client_handshake_threads"
-	KnobDisableMainthreadTLSHandshake            FDBClientKnob = "disable_mainthread_tls_handshake"
-	KnobTLSClientConnectionThrottleAttempts      FDBClientKnob = "tls_client_connection_throttle_attempts"
-	KnobTLSClientConnectionThrottleTimeout       FDBClientKnob = "tls_client_connection_throttle_timeout"
-	KnobMaxCommitProxyConnections                FDBClientKnob = "max_commit_proxy_connections"
-	KnobMaxGRVProxyConnections                   FDBClientKnob = "max_grv_proxy_connections"
+	// KnobPacketLimit is the client knob controlling the packet limit ("packet_limit").
+	KnobPacketLimit FDBClientKnob = "packet_limit"
+	// KnobPacketWarning is the client knob controlling the packet warning threshold ("packet_warning").
+	KnobPacketWarning FDBClientKnob = "packet_warning"
+	// KnobTLSClientHandshakeThreads is the client knob controlling the number of TLS client handshake threads ("tls_client_handshake_threads").
+	KnobTLSClientHandshakeThreads FDBClientKnob = "tls_client_handshake_threads"
+	// KnobDisableMainthreadTLSHandshake is the client knob disabling main-thread TLS handshakes ("disable_mainthread_tls_handshake").
+	KnobDisableMainthreadTLSHandshake FDBClientKnob = "disable_mainthread_tls_handshake"
+	// KnobTLSClientConnectionThrottleAttempts is the client knob controlling TLS connection throttle attempts ("tls_client_connection_throttle_attempts").
+	KnobTLSClientConnectionThrottleAttempts FDBClientKnob = "tls_client_connection_throttle_attempts"
+	// KnobTLSClientConnectionThrottleTimeout is the client knob controlling the TLS connection throttle timeout ("tls_client_connection_throttle_timeout").
+	KnobTLSClientConnectionThrottleTimeout FDBClientKnob = "tls_client_connection_throttle_timeout"
+	// KnobMaxCommitProxyConnections is the client knob controlling maximum commit proxy connections ("max_commit_proxy_connections").
+	KnobMaxCommitProxyConnections FDBClientKnob = "max_commit_proxy_connections"
+	// KnobMaxGRVProxyConnections is the client knob controlling maximum GRV proxy connections ("max_grv_proxy_connections").
+	KnobMaxGRVProxyConnections FDBClientKnob = "max_grv_proxy_connections"
+	// KnobLocationCacheFailedEndpointRetryInterval is the client knob controlling the retry interval for failed location-cache endpoints ("location_cache_failed_endpoint_retry_interval").
 	KnobLocationCacheFailedEndpointRetryInterval FDBClientKnob = "location_cache_failed_endpoint_retry_interval"
-	KnobLogConnectionAttemptsEnabled             FDBClientKnob = "log_connection_attempts_enabled"
-	KnobConnectionLogDirectory                   FDBClientKnob = "connection_log_directory"
-	KnobMaxReconnectionTime                      FDBClientKnob = "max_reconnection_time"
-	KnobReconnectionTimeGrowthRate               FDBClientKnob = "reconnection_time_growth_rate"
-	KnobReconnectionResetTime                    FDBClientKnob = "reconnection_reset_time"
-	KnobLocationCachePeerEvictorEnabled          FDBClientKnob = "location_cache_peer_evictor_enabled"
-	KnobLocationCachePeerEvictorDelay            FDBClientKnob = "location_cache_peer_evictor_delay"
-	KnobLocationCachePeerEvictorFailedThreshold  FDBClientKnob = "location_cache_peer_evictor_failed_threshold"
-	KnobLocationCachePeerEvictorScanChunk        FDBClientKnob = "location_cache_peer_evictor_scan_chunk"
-	KnobShrinkProxyListClearCacheBelowThreshold  FDBClientKnob = "shrink_proxy_list_clear_cache_below_threshold"
+	// KnobLogConnectionAttemptsEnabled is the client knob enabling connection attempt logging ("log_connection_attempts_enabled").
+	KnobLogConnectionAttemptsEnabled FDBClientKnob = "log_connection_attempts_enabled"
+	// KnobConnectionLogDirectory is the client knob setting the connection log directory ("connection_log_directory").
+	KnobConnectionLogDirectory FDBClientKnob = "connection_log_directory"
+	// KnobMaxReconnectionTime is the client knob controlling maximum reconnection time ("max_reconnection_time").
+	KnobMaxReconnectionTime FDBClientKnob = "max_reconnection_time"
+	// KnobReconnectionTimeGrowthRate is the client knob controlling the reconnection time growth rate ("reconnection_time_growth_rate").
+	KnobReconnectionTimeGrowthRate FDBClientKnob = "reconnection_time_growth_rate"
+	// KnobReconnectionResetTime is the client knob controlling the reconnection reset time ("reconnection_reset_time").
+	KnobReconnectionResetTime FDBClientKnob = "reconnection_reset_time"
+	// KnobLocationCachePeerEvictorEnabled is the client knob enabling the location-cache peer evictor ("location_cache_peer_evictor_enabled").
+	KnobLocationCachePeerEvictorEnabled FDBClientKnob = "location_cache_peer_evictor_enabled"
+	// KnobLocationCachePeerEvictorDelay is the client knob controlling the location-cache peer evictor delay ("location_cache_peer_evictor_delay").
+	KnobLocationCachePeerEvictorDelay FDBClientKnob = "location_cache_peer_evictor_delay"
+	// KnobLocationCachePeerEvictorFailedThreshold is the client knob controlling the failed-count threshold for the location-cache peer evictor ("location_cache_peer_evictor_failed_threshold").
+	KnobLocationCachePeerEvictorFailedThreshold FDBClientKnob = "location_cache_peer_evictor_failed_threshold"
+	// KnobLocationCachePeerEvictorScanChunk is the client knob controlling the scan chunk size for the location-cache peer evictor ("location_cache_peer_evictor_scan_chunk").
+	KnobLocationCachePeerEvictorScanChunk FDBClientKnob = "location_cache_peer_evictor_scan_chunk"
+	// KnobShrinkProxyListClearCacheBelowThreshold is the client knob controlling the threshold below which shrinking the proxy list clears the cache ("shrink_proxy_list_clear_cache_below_threshold").
+	KnobShrinkProxyListClearCacheBelowThreshold FDBClientKnob = "shrink_proxy_list_clear_cache_below_threshold"
 )
 
 // KnobValueType is Java's FDBClientKnob.KnobValueType.
 type KnobValueType string
 
 const (
-	KnobValueInt     KnobValueType = "INT"
-	KnobValueLong    KnobValueType = "LONG"
-	KnobValueDouble  KnobValueType = "DOUBLE"
+	// KnobValueInt represents a 32-bit signed integer knob value type.
+	KnobValueInt KnobValueType = "INT"
+	// KnobValueLong represents a 64-bit signed integer knob value type.
+	KnobValueLong KnobValueType = "LONG"
+	// KnobValueDouble represents a floating-point knob value type.
+	KnobValueDouble KnobValueType = "DOUBLE"
+	// KnobValueBoolean represents a boolean knob value type.
 	KnobValueBoolean KnobValueType = "BOOLEAN"
-	KnobValueString  KnobValueType = "STRING"
+	// KnobValueString represents a string knob value type.
+	KnobValueString KnobValueType = "STRING"
 )
 
 var clientKnobTypes = map[FDBClientKnob]KnobValueType{

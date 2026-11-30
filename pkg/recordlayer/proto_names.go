@@ -23,8 +23,10 @@ type InvalidNameError struct {
 	Message string
 }
 
+// Error returns the invalid name error message.
 func (e *InvalidNameError) Error() string { return e.Message }
 
+// JavaRecordCoreException marks InvalidNameError as a Java RecordCoreException.
 func (*InvalidNameError) JavaRecordCoreException() {}
 
 func convertInvalidNameError(err error) error {

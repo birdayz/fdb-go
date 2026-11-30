@@ -61,8 +61,11 @@ func NewFixedZeroKeyManager(key []byte, cipherName string, random io.Reader) *Fi
 	return &FixedZeroKeyManager{key: append([]byte(nil), key...), cipherName: cipherName, random: random}
 }
 
+// GetSerializationKey returns 0, the only key number served by FixedZeroKeyManager.
 func (m *FixedZeroKeyManager) GetSerializationKey() int32 { return 0 }
 
+// GetKey returns the configured encryption key when keyNumber is 0, or a
+// RecordSerializationError otherwise.
 func (m *FixedZeroKeyManager) GetKey(keyNumber int32) ([]byte, error) {
 	if keyNumber != 0 {
 		return nil, serializationError("only provide key number 0")
@@ -70,6 +73,8 @@ func (m *FixedZeroKeyManager) GetKey(keyNumber int32) ([]byte, error) {
 	return m.key, nil
 }
 
+// GetCipher returns the configured cipher name when keyNumber is 0, or a
+// RecordSerializationError otherwise.
 func (m *FixedZeroKeyManager) GetCipher(keyNumber int32) (string, error) {
 	if keyNumber != 0 {
 		return "", serializationError("only provide key number 0")
@@ -77,6 +82,8 @@ func (m *FixedZeroKeyManager) GetCipher(keyNumber int32) (string, error) {
 	return m.cipherName, nil
 }
 
+// GetRandom returns the configured random source when keyNumber is 0, or a
+// RecordSerializationError otherwise.
 func (m *FixedZeroKeyManager) GetRandom(keyNumber int32) (io.Reader, error) {
 	if keyNumber != 0 {
 		return nil, serializationError("only provide key number 0")
@@ -135,6 +142,7 @@ func NewTransformedRecordSerializerJCEBuilder() *TransformedRecordSerializerBuil
 	return b
 }
 
+// SetCompressWhenSerializing sets whether records are compressed during serialization.
 func (b *TransformedRecordSerializerBuilder) SetCompressWhenSerializing(v bool) *TransformedRecordSerializerBuilder {
 	b.s.compressWhenSerializing = v
 	return b
@@ -155,26 +163,35 @@ func (b *TransformedRecordSerializerBuilder) SetGoOnlyBrotliCompression(level in
 	return b
 }
 
+// SetEncryptWhenSerializing sets whether records are encrypted during serialization.
 func (b *TransformedRecordSerializerBuilder) SetEncryptWhenSerializing(v bool) *TransformedRecordSerializerBuilder {
 	b.s.encryptWhenSerializing = v
 	return b
 }
 
+// SetWriteValidationRatio sets the sampling ratio (0 to 1) for round-trip
+// deserialization validation on writes.
 func (b *TransformedRecordSerializerBuilder) SetWriteValidationRatio(r float64) *TransformedRecordSerializerBuilder {
 	b.s.writeValidationRatio = r
 	return b
 }
 
+// SetWriteEncryptionValidationRatio sets the sampling ratio (0 to 1) for
+// decryption validation on encrypted writes.
 func (b *TransformedRecordSerializerBuilder) SetWriteEncryptionValidationRatio(r float64) *TransformedRecordSerializerBuilder {
 	b.s.writeEncryptionValidationRatio = r
 	return b
 }
 
+// SetFailOnDeserializeReattempt sets whether deserialization returns an error
+// if it succeeds only on a retry attempt.
 func (b *TransformedRecordSerializerBuilder) SetFailOnDeserializeReattempt(v bool) *TransformedRecordSerializerBuilder {
 	b.s.failOnDeserializeReattempt = v
 	return b
 }
 
+// SetDeserializeReattemptCount sets the maximum number of retry attempts when
+// decryption or decompression fails during deserialization.
 func (b *TransformedRecordSerializerBuilder) SetDeserializeReattemptCount(n int) *TransformedRecordSerializerBuilder {
 	b.s.deserializeReattemptCount = n
 	return b
@@ -188,16 +205,22 @@ func (b *TransformedRecordSerializerBuilder) SetKeyManager(km SerializationKeyMa
 	return b
 }
 
+// SetEncryptionKey copies key as the single encryption key for the JCE serializer,
+// mutually exclusive with SetKeyManager.
 func (b *TransformedRecordSerializerBuilder) SetEncryptionKey(key []byte) *TransformedRecordSerializerBuilder {
 	b.encryptionKey = append([]byte(nil), key...)
 	return b
 }
 
+// SetCipherName sets the cipher transformation name used with SetEncryptionKey,
+// mutually exclusive with SetKeyManager.
 func (b *TransformedRecordSerializerBuilder) SetCipherName(name string) *TransformedRecordSerializerBuilder {
 	b.cipherName = name
 	return b
 }
 
+// SetRandom sets the random source used for IV generation with SetEncryptionKey,
+// mutually exclusive with SetKeyManager.
 func (b *TransformedRecordSerializerBuilder) SetRandom(r io.Reader) *TransformedRecordSerializerBuilder {
 	b.random = r
 	return b

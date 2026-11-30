@@ -166,10 +166,14 @@ func (p *IndexingPolicy) withIfWriteOnly(action IndexingDesiredAction) *Indexing
 	return &copied
 }
 
+// ShouldUsePendingWriteQueue reports whether the policy requests deferred pending-write
+// queue maintenance for index by name.
 func (p *IndexingPolicy) ShouldUsePendingWriteQueue(index *Index) bool {
 	return p != nil && p.PendingWriteQueueIndexes[index.Name]
 }
 
+// GetPendingWriteQueueIndexesMaxDrainAttempts returns the configured maximum number of
+// pending-write queue drain attempts, defaulting to 100 when unset.
 func (p *IndexingPolicy) GetPendingWriteQueueIndexesMaxDrainAttempts() int64 {
 	if p == nil || p.PendingWriteQueueIndexesMaxDrainAttempts == nil {
 		return 100

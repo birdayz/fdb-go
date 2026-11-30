@@ -27,6 +27,7 @@ const (
 	RowNumberWindowDescending
 )
 
+// String returns "ASC", "DESC", or a numeric fallback for unknown directions.
 func (d RowNumberWindowDirection) String() string {
 	switch d {
 	case RowNumberWindowAscending:
@@ -105,6 +106,7 @@ func (s *RowNumberWindowSpec) PartitionKeyColumnSize() (int, error) {
 	return pk.ColumnSize(), nil
 }
 
+// String formats the sliding-window qualification expression.
 func (s *RowNumberWindowSpec) String() string {
 	out := "QualifyRowNumber("
 	if len(s.PartitionFieldPaths) > 0 {

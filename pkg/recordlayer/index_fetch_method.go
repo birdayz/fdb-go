@@ -56,6 +56,7 @@ const (
 	IndexOrphanReturn
 )
 
+// String returns Java's IndexOrphanBehavior enum name ("ERROR", "SKIP", or "RETURN").
 func (b IndexOrphanBehavior) String() string {
 	switch b {
 	case IndexOrphanError:
