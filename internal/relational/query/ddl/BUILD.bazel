@@ -7,6 +7,7 @@ go_library(
     srcs = [
         "generator.go",
         "generator_aggregate.go",
+        "generator_key_expr.go",
         "generator_predicate.go",
         "index_spec.go",
         "quantifier_values.go",

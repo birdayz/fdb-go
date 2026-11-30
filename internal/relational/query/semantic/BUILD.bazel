@@ -13,6 +13,7 @@ go_library(
         "qualified_name.go",
         "scope.go",
         "scope_build.go",
+        "scope_nested_path.go",
     ],
     importpath = "fdb.dev/internal/relational/query/semantic",
     visibility = ["//:__subpackages__"],
