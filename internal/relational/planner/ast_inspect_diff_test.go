@@ -127,6 +127,14 @@ type checker struct {
 	ins   astInspectors
 	phase string // prefix of the counters: "", "bound: " or "fragment: "
 	bound bool   // the constants are bound to pool references
+	// fragRoot is a fragment's root context, and fragRootIsStatement says the
+	// fragment's text is also a whole statement ("(SELECT ...)"): the bridge
+	// then pairs it as that statement, so the root alone has no AST expression.
+	fragRoot            antlr.Tree
+	fragRootIsStatement bool
+	// fragLabel, when set, also counts this fragment's paired contexts under
+	// "fragment: <label> contexts paired".
+	fragLabel string
 }
 
 func (c *checker) hit(inspector, outcome string) { c.rep.hit(c.phase+inspector, outcome) }
@@ -137,7 +145,11 @@ func (c *checker) fail(format string, args ...any) { c.rep.fail(c.sql, c.phase+f
 func (c *checker) pair(ctx antlr.ParserRuleContext) (ast.Expr, bool) {
 	e, ok := c.ti.br.Expr(ctx)
 	if !ok {
-		c.rep.unpaired[c.phase+"expression context with no AST expression at its span"]++
+		key := c.phase + "expression context with no AST expression at its span"
+		if c.fragRootIsStatement && antlr.Tree(ctx) == c.fragRoot {
+			key = "fragment: root whose text is a whole statement"
+		}
+		c.rep.unpaired[key]++
 		if len(c.rep.unpairedSamples) < 12 {
 			c.rep.unpairedSamples = append(c.rep.unpairedSamples, fmt.Sprintf("%q in %q", ctx.GetText(), c.sql))
 		}
@@ -146,6 +158,9 @@ func (c *checker) pair(ctx antlr.ParserRuleContext) (ast.Expr, bool) {
 	if want := ctxByteSpan(ctx, c.ti.offs); e.Pos().Start.Offset != want.Start.Offset || e.Pos().End.Offset != want.End.Offset {
 		c.fail("context %q paired with AST span %v, want %v", ctx.GetText(), e.Pos(), want)
 		return nil, false
+	}
+	if c.fragLabel != "" {
+		c.rep.hit("fragment", c.fragLabel+" contexts paired")
 	}
 	return e, true
 }

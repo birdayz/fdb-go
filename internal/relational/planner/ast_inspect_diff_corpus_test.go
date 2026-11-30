@@ -111,8 +111,8 @@ func TestASTInspectorsMatchLegacyOverCorpus(t *testing.T) {
 	}
 	for _, key := range []string{
 		"expression context with no AST expression at its span", "aggregate with no AST call at its span", "SELECT block with no AST SelectQuery",
-		"bound: expression context with no AST expression at its span", "bound: aggregate with no AST call at its span",
-		"fragment: aggregate with no AST call at its span", "fragment: SELECT block with no AST SelectQuery",
+		"bound: expression context with no AST expression at its span",
+		"fragment: expression context with no AST expression at its span",
 	} {
 		if n := rep.unpaired[key]; n != 0 {
 			t.Errorf("%d unpaired: %s", n, key)
@@ -120,9 +120,11 @@ func TestASTInspectorsMatchLegacyOverCorpus(t *testing.T) {
 	}
 	// A fragment whose text is also a whole statement, "(SELECT ...)", is
 	// paired by the bridge as that statement, so its root expression has no AST
-	// expression to pair with; the same subqueries are compared inside their statements.
-	if n := rep.unpaired["fragment: expression context with no AST expression at its span"]; n > 100 {
-		t.Errorf("%d fragment roots unpaired, want only the parenthesised queries", n)
+	// expression to pair with; the same subqueries are compared inside their
+	// statements. Only such roots may be unpaired (every other unpaired fragment
+	// context is refused above), and they stay few.
+	if n := rep.unpaired["fragment: root whose text is a whole statement"]; n > 100 {
+		t.Errorf("%d fragment roots whose text is a whole statement, want at most 100", n)
 	}
 }
 
@@ -188,7 +190,9 @@ func TestASTInspectorsMatchLegacyOnHandwrittenShapes(t *testing.T) {
 		},
 		{
 			"SELECT a FROM t JOIN u USING (id, \"K\") JOIN w USING (id)",
-			map[string]int{"fragment: expressions checked": 4},
+			// Every context of the synthesized ON texts pairs and is compared:
+			// two joins, three alias styles, each text an AND of comparisons.
+			map[string]int{"fragment: USING ON contexts paired": 6},
 		},
 	} {
 		t.Run(tc.sql, func(t *testing.T) {
@@ -202,6 +206,11 @@ func TestASTInspectorsMatchLegacyOnHandwrittenShapes(t *testing.T) {
 			for what, n := range tc.want {
 				if got := rep.hits[what]; got < n {
 					t.Errorf("%q: %d answers, want at least %d", what, got, n)
+				}
+			}
+			for what, n := range rep.unpaired {
+				if n != 0 && what != "fragment: root whose text is a whole statement" {
+					t.Errorf("%d unpaired: %s", n, what)
 				}
 			}
 		})

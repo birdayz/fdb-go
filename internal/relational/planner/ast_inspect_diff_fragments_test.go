@@ -7,6 +7,7 @@ import (
 	"github.com/antlr4-go/antlr/v4"
 
 	"fdb.dev/internal/relational/ast"
+	"fdb.dev/internal/relational/ast/parse"
 	"fdb.dev/internal/relational/parser"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 )
@@ -25,7 +26,7 @@ func checkFragments(rep *inspectReport, ins astInspectors, sql string, cx contex
 		case antlrgen.IExpressionContext, antlrgen.IExpressionAtomContext:
 			continue
 		}
-		checkFragment(rep, ins, sql, canonicalTextOf(ctx))
+		checkFragment(rep, ins, sql, canonicalTextOf(ctx), "")
 	}
 	ti, err := newTextInfo(sql)
 	if err != nil {
@@ -34,7 +35,7 @@ func checkFragments(rep *inspectReport, ins astInspectors, sql string, cx contex
 	ast.Inspect(ti.br.Root, func(n ast.Node) bool {
 		if j, ok := n.(*ast.JoinExpr); ok && len(j.Using()) > 0 {
 			for _, aliases := range [][2]string{{"L", "R"}, {"e", "D"}, {"S.T", "U"}} {
-				checkFragment(rep, ins, sql, synthesizeUsingOn(aliases[0], aliases[1], j.Using()))
+				checkFragment(rep, ins, sql, synthesizeUsingOn(aliases[0], aliases[1], j.Using()), "USING ON")
 			}
 		}
 		return true
@@ -58,7 +59,10 @@ func synthesizeUsingOn(left, right string, cols []ast.Ident) string {
 	return strings.Join(terms, " AND ")
 }
 
-func checkFragment(rep *inspectReport, ins astInspectors, sql, text string) {
+// checkFragment re-parses text as an expression fragment and checks every
+// context of it; label, when set, counts the fragment's paired contexts under
+// its own key, so a caller can require that the fragment was compared.
+func checkFragment(rep *inspectReport, ins astInspectors, sql, text, label string) {
 	if text == "" || len(text) > fragmentMaxText || rep.seen[text] {
 		return
 	}
@@ -75,7 +79,11 @@ func checkFragment(rep *inspectReport, ins astInspectors, sql, text string) {
 	}
 	rep.fragments++
 	var root antlr.Tree = frag
-	c := &checker{rep: rep, sql: text + "  [fragment of " + sql + "]", ti: ti, ins: ins, phase: "fragment: "}
+	_, stmtErr := parse.ParseSQL(text)
+	c := &checker{
+		rep: rep, sql: text + "  [fragment of " + sql + "]", ti: ti, ins: ins, phase: "fragment: ",
+		fragRoot: root, fragRootIsStatement: stmtErr == nil, fragLabel: label,
+	}
 	c.run(collectContexts(root), true)
 	rep.hit("fragment", "expressions checked")
 }
