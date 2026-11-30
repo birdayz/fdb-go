@@ -240,98 +240,16 @@ func (r *PartitionBinarySelectRule) tryPartition(
 
 	// Build the new left quantifier (possibly wrapped in a new Select
 	// with absorbed predicates).
-	var newLeftQuantifier expressions.Quantifier
-	if len(leftPredicates) == 0 {
-		newLeftQuantifier = leftQuantifier
-	} else {
-		leftBuilder := NewGraphExpansionBuilder()
-		leftBuilder.AddQuantifier(leftQuantifier)
-		for _, p := range leftPredicates {
-			leftBuilder.AddPredicate(p)
-		}
-
-		var leftSelectExpr *expressions.SelectExpression
-		if leftQuantifier.Kind() == expressions.QuantifierForEach {
-			// buildSimpleSelectOverQuantifier: result value = quantifier's
-			// flowed object value.
-			//
-			// The SWALLOWING accessor, deliberately, where the sibling merge arm in
-			// PartitionSelectRule takes GetFlowedObjectValueTyped and declines on the
-			// error. The two arms differ in what they DO with the row, which is the
-			// whole basis for choosing between the accessors: this one builds a
-			// passthrough select over ONE quantifier and bakes no ordinal against the
-			// row, so a member disagreement costs it nothing it can act on and
-			// declining would drop a predicate absorption for a defect elsewhere. The
-			// merge arm packs several legs into positional slots, where an invented
-			// row shape is a wrong-slot read. The disagreement still surfaces — it
-			// surfaces there, counted and witnessed, rather than being reported twice.
-			flowed, err := leftQuantifier.RequireFlowedObjectValue()
-			if err != nil {
-				call.Fail(err)
-				return
-			}
-			leftSelectExpr, err = leftBuilder.Build().Seal().BuildSelectWithResultValue(
-				flowed,
-			)
-			if err != nil {
-				call.Fail(err)
-				return
-			}
-		} else {
-			leftBuilder.AddColumn("", values.LiteralValue(int64(1)))
-			var err error
-			leftSelectExpr, err = leftBuilder.Build().Seal().BuildSelect()
-			if err != nil {
-				call.Fail(err)
-				return
-			}
-		}
-		newLeftQuantifier = expressions.NamedForEachQuantifier(
-			leftQuantifier.GetAlias(),
-			call.MemoizeExpression(leftSelectExpr),
-		)
+	newLeftQuantifier, ok := buildPartitionedLegQuantifier(call, leftQuantifier, leftPredicates)
+	if !ok {
+		return
 	}
 
 	// Build the new right quantifier (possibly wrapped in a new Select
 	// with absorbed predicates).
-	var newRightQuantifier expressions.Quantifier
-	if len(rightPredicates) == 0 {
-		newRightQuantifier = rightQuantifier
-	} else {
-		rightBuilder := NewGraphExpansionBuilder()
-		rightBuilder.AddQuantifier(rightQuantifier)
-		for _, p := range rightPredicates {
-			rightBuilder.AddPredicate(p)
-		}
-
-		var rightSelectExpr *expressions.SelectExpression
-		if rightQuantifier.Kind() == expressions.QuantifierForEach {
-			// The swallowing accessor, for the reason stated on the left arm above.
-			flowed, err := rightQuantifier.RequireFlowedObjectValue()
-			if err != nil {
-				call.Fail(err)
-				return
-			}
-			rightSelectExpr, err = rightBuilder.Build().Seal().BuildSelectWithResultValue(
-				flowed,
-			)
-			if err != nil {
-				call.Fail(err)
-				return
-			}
-		} else {
-			rightBuilder.AddColumn("", values.LiteralValue(int64(1)))
-			var err error
-			rightSelectExpr, err = rightBuilder.Build().Seal().BuildSelect()
-			if err != nil {
-				call.Fail(err)
-				return
-			}
-		}
-		newRightQuantifier = expressions.NamedForEachQuantifier(
-			rightQuantifier.GetAlias(),
-			call.MemoizeExpression(rightSelectExpr),
-		)
+	newRightQuantifier, ok := buildPartitionedLegQuantifier(call, rightQuantifier, rightPredicates)
+	if !ok {
+		return
 	}
 
 	// Propagate sourceAliases in the new quantifier order. After alias
@@ -356,6 +274,62 @@ func (r *PartitionBinarySelectRule) tryPartition(
 	}
 
 	call.Yield(newSelectExpr)
+}
+
+func buildPartitionedLegQuantifier(
+	call *ExpressionRuleCall,
+	q expressions.Quantifier,
+	legPredicates []predicates.QueryPredicate,
+) (expressions.Quantifier, bool) {
+	if len(legPredicates) == 0 {
+		return q, true
+	}
+	builder := NewGraphExpansionBuilder()
+	builder.AddQuantifier(q)
+	for _, p := range legPredicates {
+		builder.AddPredicate(p)
+	}
+
+	var selectExpr *expressions.SelectExpression
+	if q.Kind() == expressions.QuantifierForEach {
+		// buildSimpleSelectOverQuantifier: result value = quantifier's
+		// flowed object value.
+		//
+		// The SWALLOWING accessor, deliberately, where the sibling merge arm in
+		// PartitionSelectRule takes GetFlowedObjectValueTyped and declines on the
+		// error. The two arms differ in what they DO with the row, which is the
+		// whole basis for choosing between the accessors: this one builds a
+		// passthrough select over ONE quantifier and bakes no ordinal against the
+		// row, so a member disagreement costs it nothing it can act on and
+		// declining would drop a predicate absorption for a defect elsewhere. The
+		// merge arm packs several legs into positional slots, where an invented
+		// row shape is a wrong-slot read. The disagreement still surfaces — it
+		// surfaces there, counted and witnessed, rather than being reported twice.
+		flowed, err := q.RequireFlowedObjectValue()
+		if err != nil {
+			call.Fail(err)
+			return expressions.Quantifier{}, false
+		}
+		selectExpr, err = builder.Build().Seal().BuildSelectWithResultValue(
+			flowed,
+		)
+		if err != nil {
+			call.Fail(err)
+			return expressions.Quantifier{}, false
+		}
+	} else {
+		builder.AddColumn("", values.LiteralValue(int64(1)))
+		var err error
+		selectExpr, err = builder.Build().Seal().BuildSelect()
+		if err != nil {
+			call.Fail(err)
+			return expressions.Quantifier{}, false
+		}
+	}
+	return expressions.NamedForEachQuantifier(
+		q.GetAlias(),
+		call.MemoizeExpression(selectExpr),
+	), true
 }
 
 var _ ExpressionRule = (*PartitionBinarySelectRule)(nil)

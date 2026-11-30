@@ -99,137 +99,167 @@ func (r *ImplementSortRule) OnMatch(call *ImplementationRuleCall) {
 		// representative of every otherwise-identical join in the bucket could
 		// drop a sort over an unordered sibling.
 		for _, expr := range partition.GetExpressions() {
-			ph, ok := expr.(physicalPlanExpression)
-			if !ok {
-				continue
-			}
-			// Satisfaction resolves through the SOURCE group for an
-			// order-preserving wrapper (memberSatisfiesOrdering, see
-			// orderingDelegator): a projection or map on that spine restates
-			// the request through its result value on the way down, so
-			// `ORDER BY u.h` over `(SELECT id AS h FROM t) u` reaches the scan
-			// as ID. The wrapper's own derived ordering inherits the source's
-			// keys untranslated, and judging the request against those matched
-			// a renamed slot on its output name — never — and matched a SWAPPED
-			// name on the coincidence: `ORDER BY u.id` over `(SELECT v AS id,
-			// id AS v FROM t) u` met the scan's primary key ID by spelling,
-			// dropped the sort, and answered rows in ID order for a sort on V.
-			//
-			// The equality-bound and distinct-coverage bookkeeping below still
-			// reads `ordering` — this member's derived ordering, in its SOURCE's
-			// space — against request parts in the sort's space. Across a
-			// renaming wrapper the two do not meet, and the arms are then
-			// CONSERVATIVE: a key they fail to pair leaves the yield unmarked
-			// as strictly sorted or falls through to the plain pinned yield,
-			// and neither elides anything the walk did not admit. Java reads
-			// one pulled-up ordering for all four consumers; the two spaces
-			// here are inert today because indexScanUnderOrderPreservingWrappers
-			// never descends through a projection.
-			ordering := computeWrapperRichOrdering(ph)
-			if ordering == nil || !memberSatisfiesOrdering(ph, preserveDistinctReq) {
-				// A FlatMap's Java ordering cases depend on the concrete pair
-				// of child plans. Its initial implementation is built before
-				// child data-access re-exploration has produced requested-order
-				// index alternatives, so form the exact-child variants here,
-				// at the bottom-up sort boundary where both child groups are
-				// complete. Each candidate is verified through the same rich
-				// property before the enforcer is removed.
-				candidates, err := orderedFlatMapCandidatesAtSort(
-					call, expr, sortSpaceReq, sortInput)
-				if err != nil {
-					call.Fail(err)
-					return
-				}
-				for _, candidate := range candidates {
-					call.YieldFinalExpression(candidate)
-				}
-				continue
-			}
-
-			eqBound := ordering.GetEqualityBoundValues()
-			eqBoundValues := make([]values.Value, 0, len(eqBound))
-			for value := range eqBound {
-				eqBoundValues = append(eqBoundValues, value)
-			}
-			equalityBoundUnsorted := len(eqBound)
-			seenEqBound := make([]bool, len(eqBoundValues))
-			for _, part := range requestedParts {
-				for i, value := range eqBoundValues {
-					if !seenEqBound[i] && sortCoverageValuesEqual(part.Value, value) {
-						seenEqBound[i] = true
-						equalityBoundUnsorted--
-						break
-					}
-				}
-			}
-
-			// Java RemoveSortRule lines 112-125: when the partition is
-			// distinct and all ordering values are covered by sort keys
-			// or equality-bound keys, yield a strictlySorted copy.
-			if partition.IsDistinct() && expressionStorageOrderingIsComplete(expr) {
-				allCovered := true
-				for _, v := range ordering.GetOrderingKeys() {
-					inSort := false
-					for _, part := range requestedParts {
-						if sortCoverageValuesEqual(part.Value, v) {
-							inSort = true
-							break
-						}
-					}
-					// inEq can be true for mixed-binding keys (one fixed +
-					// one sorted) — GetOrderingKeys excludes all-fixed but
-					// GetEqualityBoundValues includes any-fixed.
-					inEq := false
-					for _, value := range eqBoundValues {
-						if sortCoverageValuesEqual(value, v) {
-							inEq = true
-							break
-						}
-					}
-					if !inSort && !inEq {
-						allCovered = false
-						break
-					}
-				}
-				if allCovered {
-					if pinned := pinOrderedSpine(expr, preserveDistinctReq, call.CostModel()); pinned != nil {
-						strict, err := makeStrictlySorted(pinned)
-						if err != nil {
-							call.Fail(err)
-							return
-						}
-						call.YieldFinalExpression(strict)
-					}
-					continue
-				}
-			}
-
-			// Java RemoveSortRule lines 127-141: check this plan for
-			// unique-index coverage → strictlySorted.
-			//
-			// Every yield here DROPS the sort on the strength of expr's claimed
-			// ordering — an order-preserving wrapper must therefore have its
-			// delegation spine pinned (pinOrderedSpine): otherwise extraction's
-			// generic rebuild can relink its child group to a cheaper UNORDERED
-			// sibling after the sort is gone. Unpinnable expressions are simply
-			// not yielded — the in-memory sort alternative still competes.
-			numKeys := len(requestedParts) + equalityBoundUnsorted
-			pinned := pinOrderedSpine(expr, preserveDistinctReq, call.CostModel())
-			if pinned == nil {
-				continue
-			}
-			if strictlyOrderedIfUnique(pinned, numKeys) {
-				strict, err := makeStrictlySorted(pinned)
-				if err != nil {
-					call.Fail(err)
-					return
-				}
-				call.YieldFinalExpression(strict)
-			} else {
-				call.YieldFinalExpression(pinned)
+			if !implementSortPartitionMember(
+				call, partition, expr, preserveDistinctReq, sortSpaceReq, sortInput,
+			) {
+				return
 			}
 		}
 	}
+}
+
+func implementSortPartitionMember(
+	call *ImplementationRuleCall,
+	partition *PlanPartition,
+	expr expressions.RelationalExpression,
+	preserveDistinctReq *properties.RequestedOrdering,
+	sortSpaceReq *properties.RequestedOrdering,
+	sortInput values.QuantifiedObjectValue,
+) bool {
+	ph, ok := expr.(physicalPlanExpression)
+	if !ok {
+		return true
+	}
+	// Satisfaction resolves through the SOURCE group for an
+	// order-preserving wrapper (memberSatisfiesOrdering, see
+	// orderingDelegator): a projection or map on that spine restates
+	// the request through its result value on the way down, so
+	// `ORDER BY u.h` over `(SELECT id AS h FROM t) u` reaches the scan
+	// as ID. The wrapper's own derived ordering inherits the source's
+	// keys untranslated, and judging the request against those matched
+	// a renamed slot on its output name — never — and matched a SWAPPED
+	// name on the coincidence: `ORDER BY u.id` over `(SELECT v AS id,
+	// id AS v FROM t) u` met the scan's primary key ID by spelling,
+	// dropped the sort, and answered rows in ID order for a sort on V.
+	//
+	// The equality-bound and distinct-coverage bookkeeping below still
+	// reads `ordering` — this member's derived ordering, in its SOURCE's
+	// space — against request parts in the sort's space. Across a
+	// renaming wrapper the two do not meet, and the arms are then
+	// CONSERVATIVE: a key they fail to pair leaves the yield unmarked
+	// as strictly sorted or falls through to the plain pinned yield,
+	// and neither elides anything the walk did not admit. Java reads
+	// one pulled-up ordering for all four consumers; the two spaces
+	// here are inert today because indexScanUnderOrderPreservingWrappers
+	// never descends through a projection.
+	ordering := computeWrapperRichOrdering(ph)
+	if ordering == nil || !memberSatisfiesOrdering(ph, preserveDistinctReq) {
+		// A FlatMap's Java ordering cases depend on the concrete pair
+		// of child plans. Its initial implementation is built before
+		// child data-access re-exploration has produced requested-order
+		// index alternatives, so form the exact-child variants here,
+		// at the bottom-up sort boundary where both child groups are
+		// complete. Each candidate is verified through the same rich
+		// property before the enforcer is removed.
+		candidates, err := orderedFlatMapCandidatesAtSort(
+			call, expr, sortSpaceReq, sortInput)
+		if err != nil {
+			call.Fail(err)
+			return false
+		}
+		for _, candidate := range candidates {
+			call.YieldFinalExpression(candidate)
+		}
+		return true
+	}
+
+	requestedParts := preserveDistinctReq.GetParts()
+	eqBoundValues, equalityBoundUnsorted := countUnsortedEqualityBoundValues(ordering, requestedParts)
+
+	// Java RemoveSortRule lines 112-125: when the partition is
+	// distinct and all ordering values are covered by sort keys
+	// or equality-bound keys, yield a strictlySorted copy.
+	if partition.IsDistinct() && expressionStorageOrderingIsComplete(expr) &&
+		allSortOrderingKeysCovered(ordering, requestedParts, eqBoundValues) {
+		if pinned := pinOrderedSpine(expr, preserveDistinctReq, call.CostModel()); pinned != nil {
+			strict, err := makeStrictlySorted(pinned)
+			if err != nil {
+				call.Fail(err)
+				return false
+			}
+			call.YieldFinalExpression(strict)
+		}
+		return true
+	}
+
+	// Java RemoveSortRule lines 127-141: check this plan for
+	// unique-index coverage → strictlySorted.
+	//
+	// Every yield here DROPS the sort on the strength of expr's claimed
+	// ordering — an order-preserving wrapper must therefore have its
+	// delegation spine pinned (pinOrderedSpine): otherwise extraction's
+	// generic rebuild can relink its child group to a cheaper UNORDERED
+	// sibling after the sort is gone. Unpinnable expressions are simply
+	// not yielded — the in-memory sort alternative still competes.
+	numKeys := len(requestedParts) + equalityBoundUnsorted
+	pinned := pinOrderedSpine(expr, preserveDistinctReq, call.CostModel())
+	if pinned == nil {
+		return true
+	}
+	if strictlyOrderedIfUnique(pinned, numKeys) {
+		strict, err := makeStrictlySorted(pinned)
+		if err != nil {
+			call.Fail(err)
+			return false
+		}
+		call.YieldFinalExpression(strict)
+	} else {
+		call.YieldFinalExpression(pinned)
+	}
+	return true
+}
+
+func countUnsortedEqualityBoundValues(
+	ordering *properties.RichOrdering,
+	requestedParts []properties.RequestedOrderingPart,
+) ([]values.Value, int) {
+	eqBound := ordering.GetEqualityBoundValues()
+	eqBoundValues := make([]values.Value, 0, len(eqBound))
+	for value := range eqBound {
+		eqBoundValues = append(eqBoundValues, value)
+	}
+	equalityBoundUnsorted := len(eqBound)
+	seenEqBound := make([]bool, len(eqBoundValues))
+	for _, part := range requestedParts {
+		for i, value := range eqBoundValues {
+			if !seenEqBound[i] && sortCoverageValuesEqual(part.Value, value) {
+				seenEqBound[i] = true
+				equalityBoundUnsorted--
+				break
+			}
+		}
+	}
+	return eqBoundValues, equalityBoundUnsorted
+}
+
+func allSortOrderingKeysCovered(
+	ordering *properties.RichOrdering,
+	requestedParts []properties.RequestedOrderingPart,
+	eqBoundValues []values.Value,
+) bool {
+	for _, v := range ordering.GetOrderingKeys() {
+		inSort := false
+		for _, part := range requestedParts {
+			if sortCoverageValuesEqual(part.Value, v) {
+				inSort = true
+				break
+			}
+		}
+		// inEq can be true for mixed-binding keys (one fixed +
+		// one sorted) — GetOrderingKeys excludes all-fixed but
+		// GetEqualityBoundValues includes any-fixed.
+		inEq := false
+		for _, value := range eqBoundValues {
+			if sortCoverageValuesEqual(value, v) {
+				inEq = true
+				break
+			}
+		}
+		if !inSort && !inEq {
+			return false
+		}
+	}
+	return true
 }
 
 // sortCoverageValuesEqual compares the exact keys used by the two sides of
@@ -324,65 +354,78 @@ func orderedFlatMapCandidatesAtSort(
 	if err != nil {
 		return nil, err
 	}
-	rebuild := func(
-		outer, inner expressions.RelationalExpression,
-	) (expressions.RelationalExpression, error) {
-		if outer == nil || inner == nil {
-			return nil, nil
-		}
-		exactQuantifiers := []expressions.Quantifier{
-			expressions.RebuildQuantifier(
-				quantifiers[0], call.MemoizeFinalExpression(outer)),
-			expressions.RebuildQuantifier(
-				quantifiers[1], call.MemoizeFinalExpression(inner)),
-		}
-		return flatMap.WithQuantifiers(exactQuantifiers)
-	}
-
 	var result []expressions.RelationalExpression
-	add := func(outer, inner expressions.RelationalExpression) error {
-		candidate, err := rebuild(outer, inner)
-		if err != nil {
-			return err
-		}
-		ph, ok := candidate.(physicalPlanExpression)
-		if !ok {
-			return nil
-		}
-		candidateRequested, candidateAdmitted, err := requestedOrderingOnExactPlanOutput(
-			requested, sortInput, ph.GetRecordQueryPlan())
-		if err != nil {
-			return err
-		}
-		if !candidateAdmitted {
-			return nil
-		}
-		ordering := computeWrapperRichOrdering(ph)
-		if ordering == nil || !ordering.Satisfies(candidateRequested) {
-			return nil
-		}
-		for _, existing := range result {
-			existingPhysical, ok := existing.(physicalPlanExpression)
-			if ok && plans.Equals(
-				existingPhysical.GetRecordQueryPlan(),
-				ph.GetRecordQueryPlan(),
-			) {
-				return nil
-			}
-		}
-		result = append(result, candidate)
-		return nil
-	}
-
 	for _, pair := range orderedJoinLegPairs(
 		rawOuters, rawInners, orderedOuters, orderedInners,
 		outputRequested, less,
 	) {
-		if err := add(pair.outer, pair.inner); err != nil {
-			return nil, err
+		var addErr error
+		result, addErr = appendOrderedFlatMapCandidate(
+			result, flatMap, quantifiers, call, requested, sortInput, pair.outer, pair.inner)
+		if addErr != nil {
+			return nil, addErr
 		}
 	}
 	return result, nil
+}
+
+func rebuildFlatMapWithExactChildren(
+	flatMap *plans.RecordQueryFlatMapPlan,
+	quantifiers []expressions.Quantifier,
+	call *ImplementationRuleCall,
+	outer, inner expressions.RelationalExpression,
+) (expressions.RelationalExpression, error) {
+	if outer == nil || inner == nil {
+		return nil, nil
+	}
+	exactQuantifiers := []expressions.Quantifier{
+		expressions.RebuildQuantifier(
+			quantifiers[0], call.MemoizeFinalExpression(outer)),
+		expressions.RebuildQuantifier(
+			quantifiers[1], call.MemoizeFinalExpression(inner)),
+	}
+	return flatMap.WithQuantifiers(exactQuantifiers)
+}
+
+func appendOrderedFlatMapCandidate(
+	result []expressions.RelationalExpression,
+	flatMap *plans.RecordQueryFlatMapPlan,
+	quantifiers []expressions.Quantifier,
+	call *ImplementationRuleCall,
+	requested *properties.RequestedOrdering,
+	sortInput values.QuantifiedObjectValue,
+	outer, inner expressions.RelationalExpression,
+) ([]expressions.RelationalExpression, error) {
+	candidate, err := rebuildFlatMapWithExactChildren(flatMap, quantifiers, call, outer, inner)
+	if err != nil {
+		return nil, err
+	}
+	ph, ok := candidate.(physicalPlanExpression)
+	if !ok {
+		return result, nil
+	}
+	candidateRequested, candidateAdmitted, err := requestedOrderingOnExactPlanOutput(
+		requested, sortInput, ph.GetRecordQueryPlan())
+	if err != nil {
+		return nil, err
+	}
+	if !candidateAdmitted {
+		return result, nil
+	}
+	ordering := computeWrapperRichOrdering(ph)
+	if ordering == nil || !ordering.Satisfies(candidateRequested) {
+		return result, nil
+	}
+	for _, existing := range result {
+		existingPhysical, ok := existing.(physicalPlanExpression)
+		if ok && plans.Equals(
+			existingPhysical.GetRecordQueryPlan(),
+			ph.GetRecordQueryPlan(),
+		) {
+			return result, nil
+		}
+	}
+	return append(result, candidate), nil
 }
 
 // requestedOrderingOnExactPlanOutput moves a Sort's requested keys from its

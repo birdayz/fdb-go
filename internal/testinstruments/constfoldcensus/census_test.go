@@ -64,7 +64,7 @@ var assignmentTable = []assigned{
 	{"internal/relational/query/expr/resolve_in_like.go", "Resolver.resolveInList", "values.EvaluateConstant", 1, "IN (4.1(a)): ENUM promotion of a literal item"},
 	{"internal/relational/query/expr/resolve_in_like.go", "anyInListItemFoldsToNull", "values.EvaluateConstant", 1, "IN (4.1, 5.4(e)): a NULL-typed IN item refused at plan time"},
 	{"internal/recordlayer/query/plan/cascades/rule_implement_in_join.go", "extractInValues", "Evaluate(nil)", 1, "IN (4.1): the literal values source"},
-	{"internal/recordlayer/query/plan/cascades/rule_implement_in_union.go", "ImplementInUnionRule.OnMatch", "Evaluate(nil)", 1, "IN (4.1): the IN-union's plan-time sources"},
+	{"internal/recordlayer/query/plan/cascades/rule_implement_in_union.go", "collectInUnionBindings", "Evaluate(nil)", 1, "IN (4.1): the IN-union's plan-time sources"},
 	{"internal/recordlayer/query/plan/cascades/rule_in_to_explode.go", "explodableIn", "Evaluate(nil)", 1, "IN (4.1(b)): the explode's comparand"},
 	{"internal/relational/query/expr/resolve_in_like.go", "Resolver.ResolveStartsWith", "values.EvaluateConstant", 1, "LIKE/STARTS_WITH (section 1): a STARTS_WITH prefix must be constant"},
 	{"internal/relational/query/expr/text_search.go", "Resolver.walkTextFunction", "values.EvaluateConstant", 2, "Go SQL text extension: distance and tokenizer are literal comparison metadata, never folded runtime operands"},

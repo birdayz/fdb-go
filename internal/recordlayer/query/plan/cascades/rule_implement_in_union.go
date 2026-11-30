@@ -172,49 +172,8 @@ func (r *ImplementInUnionRule) ConstraintDependencies() []any {
 func (r *ImplementInUnionRule) OnMatch(call *ImplementationRuleCall) {
 	selectExpr := call.Bindings.Get(r.matcher).(*expressions.SelectExpression)
 
-	if selectExpr.HasPredicates() {
-		return
-	}
-
-	quantifiers := selectExpr.GetQuantifiers()
-	if len(quantifiers) < 2 {
-		return
-	}
-	// InUnion merge execution does not own StrictSingle semantics.
-	if hasStrictSingleQuantifier(quantifiers) {
-		return
-	}
-
-	resultValue := selectExpr.GetResultValue()
-
-	var explodeQuantifiers []expressions.Quantifier
-	var innerQuantifier expressions.Quantifier
-	hasInner := false
-
-	for _, q := range quantifiers {
-		ref := q.GetRangesOver()
-		if ref == nil {
-			return
-		}
-		if explode := getExplodeExpression(ref); explode != nil {
-			if !isSupportedExplodeValue(explode.GetCollectionValue()) {
-				return
-			}
-			explodeQuantifiers = append(explodeQuantifiers, q)
-		} else if !hasInner {
-			innerQuantifier = q
-			hasInner = true
-		} else {
-			return
-		}
-	}
-
-	if !hasInner || len(explodeQuantifiers) == 0 {
-		return
-	}
-
-	qov, ok := values.AsQuantifiedObjectValue(resultValue)
-	if !ok || qov.Correlation() != innerQuantifier.GetAlias() {
+	innerQuantifier, explodeQuantifiers, ok := extractInUnionQuantifiers(selectExpr)
+	if !ok {
 		return
 	}
 
@@ -223,6 +182,128 @@ func (r *ImplementInUnionRule) OnMatch(call *ImplementationRuleCall) {
 		return
 	}
 
+	explodeAliases, bindingAliases, inSources, inComparands := collectInUnionBindings(explodeQuantifiers)
+
+	// The raw partition key contains only the reduced Ordering property. An
+	// equality-bound index access and an unbounded scan of the same index can
+	// therefore share a partition: both advertise the same plain key sequence,
+	// while their RichOrdering bindings are materially different (A=fixed-to-IN
+	// versus A=sorted). Reading the first member's rich ordering and then cost-
+	// selecting from that mixed partition can bake an InUnion over the unbounded
+	// residual scan, repeating the full scan once per binding and losing the
+	// bounded ordered alternative during group pruning.
+	//
+	// RichOrdering is every property this rule reads to derive its merge keys.
+	// Roll up to that exact property so every member considered for a baked
+	// ordered spine has the same fixed/directional binding contract.
+	partitions := RollUpPlanPartitions(
+		ToPlanPartitions(innerRef),
+		properties.PropRichOrdering,
+	)
+	if len(partitions) == 0 {
+		return
+	}
+
+	requestedOrderings := call.GetRequestedOrderings()
+	if len(requestedOrderings) == 0 {
+		requestedOrderings = []*properties.RequestedOrdering{properties.PreserveOrdering()}
+	}
+
+	// Every plan this rule yields carries the configured maximum product of
+	// IN-source sizes; execution refuses a larger one (Java's
+	// ImplementInUnionRule reads it once, as here). Java's rule call always has
+	// a planner context, so a call without one is a harness defect, not size 0.
+	if call.Context == nil {
+		call.Fail(errors.New("ImplementInUnionRule: rule call has no planner context to read the in-union size from"))
+		return
+	}
+	maxSize := call.Context.GetPlannerConfiguration().AttemptFailedInJoinAsUnionMaxSize
+
+	ctx := inUnionYieldContext{
+		call:               call,
+		innerRef:           innerRef,
+		requestedOrderings: requestedOrderings,
+		explodeAliases:     explodeAliases,
+		bindingAliases:     bindingAliases,
+		inSources:          inSources,
+		inComparands:       inComparands,
+		maxSize:            maxSize,
+	}
+	for _, partition := range partitions {
+		if !yieldInUnionPartitionPlans(&ctx, partition) {
+			return
+		}
+	}
+}
+
+type inUnionYieldContext struct {
+	call               *ImplementationRuleCall
+	innerRef           *expressions.Reference
+	requestedOrderings []*properties.RequestedOrdering
+	explodeAliases     map[values.CorrelationIdentifier]struct{}
+	bindingAliases     []values.CorrelationIdentifier
+	inSources          [][]any
+	inComparands       []values.Value
+	maxSize            int
+}
+
+func extractInUnionQuantifiers(
+	selectExpr *expressions.SelectExpression,
+) (expressions.Quantifier, []expressions.Quantifier, bool) {
+	if selectExpr.HasPredicates() {
+		return expressions.Quantifier{}, nil, false
+	}
+
+	quantifiers := selectExpr.GetQuantifiers()
+	if len(quantifiers) < 2 {
+		return expressions.Quantifier{}, nil, false
+	}
+	// InUnion merge execution does not own StrictSingle semantics.
+	if hasStrictSingleQuantifier(quantifiers) {
+		return expressions.Quantifier{}, nil, false
+	}
+
+	var explodeQuantifiers []expressions.Quantifier
+	var innerQuantifier expressions.Quantifier
+	hasInner := false
+
+	for _, q := range quantifiers {
+		ref := q.GetRangesOver()
+		if ref == nil {
+			return expressions.Quantifier{}, nil, false
+		}
+		if explode := getExplodeExpression(ref); explode != nil {
+			if !isSupportedExplodeValue(explode.GetCollectionValue()) {
+				return expressions.Quantifier{}, nil, false
+			}
+			explodeQuantifiers = append(explodeQuantifiers, q)
+		} else if !hasInner {
+			innerQuantifier = q
+			hasInner = true
+		} else {
+			return expressions.Quantifier{}, nil, false
+		}
+	}
+
+	if !hasInner || len(explodeQuantifiers) == 0 {
+		return expressions.Quantifier{}, nil, false
+	}
+
+	qov, ok := values.AsQuantifiedObjectValue(selectExpr.GetResultValue())
+	if !ok || qov.Correlation() != innerQuantifier.GetAlias() {
+		return expressions.Quantifier{}, nil, false
+	}
+	return innerQuantifier, explodeQuantifiers, true
+}
+
+func collectInUnionBindings(
+	explodeQuantifiers []expressions.Quantifier,
+) (
+	map[values.CorrelationIdentifier]struct{},
+	[]values.CorrelationIdentifier,
+	[][]any,
+	[]values.Value,
+) {
 	explodeAliases := make(map[values.CorrelationIdentifier]struct{}, len(explodeQuantifiers))
 	for _, eq := range explodeQuantifiers {
 		explodeAliases[eq.GetAlias()] = struct{}{}
@@ -262,151 +343,136 @@ func (r *ImplementInUnionRule) OnMatch(call *ImplementationRuleCall) {
 			}
 		}
 	}
+	return explodeAliases, bindingAliases, inSources, inComparands
+}
 
-	// The raw partition key contains only the reduced Ordering property. An
-	// equality-bound index access and an unbounded scan of the same index can
-	// therefore share a partition: both advertise the same plain key sequence,
-	// while their RichOrdering bindings are materially different (A=fixed-to-IN
-	// versus A=sorted). Reading the first member's rich ordering and then cost-
-	// selecting from that mixed partition can bake an InUnion over the unbounded
-	// residual scan, repeating the full scan once per binding and losing the
-	// bounded ordered alternative during group pruning.
-	//
-	// RichOrdering is every property this rule reads to derive its merge keys.
-	// Roll up to that exact property so every member considered for a baked
-	// ordered spine has the same fixed/directional binding contract.
-	partitions := RollUpPlanPartitions(
-		ToPlanPartitions(innerRef),
-		properties.PropRichOrdering,
-	)
-	if len(partitions) == 0 {
-		return
+func yieldInUnionPartitionPlans(ctx *inUnionYieldContext, partition *PlanPartition) bool {
+	innerPlans := partition.GetPlans()
+	if len(innerPlans) == 0 {
+		return true
 	}
+	innerExprs := partition.GetExpressions()
 
-	requestedOrderings := call.GetRequestedOrderings()
-	if len(requestedOrderings) == 0 {
-		requestedOrderings = []*properties.RequestedOrdering{properties.PreserveOrdering()}
-	}
+	richOrdering, _ := partition.GetPartitionPropertyValue(properties.PropRichOrdering).(*properties.RichOrdering)
+	var partitionRef *expressions.Reference
 
-	// Every plan this rule yields carries the configured maximum product of
-	// IN-source sizes; execution refuses a larger one (Java's
-	// ImplementInUnionRule reads it once, as here). Java's rule call always has
-	// a planner context, so a call without one is a harness defect, not size 0.
-	if call.Context == nil {
-		call.Fail(errors.New("ImplementInUnionRule: rule call has no planner context to read the in-union size from"))
-		return
-	}
-	maxSize := call.Context.GetPlannerConfiguration().AttemptFailedInJoinAsUnionMaxSize
-
-	for _, partition := range partitions {
-		innerPlans := partition.GetPlans()
-		if len(innerPlans) == 0 {
+	for _, requestedOrdering := range ctx.requestedOrderings {
+		if requestedOrdering.IsPreserve() {
 			continue
 		}
-		innerExprs := partition.GetExpressions()
+		// A requested part this partition reaches only past the record-type
+		// coordinate of its primary key is one the target's data access never
+		// satisfies, so its reference holds no such leg and it builds no
+		// in-union over one (WS-F 4.3 item 2). The marked key may still be a
+		// free comparison-key suffix past the request, as in the target's
+		// `COMPARE BY (_.COL1, _.ID)`.
+		if richOrdering.RequestReachesPastRecordTypeHorizon(requestedOrdering) {
+			continue
+		}
 
-		richOrdering, _ := partition.GetPartitionPropertyValue(properties.PropRichOrdering).(*properties.RichOrdering)
-		var partitionRef *expressions.Reference
+		adjustedOrdering := adjustBindingsForInUnion(
+			richOrdering, ctx.explodeAliases, requestedOrdering)
+		if adjustedOrdering == nil {
+			continue
+		}
 
-		for _, requestedOrdering := range requestedOrderings {
-			if requestedOrdering.IsPreserve() {
-				continue
-			}
-			// A requested part this partition reaches only past the record-type
-			// coordinate of its primary key is one the target's data access never
-			// satisfies, so its reference holds no such leg and it builds no
-			// in-union over one (WS-F 4.3 item 2). The marked key may still be a
-			// free comparison-key suffix past the request, as in the target's
-			// `COMPARE BY (_.COL1, _.ID)`.
-			if richOrdering.RequestReachesPastRecordTypeHorizon(requestedOrdering) {
-				continue
-			}
-
-			adjustedOrdering := adjustBindingsForInUnion(
-				richOrdering, explodeAliases, requestedOrdering)
-			if adjustedOrdering == nil {
-				continue
-			}
-
-			satisfyingKeys := adjustedOrdering.EnumerateSatisfyingComparisonKeyValues(requestedOrdering)
-			for _, comparisonKeyValues := range satisfyingKeys {
-				comparisonParts := adjustedOrdering.DirectionalOrderingParts(
-					comparisonKeyValues, requestedOrdering, properties.ProvidedSortOrderFixed)
-				isReverse := ResolveComparisonDirection(comparisonParts)
-				comparisonParts = AdjustFixedBindings(comparisonParts, isReverse)
-
-				// The merge compares raw tuple-encoded Values in ONE direction,
-				// so every comparison part must agree with that direction. A
-				// part that disagrees — or asks for counterflow NULLs — needs
-				// the ordered-bytes encoding Go does not evaluate yet; decline
-				// the candidate rather than merge a descending key forward.
-				// This is the same fail-closed gate the intersection plans use.
-				//
-				// Reachable: over the 2834-query corpus 6 of 424 candidate
-				// evaluations decline, each a two-part key mixing ASC and DESC.
-				comparisonKeys, natural := properties.NaturalComparisonKeyValues(comparisonParts, isReverse)
-				if !natural {
-					continue
-				}
-				// Reading a property off member [0] of a raw partition is
-				// normally a fact about one member asserted of all of them
-				// (see ToPlanPartitions), and the plan finally baked below is
-				// `best`, not [0]. The ROW SHAPE is the one property where
-				// index 0 is genuinely representative, and not because of the
-				// partition: every member here is a member of ONE equivalence
-				// class (innerRef), and an equivalence class has a single
-				// result type by construction — Java resolves it by reducing
-				// over all members under Verify.verify(left.equals(right))
-				// (Reference.java getResultType), so a disagreement is a memo
-				// defect, not a shape to handle. Go cannot crash there, so the
-				// disagreement is counted and witnessed instead
-				// (recordMergeSlotTypeDisagreement, positional_merge.go).
-				//
-				// It is load-bearing because the bake resolves lazy keys by
-				// FIELD NAME against this type: were two members to flow
-				// different rows, a name that resolved to different ordinals
-				// would bake a wrong-slot read into the merge comparison —
-				// silently, since the rows a merge emits are unchanged.
-				comparisonKeys = bakeMergeComparisonKeys(comparisonKeys, requestedOrdering, innerPlans[0].GetResultType())
-				if comparisonKeys == nil {
-					// Unresolvable free-suffix tiebreak — candidate declined
-					// (see bakeMergeComparisonKeys); the sort-based
-					// alternative still plans.
-					continue
-				}
-
-				// Go's own soundness gate (Java checks nothing): the merge's
-				// dedup on the key must never collapse two rows of the join,
-				// whichever member of the partition runs.
-				if !partitionMergeKeyIdentifiesRows(innerExprs, comparisonParts) {
-					continue
-				}
-
-				// The partition is memoized WHOLE, as Java's
-				// memoizeMemberPlansFromOther(innerReference,
-				// planPartition.getPlans()) does (WS-F 4.3 item 3): every
-				// member provides the partition's ordering, so costing chooses
-				// among them, and push-through rules see every member (a
-				// covering member under its fetch included). The memoizer
-				// carries the inner reference's requested orderings, so the
-				// copy's optimization keeps the members that satisfy them;
-				// extraction verifies the chosen child provides the comparison
-				// keys' order (checkInUnionChildOrdering).
-				if partitionRef == nil {
-					partitionRef = call.MemoizeFinalExpressionsFromOther(innerRef, innerExprs)
-				}
-				inUnionPlan, err := plans.NewRecordQueryInUnionPlanFromQuantifierWithBindingAliases(
-					expressions.NewPhysicalQuantifier(partitionRef),
-					bindingAliases, comparisonKeys, isReverse, maxSize)
-				if err != nil {
-					call.Fail(err)
-					return
-				}
-				inUnionPlan = inUnionPlan.WithInSources(inSources).WithInComparands(inComparands)
-				call.YieldFinalExpression(inUnionPlan)
-			}
+		var ok bool
+		partitionRef, ok = yieldInUnionComparisonKeyPlans(
+			ctx, innerExprs, innerPlans[0],
+			requestedOrdering, adjustedOrdering, partitionRef)
+		if !ok {
+			return false
 		}
 	}
+	return true
+}
+
+func yieldInUnionComparisonKeyPlans(
+	ctx *inUnionYieldContext,
+	innerExprs []expressions.RelationalExpression,
+	rowTypeSource plans.RecordQueryPlan,
+	requestedOrdering *properties.RequestedOrdering,
+	adjustedOrdering *properties.RichOrdering,
+	partitionRef *expressions.Reference,
+) (*expressions.Reference, bool) {
+	satisfyingKeys := adjustedOrdering.EnumerateSatisfyingComparisonKeyValues(requestedOrdering)
+	for _, comparisonKeyValues := range satisfyingKeys {
+		comparisonParts := adjustedOrdering.DirectionalOrderingParts(
+			comparisonKeyValues, requestedOrdering, properties.ProvidedSortOrderFixed)
+		isReverse := ResolveComparisonDirection(comparisonParts)
+		comparisonParts = AdjustFixedBindings(comparisonParts, isReverse)
+
+		// The merge compares raw tuple-encoded Values in ONE direction,
+		// so every comparison part must agree with that direction. A
+		// part that disagrees — or asks for counterflow NULLs — needs
+		// the ordered-bytes encoding Go does not evaluate yet; decline
+		// the candidate rather than merge a descending key forward.
+		// This is the same fail-closed gate the intersection plans use.
+		//
+		// Reachable: over the 2834-query corpus 6 of 424 candidate
+		// evaluations decline, each a two-part key mixing ASC and DESC.
+		comparisonKeys, natural := properties.NaturalComparisonKeyValues(comparisonParts, isReverse)
+		if !natural {
+			continue
+		}
+		// Reading a property off member [0] of a raw partition is
+		// normally a fact about one member asserted of all of them
+		// (see ToPlanPartitions), and the plan finally baked below is
+		// `best`, not [0]. The ROW SHAPE is the one property where
+		// index 0 is genuinely representative, and not because of the
+		// partition: every member here is a member of ONE equivalence
+		// class (innerRef), and an equivalence class has a single
+		// result type by construction — Java resolves it by reducing
+		// over all members under Verify.verify(left.equals(right))
+		// (Reference.java getResultType), so a disagreement is a memo
+		// defect, not a shape to handle. Go cannot crash there, so the
+		// disagreement is counted and witnessed instead
+		// (recordMergeSlotTypeDisagreement, positional_merge.go).
+		//
+		// It is load-bearing because the bake resolves lazy keys by
+		// FIELD NAME against this type: were two members to flow
+		// different rows, a name that resolved to different ordinals
+		// would bake a wrong-slot read into the merge comparison —
+		// silently, since the rows a merge emits are unchanged.
+		comparisonKeys = bakeMergeComparisonKeys(comparisonKeys, requestedOrdering, rowTypeSource.GetResultType())
+		if comparisonKeys == nil {
+			// Unresolvable free-suffix tiebreak — candidate declined
+			// (see bakeMergeComparisonKeys); the sort-based
+			// alternative still plans.
+			continue
+		}
+
+		// Go's own soundness gate (Java checks nothing): the merge's
+		// dedup on the key must never collapse two rows of the join,
+		// whichever member of the partition runs.
+		if !partitionMergeKeyIdentifiesRows(innerExprs, comparisonParts) {
+			continue
+		}
+
+		// The partition is memoized WHOLE, as Java's
+		// memoizeMemberPlansFromOther(innerReference,
+		// planPartition.getPlans()) does (WS-F 4.3 item 3): every
+		// member provides the partition's ordering, so costing chooses
+		// among them, and push-through rules see every member (a
+		// covering member under its fetch included). The memoizer
+		// carries the inner reference's requested orderings, so the
+		// copy's optimization keeps the members that satisfy them;
+		// extraction verifies the chosen child provides the comparison
+		// keys' order (checkInUnionChildOrdering).
+		if partitionRef == nil {
+			partitionRef = ctx.call.MemoizeFinalExpressionsFromOther(ctx.innerRef, innerExprs)
+		}
+		inUnionPlan, err := plans.NewRecordQueryInUnionPlanFromQuantifierWithBindingAliases(
+			expressions.NewPhysicalQuantifier(partitionRef),
+			ctx.bindingAliases, comparisonKeys, isReverse, ctx.maxSize)
+		if err != nil {
+			ctx.call.Fail(err)
+			return partitionRef, false
+		}
+		inUnionPlan = inUnionPlan.WithInSources(ctx.inSources).WithInComparands(ctx.inComparands)
+		ctx.call.YieldFinalExpression(inUnionPlan)
+	}
+	return partitionRef, true
 }
 
 // inUnionMergeKeyIdentifiesRows reports whether the merge's dedup on the

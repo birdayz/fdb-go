@@ -268,16 +268,8 @@ func (r *InComparisonToExplodeRule) onFilter(call *ExpressionRuleCall, f *expres
 	// SelectExpression with an ExplodeExpression quantifier, the
 	// multi-element IN has already been transformed. Skip to prevent
 	// infinite memo growth from fresh-alias SelectExpressions.
-	for _, m := range call.Reference.AllMembers() {
-		if sel, ok := m.(*expressions.SelectExpression); ok {
-			for _, q := range sel.GetQuantifiers() {
-				if ref := q.GetRangesOver(); ref != nil {
-					if getExplodeExpression(ref) != nil {
-						return
-					}
-				}
-			}
-		}
+	if filterReferenceHasExplodedSelect(call.Reference) {
+		return
 	}
 
 	preds := f.GetPredicates()
@@ -347,6 +339,30 @@ func (r *InComparisonToExplodeRule) onFilter(call *ExpressionRuleCall, f *expres
 		return
 	}
 
+	yieldExplodedInFilterSelect(call, f, in, otherPreds)
+}
+
+func filterReferenceHasExplodedSelect(ref *expressions.Reference) bool {
+	for _, m := range ref.AllMembers() {
+		if sel, ok := m.(*expressions.SelectExpression); ok {
+			for _, q := range sel.GetQuantifiers() {
+				if childRef := q.GetRangesOver(); childRef != nil {
+					if getExplodeExpression(childRef) != nil {
+						return true
+					}
+				}
+			}
+		}
+	}
+	return false
+}
+
+func yieldExplodedInFilterSelect(
+	call *ExpressionRuleCall,
+	f *expressions.LogicalFilterExpression,
+	in inExplosion,
+	otherPreds []predicates.QueryPredicate,
+) {
 	// Multi-element IN → SelectExpression with ExplodeExpression, whose
 	// inner LogicalFilterExpression carries the equality to the explode
 	// (col = QOV(explodeAlias)) plus the other predicates. The correlation
