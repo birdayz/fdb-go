@@ -102,6 +102,13 @@ func TestAllowlistsInSyncWithRepo(t *testing.T) {
 		t.Errorf("r8Allow has %d entries; the statement executor must not import the embedded engine", len(r8Allow))
 	}
 
+	if len(r2Allow) != 0 {
+		t.Errorf("r2Allow has %d entries; the planner's only fdb import is the sanctioned shared codec (sharedCodecPackages)", len(r2Allow))
+	}
+	if len(l0Allow) != 0 {
+		t.Errorf("l0Allow has %d entries; L0 leaves' only fdb import is the sanctioned shared codec (sharedCodecPackages)", len(l0Allow))
+	}
+
 	if len(r7Allow) != 0 {
 		t.Errorf("r7Allow has %d entries; the DDL compiler must not import the embedded engine", len(r7Allow))
 	}

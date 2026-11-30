@@ -198,6 +198,7 @@ test	tests/fdbgo/bindingtest
 test	tests/fdbgo/conformance
 test	tests/fdbgo/recovery
 test	tests/fdbgo/rywlocal
+test	tests/libfdbcdiff
 test	tests/relational/factorycorpus/full
 test	tests/relational/memoinvariant
 test	tests/sql/agg

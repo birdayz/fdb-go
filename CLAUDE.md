@@ -124,7 +124,7 @@ need scan/time limiters and continuations; large values need split records.
 ## Repository map and tooling
 
 - `pkg/fdbgo/`: public pure-Go FoundationDB client facade (`fdb`, `fdbmetrics`); internals live in `internal/fdbgo/`, wire codecs in `internal/fdbwire/`, C-client adapter in `internal/fdbclient/`, suites in `tests/fdbgo/`, benchmarks/differentials in `bench/fdbgo/`.
-- `pkg/recordlayer/`: records, indexes, cursors and query planning.
+- `pkg/recordlayer/`: records, indexes, cursors and query planning. `internal/linters/archdeps` enforces the layer DAG; the planner and L0 leaves may not import the FDB client except the sanctioned shared codec `pkg/fdbgo/fdb/tuple` (exact package, whose runtime `Tuple`/`UUID`/`Versionstamp` types the planner and record layer both type-switch on).
 - `pkg/relational/`: embedded SQL engine, driver and cross-engine tests.
 - `conformance/`: Java record-layer harness.
 - `internal/pb/`, `pkg/recordlayer/metadatapb/`, `proto/apple/`: generated Go and upstream protobuf definitions.
