@@ -1285,6 +1285,8 @@ Confirmed via cross-engine probes. Go's correct behavior is pinned in Go-only po
 | EXISTS over a repeated field answered by a fan-out index, an element column unbound (`EXISTS (SELECT 1 FROM s.attrs a WHERE a.scope = 'span' AND a.k = 'tag')`, a span with two `tag` elements) | One row per span: the existential-to-ForEach match adds a required primary-key `Unique` (RFC-190 190.4c-8) | One row per matching element: `COVERING(SPANS_ATTR_STR [EQUALS, EQUALS])` with no distinct returns `[t1 s1]` twice (`OtelSQLShapesJavaProbe`) |
 | `SELECT DISTINCT s1.trace_id` from a trace-correlated spans self-join with one fully bound attribute EXISTS per side (model `gpt`, tag `y`) | One trace row, `[t1]` | Two `[t1]` rows; Java's plan omits distinct (`OtelSQLShapesJavaProbe`) |
 | EXISTS in a disjunction of a join condition (`ON (c.a_id = a.id AND EXISTS (…)) OR c.id > 100`) | Reapplies the existential predicate; correct rows | Drops it when the select carrying it is matched to an index: extra rows in the ON form, none in the WHERE form — see below |
+| An aggregate under IN in a select item (`COUNT(*) IN (0)`, `COUNT(*) IN (5)`) | Answers `false`/`true` (`true` over an empty table) | Fails at plan time with XXXXX "unable to eval an aggregation function with eval()": `InOpValue.toQueryPredicate` sees no correlation on the probe and folds it at compile time, and `CountValue.eval` throws; no row over an empty table. Measured by `PredicatedAggregateArgJavaProbe` (conformance/predicated_aggregate_arg_java_probe_test.go) |
+| An IN list over a NULL operand in a projection (`a IN (1, 5)` with a NULL `a`) | The SQL-standard NULL, for `IN` and for `NOT IN` | `false` for `IN` and `true` for `NOT IN`: `InOpValue.eval` returns false for a null probe unless the list holds a NULL. Visible through `COUNT(a IN (1, 5))` (Java 5, Go 3), measured by the same probe; a WHERE goes through a value predicate instead and is not measured |
 
 4.12.11 fixed three former entries, now removed from this table — they run as plain cross-engine
 equivalence in the corpus: PK literal-eq AND join predicate (`pk_literal_eq_in_join`) and 3-way join
@@ -1850,16 +1852,11 @@ a whole aggregate (`SUM(a) IS NULL`, `COUNT(*) IN (0)`) is applied to its value,
 (`conformance/predicated_aggregate_arg_java_probe_test.go`, live 4.14.2.0). Measured differences that
 remain, all on shapes Java mishandles or does not plan:
 
-- `COUNT(*) IN (0)` and `COUNT(*) IN (5)`: Java fails evaluating the aggregate at plan time (XXXXX
-  "unable to eval an aggregation function with eval()") and answers no row over an empty table. Go
-  answers `false`/`true` (and `true` over an empty table). `COUNT(*) IS NULL`, `BETWEEN` and
-  `SUM(a) IS NULL` agree.
+- `COUNT(*) IN (0)` and an IN list over a NULL operand are Java upstream bugs, listed under "Java
+  Upstream Bugs". `COUNT(*) IS NULL`, `BETWEEN` and `SUM(a) IS NULL` agree.
 - `SUM`/`MIN`/`MAX` of a boolean argument (`SUM(a IS NULL)`): both refuse at plan time with "unable to
   encapsulate aggregate operation due to type mismatch(es)"; Java XX000, Go 0A000, as for SUM over a
   STRING.
-- An IN list over a NULL operand: Java answers false (`a IN (1, 5)` over NULL is false, `NOT IN` over
-  NULL is false), Go the SQL-standard NULL. It is visible through `COUNT(a IN (1, 5))` (Java 5, Go 3);
-  a WHERE answers the same rows.
 - Grouped forms (`GROUP BY g` with `COUNT(a IS NULL)`, HAVING, ORDER BY over it) fall under "GROUP BY
   over unordered input": Java 0AF00 without an aggregate index, Go answers.
 
