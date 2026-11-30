@@ -17,13 +17,21 @@
 //     (relational/api, relational/core).
 //   - L7 (sqlDriverRoots): Relational database/sql driver (relational/sqldriver).
 //
+// Shared codec: fdb.dev/pkg/fdbgo/fdb/tuple (sharedCodecPackages, matched
+// exactly, not its subpackages) is sanctioned for the planner (R2) and L0
+// leaves. The planner and record layer exchange the same tuple.Tuple, UUID and
+// Versionstamp values and type-switch on them, so the codec cannot sit behind
+// aliases; Java's planner uses com.apple.foundationdb.tuple directly. Every
+// other fdbClientRoots import from those layers is still rejected.
+//
 // Enforced rules:
 //   - R1 (Record Layer _|_ Relational): all files (prod and _test.go) under
 //     recordLayerRoots must not import relationalRoots (baseline: r1Allow).
 //   - R2 (Pure Planner _|_ Storage & FDB): all files (prod and _test.go) under
 //     plannerRoots (L4) must not import fdbClientRoots (L1/L2) or
 //     recordLayerRoots outside plannerRoots and r2AllowedLeaves, blocking L4->L3
-//     and L4->L5 edges (baseline: r2Allow).
+//     and L4->L5 edges (empty baseline: r2Allow). The one exception is the
+//     shared-codec sanction above.
 //   - R3 (FDB Client _|_ Upper Layers): all files (prod and _test.go) under
 //     fdbClientRoots (L1/L2) must not import recordLayerRoots or relationalRoots
 //     (empty baseline: r3Allow).
@@ -39,7 +47,7 @@
 //   - L0 (L0 Leaves _|_ Upward Layers): all files (prod and _test.go) under
 //     r2AllowedLeaves (L0) must not import upward into storage (recordLayerRoots
 //     excluding r2AllowedLeaves), planner (L4), executor (L5), relational
-//     (L6/L7), or fdbClientRoots (L1/L2) (baseline: l0Allow).
+//     (L6/L7), or fdbClientRoots (L1/L2) (empty baseline: l0Allow); the shared-codec sanction above applies.
 //   - L3 (L3 Storage _|_ L4/L5 Planner & Executor in Prod): production files
 //     (!isTest) in L3 must not import plannerRoots (L4) or executorRoots (L5)
 //     (empty baseline: l3Allow).
@@ -72,6 +80,7 @@ import (
 	"go/ast"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -256,6 +265,17 @@ var (
 		"fdb.dev/recordlayer/metadatapb",
 		"fdb.dev/recordlayer/vectorcodec",
 	}
+	// sharedCodecPackages are fdbClientRoots packages sanctioned as a shared codec
+	// for the planner (L2/L4) and L0 leaf primitives. They exchange the same
+	// runtime tuple.Tuple, tuple.UUID and tuple.Versionstamp values with the
+	// record layer and type-switch on them, so type identity must be preserved
+	// (Java's planner likewise uses com.apple.foundationdb.tuple directly).
+	// Matching is exact: subpackages are not sanctioned. The accepted cost is
+	// that tuple imports pkg/fdbgo/fdb, so the planner depends on the fdb
+	// package transitively but never directly.
+	sharedCodecPackages = []string{
+		"fdb.dev/pkg/fdbgo/fdb/tuple",
+	}
 	repoTopDirs = []string{
 		"bench/",
 		"cmd/",
@@ -277,17 +297,7 @@ var (
 // retired rather than expanded. Keys are repo-relative file paths.
 var (
 	r1Allow = map[string]map[string]bool{}
-	r2Allow = map[string]map[string]bool{
-		"internal/recordlayer/query/plan/cascades/aggregate_index_entry_reader_test.go":    {"fdb.dev/pkg/fdbgo/fdb/tuple": true},
-		"internal/recordlayer/query/plan/cascades/values/index_entry_extraction_test.go":   {"fdb.dev/pkg/fdbgo/fdb/tuple": true},
-		"internal/recordlayer/query/plan/cascades/values/ordering_claim_test.go":           {"fdb.dev/pkg/fdbgo/fdb/tuple": true},
-		"internal/recordlayer/query/plan/cascades/values/value_index_entry_object.go":      {"fdb.dev/pkg/fdbgo/fdb/tuple": true},
-		"internal/recordlayer/query/plan/cascades/values/value_index_entry_object_test.go": {"fdb.dev/pkg/fdbgo/fdb/tuple": true},
-		"internal/recordlayer/query/plan/cascades/values/value_ordered_bytes.go":           {"fdb.dev/pkg/fdbgo/fdb/tuple": true},
-		"internal/recordlayer/query/plan/cascades/values/value_ordered_bytes_test.go":      {"fdb.dev/pkg/fdbgo/fdb/tuple": true},
-		"internal/recordlayer/query/plan/plans/load_by_keys.go":                            {"fdb.dev/pkg/fdbgo/fdb/tuple": true},
-		"internal/recordlayer/query/plan/plans/new_plans_test.go":                          {"fdb.dev/pkg/fdbgo/fdb/tuple": true},
-	}
+	r2Allow = map[string]map[string]bool{}
 	r3Allow = map[string]map[string]bool{}
 	r4Allow = map[string]map[string]bool{}
 	// r5Allow freezes the exact set of normalized packages allowed to import
@@ -328,10 +338,7 @@ var (
 		"internal/fdbgo/client/tx_metrics.go":   {"go.opentelemetry.io/otel/trace": true},
 		"pkg/fdbgo/fdb/database_options.go":     {"go.opentelemetry.io/otel/trace": true},
 	}
-	// l0Allow freezes the single existing upward dependency from an L0 leaf.
-	l0Allow = map[string]map[string]bool{
-		"internal/recordlayer/tupleordering/tupleordering.go": {"fdb.dev/pkg/fdbgo/fdb/tuple": true},
-	}
+	l0Allow = map[string]map[string]bool{}
 	l3Allow = map[string]map[string]bool{}
 	l6Allow = map[string]map[string]bool{}
 	r7Allow = map[string]map[string]bool{}
@@ -470,7 +477,15 @@ func normalizePkgPath(pkgPath string) string {
 	return strings.TrimSuffix(pkgPath, "_test")
 }
 
+// isSharedCodec reports whether imp is exactly a sanctioned shared codec package.
+func isSharedCodec(imp string) bool {
+	return slices.Contains(sharedCodecPackages, imp)
+}
+
 func isR2Forbidden(imp string) bool {
+	if isSharedCodec(imp) {
+		return false
+	}
 	if withinAny(imp, fdbClientRoots) {
 		return true
 	}
@@ -484,6 +499,9 @@ func isR2Forbidden(imp string) bool {
 }
 
 func isL0Forbidden(imp string) bool {
+	if isSharedCodec(imp) {
+		return false
+	}
 	if withinAny(imp, fdbClientRoots) || withinAny(imp, relationalRoots) {
 		return true
 	}
