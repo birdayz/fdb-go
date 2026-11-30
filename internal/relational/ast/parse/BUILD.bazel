@@ -1,0 +1,54 @@
+# gazelle:default_visibility //:__subpackages__
+
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+package(default_visibility = ["//:__subpackages__"])
+
+go_library(
+    name = "parse",
+    srcs = [
+        "lift.go",
+        "parse.go",
+        "parse_ddl.go",
+        "parse_ddl_types.go",
+        "parse_expr.go",
+        "parse_func.go",
+        "parse_query.go",
+        "parse_stmt.go",
+    ],
+    importpath = "fdb.dev/internal/relational/ast/parse",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//internal/relational/ast",
+        "//internal/relational/parser",
+        "//internal/relational/parser/gen",
+        "//internal/unicode15",
+        "@com_github_antlr4_go_antlr_v4//:antlr",
+    ],
+)
+
+go_test(
+    name = "parse_test",
+    srcs = [
+        "corpus_test.go",
+        "followups_test.go",
+        "kinds_test.go",
+        "parse_test.go",
+        "spans_test.go",
+        "tokens_fold_test.go",
+        "tokens_test.go",
+        "walk_test.go",
+    ],
+    data = glob(["*.go"]) + [
+        # keep: TestParseAPIHasNoANTLR parses the package sources
+        "testdata/repo_sql_corpus.txt",
+        "//third_party/apple/fdb-record-layer:yamsql_corpus",  # keep
+    ],
+    deps = [
+        ":parse",
+        "//internal/relational/ast",
+        "//internal/relational/parser",
+        "//internal/relational/relapi",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
+)
