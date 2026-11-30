@@ -105,6 +105,7 @@ func (r *Resolver) observePredicate(o *WalkObserver, ctx antlrgen.IExpressionCon
 		return r.walkPredicateEntry(ctx)
 	}
 	rp := o.before(r, WalkKindPredicate, ctx)
+	_, rp.where = ctx.GetParent().(antlrgen.IWhereExprContext)
 	p, err := r.walkPredicateEntry(ctx)
 	rp.Ordinal = r.nextOrdinal
 	o.Done(WalkKindPredicate, ctx, WalkResult{Predicate: p, Err: err, Replay: rp})

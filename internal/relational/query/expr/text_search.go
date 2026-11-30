@@ -38,6 +38,11 @@ func (r *Resolver) walkTextFunction(name string, typ predicates.ComparisonType, 
 	if err != nil {
 		return nil, err
 	}
+	return r.textFunctionValue(name, typ, args)
+}
+
+// textFunctionValue is walkTextFunction over the walked arguments.
+func (r *Resolver) textFunctionValue(name string, typ predicates.ComparisonType, args []values.Value) (values.Value, error) {
 	arity := 2
 	if typ == predicates.ComparisonTextContainsAllWithin {
 		arity = 3

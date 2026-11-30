@@ -10,9 +10,7 @@ import (
 )
 
 // walkFunctionCallAST is walkAtomInner's FunctionCallExpressionAtom arm, and
-// the specific functions of the grammar that the ANTLR walker refuses. The
-// calls of a user-defined function, a window function and a vector distance
-// belong to a later PR and stop the walk with their own family.
+// the specific functions of the grammar that the ANTLR walker refuses.
 func (r *Resolver) walkFunctionCallAST(e ast.Expr, pos walkPos) (values.Value, error) {
 	switch c := e.(type) {
 	case *ast.CastExpr:
@@ -24,11 +22,14 @@ func (r *Resolver) walkFunctionCallAST(e ast.Expr, pos walkPos) (values.Value, e
 			r.hit(famAggregate, pos)
 			return r.walkAggregateAST(c)
 		case ast.FuncBuiltin:
-			if _, distance := distanceOperatorForFunc(c.Name().Name); distance {
-				return nil, notPorted(famVectorDistance, c)
-			}
-			r.hit(famFunction, pos)
+			r.hit(funcCallFamily(c), pos)
 			return r.walkScalarFunctionAST(c)
+		case ast.FuncUserDefined:
+			r.hit(famUserFunction, pos)
+			return r.walkUserFunctionAST(c)
+		case ast.FuncWindow:
+			r.hit(famWindow, pos)
+			return r.walkWindowAST(c)
 		case ast.FuncSpecific:
 			// CURRENT_DATE and the other no-argument functions; CHAR is no
 			// SimpleFunctionCall and the ANTLR walker refuses it.
@@ -38,7 +39,7 @@ func (r *Resolver) walkFunctionCallAST(e ast.Expr, pos walkPos) (values.Value, e
 			r.hit(famFunction, pos)
 			return simpleFunctionValue(c.Name().Name)
 		}
-		return nil, notPorted(exprFamily(c), c)
+		return nil, unsupportedShape(c)
 	}
 	// POSITION, SUBSTR, TRIM, EXTRACT and VALUES(col) are SpecificFunctions the
 	// ANTLR walker has no arm for.

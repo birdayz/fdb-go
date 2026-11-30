@@ -143,7 +143,7 @@ func TestASTWalkerMatchesTheANTLRWalkerOnTheGrammarPredicatesAndConstructors(t *
 }
 
 // Every family of PR4 is walked, and only the node kinds a later PR ports
-// (function, CASE, EXISTS, subquery) stop the AST walker.
+// (CASE, EXISTS, subquery) stop the AST walker.
 func TestASTWalkerPR4FamiliesAreAllPorted(t *testing.T) {
 	t.Parallel()
 	ported := map[string]bool{}
@@ -155,7 +155,7 @@ func TestASTWalkerPR4FamiliesAreAllPorted(t *testing.T) {
 			t.Errorf("family %q is not ported", f)
 		}
 	}
-	for _, f := range []string{"user-function", "window", "vector-distance", "case", "exists-subquery", "keyword"} {
+	for _, f := range []string{"case", "exists-subquery", "keyword"} {
 		if ported[f] {
 			t.Errorf("family %q is reported ported", f)
 		}

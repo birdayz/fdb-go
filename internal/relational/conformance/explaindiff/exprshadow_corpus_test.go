@@ -11,9 +11,12 @@ import (
 // unreachedFamilies are the cells of the family floor this corpus cannot fill:
 // none of its walker calls of that entry kind carries the node (no call has a
 // subscript at all, none an ARRAY constructor in a WHERE, none a record or an
-// aggregate in a projection). None is hidden under a node the AST walker skips:
-// the cells that waited for the functions to be ported are filled now. Each is
-// dropped (the floor fails when it is stale) once the corpus reaches it.
+// aggregate in a projection, and none a window function or a vector distance:
+// the legacy walker enters neither anywhere in the corpus, and the only window
+// text in it is refused before the walker). None is hidden under a node the AST
+// walker skips: the cells that waited for the functions to be ported are
+// filled now. Each is dropped (the floor fails when it is stale) once the
+// corpus reaches it.
 var unreachedFamilies = []exprshadow.FloorExemption{
 	{Kind: expr.WalkKindPredicate, Family: "array"},
 	{Kind: expr.WalkKindPredicate, Family: "subscript"},
@@ -21,6 +24,12 @@ var unreachedFamilies = []exprshadow.FloorExemption{
 	{Kind: expr.WalkKindProjection, Family: "subscript"},
 	{Kind: expr.WalkKindProjection, Family: "record"},
 	{Kind: expr.WalkKindProjection, Family: "aggregate"},
+	{Kind: expr.WalkKindPredicate, Family: "window"},
+	{Kind: expr.WalkKindExpression, Family: "window"},
+	{Kind: expr.WalkKindProjection, Family: "window"},
+	{Kind: expr.WalkKindPredicate, Family: "vector-distance"},
+	{Kind: expr.WalkKindExpression, Family: "vector-distance"},
+	{Kind: expr.WalkKindProjection, Family: "vector-distance"},
 }
 
 // TestExprShadowPairsWalkerCallsOverYamsqlCorpus plans the whole yamsql corpus

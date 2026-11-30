@@ -16,9 +16,25 @@ import (
 // exprshadow compares call by call. A node kind it does not walk yet fails with
 // a *NotPortedError, never with a guess.
 
-// WalkPredicateAST is WalkPredicate over an AST expression.
+// WalkPredicateAST is WalkPredicate over an AST expression that is not the
+// expression of a WHERE clause.
 func (r *Resolver) WalkPredicateAST(e ast.Expr) (predicates.QueryPredicate, error) {
 	return r.walkPredicateAST(e)
+}
+
+// WalkWherePredicateAST is WalkPredicate over the expression of a WHERE clause.
+// The ANTLR walker knows that position from the parent of the context; an AST
+// expression has no parent, so the caller says. A WHERE expression may not hold
+// a windowed value.
+func (r *Resolver) WalkWherePredicateAST(e ast.Expr) (predicates.QueryPredicate, error) {
+	pred, err := r.walkPredicateAST(e)
+	if err != nil || e == nil {
+		return pred, err
+	}
+	if err := rejectWindowedValueInWhere(pred); err != nil {
+		return nil, err
+	}
+	return pred, nil
 }
 
 // WalkExpressionAST is WalkExpression over an AST expression.
@@ -35,8 +51,8 @@ func (r *Resolver) WalkExpressionForProjectionAST(e ast.Expr) (values.Value, err
 // astFamily groups the AST expression kinds by the PR that ports them.
 type astFamily string
 
-// The families of the AST expression kinds. The families up to famAggregate are
-// walked; every other family fails with a *NotPortedError that names it.
+// The families of the AST expression kinds. The families up to famVectorDistance
+// are walked; every other family fails with a *NotPortedError that names it.
 const (
 	famLiteral    astFamily = "literal"
 	famParam      astFamily = "param"
@@ -53,18 +69,18 @@ const (
 	famFunction   astFamily = "function"
 	famCast       astFamily = "cast"
 	famAggregate  astFamily = "aggregate"
-	famCase       astFamily = "case"
-	famSubquery   astFamily = "exists-subquery"
-	famKeyword    astFamily = "keyword"
 
-	// The calls a later PR ports, each with its own family so that the harness
-	// tallies them apart: user-defined calls (which include named arguments, the
-	// SQL-function argument, macros, CARDINALITY and the text search functions,
-	// all spelled as a bare-name call), window functions and the vector
-	// distance functions.
+	// User-defined calls (which include named arguments, the SQL-function
+	// argument, macros, CARDINALITY and the text search functions, all spelled
+	// as a bare-name call), window functions and the vector distance functions
+	// each have a family of their own so that the harness tallies them apart.
 	famUserFunction   astFamily = "user-function"
 	famWindow         astFamily = "window"
 	famVectorDistance astFamily = "vector-distance"
+
+	famCase     astFamily = "case"
+	famSubquery astFamily = "exists-subquery"
+	famKeyword  astFamily = "keyword"
 )
 
 // PortedFamilies names the families the AST walker walks.
@@ -73,6 +89,7 @@ func PortedFamilies() []string {
 		string(famLiteral), string(famParam), string(famColumn), string(famParen), string(famLogic), string(famComparison),
 		string(famPredicate), string(famArithmetic), string(famArray), string(famSubscript), string(famRecord),
 		string(famFunction), string(famCast), string(famAggregate),
+		string(famUserFunction), string(famWindow), string(famVectorDistance),
 	}
 }
 

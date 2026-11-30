@@ -45,8 +45,16 @@ func (r *Resolver) walkPredicateEntry(ctx antlrgen.IExpressionContext) (predicat
 	if _, where := ctx.GetParent().(antlrgen.IWhereExprContext); !where {
 		return pred, nil
 	}
-	// ExpressionVisitor.visitWhereExpr rejects WindowedValue in the resolved
-	// expression, before the distance-rank comparison is lowered for planning.
+	if err := rejectWindowedValueInWhere(pred); err != nil {
+		return nil, err
+	}
+	return pred, nil
+}
+
+// rejectWindowedValueInWhere is ExpressionVisitor.visitWhereExpr's rejection of
+// a WindowedValue in the resolved expression, before the distance-rank
+// comparison is lowered for planning.
+func rejectWindowedValueInWhere(pred predicates.QueryPredicate) error {
 	found := false
 	check := func(v values.Value) {
 		values.WalkValue(v, func(n values.Value) bool {
@@ -67,9 +75,9 @@ func (r *Resolver) walkPredicateEntry(ctx antlrgen.IExpressionContext) (predicat
 		return !found
 	})
 	if found {
-		return nil, api.NewError(api.ErrCodeWindowingError, "window functions are not allowed in WHERE")
+		return api.NewError(api.ErrCodeWindowingError, "window functions are not allowed in WHERE")
 	}
-	return pred, nil
+	return nil
 }
 
 func (r *Resolver) walkPredicate(ctx antlrgen.IExpressionContext) (predicates.QueryPredicate, error) {

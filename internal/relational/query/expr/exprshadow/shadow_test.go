@@ -9,6 +9,7 @@ import (
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/expr"
+	"fdb.dev/internal/relational/relapi"
 )
 
 // These tests share the process-wide observer and tallies, so none is parallel.
@@ -21,11 +22,16 @@ func shadowOf(t *testing.T) ShadowReport {
 func TestShadowMatchesAPortedWalkAndTalliesItsFamilies(t *testing.T) {
 	withHarness(t)
 	r := newResolver(t)
-	if _, err := r.WalkPredicate(whereExpr(t, "SELECT id FROM users WHERE (id = 1 AND active) OR NOT active OR id IN (1, 2) AND [1, 2][0] + 1 = 3 AND (id, 2) IS NULL AND CAST(id AS BIGINT) = abs(id) AND COUNT(*) = 1")); err != nil {
+	if _, err := r.WalkPredicate(whereExpr(t, "SELECT id FROM users WHERE (id = 1 AND active) OR NOT active OR id IN (1, 2) AND [1, 2][0] + 1 = 3 AND (id, 2) IS NULL AND CAST(id AS BIGINT) = abs(id) AND COUNT(*) = 1 AND cardinality([1]) = 1 AND euclidean_distance(id, id) = 1")); err != nil {
+		t.Fatal(err)
+	}
+	// A windowed value is refused in a WHERE clause only, so it walks in the
+	// select item of another statement.
+	if _, err := r.WalkPredicate(firstExpr(t, "SELECT ROW_NUMBER() OVER (PARTITION BY id ORDER BY euclidean_distance(id, id)) <= 1 FROM users")); err != nil {
 		t.Fatal(err)
 	}
 	sh := shadowOf(t)
-	if sh.Compared[expr.WalkKindPredicate] != 1 || sh.Matched[expr.WalkKindPredicate] != 1 || sh.SkippedTotal() != 0 || sh.TotalMismatches() != 0 {
+	if sh.Compared[expr.WalkKindPredicate] != 2 || sh.Matched[expr.WalkKindPredicate] != 2 || sh.SkippedTotal() != 0 || sh.TotalMismatches() != 0 {
 		t.Fatalf("compared %v matched %v skipped %d mismatches %v:\n%s", sh.Compared, sh.Matched, sh.SkippedTotal(), sh.Mismatches, Snapshot())
 	}
 	for _, fam := range expr.PortedFamilies() {
@@ -39,19 +45,43 @@ func TestShadowMatchesAPortedWalkAndTalliesItsFamilies(t *testing.T) {
 	}
 }
 
+// The replay is told that a walk was of a WHERE clause's expression, as the
+// ANTLR walker reads it off the parent of the context: a windowed value is
+// refused there and accepted in a select item, on both sides.
+func TestShadowTellsTheASTWalkerAWhereClauseFromTheParent(t *testing.T) {
+	withHarness(t)
+	r := newResolver(t)
+	const cond = "ROW_NUMBER() OVER (ORDER BY euclidean_distance(id, id)) <= 1"
+	_, err := r.WalkPredicate(whereExpr(t, "SELECT id FROM users WHERE "+cond))
+	var apiErr *api.Error
+	if !errors.As(err, &apiErr) || apiErr.Code != api.ErrCodeWindowingError {
+		t.Fatalf("the ANTLR walk of a WHERE clause gave %v, want the windowing error", err)
+	}
+	if sh := shadowOf(t); sh.Compared[expr.WalkKindPredicate] != 1 || sh.Matched[expr.WalkKindPredicate] != 1 || sh.TotalMismatches() != 0 {
+		t.Fatalf("the WHERE walk: compared %v matched %v mismatches %v:\n%s", sh.Compared, sh.Matched, sh.Mismatches, Snapshot())
+	}
+	if _, err := r.WalkPredicate(firstExpr(t, "SELECT "+cond+" FROM users")); err != nil {
+		t.Fatalf("a select item refused a windowed value: %v", err)
+	}
+	if sh := shadowOf(t); sh.Compared[expr.WalkKindPredicate] != 2 || sh.Matched[expr.WalkKindPredicate] != 2 || sh.TotalMismatches() != 0 {
+		t.Fatalf("the select walk: compared %v matched %v mismatches %v:\n%s", sh.Compared, sh.Matched, sh.Mismatches, Snapshot())
+	}
+}
+
 func TestShadowTalliesAnUnportedWalkAsSkippedNeverMatched(t *testing.T) {
 	withHarness(t)
 	r := newResolver(t)
-	for _, sql := range []string{"SELECT cardinality(id) FROM users", "SELECT CASE WHEN active THEN 1 END FROM users"} {
-		// cardinality(id) is no array: the ANTLR walk fails, the AST walk is skipped.
+	for _, sql := range []string{"SELECT EXISTS (SELECT 1 FROM users) FROM users", "SELECT CASE WHEN active THEN 1 END FROM users"} {
+		// The ANTLR walk may fail for want of a subquery planner: the AST walk is
+		// skipped either way.
 		_, _ = r.WalkExpression(firstExpr(t, sql))
 	}
 	sh := shadowOf(t)
 	if sh.Compared[expr.WalkKindExpression] != 0 || sh.Matched[expr.WalkKindExpression] != 0 {
 		t.Errorf("an unported walk was counted: compared %v matched %v", sh.Compared, sh.Matched)
 	}
-	if sh.Skipped[SkipCell{expr.WalkKindExpression, "user-function"}] != 1 || sh.Skipped[SkipCell{expr.WalkKindExpression, "case"}] != 1 {
-		t.Errorf("skipped %v, want one user-function and one case", sh.Skipped)
+	if sh.Skipped[SkipCell{expr.WalkKindExpression, "exists-subquery"}] != 1 || sh.Skipped[SkipCell{expr.WalkKindExpression, "case"}] != 1 {
+		t.Errorf("skipped %v, want one exists-subquery and one case", sh.Skipped)
 	}
 	if msg := Snapshot().FloorFailures(); msg != "" {
 		t.Errorf("a skipped call failed the floors: %s", msg)
