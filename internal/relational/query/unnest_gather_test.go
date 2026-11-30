@@ -87,7 +87,7 @@ func TestGatheredSeedShape(t *testing.T) {
 
 	j, u := gatheredFixture(t, tr, "EL", "ORD")
 	innerCorr := values.NamedCorrelationIdentifier("EL")
-	sel := tr.translateGatheredUnnestCluster(translateCtx{}, j, u, innerCorr, values.NotNullLong, unnestTrailing)
+	sel := tr.translateGatheredUnnestCluster(translateCtx{}, j, u, innerCorr, values.NotNullLong, unnestTrailing).expr
 	if sel == nil {
 		t.Fatal("a gated 2-source cluster + owned unnest must gather, got nil (declined)")
 	}
@@ -159,7 +159,7 @@ func TestGatheredDeclineBoundary(t *testing.T) {
 	onLeft := logical.NewJoinWithPredicate(scan("SRC", "s"), scan("AUX", "x"), logical.JoinInner,
 		corrEq(t, "x", "XID", "s", "SID"))
 	jOn := logical.NewJoin(onLeft, uOn, logical.JoinInner, "")
-	gotOn := tr.translateGatheredUnnestCluster(translateCtx{}, jOn, uOn, innerCorr, values.NotNullLong, unnestTrailing)
+	gotOn := tr.translateGatheredUnnestCluster(translateCtx{}, jOn, uOn, innerCorr, values.NotNullLong, unnestTrailing).expr
 	if gotOn == nil {
 		t.Fatal("an ON-carrying cluster must GATHER")
 	}
@@ -178,7 +178,7 @@ func TestGatheredDeclineBoundary(t *testing.T) {
 	// SelectExpression, no nested projection.
 	uDup := rawSRCArrayUnnest(t, tr, "EL", "")
 	jDup := logical.NewJoin(inner(scan("SRC", "s"), scan("SRC", "s2")), uDup, logical.JoinInner, "")
-	gotDup := tr.translateGatheredUnnestCluster(translateCtx{}, jDup, uDup, innerCorr, values.NotNullLong, unnestTrailing)
+	gotDup := tr.translateGatheredUnnestCluster(translateCtx{}, jDup, uDup, innerCorr, values.NotNullLong, unnestTrailing).expr
 	if gotDup == nil {
 		t.Fatal("cross-leg duplicate column names between two non-box legs must GATHER via the raw seed, not decline")
 	}
@@ -196,7 +196,7 @@ func TestGatheredDeclineBoundary(t *testing.T) {
 	uBox := rawSRCArrayUnnest(t, tr, "EL", "")
 	boxLeg := logical.NewJoin(scan("SRC2", "s2"), scan("AUX", "x"), logical.JoinFull, "")
 	jBox := logical.NewJoin(inner(boxLeg, scan("SRC", "s")), uBox, logical.JoinInner, "")
-	gotBox := tr.translateGatheredUnnestCluster(translateCtx{}, jBox, uBox, innerCorr, values.NotNullLong, unnestTrailing)
+	gotBox := tr.translateGatheredUnnestCluster(translateCtx{}, jBox, uBox, innerCorr, values.NotNullLong, unnestTrailing).expr
 	if _, ok := gotBox.(*expressions.SelectExpression); !ok {
 		t.Fatalf("a box-involved CROSS-LEG dup must GATHER the raw seed, got %T", gotBox)
 	}
@@ -210,7 +210,7 @@ func TestGatheredDeclineBoundary(t *testing.T) {
 	uWithin := rawSRCArrayUnnest(t, tr, "EL", "")
 	withinBox := logical.NewJoin(scan("SRC2", "s2"), scan("AUX2", "y"), logical.JoinFull, "")
 	jWithin := logical.NewJoin(inner(withinBox, scan("SRC", "s")), uWithin, logical.JoinInner, "")
-	gotWithin := tr.translateGatheredUnnestCluster(translateCtx{}, jWithin, uWithin, innerCorr, values.NotNullLong, unnestTrailing)
+	gotWithin := tr.translateGatheredUnnestCluster(translateCtx{}, jWithin, uWithin, innerCorr, values.NotNullLong, unnestTrailing).expr
 	if _, ok := gotWithin.(*expressions.SelectExpression); !ok {
 		t.Fatalf("a WITHIN-box dup (two same-named columns in ONE box) must GATHER the raw seed, got %T", gotWithin)
 	}
@@ -225,7 +225,7 @@ func TestGatheredDeclineBoundary(t *testing.T) {
 	// underAggregate, and both now gather the raw seed.
 	uGrouped := rawSRCArrayUnnest(t, tr, "EL", "")
 	jGrouped := logical.NewJoin(inner(scan("SRC", "s"), scan("SRC", "s2")), uGrouped, logical.JoinInner, "")
-	gotGrouped := tr.translateGatheredUnnestCluster(translateCtx{underAggregate: true}, jGrouped, uGrouped, innerCorr, values.NotNullLong, unnestTrailing)
+	gotGrouped := tr.translateGatheredUnnestCluster(translateCtx{underAggregate: true}, jGrouped, uGrouped, innerCorr, values.NotNullLong, unnestTrailing).expr
 	if _, ok := gotGrouped.(*expressions.SelectExpression); !ok {
 		t.Fatalf("a GROUPED non-box cross-leg dup must GATHER via the un-collapse (raw SelectExpression), got %T", gotGrouped)
 	}
@@ -236,7 +236,7 @@ func TestGatheredDeclineBoundary(t *testing.T) {
 	// qualified read to the ELEMENT leg (last-binding-wins preserved).
 	uShadow := rawSRCArrayUnnest(t, tr, "V", "")
 	jShadow := logical.NewJoin(inner(scan("SRC", "s"), scan("AUX", "x")), uShadow, logical.JoinInner, "")
-	if got := tr.translateGatheredUnnestCluster(translateCtx{}, jShadow, uShadow, values.NamedCorrelationIdentifier("V"), values.NotNullLong, unnestTrailing); got == nil {
+	if got := tr.translateGatheredUnnestCluster(translateCtx{}, jShadow, uShadow, values.NamedCorrelationIdentifier("V"), values.NotNullLong, unnestTrailing).expr; got == nil {
 		t.Fatal("an element alias shadowing an outer column must GATHER")
 	}
 
@@ -249,14 +249,14 @@ func TestGatheredDeclineBoundary(t *testing.T) {
 	jLeft := logical.NewJoin(
 		inner(scan("SRC", "s"), scan("SRC", "s")),
 		uLeft, logical.JoinInner, "")
-	if got := tr.translateGatheredUnnestCluster(translateCtx{}, jLeft, uLeft, innerCorr, values.NotNullLong, unnestTrailing); got != nil {
+	if got := tr.translateGatheredUnnestCluster(translateCtx{}, jLeft, uLeft, innerCorr, values.NotNullLong, unnestTrailing).expr; got != nil {
 		t.Fatal("an UNGATED (duplicate-binding) cluster must DECLINE")
 	}
 
 	// (e) SINGLE-SOURCE left: the binary unnest-seed path owns N=1.
 	uSingle := rawSRCArrayUnnest(t, tr, "EL", "")
 	jSingle := logical.NewJoin(scan("SRC", "s"), uSingle, logical.JoinInner, "")
-	if got := tr.translateGatheredUnnestCluster(translateCtx{}, jSingle, uSingle, innerCorr, values.NotNullLong, unnestTrailing); got != nil {
+	if got := tr.translateGatheredUnnestCluster(translateCtx{}, jSingle, uSingle, innerCorr, values.NotNullLong, unnestTrailing).expr; got != nil {
 		t.Fatal("a single-source outer must DECLINE the gather (the binary seed owns it)")
 	}
 
@@ -267,7 +267,7 @@ func TestGatheredDeclineBoundary(t *testing.T) {
 	}}
 	uNoOwner, _ := rawBoundUnnest(t, []string{"z", "ORDER_ID"}, "EL", "", "Z", foreignLayout, 0)
 	jNoOwner := logical.NewJoin(inner(scan("SRC", "s"), scan("AUX", "x")), uNoOwner, logical.JoinInner, "")
-	if got := tr.translateGatheredUnnestCluster(translateCtx{}, jNoOwner, uNoOwner, innerCorr, values.NotNullLong, unnestTrailing); got != nil {
+	if got := tr.translateGatheredUnnestCluster(translateCtx{}, jNoOwner, uNoOwner, innerCorr, values.NotNullLong, unnestTrailing).expr; got != nil {
 		t.Fatal("a foreign bound owner must DECLINE")
 	}
 
@@ -278,7 +278,7 @@ func TestGatheredDeclineBoundary(t *testing.T) {
 	}}
 	uDeep, _ := rawBoundUnnest(t, []string{"s", "A", "B"}, "EL", "", "S", mismatchedLayout, 0)
 	jDeep := logical.NewJoin(inner(scan("SRC", "s"), scan("AUX", "x")), uDeep, logical.JoinInner, "")
-	if got := tr.translateGatheredUnnestCluster(translateCtx{}, jDeep, uDeep, innerCorr, values.NotNullLong, unnestTrailing); got != nil {
+	if got := tr.translateGatheredUnnestCluster(translateCtx{}, jDeep, uDeep, innerCorr, values.NotNullLong, unnestTrailing).expr; got != nil {
 		t.Fatal("a bound collection with a mismatched source window must DECLINE")
 	}
 }
@@ -291,7 +291,7 @@ func TestGatheredMixedElementSkipsAssert(t *testing.T) {
 	tr := newDisjointUnnestTranslator(t)
 
 	j, u := gatheredFixture(t, tr, "EL", "")
-	sel := tr.translateGatheredUnnestCluster(translateCtx{}, j, u, values.NamedCorrelationIdentifier("EL"), values.NotNullLong, unnestTrailing)
+	sel := tr.translateGatheredUnnestCluster(translateCtx{}, j, u, values.NamedCorrelationIdentifier("EL"), values.NotNullLong, unnestTrailing).expr
 	if sel == nil {
 		t.Fatal("the no-AT gathered form must translate")
 	}
@@ -409,7 +409,7 @@ func TestEnclosedRotation(t *testing.T) {
 		t.Fatalf("unnestPos = %d, want 1 (`FROM SRC, SRC.arr, AUX` — one plain leg precedes)", pos)
 	}
 
-	sel := tr.translateEnclosedUnnestGather(translateCtx{}, root)
+	sel := tr.translateEnclosedUnnestGather(translateCtx{}, root, nil)
 	if sel == nil {
 		t.Fatal("the enclosed dispatch must gather, got nil")
 	}
@@ -520,7 +520,7 @@ func TestEnclosedRotationONElementRewrite(t *testing.T) {
 	onPred := chainEqPredLocal(t, "x", "V", "EL", "EL") // B.V = EL — references the element
 	root := logical.NewJoinWithPredicate(unnestJoin, scan("AUX", "x"), logical.JoinInner, onPred)
 
-	sel := tr.translateEnclosedUnnestGather(translateCtx{}, root)
+	sel := tr.translateEnclosedUnnestGather(translateCtx{}, root, nil)
 	if sel == nil {
 		t.Fatal("the ON-carrying enclosed cluster must gather")
 	}
@@ -577,7 +577,7 @@ func TestEnclosedRotationThreeLegsMidUnnest(t *testing.T) {
 		t.Fatalf("rotate: ok=%v pos=%d, want ok with unnestPos 1 (one plain leg precedes)", ok, pos)
 	}
 
-	sel := tr.translateEnclosedUnnestGather(translateCtx{}, root)
+	sel := tr.translateEnclosedUnnestGather(translateCtx{}, root, nil)
 	if sel == nil {
 		t.Fatal("the 3-plain-leg mid-unnest cluster must gather")
 	}
@@ -614,7 +614,7 @@ func TestBoxLegOwnerGathers(t *testing.T) {
 	u := rawSRCArrayUnnest(t, tr, "EL", "ORD")
 	j := logical.NewJoin(left, u, logical.JoinInner, "")
 	innerCorr := values.NamedCorrelationIdentifier("EL")
-	sel := tr.translateGatheredUnnestCluster(translateCtx{}, j, u, innerCorr, values.NotNullLong, unnestTrailing)
+	sel := tr.translateGatheredUnnestCluster(translateCtx{}, j, u, innerCorr, values.NotNullLong, unnestTrailing).expr
 	if sel == nil {
 		t.Fatal("a buried box-leg owner must GATHER (class 1), got nil (declined)")
 	}
@@ -704,7 +704,7 @@ func TestOuterBoxLeftGathers(t *testing.T) {
 	u := rawSRCArrayUnnest(t, tr, "EL", "ORD")
 	j := logical.NewJoin(box, u, logical.JoinInner, "")
 	innerCorr := values.NamedCorrelationIdentifier("EL")
-	sel := tr.translateGatheredUnnestCluster(translateCtx{}, j, u, innerCorr, values.NotNullLong, unnestTrailing)
+	sel := tr.translateGatheredUnnestCluster(translateCtx{}, j, u, innerCorr, values.NotNullLong, unnestTrailing).expr
 	if sel == nil {
 		t.Fatal("an outer box as unnest-left must GATHER as one leg (class 1), got nil")
 	}
@@ -744,7 +744,7 @@ func TestDupAliasOwnerFirstMatch(t *testing.T) {
 	u := rawSRCArrayUnnest(t, tr, "EL", "ORD")
 	j := logical.NewJoin(inner(first, second), u, logical.JoinInner, "")
 	innerCorr := values.NamedCorrelationIdentifier("EL")
-	sel := tr.translateGatheredUnnestCluster(translateCtx{}, j, u, innerCorr, values.NotNullLong, unnestTrailing)
+	sel := tr.translateGatheredUnnestCluster(translateCtx{}, j, u, innerCorr, values.NotNullLong, unnestTrailing).expr
 	if sel == nil {
 		t.Fatal("a dup-alias cluster with distinct bindings must GATHER, got nil")
 	}
@@ -776,7 +776,7 @@ func TestOpaqueBoxNestedClusterPredsStayInside(t *testing.T) {
 	box := logical.NewJoin(scan("SRC", "s"), innerCluster, logical.JoinLeft, "")
 	u := rawSRCArrayUnnest(t, tr, "EL", "")
 	j := logical.NewJoin(box, u, logical.JoinInner, "")
-	sel := tr.translateGatheredUnnestCluster(translateCtx{}, j, u, values.NamedCorrelationIdentifier("EL"), values.NotNullLong, unnestTrailing)
+	sel := tr.translateGatheredUnnestCluster(translateCtx{}, j, u, values.NamedCorrelationIdentifier("EL"), values.NotNullLong, unnestTrailing).expr
 	if sel == nil {
 		t.Fatal("a nested-cluster opaque box must GATHER, got nil")
 	}
@@ -815,7 +815,7 @@ func TestGatheredOuterConjunctCoupling(t *testing.T) {
 		j := logical.NewJoin(box, u, logical.JoinInner, "")
 
 		trClear := newDisjointUnnestTranslator(t)
-		clear := trClear.translateGatheredUnnestCluster(translateCtx{unnestBoxLegConjunct: boxConjNone}, j, u, innerCorr, values.NotNullLong, unnestTrailing)
+		clear := trClear.translateGatheredUnnestCluster(translateCtx{unnestBoxLegConjunct: boxConjNone}, j, u, innerCorr, values.NotNullLong, unnestTrailing).expr
 		if clear == nil {
 			t.Fatalf("%v box, verdict None: must GATHER (got nil) — the decline must fire ONLY on Unbakeable", kind)
 		}
@@ -825,7 +825,8 @@ func TestGatheredOuterConjunctCoupling(t *testing.T) {
 		}
 
 		trBake := newDisjointUnnestTranslator(t)
-		baked := trBake.translateGatheredUnnestCluster(translateCtx{unnestBoxLegConjunct: boxConjBakeable}, j, u, innerCorr, values.NotNullLong, unnestTrailing)
+		bakedGather := trBake.translateGatheredUnnestCluster(translateCtx{unnestBoxLegConjunct: boxConjBakeable}, j, u, innerCorr, values.NotNullLong, unnestTrailing)
+		baked := bakedGather.expr
 		if baked == nil {
 			t.Fatalf("%v box, BAKEABLE: must GATHER (got nil) — B2 admits bakeable conjuncts; a `!= boxConjNone` blanket decline regressed", kind)
 		}
@@ -833,12 +834,12 @@ func TestGatheredOuterConjunctCoupling(t *testing.T) {
 			t.Fatalf("%v box, BAKEABLE: gathered seed must be the ordinal RC, got %T",
 				kind, baked.(*expressions.SelectExpression).GetResultValue())
 		}
-		if _, hasRecord := trBake.unnestGatherBoxLegTypes[j]; !hasRecord {
+		if bakedGather.boxLegTypes == nil {
 			t.Fatalf("%v box, BAKEABLE: gather must RECORD its legTypes for the merge-site bake (one-authority law), found no record", kind)
 		}
 
 		trSet := newDisjointUnnestTranslator(t)
-		if got := trSet.translateGatheredUnnestCluster(translateCtx{unnestBoxLegConjunct: boxConjUnbakeable}, j, u, innerCorr, values.NotNullLong, unnestTrailing); got != nil {
+		if got := trSet.translateGatheredUnnestCluster(translateCtx{unnestBoxLegConjunct: boxConjUnbakeable}, j, u, innerCorr, values.NotNullLong, unnestTrailing).expr; got != nil {
 			t.Fatalf("%v box, UNBAKEABLE: must DECLINE to name-model (got %T) — the conjunct merges by name over a positional gather with no per-leg window; gathering malforms", kind, got)
 		}
 	}
@@ -854,7 +855,7 @@ func TestGatheredOuterConjunctCoupling(t *testing.T) {
 	uInner := rawSRCArrayUnnest(t, tr, "EL", "ORD")
 	jInner := logical.NewJoin(innerCluster, uInner, logical.JoinInner, "")
 	trInner := newDisjointUnnestTranslator(t)
-	got := trInner.translateGatheredUnnestCluster(translateCtx{unnestBoxLegConjunct: boxConjUnbakeable}, jInner, uInner, innerCorr, values.NotNullLong, unnestTrailing)
+	got := trInner.translateGatheredUnnestCluster(translateCtx{unnestBoxLegConjunct: boxConjUnbakeable}, jInner, uInner, innerCorr, values.NotNullLong, unnestTrailing).expr
 	if got == nil {
 		t.Fatal("INNER cluster, UNBAKEABLE: must STILL GATHER (got nil) — the verdict couples only the OUTER-box arm; over-declining the INNER cluster drops the gather optimization")
 	}
@@ -1162,7 +1163,7 @@ func projectedCTEOutputGroupKeyFixture(
 	j, u := gatheredFixture(t, tr, "EL", "ORD")
 	gathered := tr.translateGatheredUnnestCluster(
 		translateCtx{underAggregate: true},
-		j, u, values.NamedCorrelationIdentifier("EL"), values.NotNullLong, unnestTrailing)
+		j, u, values.NamedCorrelationIdentifier("EL"), values.NotNullLong, unnestTrailing).expr
 	if gathered == nil {
 		t.Fatal("fixture gathered seed declined")
 	}

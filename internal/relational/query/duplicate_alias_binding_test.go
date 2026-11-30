@@ -139,7 +139,7 @@ func TestGatheredUnnestBindingConsistency(t *testing.T) {
 	left := inner(scan("SRC", "s"), scanWithBinding("AUX", "s", "Q$DUP1"))
 	j := logical.NewJoin(left, u, logical.JoinInner, "")
 	innerCorr := values.NamedCorrelationIdentifier("EL")
-	sel := tr.translateGatheredUnnestCluster(translateCtx{}, j, u, innerCorr, values.NotNullLong, unnestTrailing)
+	sel := tr.translateGatheredUnnestCluster(translateCtx{}, j, u, innerCorr, values.NotNullLong, unnestTrailing).expr
 	if sel == nil {
 		t.Fatal("a binding-distinguished duplicate-alias gathered cluster must translate")
 	}

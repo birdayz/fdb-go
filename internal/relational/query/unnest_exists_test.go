@@ -47,7 +47,7 @@ func TestUnnestUnderExistsGatesOrdinal(t *testing.T) {
 		rawOrderTagsUnnest(t, tr, "X", ""),
 		logical.JoinInner, "")
 	tctx := translateCtx{unnestUnderExistential: true}
-	expr := tr.translateUnnestJoin(tctx, j, j.Right.(*logical.LogicalUnnest)) //nolint:errcheck // fixture
+	expr := tr.translateUnnestJoin(tctx, j, j.Right.(*logical.LogicalUnnest)).expr //nolint:errcheck // fixture
 	if expr == nil {
 		t.Fatalf("translation failed: %v", tr.translateErr)
 	}
@@ -331,7 +331,7 @@ func TestMultiAliasOuterGatesOrdinal(t *testing.T) {
 	unnest, _ := rawBoundUnnest(t, []string{"o", "TAGS"}, "X", "", "O", ownerLayout, path...)
 	j := logical.NewJoin(outer, unnest, logical.JoinInner, "")
 	tctx := translateCtx{unnestUnderExistential: true}
-	expr := tr.translateUnnestJoin(tctx, j, j.Right.(*logical.LogicalUnnest)) //nolint:errcheck // fixture
+	expr := tr.translateUnnestJoin(tctx, j, j.Right.(*logical.LogicalUnnest)).expr //nolint:errcheck // fixture
 	if expr == nil {
 		t.Fatalf("translation failed: %v", tr.translateErr)
 	}
@@ -365,7 +365,7 @@ func TestMultiSourceInnerClusterDeclines(t *testing.T) {
 	outer := logical.NewJoin(scan("Order", "o"), scan("Customer", "c"), logical.JoinInner, "")
 	j := logical.NewJoin(outer, rawOrderTagsUnnest(t, tr, "X", ""), logical.JoinInner, "")
 	tctx := translateCtx{unnestUnderExistential: true}
-	if expr := tr.translateUnnestJoin(tctx, j, j.Right.(*logical.LogicalUnnest)); expr != nil { //nolint:errcheck // fixture
+	if expr := tr.translateUnnestJoin(tctx, j, j.Right.(*logical.LogicalUnnest)).expr; expr != nil { //nolint:errcheck // fixture
 		t.Fatalf("multi-source INNER cluster under EXISTS must DECLINE (correct-or-loud; the name-model fallback is deleted), got %T", expr)
 	}
 }
@@ -516,7 +516,7 @@ func TestClusteredBoxSeedsOrdinal(t *testing.T) {
 		scan("TypedRecord", "d"), logical.JoinFull, "",
 	)
 	j := logical.NewJoin(outer, rawNullSuppliedOrderTagsUnnest(t, tr, "X", ""), logical.JoinInner, "")
-	expr := tr.translateUnnestJoin(tctx, j, j.Right.(*logical.LogicalUnnest)) //nolint:errcheck // fixture
+	expr := tr.translateUnnestJoin(tctx, j, j.Right.(*logical.LogicalUnnest)).expr //nolint:errcheck // fixture
 	if expr == nil {
 		t.Fatalf("translation failed: %v", tr.translateErr)
 	}
@@ -551,7 +551,7 @@ func TestShadowAliasGatesOrdinal(t *testing.T) {
 		rawOrderTagsUnnest(t, tr, "PRICE", ""),
 		logical.JoinInner, "")
 	tctx := translateCtx{unnestUnderExistential: true}
-	expr := tr.translateUnnestJoin(tctx, j, j.Right.(*logical.LogicalUnnest)) //nolint:errcheck // fixture
+	expr := tr.translateUnnestJoin(tctx, j, j.Right.(*logical.LogicalUnnest)).expr //nolint:errcheck // fixture
 	if expr == nil {
 		t.Fatalf("translation failed: %v", tr.translateErr)
 	}
@@ -838,7 +838,7 @@ func TestOuterConjunctNarrowing(t *testing.T) {
 		}
 		outer := logical.NewJoin(scan("Order", "o"), scan("Customer", "c"), logical.JoinFull, "")
 		j := logical.NewJoin(outer, rawNullSuppliedOrderTagsUnnest(t, tr, "X", ""), logical.JoinInner, "")
-		return tr.translateUnnestJoin(tctx, j, j.Right.(*logical.LogicalUnnest)) //nolint:errcheck // fixture
+		return tr.translateUnnestJoin(tctx, j, j.Right.(*logical.LogicalUnnest)).expr //nolint:errcheck // fixture
 	}
 	for _, underExists := range []bool{true, false} {
 		// flag CLEAR (element-only conjunct, or none): the box ORDINALIZES — the

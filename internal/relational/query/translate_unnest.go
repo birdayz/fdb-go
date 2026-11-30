@@ -334,7 +334,7 @@ func containsLateralUnnest(op logical.LogicalOperator) bool {
 // Requires an exact, semantically bound array collection. Missing bindings or
 // exact non-array values return the corresponding boundUnnestBindingError;
 // lowering never reconstructs a table scan from the diagnostic spelling.
-func (t *cascadesTranslator) translateUnnestJoin(tc translateCtx, j *logical.LogicalJoin, u *logical.LogicalUnnest) expressions.RelationalExpression {
+func (t *cascadesTranslator) translateUnnestJoin(tc translateCtx, j *logical.LogicalJoin, u *logical.LogicalUnnest) unnestGather {
 	// Mark nested lowering enclosed initially. Gathered clusters and the exact
 	// seed-owner path below select positional construction explicitly; the
 	// remaining nested joins must not independently gate ordinal.
@@ -348,16 +348,16 @@ func (t *cascadesTranslator) translateUnnestJoin(tc translateCtx, j *logical.Log
 	tc = tc.withInnerCluster(true)
 	array, ok := t.validateUnnestJoin(j, u)
 	if !ok {
-		return nil
+		return unnestGather{}
 	}
 	if isSpineLink(j.Left, u) {
-		return t.translateChainedUnnestJoin(tc, j, u, prevEnclosure)
+		return unnestGather{expr: t.translateChainedUnnestJoin(tc, j, u, prevEnclosure)}
 	}
 	outerAlias := sourceBinding(j.Left)
 	elementType := array.ElementType
 
 	if t.rejectMultipleLateralUnnests(j) {
-		return nil
+		return unnestGather{}
 	}
 
 	// The inner quantifier's correlation MUST be the VISIBLE unnest alias — the
@@ -374,13 +374,13 @@ func (t *cascadesTranslator) translateUnnestJoin(tc translateCtx, j *logical.Log
 	innerCorr := unnestSourceCorrelation(u)
 	innerAlias := innerCorr.Name()
 
-	if sel := t.translateGatheredUnnestJoin(tc, j, u, innerCorr, elementType, prevEnclosure); sel != nil {
-		return sel
+	if gathered := t.translateGatheredUnnestJoin(tc, j, u, innerCorr, elementType, prevEnclosure); gathered.expr != nil {
+		return gathered
 	}
 
 	outerRef := t.translateUnnestOuterRef(tc, j, u, prevEnclosure)
 	if outerRef == nil {
-		return nil
+		return unnestGather{}
 	}
 	outerCorr := unnestOuterCorrelation(j.Left)
 
@@ -404,7 +404,7 @@ func (t *cascadesTranslator) translateUnnestJoin(tc translateCtx, j *logical.Log
 	outerQ := expressions.NamedForEachQuantifier(outerCorr, outerRef)
 	resultValue, innerQ, ok := t.unnestJoinOrdinalSeed(tc, j, u, outerCorr, innerCorr, elementType, prevEnclosure)
 	if !ok {
-		return nil
+		return unnestGather{}
 	}
 
 	selectExpr, err := expressions.NewSelectExpressionWithJoinType(
@@ -417,9 +417,9 @@ func (t *cascadesTranslator) translateUnnestJoin(tc translateCtx, j *logical.Log
 	if err != nil {
 		t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
 			"lateral unnest select has no exact result row: %v", err))
-		return nil
+		return unnestGather{}
 	}
-	return selectExpr
+	return unnestGather{expr: selectExpr}
 }
 
 // validateUnnestJoin checks the lateral unnest join's ON clause and bound array
@@ -475,7 +475,7 @@ func (t *cascadesTranslator) translateGatheredUnnestJoin(
 	innerCorr values.CorrelationIdentifier,
 	elementType values.Type,
 	prevEnclosure bool,
-) expressions.RelationalExpression {
+) unnestGather {
 	// A MULTI-SOURCE outer over a gated inner cluster gathers FLAT — the Explode
 	// becomes an ordinary quantifier of one (N+1)-way select whose collection is
 	// a genuine baked correlation to the OWNING source's own quantifier, matching
@@ -501,11 +501,11 @@ func (t *cascadesTranslator) translateGatheredUnnestJoin(
 	// (unnestExistentialGatherOK false) — that shape keeps the name-model residual
 	// (the scalar-subquery reach class).
 	if !prevEnclosure && (!tc.unnestUnderExistential || tc.unnestExistentialGatherOK) {
-		if sel := t.translateGatheredUnnestCluster(tc, j, u, innerCorr, elementType, unnestTrailing); sel != nil {
-			return sel
+		if gathered := t.translateGatheredUnnestCluster(tc, j, u, innerCorr, elementType, unnestTrailing); gathered.expr != nil {
+			return gathered
 		}
 	}
-	return nil
+	return unnestGather{}
 }
 
 // translateUnnestOuterRef translates the unnest's outer leg, clearing the

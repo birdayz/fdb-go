@@ -130,7 +130,7 @@ func TestExplodeCollectionsAreOrdinalBaked(t *testing.T) {
 			}
 			u, _ := rawBoundUnnest(t, tc.segments, "X", "", "O", ownerLayout, 3)
 			j := logical.NewJoin(tc.outer, u, logical.JoinInner, "")
-			expr := tr.translateUnnestJoin(tctx, j, j.Right.(*logical.LogicalUnnest)) //nolint:errcheck // fixture
+			expr := tr.translateUnnestJoin(tctx, j, j.Right.(*logical.LogicalUnnest)).expr //nolint:errcheck // fixture
 			if expr == nil {
 				t.Fatalf("translation failed: %v", tr.translateErr)
 			}
@@ -182,7 +182,7 @@ func TestBoxCollectionOrdinalIndexesTheMergedRow(t *testing.T) {
 		}
 		u, _ := rawBoundUnnest(t, []string{"o", "TAGS"}, "X", "", "O", ownerLayout, 3)
 		j := logical.NewJoin(outer, u, logical.JoinInner, "")
-		expr := tr.translateUnnestJoin(translateCtx{}, j, j.Right.(*logical.LogicalUnnest)) //nolint:errcheck // fixture
+		expr := tr.translateUnnestJoin(translateCtx{}, j, j.Right.(*logical.LogicalUnnest)).expr //nolint:errcheck // fixture
 		sel, ok := expr.(*expressions.SelectExpression)
 		if !ok {
 			t.Fatalf("unnest expr = %T (%v)", expr, tr.translateErr)
@@ -428,7 +428,7 @@ func TestMultiSegmentUnnestIsRejectedBeforeTheBake(t *testing.T) {
 		CorrelatedCollection: rawCorrelatedValue(t, "O", ownerLayout, ordinals...),
 	}
 	j := logical.NewJoin(scan("Order", "o"), u, logical.JoinInner, "")
-	if expr := tr.translateUnnestJoin(translateCtx{}, j, j.Right.(*logical.LogicalUnnest)); expr != nil {
+	if expr := tr.translateUnnestJoin(translateCtx{}, j, j.Right.(*logical.LogicalUnnest)).expr; expr != nil {
 		t.Fatalf("a multi-segment unnest over a NON-array leaf translated (%T) — the "+
 			"bound collection must remain an ARRAY", expr)
 	}

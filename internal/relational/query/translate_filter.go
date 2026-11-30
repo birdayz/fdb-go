@@ -37,14 +37,14 @@ func (t *cascadesTranslator) translateFilter(tc translateCtx, f *logical.Logical
 	}
 
 	f = normalizeFilterJoinInput(f)
-	enclosedGathered := t.probeEnclosedGather(tc, f)
+	enclosedGather := t.probeEnclosedGather(tc, f)
 	existsEnclosedRotatable := t.probeExistsEnclosedRotatable(tc, f)
 	f = t.rotateBuriedChainedFilter(tc, f)
 	if sel, applies := t.translateFilterLateralLegs(tc, f); applies {
 		return sel
 	}
 
-	f, pushedAllBuried := t.pushBuriedFilterPredicates(f, enclosedGathered, existsEnclosedRotatable)
+	f, pushedAllBuried := t.pushBuriedFilterPredicates(f, enclosedGather != nil, existsEnclosedRotatable)
 
 	// Collect scalar subquery plans — they'll be planned independently
 	// and pre-evaluated by the executor.
@@ -77,7 +77,7 @@ func (t *cascadesTranslator) translateFilter(tc translateCtx, f *logical.Logical
 	// conditions into ON conditions, preventing NULL-padded rows from
 	// being properly filtered.
 	if join, ok := f.Input.(*logical.LogicalJoin); ok && f.Predicate != nil && len(f.ExistsSubqueries) == 0 && join.Kind != logical.JoinLeft && join.Kind != logical.JoinRight && join.Kind != logical.JoinFull {
-		if expr, handled := t.mergeFilterIntoInnerJoin(tc, f, join, enclosedGathered); handled {
+		if expr, handled := t.mergeFilterIntoInnerJoin(tc, f, join, enclosedGather); handled {
 			return expr
 		}
 	}
@@ -184,45 +184,41 @@ func normalizeFilterJoinInput(f *logical.LogicalFilter) *logical.LogicalFilter {
 // reaches the gathered merge arm below, which rewrites element refs and
 // bakes leg refs uniformly (the root form's exact treatment — pushBuried
 // already skips the root form for the same reason). The probe TRANSLATES
-// the rotated cluster; the built select is MEMOIZED on the translator
-// (enclosedGatherCache, consume-once) so the dispatch below returns it
-// instead of translating the cluster twice. Fail-open: a declined gather
-// keeps today's push semantics.
+// the rotated cluster; the built select is returned as an enclosedGatherProbe
+// (nil when the gather declined) that mergeFilterIntoInnerJoin hands to the
+// dispatch below, which uses it instead of translating the cluster twice.
+// Fail-open: a declined gather keeps today's push semantics.
 //
 // The `!tc.inInnerCluster` read is caller-contextual (merge-leg vs fresh-root, not
 // subtree-derivable); its decouple to a downward enclosure parameter is booked in
 // TODO.md. translateProjectOverExistsFilter documents why retiring that producer
 // (`=false`) hands an enclosed derived body this gathered path correct-direction.
-func (t *cascadesTranslator) probeEnclosedGather(tc translateCtx, f *logical.LogicalFilter) bool {
-	enclosedGathered := false
+func (t *cascadesTranslator) probeEnclosedGather(tc translateCtx, f *logical.LogicalFilter) *enclosedGatherProbe {
+	var enclosedGather *enclosedGatherProbe
 	if f.Predicate != nil && len(f.ExistsSubqueries) == 0 && !tc.inInnerCluster && !tc.unnestUnderExistential {
 		if join, isJ := f.Input.(*logical.LogicalJoin); isJ {
 			if rebuilt, ru, et, rpos, rok := t.rotateEnclosedUnnest(join); rok {
 				if sel := t.translateGatheredUnnestCluster(
 					tc,
 					rebuilt, ru, unnestSourceCorrelation(ru), et, rpos,
-				); sel != nil {
-					enclosedGathered = true
-					if t.enclosedGatherCache == nil {
-						t.enclosedGatherCache = make(map[*logical.LogicalJoin]expressions.RelationalExpression)
-					}
-					t.enclosedGatherCache[join] = sel
+				).expr; sel != nil {
+					enclosedGather = &enclosedGatherProbe{join: join, sel: sel}
 				}
 			}
 		}
 	}
-	return enclosedGathered
+	return enclosedGather
 }
 
 // The ENCLOSED-MIDDLE unnest under EXISTS (`FROM A, A.arr AS x,
 // B WHERE [x > c AND] EXISTS (…)`). The rotation dispatch below routes this
 // to translateUnnestExistsFilter, which FOLDS the non-EXISTS conjuncts into
 // the gathered unnest select itself (splitNonExistsPredicates) — so, exactly
-// like the non-EXISTS enclosedGathered probe above, pushBuriedUnnestPredicate
+// like the non-EXISTS enclosed-gather probe above, pushBuriedUnnestPredicate
 // Down must STAND DOWN: its restructured tree wraps the unnest join in a
 // Filter, which hides the buried unnest from rotateEnclosedUnnest's walker and
 // strands the cluster on the name-model path. Detection is metadata-only
-// (rotateEnclosedUnnest is pure); the same guard as enclosedGathered keeps a
+// (rotateEnclosedUnnest is pure); the same guard as the enclosed-gather probe keeps a
 // nested/enclosed EXISTS-unnest on the name-model path (correct-or-loud).
 func (t *cascadesTranslator) probeExistsEnclosedRotatable(tc translateCtx, f *logical.LogicalFilter) bool {
 	existsEnclosedRotatable := false
@@ -389,7 +385,7 @@ func (t *cascadesTranslator) translateFilterExistsOverJoin(tc translateCtx, f *l
 // mergeFilterIntoInnerJoin merges the WHERE of a filter over a non-outer join
 // into the join's select; handled is false when the join did not translate to
 // a select, leaving the generic path to run.
-func (t *cascadesTranslator) mergeFilterIntoInnerJoin(tc translateCtx, f *logical.LogicalFilter, join *logical.LogicalJoin, enclosedGathered bool) (expressions.RelationalExpression, bool) {
+func (t *cascadesTranslator) mergeFilterIntoInnerJoin(tc translateCtx, f *logical.LogicalFilter, join *logical.LogicalJoin, enclosedGather *enclosedGatherProbe) (expressions.RelationalExpression, bool) {
 	// A NON-EXISTS direct unnest whose outer is a multi-alias box: classify a
 	// WHERE conjunct referencing a box leg BEFORE translating the unnest —
 	// the verdict is metadata-only (classifyBoxLegConjunct), so a decline is
@@ -409,12 +405,13 @@ func (t *cascadesTranslator) mergeFilterIntoInnerJoin(tc translateCtx, f *logica
 		}
 		joinTc = tc.withUnnestBoxLegConjunct(verdict)
 	}
-	joinExpr := t.translateJoin(joinTc, join)
+	joined := t.translateJoinGather(joinTc, join, enclosedGather)
+	joinExpr := joined.expr
 	if joinExpr == nil {
 		return nil, true
 	}
 	if sel, ok := joinExpr.(*expressions.SelectExpression); ok {
-		return t.mergeWhereIntoJoinSelect(tc, f, join, sel, enclosedGathered), true
+		return t.mergeWhereIntoJoinSelect(tc, f, join, sel, enclosedGather != nil, joined.boxLegTypes), true
 	}
 	return nil, false
 }
@@ -461,7 +458,7 @@ func (t *cascadesTranslator) declinesUnnestBoxLegWhere(tc translateCtx, f *logic
 }
 
 // mergeWhereIntoJoinSelect merges the filter predicate into the translated join select.
-func (t *cascadesTranslator) mergeWhereIntoJoinSelect(tc translateCtx, f *logical.LogicalFilter, join *logical.LogicalJoin, sel *expressions.SelectExpression, enclosedGathered bool) expressions.RelationalExpression {
+func (t *cascadesTranslator) mergeWhereIntoJoinSelect(tc translateCtx, f *logical.LogicalFilter, join *logical.LogicalJoin, sel *expressions.SelectExpression, enclosedGathered bool, boxLegTypes map[string]bakeLegType) expressions.RelationalExpression {
 	pred := f.Predicate
 	if _, rootUnnest := join.Right.(*logical.LogicalUnnest); !rootUnnest && enclosedGathered {
 		if merged, done := t.mergeEnclosedGatheredWhere(tc, join, sel, pred); done {
@@ -471,7 +468,7 @@ func (t *cascadesTranslator) mergeWhereIntoJoinSelect(tc translateCtx, f *logica
 	if u, ok := join.Right.(*logical.LogicalUnnest); ok {
 		var result expressions.RelationalExpression
 		var done bool
-		pred, result, done = t.rewriteUnnestWhereForMerge(tc, join, sel, u, pred)
+		pred, result, done = t.rewriteUnnestWhereForMerge(tc, join, sel, u, pred, boxLegTypes)
 		if done {
 			return result
 		}
@@ -566,18 +563,18 @@ func (t *cascadesTranslator) mergeEnclosedGatheredWhere(tc translateCtx, join *l
 // (rebaseOuterLegRefsToMerged) perform. A single outer scan
 // (`FROM t, t.arr`) flows under segment-0's own alias, so its leg is
 // the merged corr itself and the rebase is a no-op. RFC-142.
-func (t *cascadesTranslator) rewriteUnnestWhereForMerge(tc translateCtx, join *logical.LogicalJoin, sel *expressions.SelectExpression, u *logical.LogicalUnnest, pred predicates.QueryPredicate) (predicates.QueryPredicate, expressions.RelationalExpression, bool) {
+func (t *cascadesTranslator) rewriteUnnestWhereForMerge(tc translateCtx, join *logical.LogicalJoin, sel *expressions.SelectExpression, u *logical.LogicalUnnest, pred predicates.QueryPredicate, boxLegTypes map[string]bakeLegType) (predicates.QueryPredicate, expressions.RelationalExpression, bool) {
 	pred = rewriteUnnestPredicate(pred, u)
 	// The GATHERED BOX-outer seed (exactly 2 quantifiers —
 	// the $BOX leg + the Explode, indistinguishable by count from the
-	// binary name-model select). The gather RECORDED its legTypes; the
+	// binary name-model select). The gather RETURNED its legTypes; the
 	// conjunct bakes over that EXACT map (the seed⟺merge one-authority
 	// law) so every box-leg reference lands on its buried window —
 	// ofOrdinal(QOV($BOX), leafOffset+idx), WHERE-above-LEFT semantics
 	// for both legs. The record's presence IS the discriminator (a
 	// reachability fact, not a re-derivation argument).
-	if recorded, hasRecord := t.unnestGatherBoxLegTypes[join]; hasRecord {
-		return pred, t.mergeRecordedBoxLegWhere(join, sel, pred, recorded), true
+	if boxLegTypes != nil {
+		return pred, t.mergeRecordedBoxLegWhere(sel, pred, boxLegTypes), true
 	}
 	if len(sel.GetQuantifiers()) > 2 {
 		return pred, t.mergeGatheredFlatUnnestWhere(tc, join, sel, pred), true
@@ -605,13 +602,12 @@ func (t *cascadesTranslator) rewriteUnnestWhereForMerge(tc translateCtx, join *l
 	return pred, nil, false
 }
 
-func (t *cascadesTranslator) mergeRecordedBoxLegWhere(join *logical.LogicalJoin, sel *expressions.SelectExpression, pred predicates.QueryPredicate, recorded map[string]bakeLegType) expressions.RelationalExpression {
-	// CONSUME-ONCE (the enclosedGatherCache discipline): a shared
-	// subtree (a CTE body referenced twice) retranslates this SAME
-	// node, and a later translation whose gather DECLINED (e.g.
-	// enclosed) must not consume a record from an earlier one —
-	// the positional bake would land on a name-model select.
-	delete(t.unnestGatherBoxLegTypes, join)
+func (t *cascadesTranslator) mergeRecordedBoxLegWhere(sel *expressions.SelectExpression, pred predicates.QueryPredicate, recorded map[string]bakeLegType) expressions.RelationalExpression {
+	// The record arrives by value from the gather that built sel, never
+	// through the translator: a shared subtree (a CTE body referenced
+	// twice) retranslates this SAME node, and a later translation whose
+	// gather DECLINED (e.g. enclosed) must not see a record from an
+	// earlier one — the positional bake would land on a name-model select.
 	toMerge := bakeGatedJoinPredicates([]predicates.QueryPredicate{pred}, recorded)
 	// Defensive net: the pre-translation verdict guaranteed
 	// bakeability, so no unbaked buried-leg reference may survive.

@@ -202,28 +202,6 @@ type cascadesTranslator struct {
 	// when ref is nil and reports it instead of the generic "could not plan".
 	translateErr error
 
-	// unnestGatherBoxLegTypes records, per unnest-join node, the legTypes map
-	// the gathered BOX-outer seed was built with (translateGatheredUnnestCluster's
-	// non-INNER arm). The WHERE-merge arm consumes it: the seed⟺merge
-	// ONE-AUTHORITY LAW — the conjunct must bake over the EXACT map the seed
-	// used (the box-as-one-leg buried windows, bakeCorr = the $BOX quantifier),
-	// never a re-derived map (gatedJoinLegTypes would decompose the box into
-	// top-level legs keyed by aliases the gathered select does not bind). A
-	// carried record is a reachability FACT where re-derivation is a
-	// reachability argument.
-	unnestGatherBoxLegTypes map[*logical.LogicalJoin]map[string]bakeLegType
-	// enclosedGatherCache memoizes the flat select translateFilter's
-	// enclosed-gather PROBE built, keyed by the ORIGINAL join root, so the
-	// dispatch (translateEnclosedUnnestGather via translateJoin) consumes it
-	// instead of translating the whole cluster a second time. Consume-once
-	// (deleted on read): the probe runs immediately before the dispatch on
-	// the same tree, and a stale entry surviving a decline elsewhere would be
-	// a wrong-tree translation. This also closes the latent side-state
-	// hazard both W5 impl reviews flagged: a discarded probe translation
-	// re-runs translateRef per leg, which is pure ONLY while ordinalEligible
-	// bars subquery-bearing legs (a scalar-subquery leg would double-append
-	// t.scalarSubqueries — the translateUnnestJoin call-ordering hazard).
-	enclosedGatherCache map[*logical.LogicalJoin]expressions.RelationalExpression
 	// wedgeGate records the ordinal-wedge gate decision per translateJoin seed —
 	// consumed by the ordinal seed, pinned by tests. Lazily initialized so
 	// hand-built test translators need no constructor change.

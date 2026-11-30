@@ -38,6 +38,38 @@ import (
 // residual and is LOUD-rejected downstream (0AF00 "join did not ordinalize"),
 // never silently wrong.
 
+// unnestGather is a gathered unnest translation: the flat select, plus — when
+// the gathered seed's outer is a non-INNER box — the legTypes map the seed was
+// built with (translateGatheredUnnestCluster's non-INNER arm). It travels up
+// the call path by value to the WHERE-merge arm that bakes against it: the
+// seed⟺merge ONE-AUTHORITY LAW — the conjunct must bake over the EXACT map the
+// seed used (the box-as-one-leg buried windows, bakeCorr = the $BOX
+// quantifier), never a re-derived map (gatedJoinLegTypes would decompose the
+// box into top-level legs keyed by aliases the gathered select does not bind).
+// A carried record is a reachability FACT where re-derivation is a
+// reachability argument. A nil expr is a decline.
+type unnestGather struct {
+	expr        expressions.RelationalExpression
+	boxLegTypes map[string]bakeLegType
+}
+
+// enclosedGatherProbe is the flat select translateFilter's enclosed-gather
+// PROBE built for the ORIGINAL join root join, handed down to the dispatch
+// (translateEnclosedUnnestGather via translateJoinGather), which returns sel
+// for that exact join instead of translating the whole cluster a second time.
+// It is consumed by the one translateJoinGather call it is passed to (the
+// probe runs immediately before the dispatch on the same tree), so no entry
+// can survive a decline elsewhere and be read as a wrong-tree translation.
+// This also closes the latent side-state hazard both W5 impl reviews flagged:
+// a discarded probe translation re-runs translateRef per leg, which is pure
+// ONLY while ordinalEligible bars subquery-bearing legs (a scalar-subquery leg
+// would double-append t.scalarSubqueries — the translateUnnestJoin
+// call-ordering hazard).
+type enclosedGatherProbe struct {
+	join *logical.LogicalJoin
+	sel  expressions.RelationalExpression
+}
+
 // unnestTrailing is the unnestPos for the ROOT form: the unnest follows every
 // plain leg in FROM order (`FROM A, B, A.arr AS x`), so the element fields and
 // the Explode quantifier append last.
@@ -63,27 +95,27 @@ func (t *cascadesTranslator) translateGatheredUnnestCluster(
 	innerCorr values.CorrelationIdentifier,
 	elementType values.Type,
 	unnestPos int,
-) expressions.RelationalExpression {
+) unnestGather {
 	leftJoin, isJoin := j.Left.(*logical.LogicalJoin)
 	if !isJoin {
-		return nil // single-source outer — the single-source binary seed owns it
+		return unnestGather{} // single-source outer — the single-source binary seed owns it
 	}
 	// The left cluster must be a GATED-if-fresh cluster (the enclosure-free
 	// probe, side-effect-free Decide — the ordinalEligible pattern): an
 	// ungated cluster flows name-model rows the baked collection read cannot
 	// consume, so it falls through to the fail-open name-model residual.
 	if !t.gatheredLeftClusterGated(tc, leftJoin) {
-		return nil
+		return unnestGather{}
 	}
 
 	legs, fields, legTypes, ok := t.gatheredClusterLegSeed(tc, leftJoin)
 	if !ok {
-		return nil
+		return unnestGather{}
 	}
 
 	collection, ok := gatheredUnnestCollection(j, u, legTypes)
 	if !ok {
-		return nil
+		return unnestGather{}
 	}
 
 	// Legs translate FRESH (legs of a GATED parent gate
@@ -91,7 +123,7 @@ func (t *cascadesTranslator) translateGatheredUnnestCluster(
 	// to its owner by the baked collection itself.
 	quantifiers, sourceAliases, ok := t.gatheredLegQuantifiers(tc, legs)
 	if !ok {
-		return nil
+		return unnestGather{}
 	}
 
 	// The unnest's FROM position: quantifier index + seed-field offset (the
@@ -110,7 +142,7 @@ func (t *cascadesTranslator) translateGatheredUnnestCluster(
 	explode, err := unnestExplode(collection, u)
 	if err != nil {
 		t.setTranslateErr(err)
-		return nil
+		return unnestGather{}
 	}
 	explodeQ := expressions.NamedForEachQuantifier(innerCorr, expressions.InitialOf(explode))
 	quantifiers = append(quantifiers[:unnestPos:unnestPos],
@@ -125,7 +157,7 @@ func (t *cascadesTranslator) translateGatheredUnnestCluster(
 	// legitimately skip it — exactly the single-source seed's rule.
 	rc, ok := gatheredSeedRecord(fields, fieldsAt, innerCorr, u, elementType)
 	if !ok {
-		return nil // degenerate no-AS/no-AT — name-model residual
+		return unnestGather{} // degenerate no-AS/no-AT — name-model residual
 	}
 
 	preds := gatheredClusterPreds(j, leftJoin, u, legTypes)
@@ -137,11 +169,9 @@ func (t *cascadesTranslator) translateGatheredUnnestCluster(
 	// count from the binary name-model select, and a re-derived map would
 	// key the box's legs by aliases this select does not bind). Written only
 	// on SUCCESS (every decline above returns before this point).
+	var boxLegTypes map[string]bakeLegType
 	if leftJoin.Kind != logical.JoinInner {
-		if t.unnestGatherBoxLegTypes == nil {
-			t.unnestGatherBoxLegTypes = make(map[*logical.LogicalJoin]map[string]bakeLegType)
-		}
-		t.unnestGatherBoxLegTypes[j] = legTypes
+		boxLegTypes = legTypes
 	}
 
 	seedSel, err := expressions.NewSelectExpressionWithJoinType(
@@ -153,9 +183,9 @@ func (t *cascadesTranslator) translateGatheredUnnestCluster(
 	)
 	if err != nil {
 		t.setTranslateErr(err)
-		return nil
+		return unnestGather{}
 	}
-	return seedSel
+	return unnestGather{expr: seedSel, boxLegTypes: boxLegTypes}
 }
 
 // gatheredLeftClusterGated reports whether the left cluster is a GATED-if-fresh
@@ -498,19 +528,18 @@ func (t *cascadesTranslator) rotateEnclosedUnnest(j *logical.LogicalJoin) (rebui
 // class: rotate (rotateEnclosedUnnest), then hand the root form to the
 // shared gathered builder. Fail-open — nil falls back to the caller's
 // name-model paths.
-func (t *cascadesTranslator) translateEnclosedUnnestGather(tc translateCtx, j *logical.LogicalJoin) expressions.RelationalExpression {
+func (t *cascadesTranslator) translateEnclosedUnnestGather(tc translateCtx, j *logical.LogicalJoin, probe *enclosedGatherProbe) expressions.RelationalExpression {
 	if tc.inInnerCluster || tc.unnestUnderExistential {
 		return nil
 	}
-	// The translateFilter probe already built this select — consume it
-	// (once) instead of translating the cluster a second time.
-	if sel, cached := t.enclosedGatherCache[j]; cached {
-		delete(t.enclosedGatherCache, j)
-		return sel
+	// The translateFilter probe already built this select — use it instead of
+	// translating the cluster a second time.
+	if probe != nil && probe.join == j {
+		return probe.sel
 	}
 	rebuilt, u, elementType, unnestPos, ok := t.rotateEnclosedUnnest(j)
 	if !ok {
 		return nil
 	}
-	return t.translateGatheredUnnestCluster(tc, rebuilt, u, unnestSourceCorrelation(u), elementType, unnestPos)
+	return t.translateGatheredUnnestCluster(tc, rebuilt, u, unnestSourceCorrelation(u), elementType, unnestPos).expr
 }

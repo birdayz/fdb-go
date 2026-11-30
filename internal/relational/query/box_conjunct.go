@@ -15,8 +15,8 @@ package query
 // the optimizer's job, never hand-placed at translation — Java's placement).
 //
 // The verdict is computed PRE-translation (metadata-only): a post-merge
-// decline would be poisoned by translation side state (the enclosedGatherCache
-// lesson), and a post-merge loud error would regress shapes a surviving
+// decline would be poisoned by translation side state (the consume-once
+// side-state lesson), and a post-merge loud error would regress shapes a surviving
 // non-ordinal lowering still answers correctly. Anything not POSITIVELY
 // bakeable — a subquery or EXISTS value in the conjunct, a foreign
 // correlation, an unresolvable box-leg reference — is Unbakeable and DECLINES

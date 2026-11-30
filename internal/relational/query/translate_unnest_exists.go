@@ -123,7 +123,8 @@ func (t *cascadesTranslator) translateUnnestExistsFilter(
 	join *logical.LogicalJoin,
 	u *logical.LogicalUnnest,
 ) expressions.RelationalExpression {
-	unnestExpr, gatheredHere := t.translateUnnestExistsLeg(tc, f, join, u)
+	unnest, gatheredHere := t.translateUnnestExistsLeg(tc, f, join, u)
+	unnestExpr := unnest.expr
 	if unnestExpr == nil {
 		return nil
 	}
@@ -137,18 +138,11 @@ func (t *cascadesTranslator) translateUnnestExistsFilter(
 	// select below.
 	nonExists := splitNonExistsPredicates(f.Predicate)
 	if len(nonExists) > 0 {
-		merged, ok := t.foldUnnestExistsNonExists(tc, join, u, unnestExpr, nonExists, gatheredHere)
+		merged, ok := t.foldUnnestExistsNonExists(tc, join, u, unnestExpr, unnest.boxLegTypes, nonExists, gatheredHere)
 		if !ok {
 			return nil
 		}
 		unnestExpr = merged
-	}
-	// Record hygiene (B2-B): a verdict-None gather writes a box-leg record no
-	// merge above read (nonExists was empty) — discard it so a shared-node
-	// double-reference can never bake over a stale record. A Bakeable merge
-	// already consumed (deleted) it above, so this is then a no-op.
-	if gatheredHere && t.unnestGatherBoxLegTypes != nil {
-		delete(t.unnestGatherBoxLegTypes, join)
 	}
 
 	innerRef := expressions.InitialOf(unnestExpr)
@@ -184,7 +178,7 @@ func (t *cascadesTranslator) translateUnnestExistsLeg(
 	f *logical.LogicalFilter,
 	join *logical.LogicalJoin,
 	u *logical.LogicalUnnest,
-) (expressions.RelationalExpression, bool) {
+) (unnestGather, bool) {
 	// Lower the unnest leg (validates the array field; records a faithful
 	// diagnostic + returns nil for an invalid unnest, e.g. AT-on-a-non-array).
 	// unnestUnderExistential is set so unnestExistsSeedSafe applies the single-alias
@@ -216,8 +210,7 @@ func (t *cascadesTranslator) translateUnnestExistsLeg(
 	tc = tc.withUnnestBoxLegConjunct(verdict)
 	gatherOK := t.admitExistentialGather(tc, join, f, verdict)
 	tc = tc.withUnnestExistentialGatherOK(gatherOK).withUnnestUnderExistential(true)
-	unnestExpr := t.translateUnnestJoin(tc, join, u)
-	return unnestExpr, gatherOK
+	return t.translateUnnestJoin(tc, join, u), gatherOK
 }
 
 // foldUnnestExistsNonExists merges the non-EXISTS WHERE conjuncts into the unnest
@@ -227,6 +220,7 @@ func (t *cascadesTranslator) foldUnnestExistsNonExists(
 	join *logical.LogicalJoin,
 	u *logical.LogicalUnnest,
 	unnestExpr expressions.RelationalExpression,
+	boxLegTypes map[string]bakeLegType,
 	nonExists []predicates.QueryPredicate,
 	gatheredHere bool,
 ) (expressions.RelationalExpression, bool) {
@@ -235,7 +229,7 @@ func (t *cascadesTranslator) foldUnnestExistsNonExists(
 		return nil, false
 	}
 	merged := append([]predicates.QueryPredicate{}, sel.GetPredicates()...)
-	merged, ok = t.mergeUnnestExistsConjuncts(tc, join, u, sel, merged, nonExists, gatheredHere)
+	merged, ok = t.mergeUnnestExistsConjuncts(tc, join, u, sel, merged, boxLegTypes, nonExists, gatheredHere)
 	if !ok {
 		return nil, false
 	}
@@ -256,6 +250,7 @@ func (t *cascadesTranslator) mergeUnnestExistsConjuncts(
 	u *logical.LogicalUnnest,
 	sel *expressions.SelectExpression,
 	merged []predicates.QueryPredicate,
+	boxLegTypes map[string]bakeLegType,
 	nonExists []predicates.QueryPredicate,
 	gatheredHere bool,
 ) ([]predicates.QueryPredicate, bool) {
@@ -266,9 +261,9 @@ func (t *cascadesTranslator) mergeUnnestExistsConjuncts(
 	// enclosure-skipped, which the WHERE path has no gate for — and the
 	// multi-`nonExists`-pred iteration appending to `merged`). The gather recorded its box-leg types;
 	// each conjunct bakes onto its buried window
-	// (ofOrdinal(QOV($BOX), leafOffset+idx)), consume-once (delete on read
-	// so a shared-node retranslation whose gather declined can never bake
-	// over a stale record), with the predicateRefsBuriedLeg loud assert
+	// (ofOrdinal(QOV($BOX), leafOffset+idx)), the record carried by value
+	// from the gather (so a shared-node retranslation whose gather declined
+	// can never bake over a stale record), with the predicateRefsBuriedLeg loud assert
 	// behind it (the verdict guaranteed bakeability; a survivor would
 	// strand as a silent-NULL name read — loud internal error instead).
 	bj, isInnerCluster := join.Left.(*logical.LogicalJoin)
@@ -297,9 +292,8 @@ func (t *cascadesTranslator) mergeUnnestExistsConjuncts(
 			}
 			merged = append(merged, baked)
 		}
-	} else if recorded, hasRecord := t.unnestGatherBoxLegTypes[join]; hasRecord && gatheredHere {
-		delete(t.unnestGatherBoxLegTypes, join)
-		toMerge, drift := bakeGatedJoinPredicatesChecked(rewritten, recorded)
+	} else if boxLegTypes != nil && gatheredHere {
+		toMerge, drift := bakeGatedJoinPredicatesChecked(rewritten, boxLegTypes)
 		if drift {
 			t.setTranslateErr(api.NewErrorf(api.ErrCodeInternalError,
 				"box-leg conjunct reference survived the merge bake unbaked (verdict/bake drift)"))
@@ -311,7 +305,7 @@ func (t *cascadesTranslator) mergeUnnestExistsConjuncts(
 		// Bakeable leg conjunct) whose gather PRODUCED THE WINDOWED SEED bakes the
 		// conjunct IN-SELECT over the cluster's leg windows — RE-DERIVED on the spot
 		// via gatedJoinLegTypes (the WHERE path's channel), NOT the box's
-		// recorded/consume-once machinery: the flat cluster's top-level legs are
+		// recorded machinery: the flat cluster's top-level legs are
 		// re-derivable, so no record is needed. A conjunct on the ELEMENT rides
 		// rewriteUnnestPredicate (no leg ref, so the bake leaves it, its element
 		// already rewritten). The seedWindowed guard is load-bearing: without it an
@@ -322,7 +316,7 @@ func (t *cascadesTranslator) mergeUnnestExistsConjuncts(
 		// bakeGatedJoinPredicatesChecked reports a should-bake leg ref that failed to
 		// positionally resolve (verdict/bake drift — FLAT or buried, the E-1b twin of
 		// E-1a's unnestExistsRefSurvivesUnbaked). Decline to the name-model binary
-		// path (correct today); the box loud-errors because it already consumed its
+		// path (correct today); the box loud-errors because it baked over its
 		// record, but E-1b always has a name-model fallback, so decline-to-correct is
 		// the better disposition. (predicateRefsBuriedLeg alone was inert for a
 		// flat-leg survivor — review-caught.)

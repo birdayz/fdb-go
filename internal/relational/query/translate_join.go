@@ -88,10 +88,20 @@ func commuteLeadingEnclosingUnnest(j *logical.LogicalJoin) *logical.LogicalJoin 
 }
 
 func (t *cascadesTranslator) translateJoin(tc translateCtx, j *logical.LogicalJoin) expressions.RelationalExpression {
-	if redirected, handled := t.translateJoinRedirect(tc, j); handled {
+	return t.translateJoinGather(tc, j, nil).expr
+}
+
+// translateJoinGather is translateJoin that also returns the box legTypes of a
+// gathered unnest the join itself lowered (for the WHERE merge that bakes
+// against them), and that takes the enclosed-gather probe built for j.
+func (t *cascadesTranslator) translateJoinGather(tc translateCtx, j *logical.LogicalJoin, probe *enclosedGatherProbe) unnestGather {
+	if redirected, handled := t.translateJoinRedirect(tc, j, probe); handled {
 		return redirected
 	}
+	return unnestGather{expr: t.translateJoinBinary(tc, j)}
+}
 
+func (t *cascadesTranslator) translateJoinBinary(tc translateCtx, j *logical.LogicalJoin) expressions.RelationalExpression {
 	left := j.Left
 	right := j.Right
 	kind := j.Kind
@@ -187,7 +197,7 @@ func (t *cascadesTranslator) translateJoin(tc translateCtx, j *logical.LogicalJo
 
 // translateJoinRedirect applies the dispatches that re-route a join to another
 // lowering before the binary join flow; handled is false when none applies.
-func (t *cascadesTranslator) translateJoinRedirect(tc translateCtx, j *logical.LogicalJoin) (expressions.RelationalExpression, bool) {
+func (t *cascadesTranslator) translateJoinRedirect(tc translateCtx, j *logical.LogicalJoin, probe *enclosedGatherProbe) (unnestGather, bool) {
 	// An inner join's ON-clause EXISTS is a WHERE-EXISTS and the builder folds
 	// it into the block's filter before the plan leaves it
 	// (embedded/on_exists_fold.go); a join still carrying one is a builder
@@ -197,7 +207,7 @@ func (t *cascadesTranslator) translateJoinRedirect(tc translateCtx, j *logical.L
 		t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
 			"a JOIN ON clause EXISTS reached the translator unfolded (%d subqueries); the builder folds it into the WHERE",
 			len(j.OnExistsSubqueries)))
-		return nil, true
+		return unnestGather{}, true
 	}
 	// For RIGHT JOIN, swap branches and treat as LEFT JOIN. The NLJ
 	// executor iterates the "outer" (left) and for each unmatched row
@@ -207,11 +217,11 @@ func (t *cascadesTranslator) translateJoinRedirect(tc translateCtx, j *logical.L
 	// doesn't distinguish RIGHT from LEFT either; the planner
 	// normalises RIGHT → LEFT with swapped children.
 	if hoisted, ok := hoistInterleavedSpineLinks(j); ok {
-		return t.translateJoin(tc, hoisted), true
+		return unnestGather{expr: t.translateJoin(tc, hoisted)}, true
 	}
 	if !tc.inInnerCluster && !tc.unnestUnderExistential {
 		if sel, applies := t.translateLateralLegsOverSpine(tc, j, nil); applies {
-			return sel, true
+			return unnestGather{expr: sel}, true
 		}
 	}
 	// Lateral array UNNEST (`FROM t, t.arr AS x [AT ord]`): the right child is
@@ -221,7 +231,7 @@ func (t *cascadesTranslator) translateJoinRedirect(tc translateCtx, j *logical.L
 		return t.translateUnnestJoin(tc, j, u), true
 	}
 	if rotated := commuteLeadingEnclosingUnnest(j); rotated != nil {
-		return t.translateJoin(tc, rotated), true
+		return unnestGather{expr: t.translateJoin(tc, rotated)}, true
 	}
 
 	// The ENCLOSED unnest class (`FROM A, A.arr AS x, B`
@@ -229,8 +239,8 @@ func (t *cascadesTranslator) translateJoinRedirect(tc translateCtx, j *logical.L
 	// the same flat (N+1)-quantifier select via rotation. Fail-open: nil
 	// falls through to the paths below, which translate the buried unnest
 	// ENCLOSED (the name-model residual) with the faithful diagnostics.
-	if sel := t.translateEnclosedUnnestGather(tc, j); sel != nil {
-		return sel, true
+	if sel := t.translateEnclosedUnnestGather(tc, j, probe); sel != nil {
+		return unnestGather{expr: sel}, true
 	}
 
 	// The BURIED CHAINED spine (`FROM t, t.arr AS x, x.sub AS y,
@@ -242,10 +252,10 @@ func (t *cascadesTranslator) translateJoinRedirect(tc translateCtx, j *logical.L
 	// original tree and the paths below).
 	if !tc.inInnerCluster && !tc.unnestUnderExistential {
 		if rotated, ok := t.rotateBuriedChainedSpine(tc, j); ok {
-			return t.translateJoin(tc, rotated), true
+			return unnestGather{expr: t.translateJoin(tc, rotated)}, true
 		}
 	}
-	return nil, false
+	return unnestGather{}, false
 }
 
 // translateJoinLegRefs translates the two legs of a binary join with the
