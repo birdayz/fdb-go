@@ -43,6 +43,7 @@ func andOf(preds []predicates.QueryPredicate) predicates.QueryPredicate {
 //   - the bare outer QuantifiedObjectValue otherwise (WHERE-EXISTS — a separate
 //     projection above handles the SELECT list).
 func (t *cascadesTranslator) buildExistentialSelect(
+	tc translateCtx,
 	f *logical.LogicalFilter,
 	innerRef *expressions.Reference,
 	resultOverride values.Value,
@@ -65,7 +66,7 @@ func (t *cascadesTranslator) buildExistentialSelect(
 		// the join stays a separately-enumerated (SARG-preserving) expression
 		// and the projection + EXISTS correlations rebase onto its positional
 		// output. Fail-open: nil falls through below.
-		if sel := t.translateExistsOverGatheredCluster(join, f, resultOverride); sel != nil {
+		if sel := t.translateExistsOverGatheredCluster(tc, join, f, resultOverride); sel != nil {
 			return sel
 		}
 		if !projectionReferencesExistsSubquery([]values.Value{resultOverride}) {
@@ -76,7 +77,7 @@ func (t *cascadesTranslator) buildExistentialSelect(
 			// for shapes B1 doesn't serve.
 			return nil
 		}
-		return t.buildExistentialJoinSelect(join, f, resultOverride)
+		return t.buildExistentialJoinSelect(tc, join, f, resultOverride)
 	}
 
 	outerAlias := sourceBinding(f.Input)
@@ -87,7 +88,7 @@ func (t *cascadesTranslator) buildExistentialSelect(
 	allPreds = append(allPreds, extractExistsPredicates(f.Predicate)...)
 	var innerCorrNames []string
 	for _, esq := range f.ExistsSubqueries {
-		subRef := t.existsInputRef(esq)
+		subRef := t.existsInputRef(tc, esq)
 		if subRef == nil {
 			return nil
 		}
@@ -205,6 +206,7 @@ func existsLegAllInnerScanFamily(op logical.LogicalOperator) bool {
 // unfolded and the §8 guard rejects them cleanly.
 
 func (t *cascadesTranslator) buildExistentialJoinSelect(
+	tc translateCtx,
 	j *logical.LogicalJoin,
 	f *logical.LogicalFilter,
 	resultValue values.Value,
@@ -212,10 +214,10 @@ func (t *cascadesTranslator) buildExistentialJoinSelect(
 	if existentialJoinFoldDeclined(j, f) {
 		return nil
 	}
-	if gathered, handled := t.buildExistentialGatheredSelect(j, f, resultValue); handled {
+	if gathered, handled := t.buildExistentialGatheredSelect(tc, j, f, resultValue); handled {
 		return gathered
 	}
-	leftRef, rightRef, ok := t.translateExistentialJoinLegRefs(j)
+	leftRef, rightRef, ok := t.translateExistentialJoinLegRefs(tc, j)
 	if !ok {
 		return nil
 	}
@@ -259,7 +261,7 @@ func (t *cascadesTranslator) buildExistentialJoinSelect(
 	sourceAliases := []string{leftAlias, rightAlias}
 	{
 		for _, esq := range f.ExistsSubqueries {
-			subRef := t.existsInputRef(esq)
+			subRef := t.existsInputRef(tc, esq)
 			if subRef == nil {
 				return nil
 			}
@@ -331,6 +333,7 @@ func existentialJoinFoldDeclined(j *logical.LogicalJoin, f *logical.LogicalFilte
 // buildExistentialGatheredSelect folds an INNER cluster of three or more legs
 // into one flat select; handled is false when the join is not such a cluster.
 func (t *cascadesTranslator) buildExistentialGatheredSelect(
+	tc translateCtx,
 	j *logical.LogicalJoin,
 	f *logical.LogicalFilter,
 	resultValue values.Value,
@@ -348,13 +351,10 @@ func (t *cascadesTranslator) buildExistentialGatheredSelect(
 			if mintedBindingLeg(ops...) != "" {
 				return nil, true
 			}
-			prevEnc := t.inInnerCluster
 			quants := make([]expressions.Quantifier, 0, len(legs)+len(f.ExistsSubqueries))
 			srcAliases := make([]string, 0, len(legs)+len(f.ExistsSubqueries))
 			for _, leg := range legs {
-				t.inInnerCluster = true
-				legRef := t.translateRef(leg.op)
-				t.inInnerCluster = prevEnc
+				legRef := t.translateRef(tc.withInnerCluster(true), leg.op)
 				if legRef == nil {
 					return nil, true
 				}
@@ -367,7 +367,7 @@ func (t *cascadesTranslator) buildExistentialGatheredSelect(
 			preds = append(preds, splitNonExistsPredicates(f.Predicate)...)
 			preds = append(preds, extractExistsPredicates(f.Predicate)...)
 			for _, esq := range f.ExistsSubqueries {
-				subRef := t.existsInputRef(esq)
+				subRef := t.existsInputRef(tc, esq)
 				if subRef == nil {
 					return nil, true
 				}
@@ -382,7 +382,7 @@ func (t *cascadesTranslator) buildExistentialGatheredSelect(
 
 // translateExistentialJoinLegRefs translates the fold's two legs under the
 // enclosure the existential flatten needs, restoring it before returning.
-func (t *cascadesTranslator) translateExistentialJoinLegRefs(j *logical.LogicalJoin) (*expressions.Reference, *expressions.Reference, bool) {
+func (t *cascadesTranslator) translateExistentialJoinLegRefs(tc translateCtx, j *logical.LogicalJoin) (*expressions.Reference, *expressions.Reference, bool) {
 	// Same enclosure as translateJoinWithExists — the
 	// existential flatten is a name-model parent; its ForEach legs are enclosed.
 	// AXIS 1: a bare INNER gated-box fold leg is translated
@@ -391,16 +391,11 @@ func (t *cascadesTranslator) translateExistentialJoinLegRefs(j *logical.LogicalJ
 	// select that PartitionSelectRule decomposes into ordinary binary NLJs while
 	// preserving the live existential. A non-bare-INNER-box leg (scan, OUTER box,
 	// wrapped) stays enclosed.
-	prevEnclosure := t.inInnerCluster
-	t.inInnerCluster = !existsLegBuildsPositional(j.Left)
-	leftRef := t.translateRef(j.Left)
+	leftRef := t.translateRef(tc.withInnerCluster(!existsLegBuildsPositional(j.Left)), j.Left)
 	if leftRef == nil {
-		t.inInnerCluster = prevEnclosure
 		return nil, nil, false
 	}
-	t.inInnerCluster = !existsLegBuildsPositional(j.Right)
-	rightRef := t.translateRef(j.Right)
-	t.inInnerCluster = prevEnclosure
+	rightRef := t.translateRef(tc.withInnerCluster(!existsLegBuildsPositional(j.Right)), j.Right)
 	if rightRef == nil {
 		return nil, nil, false
 	}

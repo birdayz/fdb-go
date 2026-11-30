@@ -81,7 +81,7 @@ func subtreeUnnestsOffAlias(op logical.LogicalOperator, aliases map[string]struc
 // name-model: absent alias, a defensive duplicate (42712-loud upstream), or an
 // underivable prefix. NEVER resolve the root by name — an outer scalar with
 // the owner's name precedes the element in the merged row and would shadow it.
-func (t *cascadesTranslator) chainedOwnerElementSlot(bottom logical.LogicalOperator, links []chainedSpineLink, ownerAlias string) (int, bool) {
+func (t *cascadesTranslator) chainedOwnerElementSlot(tc translateCtx, bottom logical.LogicalOperator, links []chainedSpineLink, ownerAlias string) (int, bool) {
 	ownerIdx := -1
 	for i, l := range links {
 		if l.un.Alias != "" && ownerAlias == unnestSourceCorrelation(l.un).Name() {
@@ -103,7 +103,7 @@ func (t *cascadesTranslator) chainedOwnerElementSlot(bottom logical.LogicalOpera
 	if ownerIdx < 0 {
 		return 0, false
 	}
-	prefix := t.ordinalLegColumns(links[ownerIdx].join.Left)
+	prefix := t.ordinalLegColumns(tc, links[ownerIdx].join.Left)
 	if prefix == nil {
 		return 0, false
 	}
@@ -139,6 +139,7 @@ func (t *cascadesTranslator) chainedOwnerElementSlot(bottom logical.LogicalOpera
 // the pre-fork gate passed. Under an EXISTS the scope arm admits a pure
 // spine: its correlation bakes over the merged row like its WHERE refs.
 func (t *cascadesTranslator) chainedUnnestOrdinalGate(
+	tc translateCtx,
 	j *logical.LogicalJoin,
 	u *logical.LogicalUnnest,
 	outerCorr, innerCorr values.CorrelationIdentifier,
@@ -148,7 +149,7 @@ func (t *cascadesTranslator) chainedUnnestOrdinalGate(
 	if owner == nil {
 		return nil, nil, false
 	}
-	links, spineAdmitted, pureSpine := t.chainedSpineWalk(j.Left)
+	links, spineAdmitted, pureSpine := t.chainedSpineWalk(tc, j.Left)
 	// The bottom a spine's first link sits on — the whole outer when the
 	// only link is u itself, which is chained exactly when that bottom is a
 	// standalone first-item unnest owning it.
@@ -163,7 +164,7 @@ func (t *cascadesTranslator) chainedUnnestOrdinalGate(
 	if len(links) > 0 {
 		tipBase = links[len(links)-1].join.Left
 	}
-	if !t.unnestExistsSeedSafe(tipBase, pureSpine) {
+	if !t.unnestExistsSeedSafe(tc, tipBase, pureSpine) {
 		return nil, nil, false
 	}
 	// A CONSERVATIVE COHERENCE GUARD for an IMPURE bottom — the chained twin of
@@ -183,7 +184,7 @@ func (t *cascadesTranslator) chainedUnnestOrdinalGate(
 	// until that substrate is validated, the whole chain
 	// declines to name-model: fail-open, rows correct by name, and the
 	// boundary is a pinned LAW rather than a guess that happens to work today.
-	if !pureSpine && !t.boxOuterBuildsPositional(bottom) {
+	if !pureSpine && !t.boxOuterBuildsPositional(tc, bottom) {
 		return nil, nil, false
 	}
 
@@ -204,19 +205,19 @@ func (t *cascadesTranslator) chainedUnnestOrdinalGate(
 	case enclosingOwnedLink(j.Left, u):
 		collection = u.CorrelatedCollection
 	default:
-		collection = t.chainedBottomSourceCollection(j, bottom, outerCorr, u)
+		collection = t.chainedBottomSourceCollection(tc, j, bottom, outerCorr, u)
 	}
 	if collection == nil {
-		elementRootIdx, slotOK := t.chainedOwnerElementSlot(bottom, links, owner.Correlation().Name())
+		elementRootIdx, slotOK := t.chainedOwnerElementSlot(tc, bottom, links, owner.Correlation().Name())
 		if !slotOK {
 			return nil, nil, false
 		}
-		collection = t.unnestBakedRootCollection(j.Left, outerCorr, u, elementRootIdx)
+		collection = t.unnestBakedRootCollection(tc, j.Left, outerCorr, u, elementRootIdx)
 		if collection == nil {
 			return nil, nil, false
 		}
 	}
-	resultValue = t.unnestOrdinalSeed(j.Left, outerCorr, innerCorr, u, elementType)
+	resultValue = t.unnestOrdinalSeed(tc, j.Left, outerCorr, innerCorr, u, elementType)
 	if resultValue == nil {
 		return nil, nil, false
 	}
@@ -234,6 +235,7 @@ func (t *cascadesTranslator) chainedUnnestOrdinalGate(
 // underivable leg, keeping this fail-open. The whole decision + seed/collection
 // construction is chainedUnnestOrdinalGate (shared with the star-body admission).
 func (t *cascadesTranslator) translateChainedUnnestOrdinal(
+	tc translateCtx,
 	j *logical.LogicalJoin,
 	u *logical.LogicalUnnest,
 	outerAlias string,
@@ -246,7 +248,7 @@ func (t *cascadesTranslator) translateChainedUnnestOrdinal(
 	// ORDINAL row too (a chain buried behind a trailing table `..., T4C`), so it
 	// must ordinalize rather than strand its baked references at the -1 sentinel.
 	_ = prevEnclosure
-	collection, resultValue, ok := t.chainedUnnestOrdinalGate(j, u, outerCorr, innerCorr, elementType)
+	collection, resultValue, ok := t.chainedUnnestOrdinalGate(tc, j, u, outerCorr, innerCorr, elementType)
 	if !ok {
 		return nil
 	}
@@ -254,10 +256,7 @@ func (t *cascadesTranslator) translateChainedUnnestOrdinal(
 	// The ordinal path: clear enclosure ONLY for the first link's translateRef so
 	// it takes its own binary ordinal seed (flowing a POSITIONAL row the seed's
 	// ofOrdinal reads land on), then restore.
-	saved := t.inInnerCluster
-	t.inInnerCluster = false
-	outerRef := t.translateRef(j.Left)
-	t.inInnerCluster = saved
+	outerRef := t.translateRef(tc.withInnerCluster(false), j.Left)
 	if outerRef == nil {
 		return nil
 	}
@@ -329,7 +328,7 @@ func (l spineElementLink) root(path []int) (int, []int, bool) {
 // spineElementLinks lists every unnest link of the spine rooted at op, the
 // link under the tip first, then a standalone first-item bottom beneath the
 // links. ok=false when a link's prefix is underivable.
-func (t *cascadesTranslator) spineElementLinks(op logical.LogicalOperator) ([]spineElementLink, bool) {
+func (t *cascadesTranslator) spineElementLinks(tc translateCtx, op logical.LogicalOperator) ([]spineElementLink, bool) {
 	var links []spineElementLink
 	cur := op
 	for {
@@ -341,7 +340,7 @@ func (t *cascadesTranslator) spineElementLinks(op logical.LogicalOperator) ([]sp
 		if !isUnnest {
 			break
 		}
-		prefix := t.ordinalLegColumns(sj.Left)
+		prefix := t.ordinalLegColumns(tc, sj.Left)
 		if bottom := standaloneUnnestLeg(sj.Left); bottom != nil {
 			prefix = boundUnnestLegColumns(bottom)
 		}
@@ -374,6 +373,7 @@ func (t *cascadesTranslator) spineElementLinks(op logical.LogicalOperator) ([]sp
 // ok=false when a reference cannot be re-rooted (a bare AT pair, an AT-only
 // link's hidden element, an underivable prefix): the caller declines.
 func (t *cascadesTranslator) rebaseSpineElementRefs(
+	tc translateCtx,
 	p predicates.QueryPredicate,
 	spine logical.LogicalOperator,
 	mergedCorr values.CorrelationIdentifier,
@@ -382,7 +382,7 @@ func (t *cascadesTranslator) rebaseSpineElementRefs(
 	if p == nil || ordType == nil {
 		return p, true
 	}
-	links, ok := t.spineElementLinks(spine)
+	links, ok := t.spineElementLinks(tc, spine)
 	if !ok {
 		return p, false
 	}

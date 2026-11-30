@@ -16,7 +16,7 @@ import (
 	"fdb.dev/internal/relational/relapi"
 )
 
-func (t *cascadesTranslator) translateFilter(f *logical.LogicalFilter) expressions.RelationalExpression {
+func (t *cascadesTranslator) translateFilter(tc translateCtx, f *logical.LogicalFilter) expressions.RelationalExpression {
 	// Fold a WHERE-EXISTS whose post-pagination cardinality is known before any
 	// routing. The front-end proves the inner either empty or non-empty (notably:
 	// a non-grouped aggregate emits one row before LIMIT/OFFSET), so both EXISTS
@@ -33,14 +33,14 @@ func (t *cascadesTranslator) translateFilter(f *logical.LogicalFilter) expressio
 	// Dispatch before every generic filter rewrite so no carrier clone can drop
 	// the per-row plan or move the comparison below the cardinality barrier.
 	if len(f.CorrelatedScalarSubqueries) > 0 {
-		return t.translateFilterWithCorrelatedScalar(f)
+		return t.translateFilterWithCorrelatedScalar(tc, f)
 	}
 
 	f = normalizeFilterJoinInput(f)
-	enclosedGathered := t.probeEnclosedGather(f)
-	existsEnclosedRotatable := t.probeExistsEnclosedRotatable(f)
-	f = t.rotateBuriedChainedFilter(f)
-	if sel, applies := t.translateFilterLateralLegs(f); applies {
+	enclosedGathered := t.probeEnclosedGather(tc, f)
+	existsEnclosedRotatable := t.probeExistsEnclosedRotatable(tc, f)
+	f = t.rotateBuriedChainedFilter(tc, f)
+	if sel, applies := t.translateFilterLateralLegs(tc, f); applies {
 		return sel
 	}
 
@@ -59,12 +59,12 @@ func (t *cascadesTranslator) translateFilter(f *logical.LogicalFilter) expressio
 	// rather than wrapping it in a no-op [0 preds] PredicatesFilter. (Scalar
 	// subqueries were already collected above; ExistsSubqueries is empty here.)
 	if pushedAllBuried {
-		return t.translateOp(f.Input)
+		return t.translateOp(tc, f.Input)
 	}
 
 	if len(f.ExistsSubqueries) > 0 {
 		if join, ok := f.Input.(*logical.LogicalJoin); ok {
-			if expr, handled := t.translateFilterExistsOverJoin(f, join, existsEnclosedRotatable); handled {
+			if expr, handled := t.translateFilterExistsOverJoin(tc, f, join, existsEnclosedRotatable); handled {
 				return expr
 			}
 		}
@@ -77,12 +77,12 @@ func (t *cascadesTranslator) translateFilter(f *logical.LogicalFilter) expressio
 	// conditions into ON conditions, preventing NULL-padded rows from
 	// being properly filtered.
 	if join, ok := f.Input.(*logical.LogicalJoin); ok && f.Predicate != nil && len(f.ExistsSubqueries) == 0 && join.Kind != logical.JoinLeft && join.Kind != logical.JoinRight && join.Kind != logical.JoinFull {
-		if expr, handled := t.mergeFilterIntoInnerJoin(f, join, enclosedGathered); handled {
+		if expr, handled := t.mergeFilterIntoInnerJoin(tc, f, join, enclosedGathered); handled {
 			return expr
 		}
 	}
 
-	innerRef := t.translateFilterInput(f)
+	innerRef := t.translateFilterInput(tc, f)
 	if innerRef == nil {
 		return nil
 	}
@@ -92,7 +92,7 @@ func (t *cascadesTranslator) translateFilter(f *logical.LogicalFilter) expressio
 		// bare outer row (a projection above handles the SELECT list). RFC-141
 		// projected-EXISTS folds the projection's RecordConstructor in here as
 		// the result value (see translateProjectOverExistsFilter).
-		return t.buildExistentialSelect(f, innerRef, nil)
+		return t.buildExistentialSelect(tc, f, innerRef, nil)
 	}
 
 	pred := f.Predicate
@@ -189,16 +189,17 @@ func normalizeFilterJoinInput(f *logical.LogicalFilter) *logical.LogicalFilter {
 // instead of translating the cluster twice. Fail-open: a declined gather
 // keeps today's push semantics.
 //
-// The `!t.inInnerCluster` read is caller-contextual (merge-leg vs fresh-root, not
+// The `!tc.inInnerCluster` read is caller-contextual (merge-leg vs fresh-root, not
 // subtree-derivable); its decouple to a downward enclosure parameter is booked in
 // TODO.md. translateProjectOverExistsFilter documents why retiring that producer
 // (`=false`) hands an enclosed derived body this gathered path correct-direction.
-func (t *cascadesTranslator) probeEnclosedGather(f *logical.LogicalFilter) bool {
+func (t *cascadesTranslator) probeEnclosedGather(tc translateCtx, f *logical.LogicalFilter) bool {
 	enclosedGathered := false
-	if f.Predicate != nil && len(f.ExistsSubqueries) == 0 && !t.inInnerCluster && !t.unnestUnderExistential {
+	if f.Predicate != nil && len(f.ExistsSubqueries) == 0 && !tc.inInnerCluster && !tc.unnestUnderExistential {
 		if join, isJ := f.Input.(*logical.LogicalJoin); isJ {
 			if rebuilt, ru, et, rpos, rok := t.rotateEnclosedUnnest(join); rok {
 				if sel := t.translateGatheredUnnestCluster(
+					tc,
 					rebuilt, ru, unnestSourceCorrelation(ru), et, rpos,
 				); sel != nil {
 					enclosedGathered = true
@@ -223,9 +224,9 @@ func (t *cascadesTranslator) probeEnclosedGather(f *logical.LogicalFilter) bool 
 // strands the cluster on the name-model path. Detection is metadata-only
 // (rotateEnclosedUnnest is pure); the same guard as enclosedGathered keeps a
 // nested/enclosed EXISTS-unnest on the name-model path (correct-or-loud).
-func (t *cascadesTranslator) probeExistsEnclosedRotatable(f *logical.LogicalFilter) bool {
+func (t *cascadesTranslator) probeExistsEnclosedRotatable(tc translateCtx, f *logical.LogicalFilter) bool {
 	existsEnclosedRotatable := false
-	if f.Predicate != nil && len(f.ExistsSubqueries) > 0 && !t.inInnerCluster && !t.unnestUnderExistential {
+	if f.Predicate != nil && len(f.ExistsSubqueries) > 0 && !tc.inInnerCluster && !tc.unnestUnderExistential {
 		if join, isJ := f.Input.(*logical.LogicalJoin); isJ && join.Kind == logical.JoinInner {
 			if _, _, _, _, rok := t.rotateEnclosedUnnest(join); rok {
 				existsEnclosedRotatable = true
@@ -247,10 +248,10 @@ func (t *cascadesTranslator) probeExistsEnclosedRotatable(f *logical.LogicalFilt
 // (rebaseChainedOuterLegPredicate) — the exact treatment the box-bottom
 // chained certificates pin. Same enclosure stance as the single-link
 // gather probe above.
-func (t *cascadesTranslator) rotateBuriedChainedFilter(f *logical.LogicalFilter) *logical.LogicalFilter {
-	if f.Predicate != nil && len(f.ExistsSubqueries) == 0 && !t.inInnerCluster && !t.unnestUnderExistential {
+func (t *cascadesTranslator) rotateBuriedChainedFilter(tc translateCtx, f *logical.LogicalFilter) *logical.LogicalFilter {
+	if f.Predicate != nil && len(f.ExistsSubqueries) == 0 && !tc.inInnerCluster && !tc.unnestUnderExistential {
 		if join, isJ := f.Input.(*logical.LogicalJoin); isJ {
-			if rotated, rok := t.rotateBuriedChainedSpine(join); rok {
+			if rotated, rok := t.rotateBuriedChainedSpine(tc, join); rok {
 				f = &logical.LogicalFilter{
 					Input:                      rotated,
 					Predicate:                  f.Predicate,
@@ -266,11 +267,11 @@ func (t *cascadesTranslator) rotateBuriedChainedFilter(f *logical.LogicalFilter)
 }
 
 // Lateral legs over a spine tip take the WHERE into their one select.
-func (t *cascadesTranslator) translateFilterLateralLegs(f *logical.LogicalFilter) (expressions.RelationalExpression, bool) {
+func (t *cascadesTranslator) translateFilterLateralLegs(tc translateCtx, f *logical.LogicalFilter) (expressions.RelationalExpression, bool) {
 	if f.Predicate != nil && len(f.ExistsSubqueries) == 0 && len(f.ScalarSubqueries) == 0 &&
-		len(f.CorrelatedScalarSubqueries) == 0 && !t.inInnerCluster && !t.unnestUnderExistential {
+		len(f.CorrelatedScalarSubqueries) == 0 && !tc.inInnerCluster && !tc.unnestUnderExistential {
 		if join, isJ := f.Input.(*logical.LogicalJoin); isJ {
-			if sel, applies := t.translateLateralLegsOverSpine(join, f.Predicate); applies {
+			if sel, applies := t.translateLateralLegsOverSpine(tc, join, f.Predicate); applies {
 				return sel, true
 			}
 		}
@@ -325,7 +326,7 @@ func (t *cascadesTranslator) pushBuriedFilterPredicates(f *logical.LogicalFilter
 //
 // translateFilterExistsOverJoin dispatches a filter carrying EXISTS subqueries
 // over a join; handled is false when the join falls through to the generic arm.
-func (t *cascadesTranslator) translateFilterExistsOverJoin(f *logical.LogicalFilter, join *logical.LogicalJoin, existsEnclosedRotatable bool) (expressions.RelationalExpression, bool) {
+func (t *cascadesTranslator) translateFilterExistsOverJoin(tc translateCtx, f *logical.LogicalFilter, join *logical.LogicalJoin, existsEnclosedRotatable bool) (expressions.RelationalExpression, bool) {
 	// When the filter's input is a join, flatten into a single
 	// SelectExpression with ForEach(left), ForEach(right), and
 	// Existential(exists_scan). This avoids nesting one
@@ -342,7 +343,7 @@ func (t *cascadesTranslator) translateFilterExistsOverJoin(f *logical.LogicalFil
 	// translateUnnestExistsFilter builds that nested shape (and folds any
 	// WHERE-on-the-unnest-column into the inner Explode). RFC-142 (P2b).
 	if u, isUnnest := join.Right.(*logical.LogicalUnnest); isUnnest {
-		return t.translateUnnestExistsFilter(f, join, u), true
+		return t.translateUnnestExistsFilter(tc, f, join, u), true
 	}
 	// The ENCLOSED-MIDDLE unnest under EXISTS
 	// (`FROM A, A.arr AS x, B WHERE [x > c AND] EXISTS (…)`). Here the
@@ -363,7 +364,7 @@ func (t *cascadesTranslator) translateFilterExistsOverJoin(f *logical.LogicalFil
 	// to translateJoinWithExists unchanged.
 	if existsEnclosedRotatable {
 		if rebuilt, ru, _, _, rok := t.rotateEnclosedUnnest(join); rok {
-			return t.translateUnnestExistsFilter(f, rebuilt, ru), true
+			return t.translateUnnestExistsFilter(tc, f, rebuilt, ru), true
 		}
 	}
 	// The join+EXISTS FLATTEN is INNER-only: it merges the WHERE's
@@ -380,7 +381,7 @@ func (t *cascadesTranslator) translateFilterExistsOverJoin(f *logical.LogicalFil
 	// it — post-rewriting the box dissolves and merges back into
 	// the 2+1 shape with the predicates at their correct levels.
 	if join.Kind == logical.JoinInner {
-		return t.translateJoinWithExists(join, f), true
+		return t.translateJoinWithExists(tc, join, f), true
 	}
 	return nil, false
 }
@@ -388,7 +389,7 @@ func (t *cascadesTranslator) translateFilterExistsOverJoin(f *logical.LogicalFil
 // mergeFilterIntoInnerJoin merges the WHERE of a filter over a non-outer join
 // into the join's select; handled is false when the join did not translate to
 // a select, leaving the generic path to run.
-func (t *cascadesTranslator) mergeFilterIntoInnerJoin(f *logical.LogicalFilter, join *logical.LogicalJoin, enclosedGathered bool) (expressions.RelationalExpression, bool) {
+func (t *cascadesTranslator) mergeFilterIntoInnerJoin(tc translateCtx, f *logical.LogicalFilter, join *logical.LogicalJoin, enclosedGathered bool) (expressions.RelationalExpression, bool) {
 	// A NON-EXISTS direct unnest whose outer is a multi-alias box: classify a
 	// WHERE conjunct referencing a box leg BEFORE translating the unnest —
 	// the verdict is metadata-only (classifyBoxLegConjunct), so a decline is
@@ -398,27 +399,30 @@ func (t *cascadesTranslator) mergeFilterIntoInnerJoin(f *logical.LogicalFilter, 
 	// correlation, unresolvable ref) keep the name-model plan, where the
 	// conjunct resolves via qualified keys. The EXISTS path
 	// (translateUnnestExistsFilter) always sets Unbakeable this slice.
-	// Restored after so no sibling translation observes it.
-	prevOuterConj := t.unnestBoxLegConjunct
+	// The verdict rides the join translation's context only, so no sibling
+	// translation observes it.
+	joinTc := tc
 	if bu, isUnnest := join.Right.(*logical.LogicalUnnest); isUnnest {
-		if t.declinesUnnestBoxLegWhere(f, join, bu) {
+		verdict, declined := t.declinesUnnestBoxLegWhere(tc, f, join, bu)
+		if declined {
 			return nil, true
 		}
+		joinTc = tc.withUnnestBoxLegConjunct(verdict)
 	}
-	joinExpr := t.translateJoin(join)
-	t.unnestBoxLegConjunct = prevOuterConj
+	joinExpr := t.translateJoin(joinTc, join)
 	if joinExpr == nil {
 		return nil, true
 	}
 	if sel, ok := joinExpr.(*expressions.SelectExpression); ok {
-		return t.mergeWhereIntoJoinSelect(f, join, sel, enclosedGathered), true
+		return t.mergeWhereIntoJoinSelect(tc, f, join, sel, enclosedGathered), true
 	}
 	return nil, false
 }
 
 // declinesUnnestBoxLegWhere classifies a WHERE conjunct on a box leg before the
-// unnest translates, and reports whether the filter is loudly rejected.
-func (t *cascadesTranslator) declinesUnnestBoxLegWhere(f *logical.LogicalFilter, join *logical.LogicalJoin, bu *logical.LogicalUnnest) bool {
+// unnest translates, and reports whether the filter is loudly rejected; the
+// verdict is what the unnest's translation sees.
+func (t *cascadesTranslator) declinesUnnestBoxLegWhere(tc translateCtx, f *logical.LogicalFilter, join *logical.LogicalJoin, bu *logical.LogicalUnnest) (boxConjVerdict, bool) {
 	// A WHERE conjunct on a join-leg column of a LEFT/RIGHT
 	// OUTER box at the BOTTOM of a CHAINED lateral-unnest spine is the
 	// un-ordinalizable straddle — LOUD-REJECT (correct-or-loud). The conjunct
@@ -442,32 +446,32 @@ func (t *cascadesTranslator) declinesUnnestBoxLegWhere(f *logical.LogicalFilter,
 			nonExistsConjunctRefsOuterLeg(f.Predicate, outerBoundAliases(boxJoin)) {
 			t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedQuery,
 				"WHERE on a join-leg column of an OUTER JOIN under a chained lateral unnest is not supported"))
-			return true
+			return boxConjNone, true
 		}
 	}
-	t.unnestBoxLegConjunct = boxConjNone
+	verdict := boxConjNone
 	if nonExistsConjunctRefsOuterLeg(f.Predicate, outerBoundAliases(join.Left)) {
 		if bj, isBoxJoin := join.Left.(*logical.LogicalJoin); isBoxJoin && bj.Kind != logical.JoinInner {
-			t.unnestBoxLegConjunct = t.classifyBoxLegConjunct(bj, bu, f.Predicate)
+			verdict = t.classifyBoxLegConjunct(tc.withUnnestBoxLegConjunct(boxConjNone), bj, bu, f.Predicate)
 		} else {
-			t.unnestBoxLegConjunct = boxConjUnbakeable
+			verdict = boxConjUnbakeable
 		}
 	}
-	return false
+	return verdict, false
 }
 
 // mergeWhereIntoJoinSelect merges the filter predicate into the translated join select.
-func (t *cascadesTranslator) mergeWhereIntoJoinSelect(f *logical.LogicalFilter, join *logical.LogicalJoin, sel *expressions.SelectExpression, enclosedGathered bool) expressions.RelationalExpression {
+func (t *cascadesTranslator) mergeWhereIntoJoinSelect(tc translateCtx, f *logical.LogicalFilter, join *logical.LogicalJoin, sel *expressions.SelectExpression, enclosedGathered bool) expressions.RelationalExpression {
 	pred := f.Predicate
 	if _, rootUnnest := join.Right.(*logical.LogicalUnnest); !rootUnnest && enclosedGathered {
-		if merged, done := t.mergeEnclosedGatheredWhere(join, sel, pred); done {
+		if merged, done := t.mergeEnclosedGatheredWhere(tc, join, sel, pred); done {
 			return merged
 		}
 	}
 	if u, ok := join.Right.(*logical.LogicalUnnest); ok {
 		var result expressions.RelationalExpression
 		var done bool
-		pred, result, done = t.rewriteUnnestWhereForMerge(join, sel, u, pred)
+		pred, result, done = t.rewriteUnnestWhereForMerge(tc, join, sel, u, pred)
 		if done {
 			return result
 		}
@@ -485,7 +489,7 @@ func (t *cascadesTranslator) mergeWhereIntoJoinSelect(f *logical.LogicalFilter, 
 		// the alias recurses to the buried rightmost table while the
 		// type is the whole subtree's concat, baking concat-relative
 		// ordinals onto single-table quantifiers.
-		toMerge = bakeGatedJoinPredicates(toMerge, t.gatedJoinLegTypes(join))
+		toMerge = bakeGatedJoinPredicates(toMerge, t.gatedJoinLegTypes(tc, join))
 	}
 	merged := append(sel.GetPredicates(), toMerge...)
 	return t.exactSelectWithJoinType(
@@ -506,7 +510,7 @@ func (t *cascadesTranslator) mergeWhereIntoJoinSelect(f *logical.LogicalFilter, 
 // SOME quantifier binds the unnest correlation — the Explode sits
 // at its FROM position, mid-list for the enclosed form) keeps
 // declined residual translations on the name-model path below.
-func (t *cascadesTranslator) mergeEnclosedGatheredWhere(join *logical.LogicalJoin, sel *expressions.SelectExpression, pred predicates.QueryPredicate) (expressions.RelationalExpression, bool) {
+func (t *cascadesTranslator) mergeEnclosedGatheredWhere(tc translateCtx, join *logical.LogicalJoin, sel *expressions.SelectExpression, pred predicates.QueryPredicate) (expressions.RelationalExpression, bool) {
 	if rebuilt, ru, _, _, rok := t.rotateEnclosedUnnest(join); rok {
 		quants := sel.GetQuantifiers()
 		bindsUnnest := false
@@ -519,7 +523,7 @@ func (t *cascadesTranslator) mergeEnclosedGatheredWhere(join *logical.LogicalJoi
 		if len(quants) > 2 && bindsUnnest {
 			toMerge := []predicates.QueryPredicate{rewriteUnnestPredicate(pred, ru)}
 			if lj, isLJ := rebuilt.Left.(*logical.LogicalJoin); isLJ {
-				toMerge = bakeGatedJoinPredicates(toMerge, t.gatedJoinLegTypes(lj))
+				toMerge = bakeGatedJoinPredicates(toMerge, t.gatedJoinLegTypes(tc, lj))
 			}
 			return t.exactSelectWithJoinType(
 				sel.GetResultValue(),
@@ -562,7 +566,7 @@ func (t *cascadesTranslator) mergeEnclosedGatheredWhere(join *logical.LogicalJoi
 // (rebaseOuterLegRefsToMerged) perform. A single outer scan
 // (`FROM t, t.arr`) flows under segment-0's own alias, so its leg is
 // the merged corr itself and the rebase is a no-op. RFC-142.
-func (t *cascadesTranslator) rewriteUnnestWhereForMerge(join *logical.LogicalJoin, sel *expressions.SelectExpression, u *logical.LogicalUnnest, pred predicates.QueryPredicate) (predicates.QueryPredicate, expressions.RelationalExpression, bool) {
+func (t *cascadesTranslator) rewriteUnnestWhereForMerge(tc translateCtx, join *logical.LogicalJoin, sel *expressions.SelectExpression, u *logical.LogicalUnnest, pred predicates.QueryPredicate) (predicates.QueryPredicate, expressions.RelationalExpression, bool) {
 	pred = rewriteUnnestPredicate(pred, u)
 	// The GATHERED BOX-outer seed (exactly 2 quantifiers —
 	// the $BOX leg + the Explode, indistinguishable by count from the
@@ -576,7 +580,7 @@ func (t *cascadesTranslator) rewriteUnnestWhereForMerge(join *logical.LogicalJoi
 		return pred, t.mergeRecordedBoxLegWhere(join, sel, pred, recorded), true
 	}
 	if len(sel.GetQuantifiers()) > 2 {
-		return pred, t.mergeGatheredFlatUnnestWhere(join, sel, pred), true
+		return pred, t.mergeGatheredFlatUnnestWhere(tc, join, sel, pred), true
 	}
 	mergedCorr := values.NamedCorrelationIdentifier(sourceBinding(join.Left))
 	outerLegs := unnestOuterLegAliases(join.Left, mergedCorr)
@@ -585,7 +589,7 @@ func (t *cascadesTranslator) rewriteUnnestWhereForMerge(join *logical.LogicalJoi
 		// this rebase: the check above loud-rejects it BEFORE the join
 		// translates — see the hoisted check at the top of this merge arm —
 		// so the doomed translation never runs its name-model fallback.)
-		baked, ok := t.chainedSpineConjunct(join, sel, pred)
+		baked, ok := t.chainedSpineConjunct(tc, join, sel, pred)
 		if !ok {
 			return pred, nil, true
 		}
@@ -629,7 +633,7 @@ func (t *cascadesTranslator) mergeRecordedBoxLegWhere(join *logical.LogicalJoin,
 	)
 }
 
-func (t *cascadesTranslator) mergeGatheredFlatUnnestWhere(join *logical.LogicalJoin, sel *expressions.SelectExpression, pred predicates.QueryPredicate) expressions.RelationalExpression {
+func (t *cascadesTranslator) mergeGatheredFlatUnnestWhere(tc translateCtx, join *logical.LogicalJoin, sel *expressions.SelectExpression, pred predicates.QueryPredicate) expressions.RelationalExpression {
 	// The GATHERED flat unnest select — the cluster
 	// legs are the select's OWN quantifiers, so an outer-leg
 	// reference (`FieldValue(QOV(MA), c)`) is a GENUINE leg ref;
@@ -645,7 +649,7 @@ func (t *cascadesTranslator) mergeGatheredFlatUnnestWhere(join *logical.LogicalJ
 	// and filter correctly through the gathered path.)
 	toMerge := []predicates.QueryPredicate{pred}
 	if lj, isLJ := join.Left.(*logical.LogicalJoin); isLJ {
-		toMerge = bakeGatedJoinPredicates(toMerge, t.gatedJoinLegTypes(lj))
+		toMerge = bakeGatedJoinPredicates(toMerge, t.gatedJoinLegTypes(tc, lj))
 	}
 	return t.exactSelectWithJoinType(
 		sel.GetResultValue(),
@@ -658,7 +662,7 @@ func (t *cascadesTranslator) mergeGatheredFlatUnnestWhere(join *logical.LogicalJ
 
 // translateFilterInput translates the filter's input, lifting the name-model
 // enclosure for a WHERE-EXISTS filter only for the duration of that translation.
-func (t *cascadesTranslator) translateFilterInput(f *logical.LogicalFilter) *expressions.Reference {
+func (t *cascadesTranslator) translateFilterInput(tc translateCtx, f *logical.LogicalFilter) *expressions.Reference {
 	// When this filter carries EXISTS subqueries, its select
 	// gains existential quantifiers (buildExistentialSelect below) — a
 	// name-model parent the outer ForEach leg merges into (post-flattening
@@ -671,7 +675,7 @@ func (t *cascadesTranslator) translateFilterInput(f *logical.LogicalFilter) *exp
 	// Everything else keeps the name-model enclosure — a buried/clustered/FULL
 	// box, a non-join input. The decision routes through the ONE gate authority
 	// (existsOuterGatesFresh → ordinalWedgeGateDecide).
-	prevEnclosure := t.inInnerCluster
+	prevEnclosure := tc.inInnerCluster
 	if len(f.ExistsSubqueries) > 0 {
 		// Lift the enclosure ONLY when not ALREADY enclosed: if this
 		// WHERE-EXISTS filter is itself a leg of a larger name-model merge
@@ -681,9 +685,7 @@ func (t *cascadesTranslator) translateFilterInput(f *logical.LogicalFilter) *exp
 		// then mis-binds. existsOuterGatesFresh probes with a FRESH position, so
 		// it cannot see the enclosing context on its own — prevEnclosure carries
 		// it. When already enclosed, stay enclosed.
-		t.inInnerCluster = prevEnclosure || !t.existsOuterGatesFresh(f.Input)
+		tc = tc.withInnerCluster(prevEnclosure || !t.existsOuterGatesFresh(tc, f.Input))
 	}
-	innerRef := t.translateRef(f.Input)
-	t.inInnerCluster = prevEnclosure
-	return innerRef
+	return t.translateRef(tc, f.Input)
 }

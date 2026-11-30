@@ -37,7 +37,7 @@ func TestCTEAliasRenameDoesNotRewriteTheDefinitionSchema(t *testing.T) {
 
 	ref := &logical.LogicalCTE{CTEProducer: logical.NewCTE("D", &logical.LogicalScan{Table: cteName}, nil, false, logical.CTEColumns([]string{"a", "b"}...)).CTEProducer}
 
-	got := tr.derivedOutputColumns(ref)
+	got := tr.derivedOutputColumns(translateCtx{}, ref)
 	if len(got) != 2 {
 		t.Fatalf("derivedOutputColumns returned %d columns, want 2 — the test is not "+
 			"exercising the rename arm", len(got))

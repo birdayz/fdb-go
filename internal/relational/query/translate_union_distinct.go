@@ -17,11 +17,11 @@ import (
 	"fdb.dev/internal/relational/relapi"
 )
 
-func (t *cascadesTranslator) translateUnion(u *logical.LogicalUnion) expressions.RelationalExpression {
+func (t *cascadesTranslator) translateUnion(tc translateCtx, u *logical.LogicalUnion) expressions.RelationalExpression {
 	branches := make([]expressions.RelationalExpression, 0, len(u.Inputs))
 	branchRefs := make([]*expressions.Reference, 0, len(u.Inputs))
 	for _, branch := range u.Inputs {
-		ref := t.translateRef(branch)
+		ref := t.translateRef(tc, branch)
 		if ref == nil {
 			return nil
 		}
@@ -217,8 +217,8 @@ func exactUnionSlotValue(value values.Value, target values.Type) (values.Value, 
 	return result, nil
 }
 
-func (t *cascadesTranslator) translateDistinct(d *logical.LogicalDistinct) expressions.RelationalExpression {
-	innerRef := t.translateRef(d.Input)
+func (t *cascadesTranslator) translateDistinct(tc translateCtx, d *logical.LogicalDistinct) expressions.RelationalExpression {
+	innerRef := t.translateRef(tc, d.Input)
 	if innerRef == nil {
 		return nil
 	}

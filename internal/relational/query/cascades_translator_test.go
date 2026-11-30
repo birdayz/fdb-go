@@ -180,7 +180,7 @@ func TestLegColumns_NamingConsistentWithAnchoredRecord(t *testing.T) {
 	}
 
 	// (1) Scan → bare metadata columns, spelled as the descriptor declares them.
-	scanCols := names(tr.legColumns(logical.NewScan("Order", "O")))
+	scanCols := names(tr.legColumns(translateCtx{}, logical.NewScan("Order", "O")))
 	for _, c := range []string{"order_id", "price", "quantity"} {
 		if !scanCols[c] {
 			t.Errorf("scan leg missing bare column %q; got %v", c, scanCols)
@@ -188,11 +188,11 @@ func TestLegColumns_NamingConsistentWithAnchoredRecord(t *testing.T) {
 	}
 
 	// (2) Filter / limit preserve the inner scan's columns.
-	filterCols := names(tr.legColumns(logical.NewFilter(logical.NewScan("Order", "O"), "price > 1")))
+	filterCols := names(tr.legColumns(translateCtx{}, logical.NewFilter(logical.NewScan("Order", "O"), "price > 1")))
 	if len(filterCols) != len(scanCols) {
 		t.Errorf("filter leg columns %v != scan leg columns %v (filter must preserve shape)", filterCols, scanCols)
 	}
-	limitCols := names(tr.legColumns(logical.NewLimit(logical.NewScan("Order", "O"), 10, 0)))
+	limitCols := names(tr.legColumns(translateCtx{}, logical.NewLimit(logical.NewScan("Order", "O"), 10, 0)))
 	if len(limitCols) != len(scanCols) {
 		t.Errorf("limit leg columns %v != scan leg columns %v (limit must preserve shape)", limitCols, scanCols)
 	}
@@ -203,7 +203,7 @@ func TestLegColumns_NamingConsistentWithAnchoredRecord(t *testing.T) {
 	// name-model RC's own resolution convenience; propagating them would make a
 	// parent re-qualify them into spurious "_2" keys — the nested-parity bug).
 	join := logical.NewJoin(logical.NewScan("Order", "O"), logical.NewScan("Customer", "C"), logical.JoinInner, "")
-	joinLegCols := tr.legColumns(join)
+	joinLegCols := tr.legColumns(translateCtx{}, join)
 	gotNames := names(joinLegCols)
 	// Expected = each leg's columns qualified by its alias (dotted verbatim).
 	wantDotted := map[string]bool{}
@@ -211,8 +211,8 @@ func TestLegColumns_NamingConsistentWithAnchoredRecord(t *testing.T) {
 		alias string
 		cols  []values.Field
 	}{
-		{"O", tr.legColumns(logical.NewScan("Order", "O"))},
-		{"C", tr.legColumns(logical.NewScan("Customer", "C"))},
+		{"O", tr.legColumns(translateCtx{}, logical.NewScan("Order", "O"))},
+		{"C", tr.legColumns(translateCtx{}, logical.NewScan("Customer", "C"))},
 	} {
 		for _, c := range leg.cols {
 			name := strings.ToUpper(c.Name)
@@ -245,7 +245,7 @@ func TestLegColumns_NamingConsistentWithAnchoredRecord(t *testing.T) {
 	// (3b) NESTED join — the outer leg is itself a join, so its already-qualified
 	// (dotted) names propagate VERBATIM into the parent's leg columns.
 	nested := logical.NewJoin(join, logical.NewScan("TypedRecord", "TR"), logical.JoinInner, "")
-	nestedCols := names(tr.legColumns(nested))
+	nestedCols := names(tr.legColumns(translateCtx{}, nested))
 	if !nestedCols["O.PRICE"] || !nestedCols["C.PRICE"] {
 		t.Errorf("nested join must propagate the inner join's qualified O.PRICE/C.PRICE verbatim; got %v", nestedCols)
 	}
@@ -255,26 +255,26 @@ func TestLegColumns_NamingConsistentWithAnchoredRecord(t *testing.T) {
 
 	// (4) Row-shape-preserving shapes (sort / distinct) now ANCHOR via their inner
 	// (RFC-077 7.6 step 2), preserving the inner scan's column set.
-	distinctCols := names(tr.legColumns(logical.NewDistinct(logical.NewScan("Order", "O"))))
+	distinctCols := names(tr.legColumns(translateCtx{}, logical.NewDistinct(logical.NewScan("Order", "O"))))
 	if len(distinctCols) != len(scanCols) {
 		t.Errorf("distinct leg columns %v != inner scan columns %v (distinct is row-shape-preserving)", distinctCols, scanCols)
 	}
-	sortCols := names(tr.legColumns(logical.NewSort(logical.NewScan("Order", "O"), nil)))
+	sortCols := names(tr.legColumns(translateCtx{}, logical.NewSort(logical.NewScan("Order", "O"), nil)))
 	if len(sortCols) != len(scanCols) {
 		t.Errorf("sort leg columns %v != inner scan columns %v (sort is row-shape-preserving)", sortCols, scanCols)
 	}
 
 	// (5) Genuinely-unsupported shapes (DML / nil) → nil.
-	if tr.legColumns(logical.NewInsert("Order", nil, nil)) != nil {
+	if tr.legColumns(translateCtx{}, logical.NewInsert("Order", nil, nil)) != nil {
 		t.Error("insert leg must derive nil columns (not a row-producing join leg)")
 	}
-	if tr.legColumns(nil) != nil {
+	if tr.legColumns(translateCtx{}, nil) != nil {
 		t.Error("nil leg must derive nil columns")
 	}
 
 	// (5) nil-md translator derives nil for a scan (no typing source) → a join
 	// over it is untranslatable (the opaque-merge fallback was retired, RFC-077 7.6).
-	if (&cascadesTranslator{}).legColumns(logical.NewScan("Order", "O")) != nil {
+	if (&cascadesTranslator{}).legColumns(translateCtx{}, logical.NewScan("Order", "O")) != nil {
 		t.Error("nil-md leg columns must be nil (no typing source)")
 	}
 }
@@ -293,7 +293,7 @@ func TestLegColumns_NestedNoSpuriousKeys(t *testing.T) {
 	inner := logical.NewJoin(logical.NewScan("Order", "O"), logical.NewScan("Customer", "C"), logical.JoinInner, "")
 	outer := logical.NewJoin(inner, logical.NewScan("TypedRecord", "TR"), logical.JoinInner, "")
 
-	cols := tr.legColumns(outer)
+	cols := tr.legColumns(translateCtx{}, outer)
 	if cols == nil {
 		t.Fatal("3-way nested join leg schema must be derivable")
 	}
@@ -335,7 +335,7 @@ func TestLegColumns_PositionalProjectionPreservesExactType(t *testing.T) {
 	project.ProjectedValues = []values.Value{nil}
 	project.AggregateOutputOrdinals = []int{0}
 
-	cols := tr.legColumns(project)
+	cols := tr.legColumns(translateCtx{}, project)
 	if len(cols) != 1 {
 		t.Fatalf("positional projection columns = %v, want one exact aggregate slot", cols)
 	}
@@ -707,7 +707,7 @@ func TestTranslateJoinWithExists_NilMdUntranslatable(t *testing.T) {
 			{Alias: values.NamedCorrelationIdentifier("E"), Plan: logical.NewScan("TypedRecord", "TR")},
 		},
 	}
-	if got := tr.translateJoinWithExists(join, filter); got != nil {
+	if got := tr.translateJoinWithExists(translateCtx{}, join, filter); got != nil {
 		t.Fatalf("nil-md join+EXISTS must be untranslatable (nil), got %T", got)
 	}
 }
@@ -728,7 +728,7 @@ func TestTranslateJoinWithExists_NonInnerDeclines(t *testing.T) {
 				{Alias: values.NamedCorrelationIdentifier("E"), Plan: logical.NewScan("TypedRecord", "TR")},
 			},
 		}
-		if got := tr.translateJoinWithExists(join, filter); got != nil {
+		if got := tr.translateJoinWithExists(translateCtx{}, join, filter); got != nil {
 			t.Fatalf("kind %v must decline the INNER-only flatten, got %T", kind, got)
 		}
 	}
@@ -1443,7 +1443,7 @@ func TestLegColumns_CTEScopeResolvesBody(t *testing.T) {
 
 	// Without a shadow, "Order" anchors from metadata (non-nil).
 	plain := &cascadesTranslator{md: md, cteScope: testCTERegistry(map[string]logical.LogicalOperator{})}
-	realCols := plain.legColumns(logical.NewScan("Order", ""))
+	realCols := plain.legColumns(translateCtx{}, logical.NewScan("Order", ""))
 	if realCols == nil {
 		t.Fatal("setup: a real table must derive columns from metadata")
 	}
@@ -1455,7 +1455,7 @@ func TestLegColumns_CTEScopeResolvesBody(t *testing.T) {
 		md:       md,
 		cteScope: testCTERegistry(map[string]logical.LogicalOperator{"ORDER": body}),
 	}
-	cols := shadowed.legColumns(logical.NewScan("Order", ""))
+	cols := shadowed.legColumns(translateCtx{}, logical.NewScan("Order", ""))
 	if len(cols) != 1 || cols[0].Name != "OID" {
 		t.Errorf("CTE-shadowed leg must derive the BODY's output columns [OID]; got %v", cols)
 	}
@@ -1468,7 +1468,7 @@ func TestLegColumns_CTEScopeResolvesBody(t *testing.T) {
 		md:       md,
 		cteScope: testCTERegistry(map[string]logical.LogicalOperator{"ORDER": selfBody}),
 	}
-	if got := selfShadowed.legColumns(logical.NewScan("Order", "")); len(got) != len(realCols) {
+	if got := selfShadowed.legColumns(translateCtx{}, logical.NewScan("Order", "")); len(got) != len(realCols) {
 		t.Errorf("self-referential CTE body must resolve to the real table's columns (no recursion); got %v want %d cols", got, len(realCols))
 	}
 
@@ -1479,7 +1479,7 @@ func TestLegColumns_CTEScopeResolvesBody(t *testing.T) {
 		cteScope:     logical.CTERegistry{}.With(recursiveProducer),
 		cteExprScope: map[*logical.CTEProducer]expressions.RelationalExpression{recursiveProducer: nil},
 	}
-	if cols := exprShadowed.legColumns(logical.NewScan("Order", "")); cols != nil {
+	if cols := exprShadowed.legColumns(translateCtx{}, logical.NewScan("Order", "")); cols != nil {
 		t.Errorf("cteExprScope-shadowed name must NOT anchor (recursive-CTE body unreadable); got %v", cols)
 	}
 }
@@ -1699,7 +1699,7 @@ func TestAggregateOutputColumns_DupNameConflictingTypes(t *testing.T) {
 	}
 
 	// Conflicting codes → the key stays Unknown (correct-or-unknown).
-	fields := tr.aggregateOutputColumns(mkAgg(values.NullableInt, values.TypeString))
+	fields := tr.aggregateOutputColumns(translateCtx{}, mkAgg(values.NullableInt, values.TypeString))
 	if len(fields) < 1 {
 		t.Fatalf("no output fields")
 	}
@@ -1708,7 +1708,7 @@ func TestAggregateOutputColumns_DupNameConflictingTypes(t *testing.T) {
 	}
 
 	// Agreeing codes → the shared type flows.
-	fields = tr.aggregateOutputColumns(mkAgg(values.NullableInt, values.NullableInt))
+	fields = tr.aggregateOutputColumns(translateCtx{}, mkAgg(values.NullableInt, values.NullableInt))
 	if fields[0].FieldType == nil || fields[0].FieldType.Code() != values.TypeCodeInt {
 		t.Errorf("same-typed dup-name key typed %v, want INT", fields[0].FieldType)
 	}
@@ -1717,7 +1717,7 @@ func TestAggregateOutputColumns_DupNameConflictingTypes(t *testing.T) {
 	// typed duplicate must not overwrite it (the name is indeterminate,
 	// not first-come-typed). Before the matched-bool split, UnknownType
 	// doubled as the not-yet-seen sentinel and the INT duplicate won.
-	fields = tr.aggregateOutputColumns(mkAgg(values.UnknownType, values.NullableInt))
+	fields = tr.aggregateOutputColumns(translateCtx{}, mkAgg(values.UnknownType, values.NullableInt))
 	if fields[0].FieldType == nil || fields[0].FieldType.Code() != values.TypeCodeUnknown {
 		t.Errorf("unknown-then-typed dup-name key typed %v, want Unknown", fields[0].FieldType)
 	}

@@ -30,8 +30,8 @@ import (
 // duplicates are unambiguous). Returns nil when the leg's columns are not
 // derivable (the catalog-free nil-md path — same untranslatable rule as the
 // anchored seed).
-func (t *cascadesTranslator) ordinalLegType(op logical.LogicalOperator) *values.RecordType {
-	if body := t.derivedGatedJoinBody(op); body != nil {
+func (t *cascadesTranslator) ordinalLegType(tc translateCtx, op logical.LogicalOperator) *values.RecordType {
+	if body := t.derivedGatedJoinBody(tc, op); body != nil {
 		// A derived table whose body is a projection-less join (inner or
 		// outer) flows that join's own row, its legs' columns under their own
 		// names — what the physical leg emits. The name model's qualified keys (`W.ID`,
@@ -41,7 +41,7 @@ func (t *cascadesTranslator) ordinalLegType(op logical.LogicalOperator) *values.
 		// derived table is ONE leg of the join above, named by its own alias,
 		// and a buried table would re-window it by the body's leaves (the box
 		// convention, a box named by its rightmost leaf), unbinding the alias.
-		bodyType := t.ordinalLegType(body)
+		bodyType := t.ordinalLegType(tc, body)
 		if bodyType == nil {
 			return nil
 		}
@@ -50,7 +50,7 @@ func (t *cascadesTranslator) ordinalLegType(op logical.LogicalOperator) *values.
 		flat.RecordName = t.legScanTableName(op)
 		return &flat
 	}
-	cols := t.ordinalLegColumns(op)
+	cols := t.ordinalLegColumns(tc, op)
 	if cols == nil {
 		return nil
 	}
@@ -76,7 +76,7 @@ func (t *cascadesTranslator) ordinalLegType(op logical.LogicalOperator) *values.
 	// sub-windows — the serve-side twin of the predicate bake's buried
 	// windows (see addBuriedBakeWindows below).
 	if bj := gatedLegBox(op); bj != nil {
-		rt.Legs = t.buriedLegBounds(bj, 0)
+		rt.Legs = t.buriedLegBounds(tc, bj, 0)
 	}
 	return rt
 }
@@ -94,22 +94,19 @@ func (t *cascadesTranslator) ordinalLegType(op logical.LogicalOperator) *values.
 // planned so that no reader bound the mis-typed row). A star-admitted unnest
 // body is excluded: its normalization projects its boundary labels, which
 // derivedBodyStarOrdinalLeg types.
-func (t *cascadesTranslator) derivedGatedJoinBody(op logical.LogicalOperator) *logical.LogicalJoin {
+func (t *cascadesTranslator) derivedGatedJoinBody(tc translateCtx, op logical.LogicalOperator) *logical.LogicalJoin {
 	carrier, ok := op.(*logical.LogicalCTE)
 	if !ok || carrier.Recursive() || len(carrier.ColumnAliases()) > 0 {
 		return nil
 	}
-	if _, star := t.derivedBodyStarOrdinalLeg(carrier.Body()); star {
+	if _, star := t.derivedBodyStarOrdinalLeg(tc, carrier.Body()); star {
 		return nil
 	}
 	body := gatedLegBox(carrier.Body())
 	if body == nil {
 		return nil
 	}
-	prev := t.inInnerCluster
-	t.inInnerCluster = false
-	d := t.ordinalWedgeGateDecide(body)
-	t.inInnerCluster = prev
+	d := t.ordinalWedgeGateDecide(tc.withInnerCluster(false), body)
 	if !d.Gated {
 		return nil
 	}
@@ -142,16 +139,16 @@ func gatedLegBox(op logical.LogicalOperator) *logical.LogicalJoin {
 // LEAF's binding + starting slot within the flat concat (nested gated boxes
 // recurse with the cumulative offset). nil on an underivable sub-leg — the
 // caller's type stays boundary-free and buried reads keep their loud decline.
-func (t *cascadesTranslator) buriedLegBounds(j *logical.LogicalJoin, base int) []values.RecordTypeLeg {
+func (t *cascadesTranslator) buriedLegBounds(tc translateCtx, j *logical.LogicalJoin, base int) []values.RecordTypeLeg {
 	var out []values.RecordTypeLeg
 	off := base
 	for _, sub := range t.legsOfGatedJoin(j) {
-		subTyp := t.ordinalLegType(sub.op)
+		subTyp := t.ordinalLegType(tc, sub.op)
 		if subTyp == nil {
 			return nil
 		}
 		if sj := gatedLegBox(sub.op); sj != nil {
-			out = append(out, t.buriedLegBounds(sj, off)...)
+			out = append(out, t.buriedLegBounds(tc, sj, off)...)
 		} else if sub.binding != "" {
 			// A TEXT-BOUNDARY mint. The logical operator records its source's
 			// binding as a string and carries no quantifier, so there is no
@@ -216,7 +213,7 @@ func (t *cascadesTranslator) legScanTableName(op logical.LogicalOperator) string
 // name-model legColumns stays untouched: a name-model PARENT over a gated box
 // still reads the box's row by its dotted keys — the same Datum also carries
 // the positional fields this function derives.
-func (t *cascadesTranslator) ordinalLegColumns(op logical.LogicalOperator) []values.Field {
+func (t *cascadesTranslator) ordinalLegColumns(tc translateCtx, op logical.LogicalOperator) []values.Field {
 	switch o := op.(type) {
 	case *logical.LogicalJoin:
 		if un, isUnnest := o.Right.(*logical.LogicalUnnest); isUnnest {
@@ -265,7 +262,7 @@ func (t *cascadesTranslator) ordinalLegColumns(op logical.LogicalOperator) []val
 			// legColumns or unnestSeedInnerFields), the reads silently land on the wrong
 			// slot. Pinned by the chained-unnest ordinal FDB test's actual-value +
 			// AT-both-links assertions.
-			outerCols := t.ordinalLegColumns(o.Left)
+			outerCols := t.ordinalLegColumns(tc, o.Left)
 			if bottom := standaloneUnnestLeg(o.Left); bottom != nil {
 				// A first FROM item's standalone unnest under the link leads
 				// the merged row with its own element (and ordinal), exactly
@@ -293,16 +290,13 @@ func (t *cascadesTranslator) ordinalLegColumns(op logical.LogicalOperator) []val
 		// duplicates survive (positional access). A NAME-MODEL join leg
 		// reaching here is still a gate mis-scope: loud, never a silently
 		// mis-typed leg.
-		prev := t.inInnerCluster
-		t.inInnerCluster = false
-		d := t.ordinalWedgeGateDecide(o)
-		t.inInnerCluster = prev
+		d := t.ordinalWedgeGateDecide(tc.withInnerCluster(false), o)
 		if !d.Gated {
 			panic("ordinal seed: a NAME-MODEL join leg reached the ordinal seed (cluster-arity gate mis-scope, planner bug)")
 		}
 		var fields []values.Field
 		for _, leg := range t.legsOfGatedJoin(o) {
-			cols := t.ordinalLegColumns(leg.op)
+			cols := t.ordinalLegColumns(tc, leg.op)
 			if cols == nil {
 				return nil
 			}
@@ -327,11 +321,11 @@ func (t *cascadesTranslator) ordinalLegColumns(op logical.LogicalOperator) []val
 		// A filter directly above a gated box (gatedLegBox) adds no column:
 		// the leg's row is the box's concat, typed by the join arm above.
 		if box := gatedLegBox(o); box != nil {
-			return t.ordinalLegColumns(box)
+			return t.ordinalLegColumns(tc, box)
 		}
-		return t.legColumns(op)
+		return t.legColumns(tc, op)
 	default:
-		return t.legColumns(op)
+		return t.legColumns(tc, op)
 	}
 }
 

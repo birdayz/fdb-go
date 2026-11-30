@@ -82,7 +82,7 @@ func TestBoundBoxCollectionUsesOwnerWindow(t *testing.T) {
 		offset int
 	}{{"L", 0}, {"R", len(layout.Fields)}} {
 		u, _ := rawBoundUnnest(t, []string{"diagnostic", "not_the_path"}, "X", "", tc.owner, layout, path...)
-		got := tr.unnestBakedRootCollection(outer, unnestOuterCorrelation(outer), u, -1)
+		got := tr.unnestBakedRootCollection(translateCtx{}, outer, unnestOuterCorrelation(outer), u, -1)
 		field, ok := values.AsFieldValue(got)
 		want := []int{tc.offset + path[0]}
 		if !ok || !reflect.DeepEqual(field.Path().Ordinals(), want) {
@@ -90,7 +90,7 @@ func TestBoundBoxCollectionUsesOwnerWindow(t *testing.T) {
 		}
 	}
 	u, _ := rawBoundUnnest(t, []string{"L", "TAGS"}, "X", "", "FOREIGN", layout, path...)
-	if got := tr.unnestBakedRootCollection(outer, unnestOuterCorrelation(outer), u, -1); got != nil {
+	if got := tr.unnestBakedRootCollection(translateCtx{}, outer, unnestOuterCorrelation(outer), u, -1); got != nil {
 		t.Fatalf("foreign owner borrowed a same-typed window: %v", got)
 	}
 }

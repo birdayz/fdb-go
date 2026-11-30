@@ -37,7 +37,7 @@ func LowerExistsInput(plan logical.LogicalOperator, md *recordlayer.RecordMetaDa
 	return input, nil
 }
 
-func (t *cascadesTranslator) existsInputRef(esq logical.ExistsSubquery) *expressions.Reference {
+func (t *cascadesTranslator) existsInputRef(tc translateCtx, esq logical.ExistsSubquery) *expressions.Reference {
 	if err := esq.ValidateAdmission(); err != nil {
 		t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedOperation, err.Error()))
 		return nil
@@ -49,7 +49,7 @@ func (t *cascadesTranslator) existsInputRef(esq logical.ExistsSubquery) *express
 		if esq.JoinPredicate != nil {
 			plan = &logical.LogicalFilter{Input: plan, Predicate: esq.JoinPredicate}
 		}
-		return t.translateSubqueryRef(plan)
+		return t.translateSubqueryRef(tc, plan)
 	}
 	if esq.FlowedType != nil && !esq.FlowedType.Equals(esq.Input.ResultType()) {
 		t.setTranslateErr(api.NewError(api.ErrCodeInternalError, "EXISTS attachment type disagrees with its owned producer"))
@@ -66,7 +66,7 @@ func (t *cascadesTranslator) existsInputRef(esq logical.ExistsSubquery) *express
 		for _, scalar := range input.Scalars() {
 			t.scalarSubqueries = append(t.scalarSubqueries, ScalarSubqueryPlan{Alias: scalar.Alias, Plan: scalar.Plan})
 		}
-		return t.translateSubqueryRef(plan)
+		return t.translateSubqueryRef(tc, plan)
 	}
 	if esq.JoinPredicate != nil {
 		// A subquery WHERE belongs below FirstOrDefault. Retain its owned FROM

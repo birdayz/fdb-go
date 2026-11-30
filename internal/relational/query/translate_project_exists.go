@@ -34,6 +34,7 @@ import (
 // existential boolean), matching Java's
 // `generateSort(generateSimpleSelect(output...), orderBys)`.
 func (t *cascadesTranslator) translateProjectOverExistsFilter(
+	tc translateCtx,
 	p *logical.LogicalProject,
 	f *logical.LogicalFilter,
 	chain []logical.LogicalOperator,
@@ -42,7 +43,7 @@ func (t *cascadesTranslator) translateProjectOverExistsFilter(
 	if !ok {
 		return nil
 	}
-	innerRef, ok := t.translateProjectedExistsInput(f)
+	innerRef, ok := t.translateProjectedExistsInput(tc, f)
 	if !ok {
 		return nil
 	}
@@ -60,7 +61,7 @@ func (t *cascadesTranslator) translateProjectOverExistsFilter(
 	// would pick the WRONG leg — mergeRows writes both), so the qualified key must
 	// be PRESERVED and resolve against the qualified merged-row key. This is the
 	// sort-key analog of rebaseOuterLegValue / the P1a alias-binding fix.
-	src := t.classifySortSource(f.Input)
+	src := t.classifySortSource(tc, f.Input)
 
 	if t.existsFoldUnfoldable(f, chain, src, fields) {
 		return nil
@@ -89,10 +90,7 @@ func (t *cascadesTranslator) translateProjectOverExistsFilter(
 	}
 
 	resultValue := values.NewRecordConstructorValue(fields...)
-	prevChain := t.existsFoldHasChain
-	t.existsFoldHasChain = len(chain) > 0
-	folded := t.buildExistentialSelect(f, innerRef, resultValue)
-	t.existsFoldHasChain = prevChain
+	folded := t.buildExistentialSelect(tc.withExistsFoldHasChain(len(chain) > 0), f, innerRef, resultValue)
 	if folded == nil {
 		return nil
 	}
@@ -188,12 +186,12 @@ func (t *cascadesTranslator) prepareProjectedExistsFilter(p *logical.LogicalProj
 // effect on the body was always discarded. Worse, where it WOULD become
 // observable it flipped the WRONG way: for an enclosed multi-source unnest body
 // (`FROM A, A.arr AS x, B WHERE <spanning>`), `=true` SUPPRESSES translateFilter's
-// enclosed-gather rotation (the `!t.inInnerCluster` read there) → the spanning
+// enclosed-gather rotation (the `!tc.inInnerCluster` read there) → the spanning
 // conjunct lands on an unbound element → silent-0; `=false` FIRES the rotation →
 // the body gets the gathered path that the direct (non-wrapped) form already
 // answers correctly. So the flag suppressed correct treatment rather than
 // protecting it — clearing it is correct today (discarded) and correct-direction
-// when the reach gap closes. The `!t.inInnerCluster` read in translateFilter is
+// when the reach gap closes. The `!tc.inInnerCluster` read in translateFilter is
 // CALLER-CONTEXTUAL (a filter's "merge leg vs fresh root" is not subtree-derivable),
 // so there is no clean local tree predicate to replace it — the genuine decouple
 // is threading enclosure context as a downward parameter (Volcano required-property
@@ -203,13 +201,10 @@ func (t *cascadesTranslator) prepareProjectedExistsFilter(p *logical.LogicalProj
 // legs itself and ignores innerRef, and translating the enclosed join anyway both
 // wastes work and trips the name-model minted-binding decline for a duplicate-alias
 // FROM the fold serves fine (its binding-keyed select owns the whole construction).
-func (t *cascadesTranslator) translateProjectedExistsInput(f *logical.LogicalFilter) (*expressions.Reference, bool) {
+func (t *cascadesTranslator) translateProjectedExistsInput(tc translateCtx, f *logical.LogicalFilter) (*expressions.Reference, bool) {
 	var innerRef *expressions.Reference
 	if _, isJoin := f.Input.(*logical.LogicalJoin); !isJoin {
-		prevEnclosure := t.inInnerCluster
-		t.inInnerCluster = false
-		innerRef = t.translateRef(f.Input)
-		t.inInnerCluster = prevEnclosure
+		innerRef = t.translateRef(tc.withInnerCluster(false), f.Input)
 		if innerRef == nil {
 			return nil, false
 		}

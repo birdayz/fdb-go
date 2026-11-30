@@ -328,13 +328,14 @@ func bakeUnnestElementRefOrdinal(
 // bakeWindowlessSeedLegRefs bakes an existential correlation's outer-leg refs
 // over a windowless ordinal seed's row, failing closed when one survives.
 func (t *cascadesTranslator) bakeWindowlessSeedLegRefs(
+	tc translateCtx,
 	p predicates.QueryPredicate,
 	leftJoin logical.LogicalOperator,
 	seedType *values.RecordType,
 	outerLegs map[string]struct{},
 	mergedCorr values.CorrelationIdentifier,
 ) (predicates.QueryPredicate, bool) {
-	baked, ok := rebaseUnnestOuterLegPredicateOrdinal(p, t.ordinalLegType(leftJoin), seedType, outerLegs, mergedCorr)
+	baked, ok := rebaseUnnestOuterLegPredicateOrdinal(p, t.ordinalLegType(tc, leftJoin), seedType, outerLegs, mergedCorr)
 	if !ok || unnestExistsRefSurvivesUnbaked(baked, outerLegs, values.CorrelationIdentifier{}) {
 		return p, false
 	}
@@ -405,6 +406,7 @@ func unnestExistsRefSurvivesUnbaked(
 // declines to the name-model binary path, CORRECT-or-LOUD) when a leg ref cannot
 // map, OR the safety net finds an outer/element ref that survived unbaked.
 func (t *cascadesTranslator) bakeInnerExistsPredicateOrdinal(
+	tc translateCtx,
 	p predicates.QueryPredicate,
 	leftJoin logical.LogicalOperator,
 	elementSlots map[string]int,
@@ -415,7 +417,7 @@ func (t *cascadesTranslator) bakeInnerExistsPredicateOrdinal(
 	if p == nil {
 		return p, true
 	}
-	baked, ok := rebaseUnnestOuterLegPredicateOrdinal(p, t.ordinalLegType(leftJoin), mergedType, outerLegs, mergedCorr)
+	baked, ok := rebaseUnnestOuterLegPredicateOrdinal(p, t.ordinalLegType(tc, leftJoin), mergedType, outerLegs, mergedCorr)
 	if !ok {
 		return p, false
 	}

@@ -52,10 +52,10 @@ type wedgeGateDecision struct {
 
 // ordinalWedgeGate decides whether the join being seeded at translateJoin is
 // in the ordinal wedge, and records the decision. Must be called
-// BEFORE the seed sets leg enclosure (t.inInnerCluster reflects the join's own
+// BEFORE the seed sets leg enclosure (tc.inInnerCluster reflects the join's own
 // position at call time).
-func (t *cascadesTranslator) ordinalWedgeGate(j *logical.LogicalJoin) wedgeGateDecision {
-	d := t.ordinalWedgeGateDecide(j)
+func (t *cascadesTranslator) ordinalWedgeGate(tc translateCtx, j *logical.LogicalJoin) wedgeGateDecision {
+	d := t.ordinalWedgeGateDecide(tc, j)
 	if t.wedgeGate == nil {
 		t.wedgeGate = make(map[*logical.LogicalJoin]wedgeGateDecision)
 	}
@@ -86,7 +86,7 @@ func (t *cascadesTranslator) ordinalWedgeGate(j *logical.LogicalJoin) wedgeGateD
 // to translateJoinWithExists upstream). The probe runs Decide with enclosure
 // forced FALSE (the fresh-cluster position a box roots) — side-effect-free,
 // mirroring ordinalEligible.
-func (t *cascadesTranslator) existsOuterGatesFresh(input logical.LogicalOperator) bool {
+func (t *cascadesTranslator) existsOuterGatesFresh(tc translateCtx, input logical.LogicalOperator) bool {
 	j, ok := input.(*logical.LogicalJoin)
 	if !ok {
 		return false
@@ -94,7 +94,7 @@ func (t *cascadesTranslator) existsOuterGatesFresh(input logical.LogicalOperator
 	if j.Kind != logical.JoinLeft && j.Kind != logical.JoinRight {
 		return false
 	}
-	return t.gatesAsFreshCluster(j)
+	return t.gatesAsFreshCluster(tc, j)
 }
 
 // gatesAsFreshCluster runs the ordinal wedge gate on j with enclosure forced
@@ -104,11 +104,8 @@ func (t *cascadesTranslator) existsOuterGatesFresh(input logical.LogicalOperator
 // existsOuterGatesFresh, boxGatesFresh, and ordinalEligible's LogicalJoin arm;
 // each caller keeps its OWN kind-guard and calls this for the gate decision.
 // ONE gate authority (ordinalWedgeGateDecide), ONE probe mechanism.
-func (t *cascadesTranslator) gatesAsFreshCluster(j *logical.LogicalJoin) bool {
-	prev := t.inInnerCluster
-	t.inInnerCluster = false
-	d := t.ordinalWedgeGateDecide(j)
-	t.inInnerCluster = prev
+func (t *cascadesTranslator) gatesAsFreshCluster(tc translateCtx, j *logical.LogicalJoin) bool {
+	d := t.ordinalWedgeGateDecide(tc.withInnerCluster(false), j)
 	return d.Gated
 }
 
@@ -150,7 +147,7 @@ func (t *cascadesTranslator) gatesAsFreshCluster(j *logical.LogicalJoin) bool {
 // (scan / opaque box) or INNER-cluster joins may build positional here; a nested
 // LEFT/RIGHT/FULL box leg (`A FULL B FULL C` — clusterArity(FULL)==1 makes an
 // arity proxy blind to it) stays name-model until its own slice verifies it.
-func (t *cascadesTranslator) boxGatesFresh(input logical.LogicalOperator) bool {
+func (t *cascadesTranslator) boxGatesFresh(tc translateCtx, input logical.LogicalOperator) bool {
 	j, ok := input.(*logical.LogicalJoin)
 	if !ok {
 		return false
@@ -161,7 +158,7 @@ func (t *cascadesTranslator) boxGatesFresh(input logical.LogicalOperator) bool {
 	if legExposesBuriedOuterBox(j.Left) || legExposesBuriedOuterBox(j.Right) {
 		return false
 	}
-	return t.gatesAsFreshCluster(j)
+	return t.gatesAsFreshCluster(tc, j)
 }
 
 // legExposesBuriedOuterBox reports whether op is a box leg the positional
@@ -263,7 +260,7 @@ func hasWrappedBuriedJoin(op logical.LogicalOperator) bool {
 	return walk(op, false)
 }
 
-func (t *cascadesTranslator) ordinalWedgeGateDecide(j *logical.LogicalJoin) wedgeGateDecision {
+func (t *cascadesTranslator) ordinalWedgeGateDecide(tc translateCtx, j *logical.LogicalJoin) wedgeGateDecision {
 	if _, isUnnest := j.Right.(*logical.LogicalUnnest); isUnnest {
 		// Lateral unnest lowers to FlatMap-over-Explode with dotted-prefix
 		// bipartition machinery (RFC-142) via its own dedicated translation
@@ -288,7 +285,7 @@ func (t *cascadesTranslator) ordinalWedgeGateDecide(j *logical.LogicalJoin) wedg
 		}
 		seenBindings[key] = struct{}{}
 	}
-	if !t.ordinalEligible(j.Left) || !t.ordinalEligible(j.Right) {
+	if !t.ordinalEligible(tc, j.Left) || !t.ordinalEligible(tc, j.Right) {
 		// A leg CONTAINS a name-model join at its own boundary (an
 		// aggregate/CTE/derived body the gate keeps anchored): its output
 		// rows are the name model's merged rows (dotted keys, no leg concat)
@@ -298,7 +295,7 @@ func (t *cascadesTranslator) ordinalWedgeGateDecide(j *logical.LogicalJoin) wedg
 		// mis-scope panic exactly as designed.
 		return wedgeGateDecision{Arity: arityPoison, Reason: "a leg contains a name-model join"}
 	}
-	if j.Kind != logical.JoinInner && t.inInnerCluster {
+	if j.Kind != logical.JoinInner && tc.inInnerCluster {
 		// An OUTER box (FULL/LEFT/RIGHT) that is a LEG of an enclosing name-model
 		// parent (a name-model unnest residual / existential flatten / aggregate
 		// box) stays name-model: the parent's merge and its chained/box-leg
@@ -337,7 +334,7 @@ func (t *cascadesTranslator) ordinalWedgeGateDecide(j *logical.LogicalJoin) wedg
 		// admission for what a leg may CONTAIN.
 		return wedgeGateDecision{Gated: true, Arity: 2, Reason: "binary LEFT/RIGHT-outer box (ordinal seed at translation; clustered legs supported)"}
 	}
-	if t.inInnerCluster {
+	if tc.inInnerCluster {
 		// This inner join is a leg subtree of an enclosing name-model composition
 		// (a name-model unnest residual over a multi-source outer, or an existential
 		// flatten): post-flattening it merges into a select of arity ≥ 3. It stays
@@ -350,7 +347,7 @@ func (t *cascadesTranslator) ordinalWedgeGateDecide(j *logical.LogicalJoin) wedg
 		// ordinalizes with correct rows.
 		return wedgeGateDecision{Reason: "enclosed in an inner-join cluster (leg of a name-model merge)"}
 	}
-	a := t.clusterArity(j)
+	a := t.clusterArity(tc, j)
 	if a >= 2 {
 		// Every maximal inner-join cluster seeds the flat N-leg ordinal RC
 		// (Java flattens inner joins at translation, QueryVisitor.java:429-434;
@@ -374,7 +371,7 @@ func (t *cascadesTranslator) ordinalWedgeGateDecide(j *logical.LogicalJoin) wedg
 // SelectMergeRule); opaque boxes over joins (aggregate/union/sort/distinct)
 // are eligible — their OUTPUT is the box's own row, the buried join never
 // reaches the leg boundary. Unclassifiable shapes: ineligible (name model).
-func (t *cascadesTranslator) ordinalEligible(op logical.LogicalOperator) bool {
+func (t *cascadesTranslator) ordinalEligible(tc translateCtx, op logical.LogicalOperator) bool {
 	switch o := op.(type) {
 	case *logical.LogicalJoin:
 		// The probe runs Decide with enclosure
@@ -385,7 +382,7 @@ func (t *cascadesTranslator) ordinalEligible(op logical.LogicalOperator) bool {
 		// gated join: clusterArity counts the box as preserved + 1 (the
 		// rule's actual mergeability), so the parent's arity accounting and
 		// the seed layout agree.
-		return t.gatesAsFreshCluster(o)
+		return t.gatesAsFreshCluster(tc, o)
 	case *logical.LogicalFilter:
 		if len(o.CorrelatedScalarSubqueries) > 0 {
 			return false
@@ -396,12 +393,12 @@ func (t *cascadesTranslator) ordinalEligible(op logical.LogicalOperator) bool {
 		// single-namespace row the leg adapter types like any scan — and an
 		// uncorrelated scalar rider is a root-context binding. Neither turns
 		// the leg's output into a merged row.
-		return t.ordinalEligible(o.Input)
+		return t.ordinalEligible(tc, o.Input)
 	case *logical.LogicalProject:
 		if len(o.CorrelatedScalarSubqueries) > 0 {
 			return false // per-row scalar — needs a clusterPullUp extension, booked
 		}
-		return t.ordinalEligible(o.Input)
+		return t.ordinalEligible(tc, o.Input)
 	case *logical.LogicalScan:
 		producer := logical.ResolveScan(o, t.cteScope)
 		if _, ok := t.cteExprScope[producer]; ok {
@@ -417,14 +414,14 @@ func (t *cascadesTranslator) ordinalEligible(op logical.LogicalOperator) bool {
 			// internal unnest would poison the plain recursion below. So is the
 			// single-link STAR body (its boundary is the unnest seed's own
 			// positional row — derivedBodyStarOrdinalLeg).
-			if t.derivedBodyOpaqueOrdinalLeg(body) {
+			if t.derivedBodyOpaqueOrdinalLeg(tc, body) {
 				return true
 			}
-			if _, star := t.derivedBodyStarOrdinalLeg(body); star {
+			if _, star := t.derivedBodyStarOrdinalLeg(tc, body); star {
 				return true
 			}
 			var eligible bool
-			t.inCTEDefiningScope(producer, func() { eligible = t.ordinalEligible(body) })
+			t.inCTEDefiningScope(producer, func() { eligible = t.ordinalEligible(tc, body) })
 			return eligible
 		}
 		return true
@@ -443,7 +440,7 @@ func (t *cascadesTranslator) ordinalEligible(op logical.LogicalOperator) bool {
 		previous := t.cteScope
 		t.cteScope = previous.With(o.CTEProducer)
 		defer func() { t.cteScope = previous }()
-		return t.ordinalEligible(o.Main)
+		return t.ordinalEligible(tc, o.Main)
 	default:
 		// Non-join leaves and opaque boxes (aggregate, union, sort, limit,
 		// distinct, values, …): the leg boundary sees the box's own output

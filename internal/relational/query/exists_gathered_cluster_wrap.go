@@ -54,7 +54,7 @@ import (
 // above the wrap could not see the legs). Used to WIDEN the projected-EXISTS
 // fold gating: for this shape the fold fires even when the SELECT list carries
 // no projected EXISTS.
-func (t *cascadesTranslator) existsFoldableGatheredCluster(f *logical.LogicalFilter) bool {
+func (t *cascadesTranslator) existsFoldableGatheredCluster(tc translateCtx, f *logical.LogicalFilter) bool {
 	if len(f.ExistsSubqueries) == 0 {
 		return false
 	}
@@ -73,7 +73,7 @@ func (t *cascadesTranslator) existsFoldableGatheredCluster(f *logical.LogicalFil
 	if mintedBindingLeg(ops...) != "" {
 		return false
 	}
-	return t.gatesAsFreshCluster(j)
+	return t.gatesAsFreshCluster(tc, j)
 }
 
 // rebaseLegRefsToBox rewrites every leg reference to the positional read
@@ -287,11 +287,12 @@ func rebaseLegRefsToBoxPred(p predicates.QueryPredicate, windows map[values.Corr
 // box's positional output. Returns nil (fail-open to the name-model paths) on
 // any unhandled shape.
 func (t *cascadesTranslator) translateExistsOverGatheredCluster(
+	tc translateCtx,
 	join *logical.LogicalJoin,
 	f *logical.LogicalFilter,
 	resultOverride values.Value,
 ) expressions.RelationalExpression {
-	legs, ok := t.existsGatheredClusterLegs(join, f, resultOverride)
+	legs, ok := t.existsGatheredClusterLegs(tc, join, f, resultOverride)
 	if !ok {
 		return nil
 	}
@@ -310,7 +311,7 @@ func (t *cascadesTranslator) translateExistsOverGatheredCluster(
 		}
 	}()
 
-	wb, ok := t.existsWrapBoxFor(join, legs, f)
+	wb, ok := t.existsWrapBoxFor(tc, join, legs, f)
 	if !ok {
 		return nil
 	}
@@ -339,7 +340,7 @@ func (t *cascadesTranslator) translateExistsOverGatheredCluster(
 		preds = append(preds, rebased)
 	}
 	for _, esq := range f.ExistsSubqueries {
-		q, ok := t.existsWrapQuantifier(esq, wb)
+		q, ok := t.existsWrapQuantifier(tc, esq, wb)
 		if !ok {
 			return nil
 		}
@@ -371,6 +372,7 @@ func (t *cascadesTranslator) translateExistsOverGatheredCluster(
 // over a gated arity>=3 non-dup INNER cluster, returning the cluster's legs;
 // ok=false declines.
 func (t *cascadesTranslator) existsGatheredClusterLegs(
+	tc translateCtx,
 	join *logical.LogicalJoin,
 	f *logical.LogicalFilter,
 	resultOverride values.Value,
@@ -395,7 +397,7 @@ func (t *cascadesTranslator) existsGatheredClusterLegs(
 	// pull-up (pullUpSortKeyValue) resolves to an OUTPUT column name that reads the
 	// wrap's positional output, never a renamed-away leg. A key that cannot pull up
 	// to a bakeable output column declines through the RV verification
-	// (correct-or-decline), so t.existsFoldHasChain no longer gates the wrap.
+	// (correct-or-decline), so tc.existsFoldHasChain no longer gates the wrap.
 	// Multi-esq (>1 EXISTS) is ADMITTED here: the folded-projection gathers the
 	// cluster into ONE ordinal seed, so the wrap `[ForEach(seed), ∃, ∃]` peels via
 	// PartitionSelectRule Case 2 (one live lower) — NOT the ≥2-leg merge arm — and
@@ -413,7 +415,7 @@ func (t *cascadesTranslator) existsGatheredClusterLegs(
 	if mintedBindingLeg(ops...) != "" {
 		return nil, false // dup-alias FROM keeps the loud name-model decline
 	}
-	if !t.gatesAsFreshCluster(join) {
+	if !t.gatesAsFreshCluster(tc, join) {
 		return nil, false
 	}
 	return legs, true
@@ -439,6 +441,7 @@ func (b *existsWrapBox) rebasePred(p predicates.QueryPredicate) (predicates.Quer
 // existsWrapBoxFor translates the box: join legs + ON preds + the WHERE's
 // non-EXISTS conjuncts as a FRESH ordinal cluster; ok=false declines.
 func (t *cascadesTranslator) existsWrapBoxFor(
+	tc translateCtx,
 	join *logical.LogicalJoin,
 	legs []clusterLeg,
 	f *logical.LogicalFilter,
@@ -447,10 +450,7 @@ func (t *cascadesTranslator) existsWrapBoxFor(
 	// FRESH ordinal cluster (the P1 shape). The conjuncts ride INSIDE the box so
 	// cross-leg equijoins bake per-leg / single-leg predicates stay lazy — the
 	// SARG-preserving positions.
-	prevEnclosure := t.inInnerCluster
-	t.inInnerCluster = false
-	box := t.translateGatheredInnerCluster(join, legs, splitNonExistsPredicates(f.Predicate))
-	t.inInnerCluster = prevEnclosure
+	box := t.translateGatheredInnerCluster(tc.withInnerCluster(false), join, legs, splitNonExistsPredicates(f.Predicate))
 	if box == nil {
 		return nil, false
 	}
@@ -483,6 +483,7 @@ func (t *cascadesTranslator) existsWrapBoxFor(
 // existsWrapQuantifier rebases one EXISTS subquery's leg references onto the
 // box and translates it into its existential quantifier; ok=false declines.
 func (t *cascadesTranslator) existsWrapQuantifier(
+	tc translateCtx,
 	esq logical.ExistsSubquery,
 	wb *existsWrapBox,
 ) (expressions.Quantifier, bool) {
@@ -518,7 +519,7 @@ func (t *cascadesTranslator) existsWrapQuantifier(
 		}
 		esq.JoinPredicate = rebased
 	}
-	subRef := t.existsInputRef(esq)
+	subRef := t.existsInputRef(tc, esq)
 	if subRef == nil {
 		return expressions.Quantifier{}, false
 	}

@@ -54,7 +54,7 @@ func demoRef(t *testing.T, alias, col string) (values.Value, bool) {
 		table = "TypedRecord"
 	}
 	tr := newGateTranslator(t)
-	typ := tr.ordinalLegType(scan(table, alias))
+	typ := tr.ordinalLegType(translateCtx{}, scan(table, alias))
 	if typ != nil {
 		if ordinal, ok := typ.FieldIndexUnique(col); ok {
 			return exactTestField(t, exactTestQOV(t, alias, typ), ordinal), true
@@ -140,7 +140,7 @@ func TestClusteredPullUp_Spine(t *testing.T) {
 	tr := newGateTranslator(t)
 
 	j := inner(scan("Order", "o"), scan("Customer", "c"))
-	pu := tr.buildClusterPullUp(j)
+	pu := tr.buildClusterPullUp(translateCtx{}, j)
 	if pu == nil {
 		t.Fatal("a gated 2-table cluster must build a pull-up spine")
 	}
@@ -170,7 +170,7 @@ func TestClusteredPullUp_BakesAllLegs(t *testing.T) {
 	tr := newGateTranslator(t)
 
 	j := inner(scan("Order", "o"), scan("Customer", "c"))
-	pu := tr.buildClusterPullUp(j)
+	pu := tr.buildClusterPullUp(translateCtx{}, j)
 	if pu == nil {
 		t.Fatal("pull-up spine")
 	}
@@ -245,7 +245,7 @@ func TestClusteredPullUp_BakesAllLegs(t *testing.T) {
 	}
 
 	// A leg ref to a column ABSENT from the leg's type flips missed → decline.
-	pu2 := tr.buildClusterPullUp(j)
+	pu2 := tr.buildClusterPullUp(translateCtx{}, j)
 	_, ok = rebuildInnerWithValues(
 		logical.NewFilterWithPredicate(scan("Order", "SQ"), corrEq(t, "SQ", "price", "c", "NO_SUCH_COL"), ""),
 		pu2.bake)
@@ -380,7 +380,7 @@ func TestClusteredCarrierEnumeration(t *testing.T) {
 func TestClusterFieldResolvableSpansBothNamingAuthorities(t *testing.T) {
 	t.Parallel()
 	tr := newGateTranslator(t)
-	pu := tr.buildClusterPullUp(inner(scan("Order", "o"), scan("Customer", "c")))
+	pu := tr.buildClusterPullUp(translateCtx{}, inner(scan("Order", "o"), scan("Customer", "c")))
 	if pu == nil {
 		t.Fatal("pull-up spine")
 	}
@@ -412,7 +412,7 @@ func TestClusteredSeed_Shape(t *testing.T) {
 	t.Parallel()
 	tr := newGateTranslator(t)
 
-	pu := tr.buildClusterPullUp(inner(scan("Order", "o"), scan("Customer", "c")))
+	pu := tr.buildClusterPullUp(translateCtx{}, inner(scan("Order", "o"), scan("Customer", "c")))
 	if pu == nil {
 		t.Fatal("pull-up spine")
 	}
@@ -495,7 +495,7 @@ func TestClusteredDispatch_BothDirections(t *testing.T) {
 	// Rightmost is O; projections reference o.order_id (dotted) + the csq.
 	gated.Projections = []string{"c.customer_id", "(subq)"}
 	gated.ProjectedValues[0] = exactDemoRef(t, "c", "customer_id")
-	expr := tr.translateProjectWithCorrelatedScalar(gated)
+	expr := tr.translateProjectWithCorrelatedScalar(translateCtx{}, gated)
 	if expr == nil {
 		t.Fatalf("gated cluster + first-leg correlation must translate (it was 0AF00 on the name model): %v", tr.translateErr)
 	}
@@ -510,7 +510,7 @@ func TestClusteredDispatch_BothDirections(t *testing.T) {
 		inner(scan("Order", "o2"), scan("Order", "o")),
 		scan("Customer", "c"), logical.JoinLeft, "")
 	flipped := clusteredProject(t, left, clusteredCSQ(t, "c", "customer_id"))
-	expr2 := tr2.translateProjectWithCorrelatedScalar(flipped)
+	expr2 := tr2.translateProjectWithCorrelatedScalar(translateCtx{}, flipped)
 	if expr2 == nil {
 		t.Fatalf("gated joined-preserved outer + rightmost correlation must translate ordinal, err=%v", tr2.translateErr)
 	}
@@ -525,7 +525,7 @@ func TestClusteredDispatch_BothDirections(t *testing.T) {
 	// instead of seeding an anchored record over indistinguishable legs.
 	tr2b := newGateTranslator(t)
 	dupUngated := clusteredProject(t, inner(scan("Order", "x"), scan("Customer", "x")), clusteredCSQ(t, "x", "customer_id"))
-	if expr2b := tr2b.translateProjectWithCorrelatedScalar(dupUngated); expr2b != nil {
+	if expr2b := tr2b.translateProjectWithCorrelatedScalar(translateCtx{}, dupUngated); expr2b != nil {
 		t.Fatal("dup-poisoned outer + correlated scalar must decline LOUDLY (there is no anchored fallback), got a translation")
 	}
 	if tr2b.translateErr == nil || !strings.Contains(tr2b.translateErr.Error(), "duplicate leg bindings") {
@@ -536,7 +536,7 @@ func TestClusteredDispatch_BothDirections(t *testing.T) {
 	// correlation translates ordinal too — the buried-leg spans name it.
 	tr3 := newGateTranslator(t)
 	buried := clusteredProject(t, left, clusteredCSQ(t, "o2", "order_id"))
-	if expr3 := tr3.translateProjectWithCorrelatedScalar(buried); expr3 == nil {
+	if expr3 := tr3.translateProjectWithCorrelatedScalar(translateCtx{}, buried); expr3 == nil {
 		t.Fatalf("gated outer + buried (non-rightmost) correlation must translate ordinal, err=%v", tr3.translateErr)
 	} else {
 		_ = seedOf(t, expr3)
@@ -549,7 +549,7 @@ func TestClusteredDispatch_BothDirections(t *testing.T) {
 	tr4 := newGateTranslator(t)
 	singleLeft := logical.NewJoin(scan("Order", "o"), scan("Customer", "c"), logical.JoinLeft, "")
 	gatedLeft := clusteredProject(t, singleLeft, clusteredCSQ(t, "c", "customer_id"))
-	expr4 := tr4.translateProjectWithCorrelatedScalar(gatedLeft)
+	expr4 := tr4.translateProjectWithCorrelatedScalar(translateCtx{}, gatedLeft)
 	if expr4 == nil {
 		t.Fatal("gated single-source LEFT outer + correlated scalar must translate ordinal")
 	}
@@ -588,7 +588,7 @@ func TestInnerOwnAliasNotOuterRef(t *testing.T) {
 	p.Projections = []string{"c.customer_id", "(subq)"}
 	p.ProjectedValues[0] = exactDemoRef(t, "c", "customer_id")
 
-	expr := tr.translateProjectWithCorrelatedScalar(p)
+	expr := tr.translateProjectWithCorrelatedScalar(translateCtx{}, p)
 	if expr != nil {
 		t.Fatal("gated outer + inner-own-alias shadow: the ordinal dispatch declines and the guard must fail LOUD (anchored alias-keyed reads over a positional row are the mixed-model class)")
 	}
@@ -626,7 +626,7 @@ func TestJoinInnerDispatch_Ordinal(t *testing.T) {
 		IsComputed:                 []bool{false, true},
 		CorrelatedScalarSubqueries: []logical.CorrelatedScalarSubquery{csq},
 	}
-	expr := tr.translateProjectWithCorrelatedScalar(p)
+	expr := tr.translateProjectWithCorrelatedScalar(translateCtx{}, p)
 	if expr == nil {
 		t.Fatalf("single-source outer + JOIN-inner must translate: %v", tr.translateErr)
 	}

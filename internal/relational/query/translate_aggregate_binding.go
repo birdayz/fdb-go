@@ -31,8 +31,8 @@ import (
 // SUM/MIN/MAX→operand). A key/operand the input layout cannot type
 // stays Unknown (lazy until resolution). Returns nil if the aggregate
 // has no output columns.
-func (t *cascadesTranslator) aggregateOutputColumns(a *logical.LogicalAggregate) []values.Field {
-	inputCols := t.legColumns(a.Input)
+func (t *cascadesTranslator) aggregateOutputColumns(tc translateCtx, a *logical.LogicalAggregate) []values.Field {
+	inputCols := t.legColumns(tc, a.Input)
 	typeOf := func(bare string) values.Type {
 		up := unicode15.ToUpperString(bare)
 		var found values.Type

@@ -25,6 +25,7 @@ import (
 // (RecordQuerySetPlan.mergeValues); a recursive value is fitted to it per slot
 // (recursiveSlotValue).
 func (t *cascadesTranslator) recursiveCTECommonResultRow(
+	tc translateCtx,
 	seed *values.RecordType,
 	recursiveBranches []logical.LogicalOperator,
 	outCols []string,
@@ -52,7 +53,7 @@ func (t *cascadesTranslator) recursiveCTECommonResultRow(
 		// translator's schema walker the exact seed slots without fabricating an
 		// executable scan.
 		if len(branchFields) == 0 {
-			branchFields = t.derivedOutputColumns(branch)
+			branchFields = t.derivedOutputColumns(tc, branch)
 		}
 		if len(branchFields) != len(fields) {
 			return nil, fmt.Errorf("recursive branch %d has width %d, want %d",
@@ -103,10 +104,10 @@ func recursiveSlotValue(value values.Value, target values.Type) (values.Value, e
 //  5. Create RecursiveUnionExpression with scan/insert aliases.
 //  6. Translate the Main query with the CTE name resolving to the
 //     RecursiveUnionExpression.
-func (t *cascadesTranslator) translateRecursiveCTE(c *logical.LogicalCTE) expressions.RelationalExpression {
+func (t *cascadesTranslator) translateRecursiveCTE(tc translateCtx, c *logical.LogicalCTE) expressions.RelationalExpression {
 	logical.BindCTESources(c, t.cteScope)
 	if ref := t.producerRefs[c.CTEProducer]; ref != nil {
-		return t.translateOp(c.Main)
+		return t.translateOp(tc, c.Main)
 	}
 	previousExpr, hadExpr := t.cteExprScope[c.CTEProducer]
 	previousColumns, hadColumns := t.cteColumnsScope[c.CTEProducer]
@@ -137,7 +138,7 @@ func (t *cascadesTranslator) translateRecursiveCTE(c *logical.LogicalCTE) expres
 	scanAlias := c.ScanBinding()
 	insertAlias := c.InsertBinding()
 
-	seedExpr := t.translateRecursiveSeedLeg(seedBranches)
+	seedExpr := t.translateRecursiveSeedLeg(tc, seedBranches)
 	if seedExpr == nil {
 		return nil
 	}
@@ -148,7 +149,7 @@ func (t *cascadesTranslator) translateRecursiveCTE(c *logical.LogicalCTE) expres
 	if !ok {
 		return nil
 	}
-	commonRow, tempFields, ok := t.registerRecursiveCommonRow(c, seedType, recursiveBranches, outCols)
+	commonRow, tempFields, ok := t.registerRecursiveCommonRow(tc, c, seedType, recursiveBranches, outCols)
 	if !ok {
 		return nil
 	}
@@ -172,7 +173,7 @@ func (t *cascadesTranslator) translateRecursiveCTE(c *logical.LogicalCTE) expres
 	if !t.registerRecursiveTempScan(c, scanAlias, commonRow, tempFields) {
 		return nil
 	}
-	recursiveExpr := t.translateRecursiveTerm(c, recursiveBranches)
+	recursiveExpr := t.translateRecursiveTerm(tc, c, recursiveBranches)
 	if recursiveExpr == nil {
 		return nil
 	}
@@ -192,7 +193,7 @@ func (t *cascadesTranslator) translateRecursiveCTE(c *logical.LogicalCTE) expres
 		return nil
 	}
 
-	return t.publishRecursiveCTE(c, recUnion, commonRow, mainCols)
+	return t.publishRecursiveCTE(tc, c, recUnion, commonRow, mainCols)
 }
 
 // partitionRecursiveBranches splits the body's UNION into seed (no
@@ -236,13 +237,13 @@ func partitionRecursiveBranches(c *logical.LogicalCTE) (union *logical.LogicalUn
 	return union, seedBranches, recursiveBranches
 }
 
-func (t *cascadesTranslator) translateRecursiveSeedLeg(seedBranches []logical.LogicalOperator) expressions.RelationalExpression {
+func (t *cascadesTranslator) translateRecursiveSeedLeg(tc translateCtx, seedBranches []logical.LogicalOperator) expressions.RelationalExpression {
 	// Translate the seed leg. Multiple seed branches become a union.
 	var seedExpr expressions.RelationalExpression
 	if len(seedBranches) == 1 {
-		seedExpr = t.translateOp(seedBranches[0])
+		seedExpr = t.translateOp(tc, seedBranches[0])
 	} else {
-		seedExpr = t.translateUnion(&logical.LogicalUnion{Inputs: seedBranches, Distinct: false})
+		seedExpr = t.translateUnion(tc, &logical.LogicalUnion{Inputs: seedBranches, Distinct: false})
 	}
 	return seedExpr
 }
@@ -355,6 +356,7 @@ func (t *cascadesTranslator) recursiveSeedRecordType(seedExpr expressions.Relati
 }
 
 func (t *cascadesTranslator) registerRecursiveCommonRow(
+	tc translateCtx,
 	c *logical.LogicalCTE,
 	seedType *values.RecordType,
 	recursiveBranches []logical.LogicalOperator,
@@ -372,7 +374,7 @@ func (t *cascadesTranslator) registerRecursiveCommonRow(
 		}
 	}
 	t.cteColumnsScope[c.CTEProducer] = seedFields
-	commonRow, commonErr := t.recursiveCTECommonResultRow(seedType, recursiveBranches, outCols)
+	commonRow, commonErr := t.recursiveCTECommonResultRow(tc, seedType, recursiveBranches, outCols)
 	if commonErr != nil {
 		delete(t.cteColumnsScope, c.CTEProducer)
 		t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
@@ -417,12 +419,12 @@ func (t *cascadesTranslator) registerRecursiveTempScan(c *logical.LogicalCTE, sc
 	return true
 }
 
-func (t *cascadesTranslator) translateRecursiveTerm(c *logical.LogicalCTE, recursiveBranches []logical.LogicalOperator) expressions.RelationalExpression {
+func (t *cascadesTranslator) translateRecursiveTerm(tc translateCtx, c *logical.LogicalCTE, recursiveBranches []logical.LogicalOperator) expressions.RelationalExpression {
 	var recursiveExpr expressions.RelationalExpression
 	if len(recursiveBranches) == 1 {
-		recursiveExpr = t.translateOp(recursiveBranches[0])
+		recursiveExpr = t.translateOp(tc, recursiveBranches[0])
 	} else {
-		recursiveExpr = t.translateUnion(&logical.LogicalUnion{Inputs: recursiveBranches, Distinct: false})
+		recursiveExpr = t.translateUnion(tc, &logical.LogicalUnion{Inputs: recursiveBranches, Distinct: false})
 	}
 	delete(t.cteExprScope, c.CTEProducer)
 	delete(t.cteColumnsScope, c.CTEProducer)
@@ -526,7 +528,7 @@ func (t *cascadesTranslator) buildRecursiveUnion(
 
 // publishRecursiveCTE registers the finished union for the CTE name and
 // translates the Main query over it.
-func (t *cascadesTranslator) publishRecursiveCTE(c *logical.LogicalCTE, recUnion *expressions.RecursiveUnionExpression, commonRow *values.RecordType, mainCols []string) expressions.RelationalExpression {
+func (t *cascadesTranslator) publishRecursiveCTE(tc translateCtx, c *logical.LogicalCTE, recUnion *expressions.RecursiveUnionExpression, commonRow *values.RecordType, mainCols []string) expressions.RelationalExpression {
 	// The column-alias list renames the finished union for the Main query, as
 	// translateCTE's renaming Project does for a non-recursive body.
 	var cteResult expressions.RelationalExpression = recUnion
@@ -553,7 +555,7 @@ func (t *cascadesTranslator) publishRecursiveCTE(c *logical.LogicalCTE, recUnion
 	// merge (RFC-077 7.6).
 	t.cteExprScope[c.CTEProducer] = cteResult
 	t.cteColumnsScope[c.CTEProducer] = append([]values.Field(nil), mainCommon.Fields...)
-	result := t.translateOp(c.Main)
+	result := t.translateOp(tc, c.Main)
 	delete(t.cteExprScope, c.CTEProducer)
 	delete(t.cteColumnsScope, c.CTEProducer)
 	return result

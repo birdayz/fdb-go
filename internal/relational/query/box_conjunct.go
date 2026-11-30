@@ -55,8 +55,8 @@ const (
 //
 // classifyBoxLegConjunct is the BOX arm: one opaque leg (clusterLegOf), whose
 // per-leaf windows are BURIED in the box concat.
-func (t *cascadesTranslator) classifyBoxLegConjunct(box *logical.LogicalJoin, u *logical.LogicalUnnest, pred predicates.QueryPredicate) boxConjVerdict {
-	return t.classifyLegConjunct([]clusterLeg{clusterLegOf(box, false)}, box, u, pred)
+func (t *cascadesTranslator) classifyBoxLegConjunct(tc translateCtx, box *logical.LogicalJoin, u *logical.LogicalUnnest, pred predicates.QueryPredicate) boxConjVerdict {
+	return t.classifyLegConjunct(tc, []clusterLeg{clusterLegOf(box, false)}, box, u, pred)
 }
 
 // classifyFlatLegConjunct is the INNER FLAT-CLUSTER arm (E-1b): N
@@ -64,8 +64,8 @@ func (t *cascadesTranslator) classifyBoxLegConjunct(box *logical.LogicalJoin, u 
 // classifier as the box (one authority), only the legs source differs — the box
 // nests its leaves in one concat; the flat cluster's legs are top-level and
 // re-derivable, so no buried-leaf machinery.
-func (t *cascadesTranslator) classifyFlatLegConjunct(cluster *logical.LogicalJoin, u *logical.LogicalUnnest, pred predicates.QueryPredicate) boxConjVerdict {
-	return t.classifyLegConjunct(t.legsOfGatedJoin(cluster), cluster, u, pred)
+func (t *cascadesTranslator) classifyFlatLegConjunct(tc translateCtx, cluster *logical.LogicalJoin, u *logical.LogicalUnnest, pred predicates.QueryPredicate) boxConjVerdict {
+	return t.classifyLegConjunct(tc, t.legsOfGatedJoin(cluster), cluster, u, pred)
 }
 
 // classifyLegConjunct decides Bakeable vs Unbakeable for a NON-EXISTS WHERE over
@@ -73,17 +73,17 @@ func (t *cascadesTranslator) classifyFlatLegConjunct(cluster *logical.LogicalJoi
 // legs is the cluster's leg set (one opaque box leg, or the
 // N flat legs); gateJoin is the cluster join both the fresh-cluster gate and the
 // allowed-alias set derive from. See classifyBoxLegConjunct / classifyFlatLegConjunct.
-func (t *cascadesTranslator) classifyLegConjunct(legs []clusterLeg, gateJoin *logical.LogicalJoin, u *logical.LogicalUnnest, pred predicates.QueryPredicate) boxConjVerdict {
+func (t *cascadesTranslator) classifyLegConjunct(tc translateCtx, legs []clusterLeg, gateJoin *logical.LogicalJoin, u *logical.LogicalUnnest, pred predicates.QueryPredicate) boxConjVerdict {
 	// GATE FIRST: ordinalJoinSeedFields → ordinalLegColumns PANICS by design on
 	// a genuine name-model join leg, and a cluster that cannot gate ordinal as a
 	// fresh cluster is exactly where such legs live. The gather would decline
 	// that cluster anyway; classify must reach the same verdict without deriving
 	// the seed map (Unbakeable → the name-model fallback, never a crash on a
 	// shape that worked).
-	if !t.gatesAsFreshCluster(gateJoin) {
+	if !t.gatesAsFreshCluster(tc, gateJoin) {
 		return boxConjUnbakeable
 	}
-	_, legTypes, _ := t.ordinalJoinSeedFields(legs)
+	_, legTypes, _ := t.ordinalJoinSeedFields(tc, legs)
 	if legTypes == nil {
 		return boxConjUnbakeable
 	}

@@ -344,7 +344,7 @@ func clusterSeedSlotByName(pu *clusterPullUp, f string) (int, bool) {
 // mis-plan on the name model — CORRECT or LOUD, never silent); (nil, false)
 // to fall through to the existing paths (single-source outers, and
 // rightmost-only correlation which the name model handles correctly).
-func (t *cascadesTranslator) translateClusteredOuterScalar(p *logical.LogicalProject, csq logical.CorrelatedScalarSubquery) (expressions.RelationalExpression, bool) {
+func (t *cascadesTranslator) translateClusteredOuterScalar(tc translateCtx, p *logical.LogicalProject, csq logical.CorrelatedScalarSubquery) (expressions.RelationalExpression, bool) {
 	j := peelToClusterJoin(p.Input)
 	if j == nil {
 		return nil, false
@@ -353,7 +353,7 @@ func (t *cascadesTranslator) translateClusteredOuterScalar(p *logical.LogicalPro
 	// name-model path: an ordinal box under a name-model parent merge would mix
 	// positional and dotted rows. Residual until the enclosing parent
 	// ordinalizes.
-	if t.inInnerCluster {
+	if tc.inInnerCluster {
 		return nil, false
 	}
 
@@ -379,13 +379,10 @@ func (t *cascadesTranslator) translateClusteredOuterScalar(p *logical.LogicalPro
 
 	// Enclosure-free gate probe — the ordinalEligible join-arm pattern
 	// (side-effect-free Decide with enclosure forced false).
-	prev := t.inInnerCluster
-	t.inInnerCluster = false
-	d := t.ordinalWedgeGateDecide(j)
-	t.inInnerCluster = prev
+	d := t.ordinalWedgeGateDecide(tc.withInnerCluster(false), j)
 
 	if d.Gated && exhaustive {
-		if sel := t.buildClusteredOuterOrdinalScalar(p, csq, j, innerOwn); sel != nil {
+		if sel := t.buildClusteredOuterOrdinalScalar(tc, p, csq, j, innerOwn); sel != nil {
 			return sel, false
 		}
 	}
@@ -400,12 +397,12 @@ func (t *cascadesTranslator) translateClusteredOuterScalar(p *logical.LogicalPro
 // the dispatch already derived (classifier skip set — the same set the shadow
 // check needs). nil = decline (the dispatch then applies the CORRECT-or-LOUD
 // policy).
-func (t *cascadesTranslator) buildClusteredOuterOrdinalScalar(p *logical.LogicalProject, csq logical.CorrelatedScalarSubquery, j *logical.LogicalJoin, innerOwn map[string]struct{}) expressions.RelationalExpression {
+func (t *cascadesTranslator) buildClusteredOuterOrdinalScalar(tc translateCtx, p *logical.LogicalProject, csq logical.CorrelatedScalarSubquery, j *logical.LogicalJoin, innerOwn map[string]struct{}) expressions.RelationalExpression {
 	scalarCol := csq.ScalarCol
 	if scalarCol == "" || csq.InnerAlias == "" {
 		return nil
 	}
-	pu := t.buildClusterPullUp(j)
+	pu := t.buildClusterPullUp(tc, j)
 	if pu == nil {
 		return nil
 	}
@@ -432,16 +429,13 @@ func (t *cascadesTranslator) buildClusteredOuterOrdinalScalar(p *logical.Logical
 
 	// Enclosure lift: the gated outer translates FRESH so it actually seeds
 	// ordinally and flows the positional concat the pull-up assumed.
-	prevEnclosure := t.inInnerCluster
-	t.inInnerCluster = false
-	outerRef := t.translateRef(p.Input)
-	t.inInnerCluster = prevEnclosure
+	outerRef := t.translateRef(tc.withInnerCluster(false), p.Input)
 	if outerRef == nil {
 		return nil
 	}
 	outerQ := expressions.NamedForEachQuantifier(pu.outerCorr, outerRef)
 
-	innerQ, innerCorr, ok := t.clusteredOuterInnerQuantifier(csq, bakedInner)
+	innerQ, innerCorr, ok := t.clusteredOuterInnerQuantifier(tc, csq, bakedInner)
 	if !ok {
 		return nil
 	}
@@ -490,6 +484,7 @@ func (t *cascadesTranslator) buildClusteredOuterOrdinalScalar(p *logical.Logical
 // clusteredOuterInnerQuantifier translates the baked inner subtree into the
 // seed's inner quantifier; ok=false declines.
 func (t *cascadesTranslator) clusteredOuterInnerQuantifier(
+	tc translateCtx,
 	csq logical.CorrelatedScalarSubquery,
 	bakedInner logical.LogicalOperator,
 ) (expressions.Quantifier, values.CorrelationIdentifier, bool) {
@@ -501,7 +496,7 @@ func (t *cascadesTranslator) clusteredOuterInnerQuantifier(
 		innerLimit = lim
 		innerPlan = lim.Input
 	}
-	innerRef := t.translateRef(innerPlan)
+	innerRef := t.translateRef(tc, innerPlan)
 	if innerRef == nil {
 		return expressions.Quantifier{}, values.CorrelationIdentifier{}, false
 	}

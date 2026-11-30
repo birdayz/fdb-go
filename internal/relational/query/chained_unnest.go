@@ -103,6 +103,7 @@ func chainedSpineBottom(op logical.LogicalOperator) logical.LogicalOperator {
 // leads the merged row at slot 0; nil when the owner is not the bottom's whole
 // single source.
 func (t *cascadesTranslator) chainedBottomSourceCollection(
+	tc translateCtx,
 	j *logical.LogicalJoin,
 	bottom logical.LogicalOperator,
 	outerCorr values.CorrelationIdentifier,
@@ -115,9 +116,9 @@ func (t *cascadesTranslator) chainedBottomSourceCollection(
 		// A leaf of a box bottom: its window is one of the box's flat runs,
 		// which the merged row's leg bounds locate (the box arm of
 		// unnestBakedRootCollection); never assumed to start at slot 0.
-		return t.unnestBakedRootCollection(j.Left, outerCorr, u, -1)
+		return t.unnestBakedRootCollection(tc, j.Left, outerCorr, u, -1)
 	}
-	outerType := t.ordinalLegType(j.Left)
+	outerType := t.ordinalLegType(tc, j.Left)
 	if outerType == nil {
 		return nil
 	}
@@ -190,7 +191,7 @@ func filterInputHasChainedUnnest(input logical.LogicalOperator) bool {
 //
 // nil with a set translate error on a loud classification failure; nil with no
 // error to decline to the caller's fallback.
-func (t *cascadesTranslator) translateChainedUnnestJoin(j *logical.LogicalJoin, u *logical.LogicalUnnest, prevEnclosure bool) expressions.RelationalExpression {
+func (t *cascadesTranslator) translateChainedUnnestJoin(tc translateCtx, j *logical.LogicalJoin, u *logical.LogicalUnnest, prevEnclosure bool) expressions.RelationalExpression {
 	if err := unnestCorrelationReject(j.Left, u); err != nil {
 		t.setTranslateErr(err)
 		return nil
@@ -216,7 +217,7 @@ func (t *cascadesTranslator) translateChainedUnnestJoin(j *logical.LogicalJoin, 
 	// paths present. The gate is decided (and the seed/collection built) BEFORE
 	// translating outerRef, so a decline never leaves an ORDINAL first link under
 	// the name-model builder (which reads it by name → wrong rows).
-	if sel := t.translateChainedUnnestOrdinal(j, u, outerAlias, outerCorr, innerCorr, elementType, prevEnclosure); sel != nil {
+	if sel := t.translateChainedUnnestOrdinal(tc, j, u, outerAlias, outerCorr, innerCorr, elementType, prevEnclosure); sel != nil {
 		return sel
 	}
 
@@ -348,7 +349,7 @@ func chainedSpineBottomOuterBox(op logical.LogicalOperator) *logical.LogicalJoin
 // is the arm's own authority (outerBoundAliases == 1), not a structural box
 // probe, so any future single-arity multi-alias source stays conservatively
 // impure.
-func (t *cascadesTranslator) chainedSpineWalk(op logical.LogicalOperator) (links []chainedSpineLink, admitted, pureSpine bool) {
+func (t *cascadesTranslator) chainedSpineWalk(tc translateCtx, op logical.LogicalOperator) (links []chainedSpineLink, admitted, pureSpine bool) {
 	// Peel the unnest-right joins off the left-deep spine, outermost-first.
 	var rev []chainedSpineLink
 	cur := op
@@ -396,7 +397,7 @@ func (t *cascadesTranslator) chainedSpineWalk(op logical.LogicalOperator) (links
 	//     wrong rows). FULL stays on the clusterArity==1 arm above
 	//     (pureSpine=false, box-leg-conjunct arm active + the FULL-box
 	//     reject below).
-	bottomInnerBox, bottomOuterBox, ok := t.chainedSpineBottomAdmission(cur)
+	bottomInnerBox, bottomOuterBox, ok := t.chainedSpineBottomAdmission(tc, cur)
 	if !ok {
 		return nil, false, false
 	}
@@ -435,7 +436,7 @@ type chainedSpineLink struct {
 // chainedSpineBottomAdmission is ADMISSION LAW 1 of chainedSpineWalk: whether
 // the bottom under the deepest link composes an ordinal row, and which gated
 // box kind (INNER, or LEFT/RIGHT OUTER) it is, if any.
-func (t *cascadesTranslator) chainedSpineBottomAdmission(cur logical.LogicalOperator) (bottomInnerBox, bottomOuterBox, admitted bool) {
+func (t *cascadesTranslator) chainedSpineBottomAdmission(tc translateCtx, cur logical.LogicalOperator) (bottomInnerBox, bottomOuterBox, admitted bool) {
 	if _, bareUnnest := cur.(*logical.LogicalUnnest); bareUnnest && standaloneUnnestLeg(cur) == nil {
 		// Only a bound standalone unnest is a spine bottom. A block's first
 		// FROM item over an enclosing query's array (`EXISTS (SELECT t FROM
@@ -446,16 +447,16 @@ func (t *cascadesTranslator) chainedSpineBottomAdmission(cur logical.LogicalOper
 		// typed by ordinalLegColumns'. Anything else is no leg row at all.
 		return false, false, false
 	}
-	if t.clusterArity(cur) != 1 {
+	if t.clusterArity(tc, cur) != 1 {
 		bj, isJoin := cur.(*logical.LogicalJoin)
-		if !isJoin || !t.gatesAsFreshCluster(bj) {
+		if !isJoin || !t.gatesAsFreshCluster(tc, bj) {
 			return false, false, false
 		}
 		switch bj.Kind {
 		case logical.JoinInner:
 			bottomInnerBox = true
 		case logical.JoinLeft, logical.JoinRight:
-			if t.unnestBoxLegConjunct == boxConjUnbakeable {
+			if tc.unnestBoxLegConjunct == boxConjUnbakeable {
 				return false, false, false
 			}
 			bottomOuterBox = true

@@ -39,7 +39,7 @@ func newLimitExprFromLogical(o *logical.LogicalLimit, q expressions.Quantifier) 
 	return expressions.NewLogicalLimitExpression(o.Limit, o.Offset, q)
 }
 
-func (t *cascadesTranslator) translateSort(s *logical.LogicalSort) expressions.RelationalExpression {
+func (t *cascadesTranslator) translateSort(tc translateCtx, s *logical.LogicalSort) expressions.RelationalExpression {
 	// The translator's INPUT CONTRACT: a Sort never arrives over a Project.
 	// Every logical builder defers the SELECT-list projection PAST the sort
 	// (`postSortStripProj`), which is what keeps an aggregate's private
@@ -67,7 +67,7 @@ func (t *cascadesTranslator) translateSort(s *logical.LogicalSort) expressions.R
 				"shape may exist"))
 		return nil
 	}
-	innerRef := t.translateRef(s.Input)
+	innerRef := t.translateRef(tc, s.Input)
 	if innerRef == nil {
 		return nil
 	}

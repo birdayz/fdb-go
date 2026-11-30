@@ -35,7 +35,7 @@ func TestUnnestSeed_NonOrdinality(t *testing.T) {
 	outerCorr := values.NamedCorrelationIdentifier("c")
 	innerCorr := values.NamedCorrelationIdentifier("X")
 
-	seed := tr.unnestOrdinalSeed(outer, outerCorr, innerCorr, unnestFor(t, "CUSTOMER", "X", ""), values.NotNullLong)
+	seed := tr.unnestOrdinalSeed(translateCtx{}, outer, outerCorr, innerCorr, unnestFor(t, "CUSTOMER", "X", ""), values.NotNullLong)
 	if seed == nil {
 		t.Fatal("single-source non-ordinality unnest must ordinalize, got nil (declined)")
 	}
@@ -43,7 +43,7 @@ func TestUnnestSeed_NonOrdinality(t *testing.T) {
 	if !ok {
 		t.Fatalf("seed = %T, want *RecordConstructorValue", seed)
 	}
-	outerType := tr.ordinalLegType(outer)
+	outerType := tr.ordinalLegType(translateCtx{}, outer)
 	wantOuter := len(outerType.Fields)
 	if len(rc.Fields) != wantOuter+1 {
 		t.Fatalf("seed has %d fields, want %d (outer %d cols + 1 element)", len(rc.Fields), wantOuter+1, wantOuter)
@@ -83,7 +83,7 @@ func TestUnnestSeed_WithOrdinality(t *testing.T) {
 	outerCorr := values.NamedCorrelationIdentifier("c")
 	innerCorr := values.NamedCorrelationIdentifier("X")
 
-	seed := tr.unnestOrdinalSeed(outer, outerCorr, innerCorr, unnestFor(t, "CUSTOMER", "X", "O"), values.NotNullLong)
+	seed := tr.unnestOrdinalSeed(translateCtx{}, outer, outerCorr, innerCorr, unnestFor(t, "CUSTOMER", "X", "O"), values.NotNullLong)
 	if seed == nil {
 		t.Fatal("single-source with-ordinality unnest must ordinalize, got nil")
 	}
@@ -91,7 +91,7 @@ func TestUnnestSeed_WithOrdinality(t *testing.T) {
 	// A full all-baked seed passes the ordinal-join contract.
 	values.AssertOrdinalJoinSeed(rc)
 
-	outerType := tr.ordinalLegType(outer)
+	outerType := tr.ordinalLegType(translateCtx{}, outer)
 	wantOuter := len(outerType.Fields)
 	if len(rc.Fields) != wantOuter+2 {
 		t.Fatalf("seed has %d fields, want %d (outer %d + element + ordinal)", len(rc.Fields), wantOuter+2, wantOuter)
@@ -133,12 +133,12 @@ func TestUnnestSeed_ATOnly(t *testing.T) {
 	outerCorr := values.NamedCorrelationIdentifier("c")
 	innerCorr := values.NamedCorrelationIdentifier("O")
 
-	seed := tr.unnestOrdinalSeed(outer, outerCorr, innerCorr, unnestFor(t, "CUSTOMER", "", "O"), values.NotNullLong)
+	seed := tr.unnestOrdinalSeed(translateCtx{}, outer, outerCorr, innerCorr, unnestFor(t, "CUSTOMER", "", "O"), values.NotNullLong)
 	if seed == nil {
 		t.Fatal("AT-only unnest must ordinalize, got nil")
 	}
 	rc := seed.(*values.RecordConstructorValue)
-	outerType := tr.ordinalLegType(outer)
+	outerType := tr.ordinalLegType(translateCtx{}, outer)
 	if len(rc.Fields) != len(outerType.Fields)+1 {
 		t.Fatalf("AT-only seed has %d fields, want %d (outer + ordinal only, no element)", len(rc.Fields), len(outerType.Fields)+1)
 	}
@@ -190,7 +190,7 @@ func TestUnnestBakedRootCollection_MultiSegment(t *testing.T) {
 	outer, u, elementType := nestedArrayUnnestFixture(t, "ARR")
 	outerCorr := values.NamedCorrelationIdentifier("D$LOWERED")
 
-	coll := tr.unnestBakedRootCollection(outer, outerCorr, u, -1)
+	coll := tr.unnestBakedRootCollection(translateCtx{}, outer, outerCorr, u, -1)
 	if coll == nil {
 		t.Fatal("multi-segment single-source unnest must bake a fused collection, got nil (declined)")
 	}
@@ -229,7 +229,7 @@ func TestUnnestBakedRootCollection_MultiSegment(t *testing.T) {
 	if _, isRT := qov.FlowedType().(*values.RecordType); !isRT {
 		t.Fatalf("outer QOV must carry the leg RecordType for positional resolution, got %T", qov.FlowedType())
 	}
-	if !qov.FlowedType().Equals(tr.ordinalLegType(outer)) || values.OrdinalDomainOfQuantified(qov) != wantDomain {
+	if !qov.FlowedType().Equals(tr.ordinalLegType(translateCtx{}, outer)) || values.OrdinalDomainOfQuantified(qov) != wantDomain {
 		t.Fatalf("outer QOV type = %v, want the exact projected [PAD N] row", qov.FlowedType())
 	}
 	corr := values.GetCorrelatedToOfValue(coll)
@@ -263,7 +263,7 @@ func TestUnnestBakedRootCollection_SuffixTakesTheRowsSpelling(t *testing.T) {
 	outer, u, elementType := nestedArrayUnnestFixture(t, "arr")
 	outerCorr := values.NamedCorrelationIdentifier("D$LOWERED")
 
-	coll := tr.unnestBakedRootCollection(outer, outerCorr, u, -1)
+	coll := tr.unnestBakedRootCollection(translateCtx{}, outer, outerCorr, u, -1)
 	if coll == nil {
 		t.Fatal("a folded segment over a descriptor-spelled nested field must still bake the fused collection, got nil (declined)")
 	}
@@ -295,7 +295,7 @@ func TestUnnestBakedRootCollection_SuffixTakesTheRowsSpelling(t *testing.T) {
 	if !ok || qov.Correlation() != outerCorr {
 		t.Fatalf("collection child = %T, want lowered QOV %s", fv.ChildValue(), outerCorr)
 	}
-	if !qov.FlowedType().Equals(tr.ordinalLegType(outer)) || values.OrdinalDomainOfQuantified(qov) != wantDomain {
+	if !qov.FlowedType().Equals(tr.ordinalLegType(translateCtx{}, outer)) || values.OrdinalDomainOfQuantified(qov) != wantDomain {
 		t.Fatalf("outer QOV type = %v, want the exact projected [PAD N] row", qov.FlowedType())
 	}
 	corr := values.GetCorrelatedToOfValue(coll)
@@ -313,7 +313,7 @@ func TestUnnestBakedRootCollection_SuffixTakesTheRowsSpelling(t *testing.T) {
 func TestUnnestBakedRootCollection_DeclineUntranslatable(t *testing.T) {
 	t.Parallel()
 	tr := &cascadesTranslator{} // no md → ordinalLegType nil
-	coll := tr.unnestBakedRootCollection(scan("Order", "o"),
+	coll := tr.unnestBakedRootCollection(translateCtx{}, scan("Order", "o"),
 		values.NamedCorrelationIdentifier("o"),
 		&logical.LogicalUnnest{Segments: []string{"ORDER", "FLOWER", "TYPE"}, Alias: "X"},
 		-1)
@@ -328,7 +328,7 @@ func TestUnnestBakedRootCollection_DeclineUntranslatable(t *testing.T) {
 func TestUnnestSeed_DeclineUntranslatable(t *testing.T) {
 	t.Parallel()
 	tr := &cascadesTranslator{} // no md → ordinalLegType nil
-	seed := tr.unnestOrdinalSeed(scan("Customer", "c"),
+	seed := tr.unnestOrdinalSeed(translateCtx{}, scan("Customer", "c"),
 		values.NamedCorrelationIdentifier("c"), values.NamedCorrelationIdentifier("X"),
 		unnestFor(t, "CUSTOMER", "X", ""), values.NotNullLong)
 	if seed != nil {

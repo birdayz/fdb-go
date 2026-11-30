@@ -30,7 +30,7 @@ func TestOwnedExistsInputRetainsProducerAndScalarEdges(t *testing.T) {
 	// No metadata or logical plan is available at consumption: the query owner
 	// has already constructed the child. Retyping/retranslating cannot pass.
 	translator := &cascadesTranslator{}
-	ref := translator.existsInputRef(logical.ExistsSubquery{Input: input})
+	ref := translator.existsInputRef(translateCtx{}, logical.ExistsSubquery{Input: input})
 	if ref != input.Reference() {
 		t.Fatal("existential consumer rebuilt its producer")
 	}
@@ -43,7 +43,7 @@ func TestOwnedExistsInputRetainsProducerAndScalarEdges(t *testing.T) {
 		t.Fatal("caller mutated the owned scalar registration slice")
 	}
 	badConsumer := &cascadesTranslator{}
-	ref = badConsumer.existsInputRef(logical.ExistsSubquery{Input: input, FlowedType: values.NotNullLong})
+	ref = badConsumer.existsInputRef(translateCtx{}, logical.ExistsSubquery{Input: input, FlowedType: values.NotNullLong})
 	var apiErr *api.Error
 	if ref != nil || !errors.As(badConsumer.translateErr, &apiErr) || apiErr.Code != api.ErrCodeInternalError || len(badConsumer.scalarSubqueries) != 0 {
 		t.Fatalf("mismatched owned type was consumed: ref=%v err=%v scalars=%v", ref, badConsumer.translateErr, badConsumer.scalarSubqueries)
@@ -211,7 +211,7 @@ func TestOwnedExistsInputRequiresExplicitConsumerAdmission(t *testing.T) {
 	}
 	edge := logical.ExistsSubquery{Alias: values.NamedCorrelationIdentifier("E"), Plan: plan, Input: input, FlowedType: input.ResultType(), Constraint: logical.ExistsPositivePredicateOnly}
 	translator := &cascadesTranslator{}
-	if translator.existsInputRef(edge) != nil || translator.translateErr == nil {
+	if translator.existsInputRef(translateCtx{}, edge) != nil || translator.translateErr == nil {
 		t.Fatal("programmatic edge bypassed explicit consumer admission")
 	}
 	for _, consumer := range []logical.ExistsConsumer{0, logical.ExistsNegativePredicate, logical.ExistsProjectedValue} {
@@ -224,7 +224,7 @@ func TestOwnedExistsInputRequiresExplicitConsumerAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	translator = &cascadesTranslator{}
-	if translator.existsInputRef(admitted) != input.Reference() || translator.translateErr != nil {
+	if translator.existsInputRef(translateCtx{}, admitted) != input.Reference() || translator.translateErr != nil {
 		t.Fatalf("admitted edge changed the owned input: %v", translator.translateErr)
 	}
 	if edge.ValidateAdmission() == nil {

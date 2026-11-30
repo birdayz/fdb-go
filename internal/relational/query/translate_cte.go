@@ -15,17 +15,17 @@ import (
 	"fdb.dev/internal/relational/relapi"
 )
 
-func (t *cascadesTranslator) translateCTE(c *logical.LogicalCTE) expressions.RelationalExpression {
+func (t *cascadesTranslator) translateCTE(tc translateCtx, c *logical.LogicalCTE) expressions.RelationalExpression {
 	logical.BindCTESources(c, t.cteScope)
 	if c.Recursive() {
 		var result expressions.RelationalExpression
-		t.inCTEDefiningScope(c.CTEProducer, func() { result = t.translateRecursiveCTE(c) })
+		t.inCTEDefiningScope(c.CTEProducer, func() { result = t.translateRecursiveCTE(tc, c) })
 		return result
 	}
-	return t.translateOp(c.Main)
+	return t.translateOp(tc, c.Main)
 }
 
-func (t *cascadesTranslator) cteTranslationBody(c *logical.CTEProducer) logical.LogicalOperator {
+func (t *cascadesTranslator) cteTranslationBody(tc translateCtx, c *logical.CTEProducer) logical.LogicalOperator {
 	body := c.Body()
 	if len(c.ColumnAliases()) > 0 {
 		origCols := extractOutputColumns(body)
@@ -54,7 +54,7 @@ func (t *cascadesTranslator) cteTranslationBody(c *logical.CTEProducer) logical.
 			// (SemanticAnalyzer expands the star before the alias check;
 			// cte.yamsql pins the labels). Expand the star from metadata
 			// here, exactly like the executor will.
-			origCols, starBodied = t.starBodyColumns(body)
+			origCols, starBodied = t.starBodyColumns(tc, body)
 		}
 		switch {
 		case len(origCols) == len(c.ColumnAliases()):
@@ -110,7 +110,7 @@ func (t *cascadesTranslator) inCTEDefiningScope(producer *logical.CTEProducer, f
 // the table's metadata, in declaration order. Returns (nil, false) when the
 // body's bottom is not a resolvable scan (set operations, unnests, …), which
 // keeps those shapes on the lenient no-rename path.
-func (t *cascadesTranslator) starBodyColumns(op logical.LogicalOperator) ([]string, bool) {
+func (t *cascadesTranslator) starBodyColumns(tc translateCtx, op logical.LogicalOperator) ([]string, bool) {
 	for {
 		switch o := op.(type) {
 		case *logical.LogicalDistinct:
@@ -122,7 +122,7 @@ func (t *cascadesTranslator) starBodyColumns(op logical.LogicalOperator) ([]stri
 		case *logical.LogicalFilter:
 			op = o.Input
 		case *logical.LogicalScan:
-			fields := t.legColumns(o)
+			fields := t.legColumns(tc, o)
 			if len(fields) == 0 {
 				return nil, false
 			}

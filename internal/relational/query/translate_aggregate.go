@@ -46,7 +46,7 @@ func aggregateOperandReferencesColumn(a *logical.LogicalAggregate) bool {
 // derived table); an aggregate over a CTE/DISTINCT-wrapped lateral-unnest gather ordinalizes
 // too — gatheredSeedBakeContext walks the identity wrappers to the seed so the group keys /
 // operands bake positionally, correct in both name-model and demolition (flip) states.
-func (t *cascadesTranslator) translateAggregate(a *logical.LogicalAggregate) expressions.RelationalExpression {
+func (t *cascadesTranslator) translateAggregate(tc translateCtx, a *logical.LogicalAggregate) expressions.RelationalExpression {
 	if t.declinesMalformedAggregateOutput(a) {
 		return nil
 	}
@@ -59,7 +59,7 @@ func (t *cascadesTranslator) translateAggregate(a *logical.LogicalAggregate) exp
 			Plan:  ssq.Plan,
 		})
 	}
-	innerRef := t.translateAggregateInput(a)
+	innerRef := t.translateAggregateInput(tc, a)
 	if innerRef == nil {
 		return nil
 	}
@@ -82,7 +82,7 @@ func (t *cascadesTranslator) translateAggregate(a *logical.LogicalAggregate) exp
 	// picks SUM_I vs SUM_L from the operand's static TypeCode) and never
 	// consults this list. nil for a non-scan / derived input — untyped operands
 	// over those keep the int64 (SUM_L) domain.
-	aggInputFields := t.legColumns(a.Input)
+	aggInputFields := t.legColumns(tc, a.Input)
 	groupKeys, ok := t.resolveAggregateGroupKeys(a, bake)
 	if !ok {
 		return nil
@@ -127,7 +127,7 @@ func (t *cascadesTranslator) declinesMalformedAggregateOutput(a *logical.Logical
 	return false
 }
 
-func (t *cascadesTranslator) translateAggregateInput(a *logical.LogicalAggregate) *expressions.Reference {
+func (t *cascadesTranslator) translateAggregateInput(tc translateCtx, a *logical.LogicalAggregate) *expressions.Reference {
 	// A gathered multi-source unnest under this aggregate flows its RAW per-leg
 	// positional seed, and any reference to an element/leg column — a grouped element
 	// key, OR a global aggregate OPERAND like SUM(EL)/SUM(WAUX.WV) — is POSITIONALLY
@@ -136,13 +136,10 @@ func (t *cascadesTranslator) translateAggregateInput(a *logical.LogicalAggregate
 	// Triggered when there is a GROUP BY (the grouped key) OR any aggregate operand
 	// references a column (the global SUM(EL) case). A global COUNT(*) references
 	// nothing, so it keeps the raw seed unbaked.
-	prevUnderAgg := t.underAggregate
 	if len(a.GroupKeys) > 0 || aggregateOperandReferencesColumn(a) {
-		t.underAggregate = true
+		tc = tc.withUnderAggregate(true)
 	}
-	innerRef := t.translateRef(a.Input)
-	t.underAggregate = prevUnderAgg
-	return innerRef
+	return t.translateRef(tc, a.Input)
 }
 
 func (t *cascadesTranslator) resolveAggregateGroupKeys(a *logical.LogicalAggregate, bake gatheredSeedBake) ([]values.Value, bool) {

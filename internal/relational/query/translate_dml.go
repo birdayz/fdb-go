@@ -17,12 +17,12 @@ import (
 	"fdb.dev/internal/relational/relapi"
 )
 
-func (t *cascadesTranslator) translateInsert(ins *logical.LogicalInsert) expressions.RelationalExpression {
+func (t *cascadesTranslator) translateInsert(tc translateCtx, ins *logical.LogicalInsert) expressions.RelationalExpression {
 	var innerRef *expressions.Reference
 	switch {
 	case ins.Source != nil:
 		// INSERT … SELECT: the source plan produces the rows.
-		innerRef = t.translateRef(ins.Source)
+		innerRef = t.translateRef(tc, ins.Source)
 		if innerRef == nil {
 			return nil
 		}
@@ -59,10 +59,10 @@ func (t *cascadesTranslator) translateInsert(ins *logical.LogicalInsert) express
 	return insert
 }
 
-func (t *cascadesTranslator) translateUpdate(upd *logical.LogicalUpdate) expressions.RelationalExpression {
+func (t *cascadesTranslator) translateUpdate(tc translateCtx, upd *logical.LogicalUpdate) expressions.RelationalExpression {
 	var innerRef *expressions.Reference
 	if upd.Input != nil {
-		innerRef = t.translateRef(upd.Input)
+		innerRef = t.translateRef(tc, upd.Input)
 		if innerRef == nil {
 			return nil
 		}
@@ -118,10 +118,10 @@ func (t *cascadesTranslator) translateUpdate(upd *logical.LogicalUpdate) express
 	return update.WithTargetAlias(values.NamedCorrelationIdentifier(upd.Target))
 }
 
-func (t *cascadesTranslator) translateDelete(del *logical.LogicalDelete) expressions.RelationalExpression {
+func (t *cascadesTranslator) translateDelete(tc translateCtx, del *logical.LogicalDelete) expressions.RelationalExpression {
 	var innerRef *expressions.Reference
 	if del.Input != nil {
-		innerRef = t.translateRef(del.Input)
+		innerRef = t.translateRef(tc, del.Input)
 		if innerRef == nil {
 			return nil
 		}

@@ -103,7 +103,7 @@ func (t *cascadesTranslator) resolveRecordType(table string) *recordlayer.Record
 	return best
 }
 
-func (t *cascadesTranslator) translateScan(s *logical.LogicalScan) expressions.RelationalExpression {
+func (t *cascadesTranslator) translateScan(tc translateCtx, s *logical.LogicalScan) expressions.RelationalExpression {
 	producer := logical.ResolveScan(s, t.cteScope)
 	if producer != nil {
 		if expr, ok := t.cteExprScope[producer]; ok {
@@ -115,10 +115,10 @@ func (t *cascadesTranslator) translateScan(s *logical.LogicalScan) expressions.R
 		var result expressions.RelationalExpression
 		t.inCTEDefiningScope(producer, func() {
 			if producer.Recursive() {
-				result = t.translateRecursiveCTE(logical.NewCTEReference(producer, s))
+				result = t.translateRecursiveCTE(tc, logical.NewCTEReference(producer, s))
 				return
 			}
-			body := t.cteTranslationBody(producer)
+			body := t.cteTranslationBody(tc, producer)
 			if body == nil {
 				return
 			}
@@ -137,7 +137,7 @@ func (t *cascadesTranslator) translateScan(s *logical.LogicalScan) expressions.R
 			// (ordinalEligible/clusterArity) and the boundary schema
 			// (legColumns), so every consumer sees the projected row.
 			toTranslate := body
-			if starCols, star := t.derivedBodyStarOrdinalLeg(body); star {
+			if starCols, star := t.derivedBodyStarOrdinalLeg(tc, body); star {
 				names := make([]string, len(starCols))
 				for i, c := range starCols {
 					names[i] = c.Name
@@ -170,7 +170,7 @@ func (t *cascadesTranslator) translateScan(s *logical.LogicalScan) expressions.R
 				// undeclared leg object. InputOrdinals resolves against the actual
 				// input quantifier after the body has translated, preserving the
 				// shadow-deduped row without inventing another owner.
-				inputOrdinals, mapped := t.starBodyBoundaryInputOrdinals(body, starCols)
+				inputOrdinals, mapped := t.starBodyBoundaryInputOrdinals(tc, body, starCols)
 				if !mapped {
 					t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedQuery,
 						"star-body boundary columns do not map to the admitted ordinal row"))
@@ -179,7 +179,7 @@ func (t *cascadesTranslator) translateScan(s *logical.LogicalScan) expressions.R
 				proj.InputOrdinals = inputOrdinals
 				toTranslate = proj
 			}
-			result = t.translateOp(toTranslate)
+			result = t.translateOp(tc, toTranslate)
 		})
 		if result != nil && t.producerRefs[producer] == nil {
 			if t.producerRefs == nil {

@@ -24,7 +24,7 @@ import (
 // merge is a no-op; a Bakeable box-leg conjunct bakes over the gather's
 // recorded legTypes at the EXISTS merge site). FULL rides the certified binary
 // seed (already producer-free) until FULL+Bakeable is supported.
-func (t *cascadesTranslator) admitExistentialGather(join *logical.LogicalJoin, f *logical.LogicalFilter, verdict boxConjVerdict) bool {
+func (t *cascadesTranslator) admitExistentialGather(tc translateCtx, join *logical.LogicalJoin, f *logical.LogicalFilter, verdict boxConjVerdict) bool {
 	if len(f.ExistsSubqueries) == 0 {
 		return false
 	}
@@ -41,7 +41,7 @@ func (t *cascadesTranslator) admitExistentialGather(join *logical.LogicalJoin, f
 	// No inner/outer scope collision — a colliding unminted inner alias would
 	// get refs meaning the INNER row baked onto the outer window (silent wrong
 	// rows); the binary seed already declines on this, the gather must too.
-	if t.unnestExistsScopeCollision {
+	if tc.unnestExistsScopeCollision {
 		return false
 	}
 	// Shape arm: box or INNER flat cluster left.
@@ -118,11 +118,12 @@ func (t *cascadesTranslator) admitExistentialGather(join *logical.LogicalJoin, f
 //
 // RFC-142 (P2b).
 func (t *cascadesTranslator) translateUnnestExistsFilter(
+	tc translateCtx,
 	f *logical.LogicalFilter,
 	join *logical.LogicalJoin,
 	u *logical.LogicalUnnest,
 ) expressions.RelationalExpression {
-	unnestExpr, gatheredHere := t.translateUnnestExistsLeg(f, join, u)
+	unnestExpr, gatheredHere := t.translateUnnestExistsLeg(tc, f, join, u)
 	if unnestExpr == nil {
 		return nil
 	}
@@ -136,7 +137,7 @@ func (t *cascadesTranslator) translateUnnestExistsFilter(
 	// select below.
 	nonExists := splitNonExistsPredicates(f.Predicate)
 	if len(nonExists) > 0 {
-		merged, ok := t.foldUnnestExistsNonExists(join, u, unnestExpr, nonExists, gatheredHere)
+		merged, ok := t.foldUnnestExistsNonExists(tc, join, u, unnestExpr, nonExists, gatheredHere)
 		if !ok {
 			return nil
 		}
@@ -151,7 +152,7 @@ func (t *cascadesTranslator) translateUnnestExistsFilter(
 	}
 
 	innerRef := expressions.InitialOf(unnestExpr)
-	existsSubqueries, ok := t.rebaseUnnestExistsSubqueries(f, join, u, unnestExpr)
+	existsSubqueries, ok := t.rebaseUnnestExistsSubqueries(tc, f, join, u, unnestExpr)
 	if !ok {
 		return nil
 	}
@@ -172,13 +173,14 @@ func (t *cascadesTranslator) translateUnnestExistsFilter(
 		ExistsSubqueries: existsSubqueries,
 		ScalarSubqueries: f.ScalarSubqueries,
 	}
-	return t.buildExistentialSelect(existsOnly, innerRef, nil)
+	return t.buildExistentialSelect(tc, existsOnly, innerRef, nil)
 }
 
 // translateUnnestExistsLeg lowers the unnest leg of translateUnnestExistsFilter
-// and reports whether the existential gather ran for it. The translator state
-// the lowering reads is saved and restored here.
+// and reports whether the existential gather ran for it. The context the
+// lowering reads is derived here and never leaks to the caller.
 func (t *cascadesTranslator) translateUnnestExistsLeg(
+	tc translateCtx,
 	f *logical.LogicalFilter,
 	join *logical.LogicalJoin,
 	u *logical.LogicalUnnest,
@@ -190,10 +192,7 @@ func (t *cascadesTranslator) translateUnnestExistsLeg(
 	// (takes the ordinal seed) and leaves the EXISTS correlation LEG-RELATIVE for the
 	// executor's positional rebase. A MULTI-ALIAS outer stays name-model.
 	outerAliases := outerBoundAliases(join.Left)
-	prevCollision := t.unnestExistsScopeCollision
-	t.unnestExistsScopeCollision = existsInnerScopeCollidesOuter(f.ExistsSubqueries, outerAliases)
-	prevOuterConj := t.unnestBoxLegConjunct
-	prevGatherOK := t.unnestExistentialGatherOK
+	tc = tc.withUnnestExistsScopeCollision(existsInnerScopeCollidesOuter(f.ExistsSubqueries, outerAliases))
 	// Classify the box-leg conjunct (metadata-only, mirroring
 	// the non-EXISTS WHERE-merge arm in translateFilter) and compute the gather admission. A
 	// verdict-None LEFT/RIGHT box (single esq — a multi-esq box wrap strands, no
@@ -208,28 +207,23 @@ func (t *cascadesTranslator) translateUnnestExistsLeg(
 			// the flat arm (top-level leg windows); a box's via the box arm (buried
 			// leaves). Both feed admitExistentialGather's Bakeable admission.
 			if bj.Kind == logical.JoinInner {
-				verdict = t.classifyFlatLegConjunct(bj, u, f.Predicate)
+				verdict = t.classifyFlatLegConjunct(tc, bj, u, f.Predicate)
 			} else {
-				verdict = t.classifyBoxLegConjunct(bj, u, f.Predicate)
+				verdict = t.classifyBoxLegConjunct(tc, bj, u, f.Predicate)
 			}
 		}
 	}
-	t.unnestBoxLegConjunct = verdict
-	t.unnestExistentialGatherOK = t.admitExistentialGather(join, f, verdict)
-	prevUnderExist := t.unnestUnderExistential
-	t.unnestUnderExistential = true
-	unnestExpr := t.translateUnnestJoin(join, u)
-	t.unnestUnderExistential = prevUnderExist
-	t.unnestExistsScopeCollision = prevCollision
-	t.unnestBoxLegConjunct = prevOuterConj
-	gatheredHere := t.unnestExistentialGatherOK
-	t.unnestExistentialGatherOK = prevGatherOK
-	return unnestExpr, gatheredHere
+	tc = tc.withUnnestBoxLegConjunct(verdict)
+	gatherOK := t.admitExistentialGather(tc, join, f, verdict)
+	tc = tc.withUnnestExistentialGatherOK(gatherOK).withUnnestUnderExistential(true)
+	unnestExpr := t.translateUnnestJoin(tc, join, u)
+	return unnestExpr, gatherOK
 }
 
 // foldUnnestExistsNonExists merges the non-EXISTS WHERE conjuncts into the unnest
 // SelectExpression; ok is false when the composition declines.
 func (t *cascadesTranslator) foldUnnestExistsNonExists(
+	tc translateCtx,
 	join *logical.LogicalJoin,
 	u *logical.LogicalUnnest,
 	unnestExpr expressions.RelationalExpression,
@@ -241,7 +235,7 @@ func (t *cascadesTranslator) foldUnnestExistsNonExists(
 		return nil, false
 	}
 	merged := append([]predicates.QueryPredicate{}, sel.GetPredicates()...)
-	merged, ok = t.mergeUnnestExistsConjuncts(join, u, sel, merged, nonExists, gatheredHere)
+	merged, ok = t.mergeUnnestExistsConjuncts(tc, join, u, sel, merged, nonExists, gatheredHere)
 	if !ok {
 		return nil, false
 	}
@@ -257,6 +251,7 @@ func (t *cascadesTranslator) foldUnnestExistsNonExists(
 // mergeUnnestExistsConjuncts appends the baked or rebased non-EXISTS conjuncts to
 // merged, choosing the arm by how the unnest's gather ran.
 func (t *cascadesTranslator) mergeUnnestExistsConjuncts(
+	tc translateCtx,
 	join *logical.LogicalJoin,
 	u *logical.LogicalUnnest,
 	sel *expressions.SelectExpression,
@@ -296,7 +291,7 @@ func (t *cascadesTranslator) mergeUnnestExistsConjuncts(
 		// A spine link's select is the chained one, exactly as without the
 		// EXISTS beside these conjuncts.
 		for _, p := range rewritten {
-			baked, ok := t.chainedSpineConjunct(join, sel, p)
+			baked, ok := t.chainedSpineConjunct(tc, join, sel, p)
 			if !ok {
 				return nil, false
 			}
@@ -321,7 +316,7 @@ func (t *cascadesTranslator) mergeUnnestExistsConjuncts(
 		// rewriteUnnestPredicate (no leg ref, so the bake leaves it, its element
 		// already rewritten). The seedWindowed guard is load-bearing: without it an
 		// enclosure-skipped anchored seed bakes the conjunct over unbound legs.
-		legTypes := t.gatedJoinLegTypes(bj)
+		legTypes := t.gatedJoinLegTypes(tc, bj)
 		toMerge, drift := bakeGatedJoinPredicatesChecked(rewritten, legTypes)
 		// Safety net (CORRECT-or-name-model): the classifier guaranteed Bakeable, but
 		// bakeGatedJoinPredicatesChecked reports a should-bake leg ref that failed to
@@ -375,21 +370,22 @@ type unnestExistsRebase struct {
 // rebaseUnnestExistsSubqueries rebases every EXISTS subquery's correlation onto
 // the unnest FlatMap's merged row; ok is false when the composition declines.
 func (t *cascadesTranslator) rebaseUnnestExistsSubqueries(
+	tc translateCtx,
 	f *logical.LogicalFilter,
 	join *logical.LogicalJoin,
 	u *logical.LogicalUnnest,
 	unnestExpr expressions.RelationalExpression,
 ) ([]logical.ExistsSubquery, bool) {
-	env := t.newUnnestExistsRebase(f, join, u, unnestExpr)
+	env := t.newUnnestExistsRebase(tc, f, join, u, unnestExpr)
 	existsSubqueries := f.ExistsSubqueries
 	if len(env.outerLegs) > 0 && env.mergedCorr.Name() != "" {
 		existsSubqueries = make([]logical.ExistsSubquery, len(f.ExistsSubqueries))
 		for i, esq := range f.ExistsSubqueries {
-			rebasedEsq, ok := t.rebaseUnnestExistsBuried(env, esq)
+			rebasedEsq, ok := t.rebaseUnnestExistsBuried(tc, env, esq)
 			if !ok {
 				return nil, false
 			}
-			rebasedEsq, ok = t.rebaseUnnestExistsJoinPredicate(env, rebasedEsq)
+			rebasedEsq, ok = t.rebaseUnnestExistsJoinPredicate(tc, env, rebasedEsq)
 			if !ok {
 				return nil, false
 			}
@@ -401,6 +397,7 @@ func (t *cascadesTranslator) rebaseUnnestExistsSubqueries(
 
 // newUnnestExistsRebase derives the seed layout facts the rebase channels route on.
 func (t *cascadesTranslator) newUnnestExistsRebase(
+	tc translateCtx,
 	f *logical.LogicalFilter,
 	join *logical.LogicalJoin,
 	u *logical.LogicalUnnest,
@@ -476,7 +473,7 @@ func (t *cascadesTranslator) newUnnestExistsRebase(
 	if planTimeBake {
 		innerElementSlots = unnestSeedElementSlots(unnestExpr)
 	}
-	spineElements := t.unnestExistsSpineElements(join, u, unnestExpr, mergedCorr)
+	spineElements := t.unnestExistsSpineElements(tc, join, u, unnestExpr, mergedCorr)
 	return &unnestExistsRebase{
 		join:               join,
 		unnestExpr:         unnestExpr,
@@ -494,6 +491,7 @@ func (t *cascadesTranslator) newUnnestExistsRebase(
 // unnestExistsSpineElements returns the element re-root applied before any leg
 // rebase; the identity unless the unnest is a spine link.
 func (t *cascadesTranslator) unnestExistsSpineElements(
+	tc translateCtx,
 	join *logical.LogicalJoin,
 	u *logical.LogicalUnnest,
 	unnestExpr expressions.RelationalExpression,
@@ -508,7 +506,7 @@ func (t *cascadesTranslator) unnestExistsSpineElements(
 	if isSpineLink(join.Left, u) {
 		spineType, _ := unnestExpr.GetResultValue().Type().(*values.RecordType)
 		spineElements = func(p predicates.QueryPredicate) (predicates.QueryPredicate, bool) {
-			return t.rebaseSpineElementRefs(p, join, mergedCorr, spineType)
+			return t.rebaseSpineElementRefs(tc, p, join, mergedCorr, spineType)
 		}
 	}
 	return spineElements
@@ -516,13 +514,13 @@ func (t *cascadesTranslator) unnestExistsSpineElements(
 
 // rebaseUnnestExistsBuried rebases the external reads inside one EXISTS
 // subquery's child WHERE; ok is false when the composition declines.
-func (t *cascadesTranslator) rebaseUnnestExistsBuried(env *unnestExistsRebase, esq logical.ExistsSubquery) (logical.ExistsSubquery, bool) {
+func (t *cascadesTranslator) rebaseUnnestExistsBuried(tc translateCtx, env *unnestExistsRebase, esq logical.ExistsSubquery) (logical.ExistsSubquery, bool) {
 	// Rebase external reads inside the child WHERE, including mixed
 	// inner/outer predicates; FirstOrDefault must see the filtered input.
 	if lf, isLF := esq.Plan.(*logical.LogicalFilter); isLF &&
 		len(lf.ExistsSubqueries) == 0 && len(lf.ScalarSubqueries) == 0 && lf.Predicate != nil {
 		rebase := func(original predicates.QueryPredicate) (predicates.QueryPredicate, bool) {
-			return t.rebaseUnnestExistsBuriedPredicate(env, original)
+			return t.rebaseUnnestExistsBuriedPredicate(tc, env, original)
 		}
 		rebased, ok := rebase(lf.Predicate)
 		if !ok {
@@ -546,7 +544,7 @@ func (t *cascadesTranslator) rebaseUnnestExistsBuried(env *unnestExistsRebase, e
 
 // rebaseUnnestExistsBuriedPredicate rebases one predicate inside an EXISTS child
 // WHERE, routed by how the unnest seed carries its leg layout.
-func (t *cascadesTranslator) rebaseUnnestExistsBuriedPredicate(env *unnestExistsRebase, original predicates.QueryPredicate) (predicates.QueryPredicate, bool) {
+func (t *cascadesTranslator) rebaseUnnestExistsBuriedPredicate(tc translateCtx, env *unnestExistsRebase, original predicates.QueryPredicate) (predicates.QueryPredicate, bool) {
 	original, ok := env.spineElements(original)
 	if !ok {
 		return nil, false
@@ -565,7 +563,7 @@ func (t *cascadesTranslator) rebaseUnnestExistsBuriedPredicate(env *unnestExists
 		// X = 7` — an outer-only conjunct with no inner-table ref that
 		// buildCorrelatedExists keeps here, review-caught). Bake BOTH
 		// channels + the safety net.
-		baked, ok := t.bakeInnerExistsPredicateOrdinal(original, env.join.Left, env.innerElementSlots, env.ordMergedType, env.outerLegs, env.mergedCorr)
+		baked, ok := t.bakeInnerExistsPredicateOrdinal(tc, original, env.join.Left, env.innerElementSlots, env.ordMergedType, env.outerLegs, env.mergedCorr)
 		if !ok {
 			return nil, false
 		}
@@ -574,7 +572,7 @@ func (t *cascadesTranslator) rebaseUnnestExistsBuriedPredicate(env *unnestExists
 		if armCensus != nil {
 			armCensus.UnnestLegMintArm(values.UnnestLegMintSiteBuriedNotWindowed, values.UnnestLegMintArmOrdinalTwin)
 		}
-		baked, ok := rebaseUnnestOuterLegPredicateOrdinal(original, t.ordinalLegType(env.join.Left), env.ordMergedType, env.outerLegs, env.mergedCorr)
+		baked, ok := rebaseUnnestOuterLegPredicateOrdinal(original, t.ordinalLegType(tc, env.join.Left), env.ordMergedType, env.outerLegs, env.mergedCorr)
 		if !ok {
 			// CORRECT-or-LOUD: an outer ref the seed's outer leg type
 			// cannot map is never a valid correlation — decline the
@@ -599,7 +597,7 @@ func (t *cascadesTranslator) rebaseUnnestExistsBuriedPredicate(env *unnestExists
 		if armCensus != nil {
 			armCensus.UnnestLegMintArm(values.UnnestLegMintSiteBuriedNotWindowed, values.UnnestLegMintArmOrdinalTwin)
 		}
-		baked, ok := t.bakeWindowlessSeedLegRefs(original, env.join.Left, env.windowlessSeedType, env.outerLegs, env.mergedCorr)
+		baked, ok := t.bakeWindowlessSeedLegRefs(tc, original, env.join.Left, env.windowlessSeedType, env.outerLegs, env.mergedCorr)
 		if !ok {
 			return nil, false
 		}
@@ -619,7 +617,7 @@ func (t *cascadesTranslator) rebaseUnnestExistsBuriedPredicate(env *unnestExists
 
 // rebaseUnnestExistsJoinPredicate rebases one EXISTS subquery's JoinPredicate
 // channel; ok is false when the composition declines.
-func (t *cascadesTranslator) rebaseUnnestExistsJoinPredicate(env *unnestExistsRebase, esq logical.ExistsSubquery) (logical.ExistsSubquery, bool) {
+func (t *cascadesTranslator) rebaseUnnestExistsJoinPredicate(tc translateCtx, env *unnestExistsRebase, esq logical.ExistsSubquery) (logical.ExistsSubquery, bool) {
 	// The JoinPredicate channel: name-model rebase for an anchored seed;
 	// leg-relative for a windowed BOX ordinal seed (the executor's below-FOD
 	// hoist rebases it positionally — RULE-level, unlike the buried refs).
@@ -641,7 +639,7 @@ func (t *cascadesTranslator) rebaseUnnestExistsJoinPredicate(env *unnestExistsRe
 		if jpCensus != nil {
 			jpCensus.UnnestLegMintArm(values.UnnestLegMintSiteJoinPredNotWindowed, values.UnnestLegMintArmOrdinalTwin)
 		}
-		baked, ok := t.bakeWindowlessSeedLegRefs(esq.JoinPredicate, env.join.Left, env.windowlessSeedType, env.outerLegs, env.mergedCorr)
+		baked, ok := t.bakeWindowlessSeedLegRefs(tc, esq.JoinPredicate, env.join.Left, env.windowlessSeedType, env.outerLegs, env.mergedCorr)
 		if !ok {
 			return esq, false
 		}
@@ -664,7 +662,7 @@ func (t *cascadesTranslator) rebaseUnnestExistsJoinPredicate(env *unnestExistsRe
 		// corr's own slot, only merged-corr/bare refs, NOT an inner-table
 		// QOV with the same col name) onto the merged QOV, with the safety
 		// net. Correct-or-loud decline → name-model binary path.
-		baked, ok := t.bakeInnerExistsPredicateOrdinal(esq.JoinPredicate, env.join.Left, env.innerElementSlots, env.ordMergedType, env.outerLegs, env.mergedCorr)
+		baked, ok := t.bakeInnerExistsPredicateOrdinal(tc, esq.JoinPredicate, env.join.Left, env.innerElementSlots, env.ordMergedType, env.outerLegs, env.mergedCorr)
 		if !ok {
 			return esq, false
 		}

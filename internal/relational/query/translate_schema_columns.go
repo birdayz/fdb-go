@@ -38,39 +38,39 @@ import (
 // the join as untranslatable (the retired opaque seed fallback is gone). The Field
 // types are best-effort (UnknownType for derived shapes); only the NAMES are
 // load-bearing for name-based resolution.
-func (t *cascadesTranslator) legColumns(op logical.LogicalOperator) []values.Field {
+func (t *cascadesTranslator) legColumns(tc translateCtx, op logical.LogicalOperator) []values.Field {
 	switch o := op.(type) {
 	case *logical.LogicalSingleton:
 		return []values.Field{}
 	case *logical.LogicalInlineValues:
 		return t.legInlineValuesColumns(o)
 	case *logical.LogicalScan:
-		return t.legScanColumns(o)
+		return t.legScanColumns(tc, o)
 	case *logical.LogicalFilter:
-		return t.legColumns(o.Input)
+		return t.legColumns(tc, o.Input)
 	case *logical.LogicalLimit:
-		return t.legColumns(o.Input)
+		return t.legColumns(tc, o.Input)
 	case *logical.LogicalJoin:
-		return t.legJoinColumns(o)
+		return t.legJoinColumns(tc, o)
 	case *logical.LogicalProject:
 		return t.legProjectColumns(o)
 	case *logical.LogicalUnnest:
 		return legUnnestColumns(o)
 	case *logical.LogicalSort:
 		// Row-shape-preserving: the sort's output columns are its inner's.
-		return t.legColumns(o.Input)
+		return t.legColumns(tc, o.Input)
 	case *logical.LogicalDistinct:
 		// Row-shape-preserving: DISTINCT does not change the column set.
-		return t.legColumns(o.Input)
+		return t.legColumns(tc, o.Input)
 	case *logical.LogicalUnion:
-		return t.unionOutputColumns(o)
+		return t.unionOutputColumns(tc, o)
 	case *logical.LogicalAggregate:
 		// Output columns = the GROUP BY keys followed by the aggregate output
 		// column names (alias when present, else the aggregate text), mirroring
 		// extractOutputColumns / the former column derivation.
-		return t.aggregateOutputColumns(o)
+		return t.aggregateOutputColumns(tc, o)
 	case *logical.LogicalCTE:
-		return t.legCTEColumns(o)
+		return t.legCTEColumns(tc, o)
 	default:
 		// Subquery / Explode / DML and other non-row-producing shapes are not
 		// column-derivable here → nil. A join seed with a non-derivable leg is
@@ -87,32 +87,32 @@ func (t *cascadesTranslator) legColumns(op logical.LogicalOperator) []values.Fie
 // shapes but, for a Project, returns the projected column NAMES (the body's
 // output schema) so the CTE leg's columns match what the body flows. Returns nil
 // for an underivable shape.
-func (t *cascadesTranslator) derivedOutputColumns(op logical.LogicalOperator) []values.Field {
+func (t *cascadesTranslator) derivedOutputColumns(tc translateCtx, op logical.LogicalOperator) []values.Field {
 	switch o := op.(type) {
 	case *logical.LogicalSingleton:
 		return []values.Field{}
 	case *logical.LogicalProject:
 		return t.derivedProjectColumns(o)
 	case *logical.LogicalAggregate:
-		return t.aggregateOutputColumns(o)
+		return t.aggregateOutputColumns(tc, o)
 	case *logical.LogicalDistinct:
-		return t.derivedOutputColumns(o.Input)
+		return t.derivedOutputColumns(tc, o.Input)
 	case *logical.LogicalSort:
-		return t.derivedOutputColumns(o.Input)
+		return t.derivedOutputColumns(tc, o.Input)
 	case *logical.LogicalLimit:
-		return t.derivedOutputColumns(o.Input)
+		return t.derivedOutputColumns(tc, o.Input)
 	case *logical.LogicalFilter:
-		return t.derivedOutputColumns(o.Input)
+		return t.derivedOutputColumns(tc, o.Input)
 	case *logical.LogicalUnion:
-		return t.unionOutputColumns(o)
+		return t.unionOutputColumns(tc, o)
 	case *logical.LogicalInlineValues:
-		return t.legColumns(o)
+		return t.legColumns(tc, o)
 	case *logical.LogicalScan:
-		return t.legColumns(o)
+		return t.legColumns(tc, o)
 	case *logical.LogicalJoin:
-		return t.legColumns(o)
+		return t.legColumns(tc, o)
 	case *logical.LogicalCTE:
-		return t.derivedCTEColumns(o)
+		return t.derivedCTEColumns(tc, o)
 	}
 	return nil
 }
@@ -131,7 +131,7 @@ func (t *cascadesTranslator) legInlineValuesColumns(o *logical.LogicalInlineValu
 }
 
 // legScanColumns derives the columns of a scan leg: a table, or the CTE it resolves to.
-func (t *cascadesTranslator) legScanColumns(o *logical.LogicalScan) []values.Field {
+func (t *cascadesTranslator) legScanColumns(tc translateCtx, o *logical.LogicalScan) []values.Field {
 	producer := logical.ResolveScan(o, t.cteScope)
 	if producer == nil {
 		return t.tableColumns(o.Table)
@@ -153,10 +153,10 @@ func (t *cascadesTranslator) legScanColumns(o *logical.LogicalScan) []values.Fie
 			}
 			return
 		}
-		if starCols, star := t.derivedBodyStarOrdinalLeg(body); star {
+		if starCols, star := t.derivedBodyStarOrdinalLeg(tc, body); star {
 			cols = starCols
 		} else {
-			cols = t.derivedOutputColumns(body)
+			cols = t.derivedOutputColumns(tc, body)
 		}
 		if aliases := producer.ColumnAliases(); len(aliases) > 0 && len(aliases) == len(cols) {
 			cols = append([]values.Field(nil), cols...)
@@ -169,13 +169,13 @@ func (t *cascadesTranslator) legScanColumns(o *logical.LogicalScan) []values.Fie
 }
 
 // legJoinColumns derives the qualified columns of a join leg over its two legs.
-func (t *cascadesTranslator) legJoinColumns(o *logical.LogicalJoin) []values.Field {
+func (t *cascadesTranslator) legJoinColumns(tc translateCtx, o *logical.LogicalJoin) []values.Field {
 	left, right := o.Left, o.Right
 	if o.Kind == logical.JoinRight {
 		left, right = right, left
 	}
-	leftCols := t.legColumns(left)
-	rightCols := t.legColumns(right)
+	leftCols := t.legColumns(tc, left)
+	rightCols := t.legColumns(tc, right)
 	if leftCols == nil || rightCols == nil {
 		return nil
 	}
@@ -275,7 +275,7 @@ func legUnnestColumns(o *logical.LogicalUnnest) []values.Field {
 }
 
 // legCTEColumns derives the columns of a CTE-wrapped derived table leg.
-func (t *cascadesTranslator) legCTEColumns(o *logical.LogicalCTE) []values.Field {
+func (t *cascadesTranslator) legCTEColumns(tc translateCtx, o *logical.LogicalCTE) []values.Field {
 	// A CTE-wrapped derived table used as a JOIN LEG (e.g. FROM a,
 	// (SELECT …) b): translateCTE registers the body under the CTE name and
 	// translates Main (a pass-through Scan of the name), so the leg's output
@@ -296,9 +296,9 @@ func (t *cascadesTranslator) legCTEColumns(o *logical.LogicalCTE) []values.Field
 		for i, name := range o.ColumnAliases() {
 			fields[i] = values.Field{Name: name, FieldType: values.UnknownType, Ordinal: i}
 		}
-		bodyFields := t.derivedOutputColumns(o.Body())
+		bodyFields := t.derivedOutputColumns(tc, o.Body())
 		if len(bodyFields) == 0 {
-			if starCols, star := t.derivedBodyStarOrdinalLeg(o.Body()); star {
+			if starCols, star := t.derivedBodyStarOrdinalLeg(tc, o.Body()); star {
 				bodyFields = starCols
 			}
 		}
@@ -315,10 +315,10 @@ func (t *cascadesTranslator) legCTEColumns(o *logical.LogicalCTE) []values.Field
 	// FROM t, t.arr AS x) AS s`) normalizes to the bare projection of its
 	// boundary labels when the registered body translates (translateScan);
 	// its leg schema is those labels.
-	if starCols, star := t.derivedBodyStarOrdinalLeg(o.Body()); star {
+	if starCols, star := t.derivedBodyStarOrdinalLeg(tc, o.Body()); star {
 		return starCols
 	}
-	return t.derivedOutputColumns(o.Body())
+	return t.derivedOutputColumns(tc, o.Body())
 }
 
 // derivedProjectColumns derives the output columns of a projection body.
@@ -388,12 +388,12 @@ func (t *cascadesTranslator) derivedProjectColumns(o *logical.LogicalProject) []
 }
 
 // derivedCTEColumns derives the output columns of a CTE reference.
-func (t *cascadesTranslator) derivedCTEColumns(o *logical.LogicalCTE) []values.Field {
+func (t *cascadesTranslator) derivedCTEColumns(tc translateCtx, o *logical.LogicalCTE) []values.Field {
 	// A derived-table / CTE reference used as a FROM source flows its
 	// BODY's output columns, renamed by an explicit column-alias list
 	// (`… AS d(a, b)`). An unnest over such an outer bakes its collection
 	// against this layout.
-	cols := t.derivedOutputColumns(o.Body())
+	cols := t.derivedOutputColumns(tc, o.Body())
 	if len(o.ColumnAliases()) == len(cols) {
 		// Copy before renaming. legColumns hands back SHARED slices on two
 		// arms — a pre-translated CTE's schema comes straight out of
@@ -437,16 +437,16 @@ func (t *cascadesTranslator) derivedCTEColumns(o *logical.LogicalCTE) []values.F
 // Returns nil for no branches, an underivable first branch, or branches of
 // differing width (the width check is the translator's, reported there as
 // ErrCodeUnionIncorrectColumnCount; here it only declines the anchoring).
-func (t *cascadesTranslator) unionOutputColumns(u *logical.LogicalUnion) []values.Field {
+func (t *cascadesTranslator) unionOutputColumns(tc translateCtx, u *logical.LogicalUnion) []values.Field {
 	if len(u.Inputs) == 0 {
 		return nil
 	}
-	first := t.derivedOutputColumns(u.Inputs[0])
+	first := t.derivedOutputColumns(tc, u.Inputs[0])
 	if first == nil {
 		return nil
 	}
 	for _, br := range u.Inputs[1:] {
-		if bc := t.derivedOutputColumns(br); len(bc) != len(first) {
+		if bc := t.derivedOutputColumns(tc, br); len(bc) != len(first) {
 			return nil
 		}
 	}

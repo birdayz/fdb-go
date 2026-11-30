@@ -46,8 +46,8 @@ func TestUnnestUnderExistsGatesOrdinal(t *testing.T) {
 	j := logical.NewJoin(scan("Order", "o"),
 		rawOrderTagsUnnest(t, tr, "X", ""),
 		logical.JoinInner, "")
-	tr.unnestUnderExistential = true
-	expr := tr.translateUnnestJoin(j, j.Right.(*logical.LogicalUnnest)) //nolint:errcheck // fixture
+	tctx := translateCtx{unnestUnderExistential: true}
+	expr := tr.translateUnnestJoin(tctx, j, j.Right.(*logical.LogicalUnnest)) //nolint:errcheck // fixture
 	if expr == nil {
 		t.Fatalf("translation failed: %v", tr.translateErr)
 	}
@@ -60,7 +60,7 @@ func TestUnnestUnderExistsGatesOrdinal(t *testing.T) {
 		t.Fatalf("unnest seed = %T, want an RC", sel.GetResultValue())
 	}
 	// Every OUTER field is a baked frontier-pinned ofOrdinal (the ordinal seed).
-	outerType := tr.ordinalLegType(scan("Order", "o"))
+	outerType := tr.ordinalLegType(tctx, scan("Order", "o"))
 	for i := 0; i < len(outerType.Fields); i++ {
 		fv, isFV := values.AsFieldValue(rc.Fields[i].Value)
 		if !isFV || !fv.Path().IsFrontierPinned() {
@@ -86,7 +86,7 @@ func TestSeedWindowAuthority(t *testing.T) {
 
 	// Mixed no-AT seed: now yields windows — the baked outer prefix PLUS a
 	// synthesized 1-field element window at the last slot (keyed by the AS alias).
-	mixed := tr.unnestOrdinalSeed(outer, outerCorr, innerCorr,
+	mixed := tr.unnestOrdinalSeed(translateCtx{}, outer, outerCorr, innerCorr,
 		rawOrderTagsUnnest(t, tr, "X", ""), values.NotNullString)
 	mixedRC, ok := mixed.(*values.RecordConstructorValue)
 	if !ok {
@@ -106,7 +106,7 @@ func TestSeedWindowAuthority(t *testing.T) {
 	}
 
 	// Fully-baked AS+AT seed: NON-nil windows (pristine path, unchanged).
-	atSeed := tr.unnestOrdinalSeed(outer, outerCorr, innerCorr,
+	atSeed := tr.unnestOrdinalSeed(translateCtx{}, outer, outerCorr, innerCorr,
 		rawOrderTagsUnnest(t, tr, "X", "O"), values.NotNullString)
 	atRC, ok := atSeed.(*values.RecordConstructorValue)
 	if !ok {
@@ -330,8 +330,8 @@ func TestMultiAliasOuterGatesOrdinal(t *testing.T) {
 	ownerLayout := rawNullSuppliedLayout(storedLayout)
 	unnest, _ := rawBoundUnnest(t, []string{"o", "TAGS"}, "X", "", "O", ownerLayout, path...)
 	j := logical.NewJoin(outer, unnest, logical.JoinInner, "")
-	tr.unnestUnderExistential = true
-	expr := tr.translateUnnestJoin(j, j.Right.(*logical.LogicalUnnest)) //nolint:errcheck // fixture
+	tctx := translateCtx{unnestUnderExistential: true}
+	expr := tr.translateUnnestJoin(tctx, j, j.Right.(*logical.LogicalUnnest)) //nolint:errcheck // fixture
 	if expr == nil {
 		t.Fatalf("translation failed: %v", tr.translateErr)
 	}
@@ -364,8 +364,8 @@ func TestMultiSourceInnerClusterDeclines(t *testing.T) {
 	// FROM (Order o INNER JOIN Customer c), o.TAGS AS X — a 2-alias INNER outer.
 	outer := logical.NewJoin(scan("Order", "o"), scan("Customer", "c"), logical.JoinInner, "")
 	j := logical.NewJoin(outer, rawOrderTagsUnnest(t, tr, "X", ""), logical.JoinInner, "")
-	tr.unnestUnderExistential = true
-	if expr := tr.translateUnnestJoin(j, j.Right.(*logical.LogicalUnnest)); expr != nil { //nolint:errcheck // fixture
+	tctx := translateCtx{unnestUnderExistential: true}
+	if expr := tr.translateUnnestJoin(tctx, j, j.Right.(*logical.LogicalUnnest)); expr != nil { //nolint:errcheck // fixture
 		t.Fatalf("multi-source INNER cluster under EXISTS must DECLINE (correct-or-loud; the name-model fallback is deleted), got %T", expr)
 	}
 }
@@ -386,7 +386,7 @@ func TestMultiSourceInnerClusterDeclines(t *testing.T) {
 func TestBoxGatePredicates(t *testing.T) {
 	t.Parallel()
 	tr := newGateTranslator(t)
-	tr.unnestUnderExistential = true
+	tctx := translateCtx{unnestUnderExistential: true}
 	mk := func(kind logical.JoinKind) logical.LogicalOperator {
 		return logical.NewJoin(scan("Order", "o"), scan("Customer", "c"), kind, "")
 	}
@@ -401,10 +401,10 @@ func TestBoxGatePredicates(t *testing.T) {
 		{"RIGHT", mk(logical.JoinRight), true, false},
 		{"INNER", mk(logical.JoinInner), false, false},
 	} {
-		if got := tr.boxGatesFresh(tc.op); got != tc.gatesFresh {
+		if got := tr.boxGatesFresh(tctx, tc.op); got != tc.gatesFresh {
 			t.Errorf("boxGatesFresh(%s) = %v, want %v", tc.name, got, tc.gatesFresh)
 		}
-		if got := tr.boxOuterBuildsPositional(tc.op); got != tc.buildsPosnl {
+		if got := tr.boxOuterBuildsPositional(tctx, tc.op); got != tc.buildsPosnl {
 			t.Errorf("boxOuterBuildsPositional(%s) = %v, want %v", tc.name, got, tc.buildsPosnl)
 		}
 	}
@@ -418,10 +418,10 @@ func TestBoxGatePredicates(t *testing.T) {
 		logical.NewJoin(scan("Order", "o"), scan("Customer", "c"), logical.JoinInner, ""),
 		scan("TypedRecord", "d"), logical.JoinFull, "",
 	)
-	if !tr.boxGatesFresh(clusteredFull) {
+	if !tr.boxGatesFresh(tctx, clusteredFull) {
 		t.Error("boxGatesFresh(clustered-INNER-leg FULL) = false, want true — an INNER-cluster buried leg's leaves are windowed")
 	}
-	if !tr.boxOuterBuildsPositional(clusteredFull) {
+	if !tr.boxOuterBuildsPositional(tctx, clusteredFull) {
 		t.Error("boxOuterBuildsPositional(clustered-INNER-leg FULL) = false, want true — the buried INNER cluster is admitted")
 	}
 
@@ -438,7 +438,7 @@ func TestBoxGatePredicates(t *testing.T) {
 		),
 		scan("Order", "o2"), logical.JoinFull, "",
 	)
-	if !tr.boxGatesFresh(nestedOuterInInner) {
+	if !tr.boxGatesFresh(tctx, nestedOuterInInner) {
 		t.Error("boxGatesFresh(nested-OUTER-in-INNER FULL) = false, want true — an outer box buried inside an INNER cluster ordinalizes correctly (shallow peel)")
 	}
 
@@ -473,10 +473,10 @@ func TestBoxGatePredicates(t *testing.T) {
 		{"projected-join-in-INNER", logical.NewJoin(logical.NewProject(innerCluster(), []string{"order_id"}, []string{""}), scan("TypedRecord", "e"), logical.JoinInner, "")},
 	} {
 		box := logical.NewJoin(tc.leg, scan("TypedRecord", "d"), logical.JoinFull, "")
-		if tr.boxGatesFresh(box) {
+		if tr.boxGatesFresh(tctx, box) {
 			t.Errorf("boxGatesFresh(%s FULL OUTER scan) = true, want false — a projected join / direct outer box is not windowed here", tc.name)
 		}
-		if tr.boxOuterBuildsPositional(box) {
+		if tr.boxOuterBuildsPositional(tctx, box) {
 			t.Errorf("boxOuterBuildsPositional(%s FULL OUTER scan) = true, want false", tc.name)
 		}
 	}
@@ -488,10 +488,10 @@ func TestBoxGatePredicates(t *testing.T) {
 		{"filtered-join-in-INNER", logical.NewJoin(logical.NewFilter(innerCluster(), "1 = 1"), scan("TypedRecord", "e"), logical.JoinInner, "")},
 	} {
 		box := logical.NewJoin(tc.leg, scan("TypedRecord", "d"), logical.JoinFull, "")
-		if !tr.boxGatesFresh(box) {
+		if !tr.boxGatesFresh(tctx, box) {
 			t.Errorf("boxGatesFresh(%s FULL OUTER scan) = false, want true — a filtered inner cluster is windowed through gatedLegBox", tc.name)
 		}
-		if !tr.boxOuterBuildsPositional(box) {
+		if !tr.boxOuterBuildsPositional(tctx, box) {
 			t.Errorf("boxOuterBuildsPositional(%s FULL OUTER scan) = false, want true", tc.name)
 		}
 	}
@@ -508,7 +508,7 @@ func TestBoxGatePredicates(t *testing.T) {
 func TestClusteredBoxSeedsOrdinal(t *testing.T) {
 	t.Parallel()
 	tr := newGateTranslator(t)
-	tr.unnestUnderExistential = true
+	tctx := translateCtx{unnestUnderExistential: true}
 	// FROM ((Order o INNER JOIN Customer c) FULL OUTER JOIN TypedRecord d),
 	// o.TAGS AS X — the clustered-INNER FULL box, NO outer conjunct.
 	outer := logical.NewJoin(
@@ -516,7 +516,7 @@ func TestClusteredBoxSeedsOrdinal(t *testing.T) {
 		scan("TypedRecord", "d"), logical.JoinFull, "",
 	)
 	j := logical.NewJoin(outer, rawNullSuppliedOrderTagsUnnest(t, tr, "X", ""), logical.JoinInner, "")
-	expr := tr.translateUnnestJoin(j, j.Right.(*logical.LogicalUnnest)) //nolint:errcheck // fixture
+	expr := tr.translateUnnestJoin(tctx, j, j.Right.(*logical.LogicalUnnest)) //nolint:errcheck // fixture
 	if expr == nil {
 		t.Fatalf("translation failed: %v", tr.translateErr)
 	}
@@ -550,8 +550,8 @@ func TestShadowAliasGatesOrdinal(t *testing.T) {
 	j := logical.NewJoin(scan("Order", "o"),
 		rawOrderTagsUnnest(t, tr, "PRICE", ""),
 		logical.JoinInner, "")
-	tr.unnestUnderExistential = true
-	expr := tr.translateUnnestJoin(j, j.Right.(*logical.LogicalUnnest)) //nolint:errcheck // fixture
+	tctx := translateCtx{unnestUnderExistential: true}
+	expr := tr.translateUnnestJoin(tctx, j, j.Right.(*logical.LogicalUnnest)) //nolint:errcheck // fixture
 	if expr == nil {
 		t.Fatalf("translation failed: %v", tr.translateErr)
 	}
@@ -734,14 +734,14 @@ func TestThreeWayBoxCrossAgreement(t *testing.T) {
 	box := logical.NewJoin(scan("Order", "o"), scan("Customer", "c"), logical.JoinFull, "")
 	// The gate ADMITS this box under EXISTS. Asserted, not asserted-about: a
 	// comment claiming the opposite survived here for two investigations.
-	tr.unnestUnderExistential = true
-	if !tr.unnestExistsSeedSafe(box, false) {
+	tctx := translateCtx{unnestUnderExistential: true}
+	if !tr.unnestExistsSeedSafe(tctx, box, false) {
 		t.Fatal("unnestExistsSeedSafe DECLINED a multi-alias FULL OUTER box under EXISTS — " +
 			"it must ADMIT it via boxGatesFresh, and TestMultiAliasOuterGatesOrdinal " +
 			"depends on the same verdict through the dispatched path")
 	}
-	tr.unnestUnderExistential = false
-	boxType := tr.ordinalLegType(box)
+	tctx = translateCtx{}
+	boxType := tr.ordinalLegType(tctx, box)
 	if boxType == nil || len(boxType.Legs) < 2 {
 		t.Fatalf("box ordinalLegType has no per-leg boundaries: %+v", boxType)
 	}
@@ -762,7 +762,7 @@ func TestThreeWayBoxCrossAgreement(t *testing.T) {
 	innerCorr := values.UniqueCorrelationIdentifier()
 	u := rawNullSuppliedOrderTagsUnnest(t, tr, "X", "")
 	boxCorr := unnestOuterCorrelation(box)
-	seedVal := tr.unnestOrdinalSeed(box, boxCorr, innerCorr, u, values.NotNullString)
+	seedVal := tr.unnestOrdinalSeed(tctx, box, boxCorr, innerCorr, u, values.NotNullString)
 	seed, ok := seedVal.(*values.RecordConstructorValue)
 	if !ok {
 		t.Fatalf("box mixed seed = %T, want an RC (translateErr=%v)", seedVal, tr.translateErr)
@@ -830,15 +830,15 @@ func TestOuterConjunctNarrowing(t *testing.T) {
 	// o.TAGS AS X.
 	translate := func(underExists, flag bool) expressions.RelationalExpression {
 		tr := newGateTranslator(t)
-		tr.unnestUnderExistential = underExists
+		tctx := translateCtx{unnestUnderExistential: underExists}
 		if flag {
-			tr.unnestBoxLegConjunct = boxConjUnbakeable
+			tctx.unnestBoxLegConjunct = boxConjUnbakeable
 		} else {
-			tr.unnestBoxLegConjunct = boxConjNone
+			tctx.unnestBoxLegConjunct = boxConjNone
 		}
 		outer := logical.NewJoin(scan("Order", "o"), scan("Customer", "c"), logical.JoinFull, "")
 		j := logical.NewJoin(outer, rawNullSuppliedOrderTagsUnnest(t, tr, "X", ""), logical.JoinInner, "")
-		return tr.translateUnnestJoin(j, j.Right.(*logical.LogicalUnnest)) //nolint:errcheck // fixture
+		return tr.translateUnnestJoin(tctx, j, j.Right.(*logical.LogicalUnnest)) //nolint:errcheck // fixture
 	}
 	for _, underExists := range []bool{true, false} {
 		// flag CLEAR (element-only conjunct, or none): the box ORDINALIZES — the
@@ -983,7 +983,7 @@ func TestBoxCorrelationIsItsRightmostLeafIdentity(t *testing.T) {
 		// The production AUTHORITY, not a fourth re-derivation: translateUnnestJoin,
 		// the chained path and the admission gate all mint through this one function.
 		boxCorr := unnestOuterCorrelation(tc.box)
-		boxType := tr.ordinalLegType(tc.box)
+		boxType := tr.ordinalLegType(translateCtx{}, tc.box)
 		if boxType == nil || len(boxType.Legs) < 2 {
 			t.Fatalf("%s: box ordinalLegType has no per-leg boundaries: %+v", tc.name, boxType)
 		}
@@ -1063,7 +1063,7 @@ func TestBoxBoxBindingDeclinesAndStillFilesTheLeaf(t *testing.T) {
 	}
 	boxCorr := values.NamedCorrelationIdentifier(boxKey)
 
-	boxType := tr.ordinalLegType(box)
+	boxType := tr.ordinalLegType(translateCtx{}, box)
 	if boxType == nil || len(boxType.Legs) < 2 {
 		t.Fatalf("box ordinalLegType has no per-leg boundaries: %+v", boxType)
 	}
@@ -1086,7 +1086,7 @@ func TestBoxBoxBindingDeclinesAndStillFilesTheLeaf(t *testing.T) {
 
 	// And now the consequence: build the pristine seed this producer actually emits
 	// and check the leaf window survives the decline.
-	fields, _, _ := tr.ordinalJoinSeedFields(legs)
+	fields, _, _ := tr.ordinalJoinSeedFields(translateCtx{}, legs)
 	if fields == nil {
 		t.Fatalf("ordinalJoinSeedFields declined the box+plain cluster (translateErr=%v) "+
 			"— without a seed this arm measures nothing", tr.translateErr)

@@ -279,6 +279,7 @@ func TestClassifyLegConjunct_SeesANestedBoxLegDescent(t *testing.T) {
 		f := &logical.LogicalFilter{Input: logical.NewJoin(box, u, logical.JoinInner, ""), Predicate: pred}
 		j := f.Input.(*logical.LogicalJoin)
 		return tr.classifyBoxLegConjunct(
+			translateCtx{},
 			j.Left.(*logical.LogicalJoin), j.Right.(*logical.LogicalUnnest), f.Predicate)
 	}
 

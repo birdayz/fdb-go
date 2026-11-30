@@ -23,17 +23,18 @@ import (
 // quantifier so a second row is SQLSTATE 21000. Consumers decide how to use and
 // subsequently hide the scalar slot; neither is allowed to rebuild this join.
 func (t *cascadesTranslator) translateSingleSourceCorrelatedScalarJoin(
+	tc translateCtx,
 	outerPlan logical.LogicalOperator,
 	csq logical.CorrelatedScalarSubquery,
 ) (*expressions.SelectExpression, *values.RecordType, *values.RecordType) {
-	outerRef := t.translateRef(outerPlan)
+	outerRef := t.translateRef(tc, outerPlan)
 	if outerRef == nil {
 		return nil, nil, nil
 	}
 	outerAlias := sourceBinding(outerPlan)
 	outerQ := t.namedQuantifier(outerAlias, outerRef)
 
-	innerRef := t.translateCorrelatedScalarInner(csq)
+	innerRef := t.translateCorrelatedScalarInner(tc, csq)
 	if innerRef == nil {
 		return nil, nil, nil
 	}
@@ -47,11 +48,11 @@ func (t *cascadesTranslator) translateSingleSourceCorrelatedScalarJoin(
 	// is an unsupported boundary, never an opaque or name-keyed fallback.
 
 	scalarCol := csq.ScalarCol
-	outerCols := t.legColumns(outerPlan)
+	outerCols := t.legColumns(tc, outerPlan)
 	if outerCols == nil || outerAlias == "" || scalarCol == "" || csq.InnerAlias == "" {
 		return nil, nil, nil
 	}
-	resultValue, innerLegCorr, ok := t.correlatedScalarOrdinalSeed(outerPlan, outerAlias, scalarCol, innerRef)
+	resultValue, innerLegCorr, ok := t.correlatedScalarOrdinalSeed(tc, outerPlan, outerAlias, scalarCol, innerRef)
 	if !ok {
 		return nil, nil, nil
 	}
@@ -83,7 +84,7 @@ func (t *cascadesTranslator) translateSingleSourceCorrelatedScalarJoin(
 			"correlated scalar join has no exact result row: %v", err))
 		return nil, nil, nil
 	}
-	mergedType, outerType, ok := t.correlatedScalarSeedTypes(outerPlan, resultValue)
+	mergedType, outerType, ok := t.correlatedScalarSeedTypes(tc, outerPlan, resultValue)
 	if !ok {
 		return nil, nil, nil
 	}
@@ -92,7 +93,7 @@ func (t *cascadesTranslator) translateSingleSourceCorrelatedScalarJoin(
 
 // translateCorrelatedScalarInner translates the scalar subquery's inner plan,
 // re-attaching a peeled LIMIT; nil is a decline.
-func (t *cascadesTranslator) translateCorrelatedScalarInner(csq logical.CorrelatedScalarSubquery) *expressions.Reference {
+func (t *cascadesTranslator) translateCorrelatedScalarInner(tc translateCtx, csq logical.CorrelatedScalarSubquery) *expressions.Reference {
 	// Peel LogicalLimit off the inner plan and re-attach it explicitly here, so
 	// the limit caps each per-outer-row evaluation of the correlated scalar
 	// subquery. (translateOp now translates a LogicalLimit to a
@@ -112,7 +113,7 @@ func (t *cascadesTranslator) translateCorrelatedScalarInner(csq logical.Correlat
 	// translateSubqueryRef is the same primitive the existential inner uses; routing
 	// the scalar inner through it makes the two never-merged-subquery classes
 	// consistent and removes the defer's outer/inner enclosure conflation.
-	innerRef := t.translateSubqueryRef(innerPlan)
+	innerRef := t.translateSubqueryRef(tc, innerPlan)
 	if innerRef == nil {
 		return nil
 	}
@@ -136,6 +137,7 @@ func (t *cascadesTranslator) translateCorrelatedScalarInner(csq logical.Correlat
 // inner leg's fresh correlation; ok is false when the outer did not ordinalize
 // (a typed decline was recorded) or the inner row is not exact.
 func (t *cascadesTranslator) correlatedScalarOrdinalSeed(
+	tc translateCtx,
 	outerPlan logical.LogicalOperator,
 	outerAlias, scalarCol string,
 	innerRef *expressions.Reference,
@@ -161,7 +163,7 @@ func (t *cascadesTranslator) correlatedScalarOrdinalSeed(
 	// (see scalarSubqueryOrdinalSeed).
 	var resultValue values.Value
 	var innerLegCorr values.CorrelationIdentifier
-	if t.clusterArity(outerPlan) == 1 {
+	if t.clusterArity(tc, outerPlan) == 1 {
 		innerValue := innerRef.Get().GetResultValue()
 		if innerValue == nil {
 			return nil, values.CorrelationIdentifier{}, false
@@ -173,13 +175,13 @@ func (t *cascadesTranslator) correlatedScalarOrdinalSeed(
 			return nil, values.CorrelationIdentifier{}, false
 		}
 		ordinalInnerCorr := values.UniqueCorrelationIdentifier()
-		resultValue = t.scalarSubqueryOrdinalSeed(outerAlias, outerPlan, innerRow.Fields, ordinalInnerCorr, scalarCol)
+		resultValue = t.scalarSubqueryOrdinalSeed(tc, outerAlias, outerPlan, innerRow.Fields, ordinalInnerCorr, scalarCol)
 		if resultValue != nil {
 			innerLegCorr = ordinalInnerCorr
 		}
 	}
 	if resultValue == nil {
-		t.declineCorrelatedScalarSeed(outerPlan)
+		t.declineCorrelatedScalarSeed(tc, outerPlan)
 		return nil, values.CorrelationIdentifier{}, false
 	}
 	return resultValue, innerLegCorr, true
@@ -187,7 +189,7 @@ func (t *cascadesTranslator) correlatedScalarOrdinalSeed(
 
 // declineCorrelatedScalarSeed records the loud decline for an outer that did not
 // ordinalize, naming the gate's own reason.
-func (t *cascadesTranslator) declineCorrelatedScalarSeed(outerPlan logical.LogicalOperator) {
+func (t *cascadesTranslator) declineCorrelatedScalarSeed(tc translateCtx, outerPlan logical.LogicalOperator) {
 	// The name-model NewScalarSubqueryAnchoredRecord
 	// fallback is retired — a full-corpus census reached it from no SQL
 	// query. A correlated scalar whose outer did not ordinalize declines
@@ -202,10 +204,7 @@ func (t *cascadesTranslator) declineCorrelatedScalarSeed(outerPlan logical.Logic
 	//     lateral unnest, existential-ON, …) — none reachable from SQL today,
 	//     but a loud decline with the accurate reason beats a hand-guessed one.
 	if cj := peelToClusterJoin(outerPlan); cj != nil {
-		prevEnclosure := t.inInnerCluster
-		t.inInnerCluster = false
-		d := t.ordinalWedgeGateDecide(cj)
-		t.inInnerCluster = prevEnclosure
+		d := t.ordinalWedgeGateDecide(tc.withInnerCluster(false), cj)
 		if d.Gated {
 			t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
 				"correlated scalar subquery: the gated outer cluster's ordinal dispatch declined (positional rows cannot take an anchored fallback)"))
@@ -221,7 +220,7 @@ func (t *cascadesTranslator) declineCorrelatedScalarSeed(outerPlan logical.Logic
 
 // correlatedScalarSeedTypes validates the seed's record type against the outer
 // schema plus one scalar slot.
-func (t *cascadesTranslator) correlatedScalarSeedTypes(outerPlan logical.LogicalOperator, resultValue values.Value) (*values.RecordType, *values.RecordType, bool) {
+func (t *cascadesTranslator) correlatedScalarSeedTypes(tc translateCtx, outerPlan logical.LogicalOperator, resultValue values.Value) (*values.RecordType, *values.RecordType, bool) {
 	rc, ok := resultValue.(*values.RecordConstructorValue)
 	if !ok {
 		t.setTranslateErr(api.NewError(api.ErrCodeInternalError,
@@ -234,7 +233,7 @@ func (t *cascadesTranslator) correlatedScalarSeedTypes(outerPlan logical.Logical
 			"correlated scalar ordinal seed did not produce a record type"))
 		return nil, nil, false
 	}
-	outerType := t.ordinalLegType(outerPlan)
+	outerType := t.ordinalLegType(tc, outerPlan)
 	if outerType == nil || len(mergedType.Fields) != len(outerType.Fields)+1 {
 		t.setTranslateErr(api.NewError(api.ErrCodeInternalError,
 			"correlated scalar ordinal seed output schema does not equal outer schema plus one scalar"))
@@ -243,7 +242,7 @@ func (t *cascadesTranslator) correlatedScalarSeedTypes(outerPlan logical.Logical
 	return mergedType, outerType, true
 }
 
-func (t *cascadesTranslator) translateProjectWithCorrelatedScalar(p *logical.LogicalProject) expressions.RelationalExpression {
+func (t *cascadesTranslator) translateProjectWithCorrelatedScalar(tc translateCtx, p *logical.LogicalProject) expressions.RelationalExpression {
 	csq := p.CorrelatedScalarSubqueries[0]
 
 	// A MULTI-TABLE outer cluster dispatches to the
@@ -251,11 +250,11 @@ func (t *cascadesTranslator) translateProjectWithCorrelatedScalar(p *logical.Log
 	// policy: a known non-rightmost correlation that did not ordinalize would
 	// silently NULL (JOIN..ON / LEFT outers) or mis-plan (comma clusters) under
 	// an anchored fallback — refuse to translate instead.
-	if sel, decline := t.translateClusteredOuterScalar(p, csq); sel != nil || decline {
+	if sel, decline := t.translateClusteredOuterScalar(tc, p, csq); sel != nil || decline {
 		return sel
 	}
 
-	joinSelect, mergedType, outerType := t.translateSingleSourceCorrelatedScalarJoin(p.Input, csq)
+	joinSelect, mergedType, outerType := t.translateSingleSourceCorrelatedScalarJoin(tc, p.Input, csq)
 	if joinSelect == nil {
 		return nil
 	}

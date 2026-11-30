@@ -36,7 +36,7 @@ func TestScalarSeed_Shape(t *testing.T) {
 	tr := newGateTranslator(t)
 	inner := exactScalarInner(t, "MAXORDER", values.NotNullLong)
 
-	seed := tr.scalarSubqueryOrdinalSeed("C", scan("Customer", "c"), tr.legColumns(inner), values.UniqueCorrelationIdentifier(), "MAXORDER")
+	seed := tr.scalarSubqueryOrdinalSeed(translateCtx{}, "C", scan("Customer", "c"), tr.legColumns(translateCtx{}, inner), values.UniqueCorrelationIdentifier(), "MAXORDER")
 	if seed == nil {
 		t.Fatal("single-source outer must ordinalize, got nil (declined)")
 	}
@@ -48,7 +48,7 @@ func TestScalarSeed_Shape(t *testing.T) {
 	// verified this in the builder; re-assert defensively).
 	values.AssertOrdinalJoinSeed(rc)
 
-	outerType := tr.ordinalLegType(scan("Customer", "c"))
+	outerType := tr.ordinalLegType(translateCtx{}, scan("Customer", "c"))
 	wantOuter := len(outerType.Fields)
 	if len(rc.Fields) != wantOuter+1 {
 		t.Fatalf("seed has %d fields, want %d (outer %d cols + 1 inner scalar)", len(rc.Fields), wantOuter+1, wantOuter)
@@ -85,7 +85,7 @@ func TestScalarSeed_AggregateDisplayTitleUsesTheOnlyExactSlot(t *testing.T) {
 	tr := newGateTranslator(t)
 	inner := exactScalarInner(t, "SUM(C.VAL)", values.NullableLong)
 
-	seed := tr.scalarSubqueryOrdinalSeed("C", scan("Customer", "c"), tr.legColumns(inner),
+	seed := tr.scalarSubqueryOrdinalSeed(translateCtx{}, "C", scan("Customer", "c"), tr.legColumns(translateCtx{}, inner),
 		values.UniqueCorrelationIdentifier(), "SUM(C.VAL)")
 	if seed == nil {
 		t.Fatal("one-field aggregate projection must ordinalize by its exact slot, not parse its display title")
@@ -107,12 +107,12 @@ func TestScalarSeed_OuterGate(t *testing.T) {
 	tr := newGateTranslator(t)
 
 	// Single-source outer → clusterArity 1 → the caller ordinalizes.
-	if got := tr.clusterArity(scan("Customer", "c")); got != 1 {
+	if got := tr.clusterArity(translateCtx{}, scan("Customer", "c")); got != 1 {
 		t.Fatalf("single-table outer clusterArity = %d, want 1 (ordinalizes)", got)
 	}
 	// Multi-table outer cluster → clusterArity 2 → the caller keeps name-model.
 	cluster := inner(scan("Customer", "c"), scan("Order", "o"))
-	if got := tr.clusterArity(cluster); got == 1 {
+	if got := tr.clusterArity(translateCtx{}, cluster); got == 1 {
 		t.Fatalf("a 2-table outer cluster must NOT be single-source (clusterArity==1); got %d — it would ordinalize and erase buried names", got)
 	}
 	var _ logical.LogicalOperator = cluster
@@ -133,7 +133,7 @@ func TestScalarSeed_UniqueInnerCorrelation(t *testing.T) {
 	inner := exactScalarInner(t, "MAXORDER", values.NotNullLong)
 
 	innerCorr := values.UniqueCorrelationIdentifier()
-	seed := tr.scalarSubqueryOrdinalSeed("C", scan("Customer", "c"), tr.legColumns(inner), innerCorr, "MAXORDER")
+	seed := tr.scalarSubqueryOrdinalSeed(translateCtx{}, "C", scan("Customer", "c"), tr.legColumns(translateCtx{}, inner), innerCorr, "MAXORDER")
 	if seed == nil {
 		t.Fatal("single-source outer must ordinalize")
 	}
@@ -156,7 +156,7 @@ func TestScalarSeed_UniqueInnerCorrelation(t *testing.T) {
 
 	// Two seeds must never share an inner correlation (uniqueness is the whole
 	// decouple).
-	seed2 := tr.scalarSubqueryOrdinalSeed("C", scan("Customer", "c"), tr.legColumns(inner), values.UniqueCorrelationIdentifier(), "MAXORDER")
+	seed2 := tr.scalarSubqueryOrdinalSeed(translateCtx{}, "C", scan("Customer", "c"), tr.legColumns(translateCtx{}, inner), values.UniqueCorrelationIdentifier(), "MAXORDER")
 	secondField := exactTestFieldView(t, seed2.(*values.RecordConstructorValue).Fields[len(rc.Fields)-1].Value)
 	qov2, ok := values.AsQuantifiedObjectValue(secondField.ChildValue())
 	if !ok {
@@ -191,7 +191,7 @@ func TestScalarSeed_InnerScalarTypeFlowsFromInner(t *testing.T) {
 	tr := newGateTranslator(t)
 
 	innerOp := scan("Order", "sq")
-	seed := tr.scalarSubqueryOrdinalSeed("C", scan("Customer", "c"), tr.legColumns(innerOp),
+	seed := tr.scalarSubqueryOrdinalSeed(translateCtx{}, "C", scan("Customer", "c"), tr.legColumns(translateCtx{}, innerOp),
 		values.UniqueCorrelationIdentifier(), "PRICE")
 	if seed == nil {
 		t.Fatal("single-source outer must ordinalize")
@@ -210,7 +210,7 @@ func TestScalarSeed_InnerScalarTypeFlowsFromInner(t *testing.T) {
 	// It must be the INNER's type, not merely "some type": compare against the
 	// inner leg's own derived column.
 	var want values.Type
-	for _, c := range tr.legColumns(innerOp) {
+	for _, c := range tr.legColumns(translateCtx{}, innerOp) {
 		if c.Name == "price" {
 			want = c.FieldType
 		}
@@ -240,7 +240,7 @@ func TestScalarSeedLabelsDoNotContainPrivateIdentity(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				tr := newGateTranslator(t)
-				pu := tr.buildClusterPullUp(inner(scan("Order", "o"), scan("Customer", "c")))
+				pu := tr.buildClusterPullUp(translateCtx{}, inner(scan("Order", "o"), scan("Customer", "c")))
 				if pu == nil {
 					t.Fatal("missing cluster pull-up")
 				}
@@ -250,7 +250,7 @@ func TestScalarSeedLabelsDoNotContainPrivateIdentity(t *testing.T) {
 					if clustered {
 						seed = clusteredOuterOrdinalSeed(pu, correlation, label, values.NullableLong)
 					} else {
-						seed = tr.scalarSubqueryOrdinalSeed("C", scan("Customer", "c"), tr.legColumns(exactScalarInner(t, label, values.NullableLong)), correlation, label)
+						seed = tr.scalarSubqueryOrdinalSeed(translateCtx{}, "C", scan("Customer", "c"), tr.legColumns(translateCtx{}, exactScalarInner(t, label, values.NullableLong)), correlation, label)
 					}
 					if seed == nil {
 						t.Fatal("seed declined")
@@ -286,7 +286,7 @@ func TestScalarSeed_CTEMainTypeNotDefinitionType(t *testing.T) {
 		ProjectedValues: []values.Value{&values.ConstantValue{Value: float64(9.5), Typ: values.NotNullDouble}},
 	}
 	inner := logical.NewCTE("C", body, main, false)
-	selectExpr, merged, outer := tr.translateSingleSourceCorrelatedScalarJoin(scan("Customer", "A"), logical.CorrelatedScalarSubquery{
+	selectExpr, merged, outer := tr.translateSingleSourceCorrelatedScalarJoin(translateCtx{}, scan("Customer", "A"), logical.CorrelatedScalarSubquery{
 		InnerPlan: inner, InnerAlias: "R", ScalarCol: "SCALAR", StrictSingle: true,
 	})
 	if selectExpr == nil || merged == nil || outer == nil {

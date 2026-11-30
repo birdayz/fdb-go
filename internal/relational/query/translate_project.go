@@ -52,7 +52,7 @@ func validateExactAggregateProjectContract(p *logical.LogicalProject) (*logical.
 	return agg, nil
 }
 
-func (t *cascadesTranslator) translateProject(p *logical.LogicalProject) expressions.RelationalExpression {
+func (t *cascadesTranslator) translateProject(tc translateCtx, p *logical.LogicalProject) expressions.RelationalExpression {
 	// Validate the exact aggregate boundary before any fold, correlated-scalar
 	// dispatch, or input translation can return. Malformed logical contracts
 	// are never eligible for another translation path.
@@ -98,7 +98,7 @@ func (t *cascadesTranslator) translateProject(p *logical.LogicalProject) express
 		return nil
 	}
 
-	if sel, handled := t.translateProjectExistsFold(p); handled {
+	if sel, handled := t.translateProjectExistsFold(tc, p); handled {
 		return sel
 	}
 
@@ -106,10 +106,10 @@ func (t *cascadesTranslator) translateProject(p *logical.LogicalProject) express
 		return nil
 	}
 	if len(p.CorrelatedScalarSubqueries) == 1 {
-		return t.translateProjectWithCorrelatedScalar(p)
+		return t.translateProjectWithCorrelatedScalar(tc, p)
 	}
 
-	innerRef := t.translateRef(p.Input)
+	innerRef := t.translateRef(tc, p.Input)
 	if innerRef == nil {
 		return nil
 	}
@@ -174,13 +174,13 @@ func (t *cascadesTranslator) translateProject(p *logical.LogicalProject) express
 // cannot see the legs). An intervening ORDER BY / LIMIT (a non-empty chain) is
 // supported too: translateProjectOverExistsFilter re-applies the chain ABOVE the
 // wrap with each sort key pulled up onto the wrap's positional output (the B1
-// gather no longer declines on t.existsFoldHasChain). When the B1 arm declines,
+// gather no longer declines on tc.existsFoldHasChain). When the B1 arm declines,
 // buildExistentialSelect bails the widened fold (nil) and the ordinary path
 // keeps today's plan shape.
-func (t *cascadesTranslator) translateProjectExistsFold(p *logical.LogicalProject) (expressions.RelationalExpression, bool) {
+func (t *cascadesTranslator) translateProjectExistsFold(tc translateCtx, p *logical.LogicalProject) (expressions.RelationalExpression, bool) {
 	if filter, chain := findExistsFilterUnderUnaryChain(p.Input); filter != nil &&
 		(projectionReferencesExistsSubquery(p.ProjectedValues) ||
-			t.existsFoldableGatheredCluster(filter)) {
+			t.existsFoldableGatheredCluster(tc, filter)) {
 		// A projected EXISTS combined with a CORRELATED scalar subquery in the same
 		// SELECT list cannot be folded (the fold's existential SelectExpression and
 		// the correlated-scalar LEFT-OUTER join select are incompatible structures —
@@ -192,7 +192,7 @@ func (t *cascadesTranslator) translateProjectExistsFold(p *logical.LogicalProjec
 		if len(p.CorrelatedScalarSubqueries) > 0 {
 			return nil, true
 		}
-		if sel := t.translateProjectOverExistsFilter(p, filter, chain); sel != nil {
+		if sel := t.translateProjectOverExistsFilter(tc, p, filter, chain); sel != nil {
 			return sel, true
 		}
 	}

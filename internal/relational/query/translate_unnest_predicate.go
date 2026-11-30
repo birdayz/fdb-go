@@ -396,6 +396,7 @@ func rebaseUnnestOuterLegPredicate(
 // ordinalLegType accumulates every link's columns in spine order regardless of
 // ownership topology, so fork spines rebase identically.
 func (t *cascadesTranslator) chainedSpineConjunct(
+	tc translateCtx,
 	join *logical.LogicalJoin,
 	sel *expressions.SelectExpression,
 	pred predicates.QueryPredicate,
@@ -403,9 +404,9 @@ func (t *cascadesTranslator) chainedSpineConjunct(
 	mergedCorr := values.NamedCorrelationIdentifier(sourceBinding(join.Left))
 	outerLegs := unnestOuterLegAliases(join.Left, mergedCorr)
 	_, ordinalSeed := sel.GetResultValue().(*values.RecordConstructorValue)
-	ordType := t.ordinalLegType(join.Left)
+	ordType := t.ordinalLegType(tc, join.Left)
 	bakeElements := func(p predicates.QueryPredicate) (predicates.QueryPredicate, bool) {
-		return t.rebaseSpineElementRefs(p, join.Left, mergedCorr, ordType)
+		return t.rebaseSpineElementRefs(tc, p, join.Left, mergedCorr, ordType)
 	}
 	return rebaseChainedOuterLegPredicate(pred, outerLegs, mergedCorr, ordType, ordinalSeed, bakeElements)
 }

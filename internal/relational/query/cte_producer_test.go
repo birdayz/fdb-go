@@ -51,7 +51,7 @@ func TestRetainedCTETranslationSharesProducerReferenceAndAliases(t *testing.T) {
 			t.Fatalf("retained row = %v, %v", row, err)
 		}
 	}
-	leftRef, rightRef := tr.translateRef(left), tr.translateRef(right)
+	leftRef, rightRef := tr.translateRef(translateCtx{}, left), tr.translateRef(translateCtx{}, right)
 	if leftRef == nil || rightRef != leftRef || builds != 1 {
 		t.Fatalf("producer translated independently: left=%p right=%p builds=%d error=%v", leftRef, rightRef, builds, tr.translateErr)
 	}
@@ -80,7 +80,7 @@ func TestRetainedRecursiveCTERestoresOuterTranslation(t *testing.T) {
 	step := logical.NewProject(logical.NewScan("R", "SELF"), []string{"N"}, nil)
 	step.ProjectedValues = []values.Value{&values.ConstantValue{Value: int32(1), Typ: values.NotNullInt}}
 	inner := logical.NewCTE("R", logical.NewUnion([]logical.LogicalOperator{seed, step}, false), logical.NewScan("R", "RESULT"), true)
-	result := tr.translateRecursiveCTE(inner)
+	result := tr.translateRecursiveCTE(translateCtx{}, inner)
 	if result == nil {
 		t.Fatalf("nested recursive declaration: %v", tr.translateErr)
 	}
@@ -117,7 +117,7 @@ func TestRetainedRecursiveCTEConsumerCommonRow(t *testing.T) {
 				input = main
 			}
 			tr := newGateTranslator(t)
-			ref := tr.translateRef(input)
+			ref := tr.translateRef(translateCtx{}, input)
 			if ref == nil {
 				t.Fatalf("recursive consumer failed: %v", tr.translateErr)
 			}
@@ -131,7 +131,7 @@ func TestRetainedRecursiveCTEConsumerCommonRow(t *testing.T) {
 			}
 			other := logical.NewScan("R", "OTHER")
 			other.Source = logical.CTEScanSource(declaration.CTEProducer)
-			otherRef := tr.translateRef(other)
+			otherRef := tr.translateRef(translateCtx{}, other)
 			if otherRef == nil || block.GetQuantifiers()[0].GetRangesOver() != otherRef {
 				t.Fatal("recursive consumers do not share one lowered producer reference")
 			}

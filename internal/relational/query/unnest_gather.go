@@ -57,6 +57,7 @@ const unnestTrailing = -1
 // FROM order — the seed assert accepts leg runs in any order, and every
 // downstream consumer resolves by span offset, not run position.
 func (t *cascadesTranslator) translateGatheredUnnestCluster(
+	tc translateCtx,
 	j *logical.LogicalJoin,
 	u *logical.LogicalUnnest,
 	innerCorr values.CorrelationIdentifier,
@@ -71,11 +72,11 @@ func (t *cascadesTranslator) translateGatheredUnnestCluster(
 	// probe, side-effect-free Decide — the ordinalEligible pattern): an
 	// ungated cluster flows name-model rows the baked collection read cannot
 	// consume, so it falls through to the fail-open name-model residual.
-	if !t.gatheredLeftClusterGated(leftJoin) {
+	if !t.gatheredLeftClusterGated(tc, leftJoin) {
 		return nil
 	}
 
-	legs, fields, legTypes, ok := t.gatheredClusterLegSeed(leftJoin)
+	legs, fields, legTypes, ok := t.gatheredClusterLegSeed(tc, leftJoin)
 	if !ok {
 		return nil
 	}
@@ -88,7 +89,7 @@ func (t *cascadesTranslator) translateGatheredUnnestCluster(
 	// Legs translate FRESH (legs of a GATED parent gate
 	// independently); the Explode is one more ordinary quantifier, correlated
 	// to its owner by the baked collection itself.
-	quantifiers, sourceAliases, ok := t.gatheredLegQuantifiers(legs)
+	quantifiers, sourceAliases, ok := t.gatheredLegQuantifiers(tc, legs)
 	if !ok {
 		return nil
 	}
@@ -159,17 +160,14 @@ func (t *cascadesTranslator) translateGatheredUnnestCluster(
 
 // gatheredLeftClusterGated reports whether the left cluster is a GATED-if-fresh
 // cluster, probed enclosure-free.
-func (t *cascadesTranslator) gatheredLeftClusterGated(leftJoin *logical.LogicalJoin) bool {
-	prev := t.inInnerCluster
-	t.inInnerCluster = false
-	d := t.ordinalWedgeGateDecide(leftJoin)
-	t.inInnerCluster = prev
+func (t *cascadesTranslator) gatheredLeftClusterGated(tc translateCtx, leftJoin *logical.LogicalJoin) bool {
+	d := t.ordinalWedgeGateDecide(tc.withInnerCluster(false), leftJoin)
 	return d.Gated
 }
 
 // gatheredClusterLegSeed collects the gathered cluster's legs and their ordinal
 // seed fields and leg types; ok=false declines.
-func (t *cascadesTranslator) gatheredClusterLegSeed(leftJoin *logical.LogicalJoin) (
+func (t *cascadesTranslator) gatheredClusterLegSeed(tc translateCtx, leftJoin *logical.LogicalJoin) (
 	legs []clusterLeg,
 	fields []values.RecordConstructorField,
 	legTypes map[string]bakeLegType,
@@ -191,7 +189,7 @@ func (t *cascadesTranslator) gatheredClusterLegSeed(leftJoin *logical.LogicalJoi
 		// unreachable under EXISTS — translateUnnestJoin gates it on
 		// !unnestUnderExistential — so a non-None verdict here always reflects a
 		// plain non-EXISTS WHERE.)
-		if t.unnestBoxLegConjunct == boxConjUnbakeable {
+		if tc.unnestBoxLegConjunct == boxConjUnbakeable {
 			return nil, nil, nil, false
 		}
 		// A gated OUTER box as the unnest's left: the box is ONE OPAQUE leg —
@@ -207,7 +205,7 @@ func (t *cascadesTranslator) gatheredClusterLegSeed(leftJoin *logical.LogicalJoi
 	} else {
 		legs = t.legsOfGatedJoin(leftJoin)
 	}
-	fields, legTypes, _ = t.ordinalJoinSeedFields(legs)
+	fields, legTypes, _ = t.ordinalJoinSeedFields(tc, legs)
 	if fields == nil {
 		return nil, nil, nil, false // a leg untranslatable — same decline rule as the seed
 	}
@@ -294,15 +292,13 @@ func gatheredUnnestCollection(
 
 // gatheredLegQuantifiers translates each leg fresh into its own ForEach
 // quantifier and source alias; ok=false declines.
-func (t *cascadesTranslator) gatheredLegQuantifiers(legs []clusterLeg) ([]expressions.Quantifier, []string, bool) {
-	prevEnclosure := t.inInnerCluster
-	t.inInnerCluster = false
+func (t *cascadesTranslator) gatheredLegQuantifiers(tc translateCtx, legs []clusterLeg) ([]expressions.Quantifier, []string, bool) {
+	legTc := tc.withInnerCluster(false)
 	quantifiers := make([]expressions.Quantifier, 0, len(legs)+1)
 	sourceAliases := make([]string, 0, len(legs)+1)
 	for _, leg := range legs {
-		ref := t.translateRef(leg.op)
+		ref := t.translateRef(legTc, leg.op)
 		if ref == nil {
-			t.inInnerCluster = prevEnclosure
 			return nil, nil, false
 		}
 		quantifiers = append(quantifiers, expressions.NamedForEachQuantifier(
@@ -310,7 +306,6 @@ func (t *cascadesTranslator) gatheredLegQuantifiers(legs []clusterLeg) ([]expres
 		))
 		sourceAliases = append(sourceAliases, leg.binding)
 	}
-	t.inInnerCluster = prevEnclosure
 	return quantifiers, sourceAliases, true
 }
 
@@ -503,8 +498,8 @@ func (t *cascadesTranslator) rotateEnclosedUnnest(j *logical.LogicalJoin) (rebui
 // class: rotate (rotateEnclosedUnnest), then hand the root form to the
 // shared gathered builder. Fail-open — nil falls back to the caller's
 // name-model paths.
-func (t *cascadesTranslator) translateEnclosedUnnestGather(j *logical.LogicalJoin) expressions.RelationalExpression {
-	if t.inInnerCluster || t.unnestUnderExistential {
+func (t *cascadesTranslator) translateEnclosedUnnestGather(tc translateCtx, j *logical.LogicalJoin) expressions.RelationalExpression {
+	if tc.inInnerCluster || tc.unnestUnderExistential {
 		return nil
 	}
 	// The translateFilter probe already built this select — consume it
@@ -517,5 +512,5 @@ func (t *cascadesTranslator) translateEnclosedUnnestGather(j *logical.LogicalJoi
 	if !ok {
 		return nil
 	}
-	return t.translateGatheredUnnestCluster(rebuilt, u, unnestSourceCorrelation(u), elementType, unnestPos)
+	return t.translateGatheredUnnestCluster(tc, rebuilt, u, unnestSourceCorrelation(u), elementType, unnestPos)
 }

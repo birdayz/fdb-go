@@ -102,8 +102,8 @@ func peelToClusterJoin(op logical.LogicalOperator) *logical.LogicalJoin {
 // columns with the box alias would mis-name them), unaliased, or untypeable.
 // Must only be called when the wedge gate admitted j — ordinalLegType on a
 // name-model join leg panics by design (gate mis-scope).
-func (t *cascadesTranslator) buildClusterPullUp(j *logical.LogicalJoin) *clusterPullUp {
-	concat := t.ordinalLegType(j)
+func (t *cascadesTranslator) buildClusterPullUp(tc translateCtx, j *logical.LogicalJoin) *clusterPullUp {
+	concat := t.ordinalLegType(tc, j)
 	if concat == nil || len(concat.Fields) == 0 {
 		return nil
 	}
@@ -128,7 +128,7 @@ func (t *cascadesTranslator) buildClusterPullUp(j *logical.LogicalJoin) *cluster
 			if leg.alias == "" {
 				return false
 			}
-			typ := t.ordinalLegType(leg.op)
+			typ := t.ordinalLegType(tc, leg.op)
 			if typ == nil || len(typ.Fields) == 0 {
 				return false
 			}

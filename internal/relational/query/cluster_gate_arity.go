@@ -33,7 +33,7 @@ import (
 // D's projected row opaquely. No anchored re-enumeration (the name-model residual)
 // is involved — the opposite of forcing the enclosed inner cluster to gate under a
 // still-name-model parent, which strands the seed at 0 rows.
-func (t *cascadesTranslator) derivedBodyOpaqueOrdinalLeg(body logical.LogicalOperator) bool {
+func (t *cascadesTranslator) derivedBodyOpaqueOrdinalLeg(tc translateCtx, body logical.LogicalOperator) bool {
 	proj, ok := body.(*logical.LogicalProject)
 	if !ok || len(proj.Projections) == 0 || len(proj.CorrelatedScalarSubqueries) > 0 {
 		return false
@@ -70,7 +70,7 @@ func (t *cascadesTranslator) derivedBodyOpaqueOrdinalLeg(body logical.LogicalOpe
 			if _, _, _, _, rotates := t.rotateEnclosedUnnest(o); rotates {
 				return true
 			}
-			_, rotates := t.rotateBuriedChainedSpine(o)
+			_, rotates := t.rotateBuriedChainedSpine(tc, o)
 			return rotates
 		default:
 			return false
@@ -135,8 +135,8 @@ func (t *cascadesTranslator) derivedBodyOpaqueOrdinalLeg(body logical.LogicalOpe
 // every consumer shares: the translateScan normalization projects exactly
 // these names, and the leg-schema arms (legColumns cteScope/LogicalCTE) type
 // the boundary by them.
-func (t *cascadesTranslator) derivedBodyStarOrdinalLeg(body logical.LogicalOperator) ([]values.Field, bool) {
-	if t.md == nil || t.unnestUnderExistential {
+func (t *cascadesTranslator) derivedBodyStarOrdinalLeg(tc translateCtx, body logical.LogicalOperator) ([]values.Field, bool) {
+	if t.md == nil || tc.unnestUnderExistential {
 		return nil, false
 	}
 	op := body
@@ -177,18 +177,18 @@ func (t *cascadesTranslator) derivedBodyStarOrdinalLeg(body logical.LogicalOpera
 			return nil, false
 		}
 		outerCorr := unnestOuterCorrelation(j.Left)
-		if _, _, ok := t.chainedUnnestOrdinalGate(j, u, outerCorr, unnestSourceCorrelation(u), array.ElementType); !ok {
+		if _, _, ok := t.chainedUnnestOrdinalGate(tc, j, u, outerCorr, unnestSourceCorrelation(u), array.ElementType); !ok {
 			return nil, false
 		}
 	} else {
-		if t.clusterArity(j.Left) != 1 || len(outerBoundAliases(j.Left)) != 1 {
+		if t.clusterArity(tc, j.Left) != 1 || len(outerBoundAliases(j.Left)) != 1 {
 			return nil, false
 		}
 		if _, _, array := boundUnnestCollection(u); array == nil {
 			return nil, false
 		}
 	}
-	cols := t.ordinalLegColumns(j)
+	cols := t.ordinalLegColumns(tc, j)
 	if cols == nil {
 		return nil, false
 	}
@@ -232,6 +232,7 @@ func (t *cascadesTranslator) derivedBodyStarOrdinalLeg(body logical.LogicalOpera
 // the returned fields describe the compact OUTPUT row and must retain their
 // ordinary slice-position ordinals; the source positions can contain gaps.
 func (t *cascadesTranslator) starBodyBoundaryInputOrdinals(
+	tc translateCtx,
 	body logical.LogicalOperator,
 	boundary []values.Field,
 ) ([]int, bool) {
@@ -247,7 +248,7 @@ func (t *cascadesTranslator) starBodyBoundaryInputOrdinals(
 	if !ok {
 		return nil, false
 	}
-	raw := t.ordinalLegColumns(join)
+	raw := t.ordinalLegColumns(tc, join)
 	if len(raw) < len(boundary) {
 		return nil, false
 	}
@@ -358,7 +359,7 @@ func starSpineAliasBindings(j *logical.LogicalJoin) (map[string]starSpineAliasBi
 //   - non-recursive LogicalCTE (derived table): arity(Main) with the body in
 //     scope; recursive: POISON (rare in a leg; conservative);
 //   - anything else: POISON.
-func (t *cascadesTranslator) clusterArity(op logical.LogicalOperator) int {
+func (t *cascadesTranslator) clusterArity(tc translateCtx, op logical.LogicalOperator) int {
 	switch o := op.(type) {
 	case *logical.LogicalJoin:
 		if _, isUnnest := o.Right.(*logical.LogicalUnnest); isUnnest {
@@ -383,17 +384,17 @@ func (t *cascadesTranslator) clusterArity(op logical.LogicalOperator) int {
 			if o.Kind == logical.JoinRight {
 				preserved = o.Right
 			}
-			p := t.clusterArity(preserved)
+			p := t.clusterArity(tc, preserved)
 			if p == arityPoison {
 				return arityPoison
 			}
 			return p + 1
 		}
-		l := t.clusterArity(o.Left)
+		l := t.clusterArity(tc, o.Left)
 		if l == arityPoison {
 			return arityPoison
 		}
-		r := t.clusterArity(o.Right)
+		r := t.clusterArity(tc, o.Right)
 		if r == arityPoison {
 			return arityPoison
 		}
@@ -417,7 +418,7 @@ func (t *cascadesTranslator) clusterArity(op logical.LogicalOperator) int {
 		// rider filter OVER A JOIN body consumed as a leg, and multiple
 		// existential riders on one filter — both bail in the single-
 		// existential 2+1 implementation, never wrong rows.
-		return t.clusterArity(o.Input)
+		return t.clusterArity(tc, o.Input)
 	case *logical.LogicalProject:
 		if len(o.CorrelatedScalarSubqueries) > 0 {
 			// A CORRELATED scalar needs per-outer-row evaluation the flat
@@ -427,7 +428,7 @@ func (t *cascadesTranslator) clusterArity(op logical.LogicalOperator) int {
 		}
 		// Uncorrelated projection scalars: root-context bindings — transparent,
 		// same as an uncorrelated scalar rider on a filter.
-		return t.clusterArity(o.Input)
+		return t.clusterArity(tc, o.Input)
 	case *logical.LogicalScan:
 		producer := logical.ResolveScan(o, t.cteScope)
 		if _, ok := t.cteExprScope[producer]; ok {
@@ -438,20 +439,20 @@ func (t *cascadesTranslator) clusterArity(op logical.LogicalOperator) int {
 				return 1
 			}
 			body := producer.Body()
-			if t.derivedBodyOpaqueOrdinalLeg(body) {
+			if t.derivedBodyOpaqueOrdinalLeg(tc, body) {
 				// A bare-projected unnest-cluster derived boundary is OPAQUE: its
 				// internal unnest poison does not propagate past the boundary — the
 				// parent sees ONE projected leg (arity 1). Its unnest cluster
 				// ordinalizes fresh inside the boundary.
 				return 1
 			}
-			if _, star := t.derivedBodyStarOrdinalLeg(body); star {
+			if _, star := t.derivedBodyStarOrdinalLeg(tc, body); star {
 				// The single-link STAR body is equally opaque: its boundary is
 				// the unnest seed's positional row (one leg, arity 1).
 				return 1
 			}
 			var a int
-			t.inCTEDefiningScope(producer, func() { a = t.clusterArity(body) })
+			t.inCTEDefiningScope(producer, func() { a = t.clusterArity(tc, body) })
 			return a
 		}
 		return 1
@@ -469,7 +470,7 @@ func (t *cascadesTranslator) clusterArity(op logical.LogicalOperator) int {
 		previous := t.cteScope
 		t.cteScope = previous.With(o.CTEProducer)
 		defer func() { t.cteScope = previous }()
-		return t.clusterArity(o.Main)
+		return t.clusterArity(tc, o.Main)
 	case *logical.LogicalAggregate, *logical.LogicalDistinct, *logical.LogicalSort,
 		*logical.LogicalLimit, *logical.LogicalUnion:
 		return 1

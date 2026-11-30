@@ -79,7 +79,7 @@ func TestSeedKeyedByBinding(t *testing.T) {
 		t.Fatalf("leg DISPLAY aliases = [%s %s], want [S S]", legs[0].alias, legs[1].alias)
 	}
 
-	fields, legTypes, _ := tr.ordinalJoinSeedFields(legs)
+	fields, legTypes, _ := tr.ordinalJoinSeedFields(translateCtx{}, legs)
 	if fields == nil {
 		t.Fatal("seed fields must build for binding-distinguished duplicate legs")
 	}
@@ -106,7 +106,7 @@ func TestSeedKeyedByBinding(t *testing.T) {
 
 	// The executor-side window derivation stays run-distinct: two windows,
 	// keyed by the (fold-stable) binding names.
-	rv, _ := tr.buildOrdinalJoinResultValue(legs)
+	rv, _ := tr.buildOrdinalJoinResultValue(translateCtx{}, legs)
 	if rv == nil {
 		t.Fatal("ordinal RV must build")
 	}
@@ -139,7 +139,7 @@ func TestGatheredUnnestBindingConsistency(t *testing.T) {
 	left := inner(scan("SRC", "s"), scanWithBinding("AUX", "s", "Q$DUP1"))
 	j := logical.NewJoin(left, u, logical.JoinInner, "")
 	innerCorr := values.NamedCorrelationIdentifier("EL")
-	sel := tr.translateGatheredUnnestCluster(j, u, innerCorr, values.NotNullLong, unnestTrailing)
+	sel := tr.translateGatheredUnnestCluster(translateCtx{}, j, u, innerCorr, values.NotNullLong, unnestTrailing)
 	if sel == nil {
 		t.Fatal("a binding-distinguished duplicate-alias gathered cluster must translate")
 	}
@@ -172,14 +172,14 @@ func TestDuplicateAliasBindingGates(t *testing.T) {
 
 	// Distinct bindings → the dup-alias cluster gates ordinal (arity 2).
 	j := inner(scan("SRC", "s"), scanWithBinding("AUX", "s", "Q$DUP1"))
-	d := tr.ordinalWedgeGateDecide(j)
+	d := tr.ordinalWedgeGateDecide(translateCtx{}, j)
 	if !d.Gated || d.Arity != 2 {
 		t.Fatalf("binding-distinguished dup cluster decision = %+v, want Gated arity 2", d)
 	}
 
 	// Same binding (unminted duplicate) → still poison.
 	jSame := inner(scan("SRC", "s"), scan("AUX", "s"))
-	dSame := tr.ordinalWedgeGateDecide(jSame)
+	dSame := tr.ordinalWedgeGateDecide(translateCtx{}, jSame)
 	if dSame.Gated || dSame.Arity != arityPoison || !strings.Contains(dSame.Reason, "duplicate leg bindings") {
 		t.Fatalf("same-binding dup cluster decision = %+v, want the arityPoison duplicate-leg-bindings arm", dSame)
 	}

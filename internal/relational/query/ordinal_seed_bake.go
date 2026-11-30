@@ -44,21 +44,21 @@ type bakeLegType struct {
 // both gathered inner clusters and FULL box legs). nil leafTyp when a
 // sub-leg's columns are underivable — the caller then omits the entry and the
 // references stay lazy (sound by the load-bearing lazy invariant).
-func (t *cascadesTranslator) legBakeWindow(op logical.LogicalOperator) (int, *values.RecordType) {
+func (t *cascadesTranslator) legBakeWindow(tc translateCtx, op logical.LogicalOperator) (int, *values.RecordType) {
 	j := gatedLegBox(op)
 	if j == nil {
-		return 0, t.ordinalLegType(op)
+		return 0, t.ordinalLegType(tc, op)
 	}
 	legs := t.legsOfGatedJoin(j)
 	offset := 0
 	for _, leg := range legs[:len(legs)-1] {
-		cols := t.ordinalLegColumns(leg.op)
+		cols := t.ordinalLegColumns(tc, leg.op)
 		if cols == nil {
 			return 0, nil
 		}
 		offset += len(cols)
 	}
-	subOffset, leafTyp := t.legBakeWindow(legs[len(legs)-1].op)
+	subOffset, leafTyp := t.legBakeWindow(tc, legs[len(legs)-1].op)
 	if leafTyp == nil {
 		return 0, nil
 	}
@@ -74,11 +74,11 @@ func (t *cascadesTranslator) legBakeWindow(op logical.LogicalOperator) (int, *va
 // concat-relative ordinal (out of range at runtime). A leg
 // with an empty alias or an undeciphered type is simply absent: its references
 // stay lazy, which is sound (the load-bearing lazy invariant).
-func (t *cascadesTranslator) gatedJoinLegTypes(j *logical.LogicalJoin) map[string]bakeLegType {
+func (t *cascadesTranslator) gatedJoinLegTypes(tc translateCtx, j *logical.LogicalJoin) map[string]bakeLegType {
 	legs := t.legsOfGatedJoin(j)
 	legTypes := make(map[string]bakeLegType, len(legs))
 	for _, leg := range legs {
-		entry, ok := t.legBakeEntry(leg)
+		entry, ok := t.legBakeEntry(tc, leg)
 		if !ok {
 			continue
 		}
@@ -93,7 +93,7 @@ func (t *cascadesTranslator) gatedJoinLegTypes(j *logical.LogicalJoin) map[strin
 		// ordinalJoinSeedFields. Without it a WHERE conjunct naming a
 		// buried source stays lazy at the box select and grandchild-binds.
 		if bj := gatedLegBox(leg.op); bj != nil {
-			t.addBuriedBakeWindows(bj, leg.binding, entry.typ, 0, legTypes)
+			t.addBuriedBakeWindows(tc, bj, leg.binding, entry.typ, 0, legTypes)
 		}
 	}
 	return legTypes
@@ -113,15 +113,15 @@ func (t *cascadesTranslator) gatedJoinLegTypes(j *logical.LogicalJoin) map[strin
 // ok=false when the leg has no binding or its columns are underivable; the
 // caller then omits the entry and its references stay lazy, which is sound by
 // the load-bearing lazy invariant.
-func (t *cascadesTranslator) legBakeEntry(leg clusterLeg) (bakeLegType, bool) {
+func (t *cascadesTranslator) legBakeEntry(tc translateCtx, leg clusterLeg) (bakeLegType, bool) {
 	if leg.binding == "" {
 		return bakeLegType{}, false
 	}
-	typ := t.ordinalLegType(leg.op)
+	typ := t.ordinalLegType(tc, leg.op)
 	if typ == nil {
 		return bakeLegType{}, false
 	}
-	leafOffset, leafTyp := t.legBakeWindow(leg.op)
+	leafOffset, leafTyp := t.legBakeWindow(tc, leg.op)
 	if leafTyp == nil {
 		return bakeLegType{}, false
 	}
@@ -166,7 +166,7 @@ func gatherInnerClusterPreds(j *logical.LogicalJoin) []predicates.QueryPredicate
 // wrap passes the filter's non-EXISTS conjuncts so a comma-join's
 // `b.aid=a.id` is baked/pushed exactly as an ON predicate — the SARG-preserving
 // position). nil for the plain translateJoin dispatch.
-func (t *cascadesTranslator) translateGatheredInnerCluster(j *logical.LogicalJoin, legs []clusterLeg, extraPreds []predicates.QueryPredicate) expressions.RelationalExpression {
+func (t *cascadesTranslator) translateGatheredInnerCluster(tc translateCtx, j *logical.LogicalJoin, legs []clusterLeg, extraPreds []predicates.QueryPredicate) expressions.RelationalExpression {
 	// Legs of a GATED parent translate FRESH: a leg's own inner joins gate
 	// independently and SelectMergeRule composes the leg's ordinal RV into
 	// this parent via translateValueCorrelations + the fuse arm — Java's
@@ -174,14 +174,12 @@ func (t *cascadesTranslator) translateGatheredInnerCluster(j *logical.LogicalJoi
 	// parents still standing: the residual unnest compositions and ungated
 	// correlated-scalar outers — recursive-CTE REFERENCE joins gate ordinal,
 	// and gated existential selects take the ordinal rebase.)
-	prevEnclosure := t.inInnerCluster
-	t.inInnerCluster = false
+	legTc := tc.withInnerCluster(false)
 	quantifiers := make([]expressions.Quantifier, 0, len(legs))
 	sourceAliases := make([]string, 0, len(legs))
 	for _, leg := range legs {
-		ref := t.translateRef(leg.op)
+		ref := t.translateRef(legTc, leg.op)
 		if ref == nil {
-			t.inInnerCluster = prevEnclosure
 			return nil
 		}
 		quantifiers = append(quantifiers, expressions.NamedForEachQuantifier(
@@ -189,7 +187,6 @@ func (t *cascadesTranslator) translateGatheredInnerCluster(j *logical.LogicalJoi
 		))
 		sourceAliases = append(sourceAliases, leg.binding)
 	}
-	t.inInnerCluster = prevEnclosure
 
 	var preds []predicates.QueryPredicate
 	if j.OnPredicate != nil {
@@ -200,7 +197,7 @@ func (t *cascadesTranslator) translateGatheredInnerCluster(j *logical.LogicalJoi
 	preds = append(preds, gatherInnerClusterPreds(j)...)
 	preds = append(preds, extraPreds...)
 
-	resultValue, legTypes := t.buildOrdinalJoinResultValue(legs)
+	resultValue, legTypes := t.buildOrdinalJoinResultValue(tc, legs)
 	if resultValue == nil {
 		// A leg's columns are not derivable (catalog-free nil-md path) —
 		// untranslatable, same rule as the binary seed.
@@ -233,8 +230,8 @@ func (t *cascadesTranslator) translateGatheredInnerCluster(j *logical.LogicalJoi
 // zero-width legs).
 // The returned legTypes map (UPPER alias → bakeLegType) feeds
 // bakeGatedJoinPredicates at the seed and the WHERE-merge site.
-func (t *cascadesTranslator) buildOrdinalJoinResultValue(legs []clusterLeg) (values.Value, map[string]bakeLegType) {
-	fields, legTypes, owners := t.ordinalJoinSeedFields(legs)
+func (t *cascadesTranslator) buildOrdinalJoinResultValue(tc translateCtx, legs []clusterLeg) (values.Value, map[string]bakeLegType) {
+	fields, legTypes, owners := t.ordinalJoinSeedFields(tc, legs)
 	if fields == nil {
 		return nil, nil
 	}
@@ -252,12 +249,12 @@ func (t *cascadesTranslator) buildOrdinalJoinResultValue(legs []clusterLeg) (val
 // mixed/partial shapes legitimately skip AssertOrdinalJoinSeed) before
 // deciding on the assert. nil fields = a leg is untranslatable (same decline
 // rule as the seed).
-func (t *cascadesTranslator) ordinalJoinSeedFields(legs []clusterLeg) ([]values.RecordConstructorField, map[string]bakeLegType, []values.QuantifiedObjectValue) {
+func (t *cascadesTranslator) ordinalJoinSeedFields(tc translateCtx, legs []clusterLeg) ([]values.RecordConstructorField, map[string]bakeLegType, []values.QuantifiedObjectValue) {
 	fields := make([]values.RecordConstructorField, 0)
 	owners := make([]values.QuantifiedObjectValue, 0, len(legs))
 	legTypes := make(map[string]bakeLegType, len(legs))
 	for _, leg := range legs {
-		entry, ok := t.legBakeEntry(leg)
+		entry, ok := t.legBakeEntry(tc, leg)
 		if !ok {
 			return nil, nil, nil
 		}
@@ -277,7 +274,7 @@ func (t *cascadesTranslator) ordinalJoinSeedFields(legs []clusterLeg) ([]values.
 		// lazy reference on the box select. Registered from the same
 		// not-null-extended row as the leg's own entry, for the same reason.
 		if bj := gatedLegBox(leg.op); bj != nil {
-			t.addBuriedBakeWindows(bj, leg.binding, typ, 0, legTypes)
+			t.addBuriedBakeWindows(tc, bj, leg.binding, typ, 0, legTypes)
 		}
 		if leg.nullSupplying {
 			// The outer-join null side: the QOV's RECORD TYPE goes nullable
@@ -325,15 +322,15 @@ func (t *cascadesTranslator) ordinalJoinSeedFields(legs []clusterLeg) ([]values.
 // to its single quantifier. The rightmost leaf's own-keyed entry (written by
 // the caller) is preserved (first-writer wins). An underivable sub-leg stops
 // the walk — its references stay lazy (the load-bearing lazy invariant).
-func (t *cascadesTranslator) addBuriedBakeWindows(j *logical.LogicalJoin, boxCorr string, boxTyp *values.RecordType, base int, legTypes map[string]bakeLegType) {
+func (t *cascadesTranslator) addBuriedBakeWindows(tc translateCtx, j *logical.LogicalJoin, boxCorr string, boxTyp *values.RecordType, base int, legTypes map[string]bakeLegType) {
 	off := base
 	for _, sub := range t.legsOfGatedJoin(j) {
-		subTyp := t.ordinalLegType(sub.op)
+		subTyp := t.ordinalLegType(tc, sub.op)
 		if subTyp == nil {
 			return
 		}
 		if sj := gatedLegBox(sub.op); sj != nil {
-			t.addBuriedBakeWindows(sj, boxCorr, boxTyp, off, legTypes)
+			t.addBuriedBakeWindows(tc, sj, boxCorr, boxTyp, off, legTypes)
 		} else if _, exists := legTypes[sub.binding]; !exists && sub.binding != "" {
 			legTypes[sub.binding] = bakeLegType{typ: boxTyp, leafOffset: off, leafTyp: subTyp, bakeCorr: boxCorr}
 		}

@@ -30,7 +30,7 @@ func TestDerivedOutputColumnsNameARepeatedOutputAsTheRuntimeRowDoes(t *testing.T
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got := tr.derivedOutputColumns(&logical.LogicalProject{
+			got := tr.derivedOutputColumns(translateCtx{}, &logical.LogicalProject{
 				Projections: tc.projections,
 				Aliases:     tc.aliases,
 			})
