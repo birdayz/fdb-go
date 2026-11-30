@@ -325,128 +325,140 @@ func expandKeyNesting(nesting *metadatapb.Nesting, s keyExpansionState) (*GraphE
 	parent := nesting.Parent
 	switch parent.GetFanType() {
 	case metadatapb.Field_SCALAR:
-		if wrapperFanType, wrapped := matchArrayWrapper(nesting); wrapped {
-			collapsed := &metadatapb.Field{
-				FieldName:          parent.FieldName,
-				FanType:            wrapperFanType.Enum(),
-				NullInterpretation: parent.NullInterpretation,
-			}
-			childNesting := nesting.Child.GetNesting()
-			switch wrapperFanType {
-			case metadatapb.Field_FAN_OUT:
-				if childNesting != nil {
-					return expandKeyNesting(&metadatapb.Nesting{Parent: collapsed, Child: childNesting.GetChild()}, s)
-				}
-				return expandKeyField(collapsed, s)
-			case metadatapb.Field_CONCATENATE:
-				if childNesting != nil {
-					return nil, errors.New(`"values" field in a Concatenate array wrapper must be a leaf`)
-				}
-				return expandKeyField(collapsed, s)
-			default:
-				return nil, errors.New("unexpected fan type for array wrapper values field")
-			}
-		}
-		childState := s
-		childState.prefix = appendPath(s.prefix, parent.GetFieldName())
-		return expandKeyExpression(nesting.Child, childState)
+		return expandKeyScalarNesting(nesting, parent, s)
 
 	case metadatapb.Field_FAN_OUT:
-		if s.describe {
-			childState := s
-			childState.prefix = nil
-			childState.fanOut = true
-			return expandKeyExpression(nesting.Child, childState)
+		return expandKeyFanOutNesting(nesting, parent, s)
+
+	default:
+		return nil, errors.New("unsupported fan type")
+	}
+}
+
+// expandKeyScalarNesting expands a SCALAR-parent nesting: an array wrapper
+// collapses to its values field, anything else descends through the parent path.
+func expandKeyScalarNesting(nesting *metadatapb.Nesting, parent *metadatapb.Field, s keyExpansionState) (*GraphExpansion, error) {
+	if wrapperFanType, wrapped := matchArrayWrapper(nesting); wrapped {
+		collapsed := &metadatapb.Field{
+			FieldName:          parent.FieldName,
+			FanType:            wrapperFanType.Enum(),
+			NullInterpretation: parent.NullInterpretation,
 		}
-		baseObject, err := s.base.RequireFlowedObjectValue()
-		if err != nil {
-			return nil, err
+		childNesting := nesting.Child.GetNesting()
+		switch wrapperFanType {
+		case metadatapb.Field_FAN_OUT:
+			if childNesting != nil {
+				return expandKeyNesting(&metadatapb.Nesting{Parent: collapsed, Child: childNesting.GetChild()}, s)
+			}
+			return expandKeyField(collapsed, s)
+		case metadatapb.Field_CONCATENATE:
+			if childNesting != nil {
+				return nil, errors.New(`"values" field in a Concatenate array wrapper must be a leaf`)
+			}
+			return expandKeyField(collapsed, s)
+		default:
+			return nil, errors.New("unexpected fan type for array wrapper values field")
 		}
-		collection, err := resolveKeyFieldPath(baseObject, appendPath(s.prefix, parent.GetFieldName()))
-		if err != nil {
-			return nil, err
-		}
-		if _, ok := arrayElementType(collection.Type()); !ok {
-			return nil, unsupportedKeyExpansion("fan-out parent %s is not an array", parent.GetFieldName())
-		}
-		explode, err := expressions.NewExplodeExpression(collection)
-		if err != nil {
-			return nil, err
-		}
-		explodeQuantifier := expressions.ForEachQuantifier(expressions.InitialOf(explode))
+	}
+	childState := s
+	childState.prefix = appendPath(s.prefix, parent.GetFieldName())
+	return expandKeyExpression(nesting.Child, childState)
+}
+
+// expandKeyFanOutNesting expands a FAN_OUT-parent nesting over an Explode of
+// the parent array.
+func expandKeyFanOutNesting(nesting *metadatapb.Nesting, parent *metadatapb.Field, s keyExpansionState) (*GraphExpansion, error) {
+	if s.describe {
 		childState := s
-		childState.base = explodeQuantifier
 		childState.prefix = nil
 		childState.fanOut = true
-		childExpansion, err := expandKeyExpression(nesting.Child, childState)
-		if err != nil {
-			return nil, err
-		}
-		if s.selectStar {
-			// The exploded parent's flowed columns and the child expansion go
-			// into ONE inner Select, so a Then child shares this one Explode.
-			elementType, _ := arrayElementType(collection.Type())
-			columns := append(fanOutFlowedColumns(explodeQuantifier, elementType),
-				childExpansion.GetResultColumns()...)
-			quantifiers := append([]expressions.Quantifier{explodeQuantifier},
-				childExpansion.GetQuantifiers()...)
-			inner := NewGraphExpansion(columns, childExpansion.GetPredicates(), quantifiers,
-				childExpansion.GetPlaceholders())
-			innerSelect, err := inner.Seal().BuildSelect()
-			if err != nil {
-				return nil, err
-			}
-			childQuantifier := expressions.ForEachQuantifier(expressions.InitialOf(innerSelect))
-			return NewGraphExpansion(
-				fanOutFlowedColumns(childQuantifier, innerSelect.GetResultValue().Type()),
-				nil,
-				[]expressions.Quantifier{childQuantifier},
-				childExpansion.GetPlaceholders(),
-			), nil
-		}
-		// The child's columns and placeholders are pulled up through the new
-		// Select so they are defined over its quantifier at this level.
+		return expandKeyExpression(nesting.Child, childState)
+	}
+	baseObject, err := s.base.RequireFlowedObjectValue()
+	if err != nil {
+		return nil, err
+	}
+	collection, err := resolveKeyFieldPath(baseObject, appendPath(s.prefix, parent.GetFieldName()))
+	if err != nil {
+		return nil, err
+	}
+	if _, ok := arrayElementType(collection.Type()); !ok {
+		return nil, unsupportedKeyExpansion("fan-out parent %s is not an array", parent.GetFieldName())
+	}
+	explode, err := expressions.NewExplodeExpression(collection)
+	if err != nil {
+		return nil, err
+	}
+	explodeQuantifier := expressions.ForEachQuantifier(expressions.InitialOf(explode))
+	childState := s
+	childState.base = explodeQuantifier
+	childState.prefix = nil
+	childState.fanOut = true
+	childExpansion, err := expandKeyExpression(nesting.Child, childState)
+	if err != nil {
+		return nil, err
+	}
+	if s.selectStar {
+		// The exploded parent's flowed columns and the child expansion go
+		// into ONE inner Select, so a Then child shares this one Explode.
+		elementType, _ := arrayElementType(collection.Type())
+		columns := append(fanOutFlowedColumns(explodeQuantifier, elementType),
+			childExpansion.GetResultColumns()...)
 		quantifiers := append([]expressions.Quantifier{explodeQuantifier},
 			childExpansion.GetQuantifiers()...)
-		inner := NewGraphExpansion(nil, childExpansion.GetPredicates(), quantifiers,
+		inner := NewGraphExpansion(columns, childExpansion.GetPredicates(), quantifiers,
 			childExpansion.GetPlaceholders())
 		innerSelect, err := inner.Seal().BuildSelect()
 		if err != nil {
 			return nil, err
 		}
 		childQuantifier := expressions.ForEachQuantifier(expressions.InitialOf(innerSelect))
-		resultValue := innerSelect.GetResultValue()
-		pulledColumns := make([]GraphExpansionColumn, 0, len(childExpansion.GetResultColumns()))
-		for _, column := range childExpansion.GetResultColumns() {
-			pulled, err := values.PullUpValue(column.Value, resultValue, childQuantifier.GetAlias())
-			if err != nil {
-				return nil, err
-			}
-			if pulled == nil {
-				return nil, fmt.Errorf("could not pull expansion value %v", column.Value)
-			}
-			pulledColumns = append(pulledColumns, GraphExpansionColumn{Value: pulled})
-		}
-		pulledPlaceholders := make([]*predicates.Placeholder, 0, len(childExpansion.GetPlaceholders()))
-		pulledPredicates := make([]predicates.QueryPredicate, 0, len(childExpansion.GetPlaceholders()))
-		for _, placeholder := range childExpansion.GetPlaceholders() {
-			pulled, err := values.PullUpValue(placeholder.Value, resultValue, childQuantifier.GetAlias())
-			if err != nil {
-				return nil, err
-			}
-			if pulled == nil {
-				return nil, fmt.Errorf("could not pull expansion value %v", placeholder.Value)
-			}
-			pulledPlaceholder := predicates.NewPlaceholder(placeholder.ParameterAlias, pulled)
-			pulledPlaceholders = append(pulledPlaceholders, pulledPlaceholder)
-			pulledPredicates = append(pulledPredicates, pulledPlaceholder)
-		}
-		return NewGraphExpansion(pulledColumns, pulledPredicates,
-			[]expressions.Quantifier{childQuantifier}, pulledPlaceholders), nil
-
-	default:
-		return nil, errors.New("unsupported fan type")
+		return NewGraphExpansion(
+			fanOutFlowedColumns(childQuantifier, innerSelect.GetResultValue().Type()),
+			nil,
+			[]expressions.Quantifier{childQuantifier},
+			childExpansion.GetPlaceholders(),
+		), nil
 	}
+	// The child's columns and placeholders are pulled up through the new
+	// Select so they are defined over its quantifier at this level.
+	quantifiers := append([]expressions.Quantifier{explodeQuantifier},
+		childExpansion.GetQuantifiers()...)
+	inner := NewGraphExpansion(nil, childExpansion.GetPredicates(), quantifiers,
+		childExpansion.GetPlaceholders())
+	innerSelect, err := inner.Seal().BuildSelect()
+	if err != nil {
+		return nil, err
+	}
+	childQuantifier := expressions.ForEachQuantifier(expressions.InitialOf(innerSelect))
+	resultValue := innerSelect.GetResultValue()
+	pulledColumns := make([]GraphExpansionColumn, 0, len(childExpansion.GetResultColumns()))
+	for _, column := range childExpansion.GetResultColumns() {
+		pulled, err := values.PullUpValue(column.Value, resultValue, childQuantifier.GetAlias())
+		if err != nil {
+			return nil, err
+		}
+		if pulled == nil {
+			return nil, fmt.Errorf("could not pull expansion value %v", column.Value)
+		}
+		pulledColumns = append(pulledColumns, GraphExpansionColumn{Value: pulled})
+	}
+	pulledPlaceholders := make([]*predicates.Placeholder, 0, len(childExpansion.GetPlaceholders()))
+	pulledPredicates := make([]predicates.QueryPredicate, 0, len(childExpansion.GetPlaceholders()))
+	for _, placeholder := range childExpansion.GetPlaceholders() {
+		pulled, err := values.PullUpValue(placeholder.Value, resultValue, childQuantifier.GetAlias())
+		if err != nil {
+			return nil, err
+		}
+		if pulled == nil {
+			return nil, fmt.Errorf("could not pull expansion value %v", placeholder.Value)
+		}
+		pulledPlaceholder := predicates.NewPlaceholder(placeholder.ParameterAlias, pulled)
+		pulledPlaceholders = append(pulledPlaceholders, pulledPlaceholder)
+		pulledPredicates = append(pulledPredicates, pulledPlaceholder)
+	}
+	return NewGraphExpansion(pulledColumns, pulledPredicates,
+		[]expressions.Quantifier{childQuantifier}, pulledPlaceholders), nil
 }
 
 // expandKeyFunction expands the arguments without registering them, then

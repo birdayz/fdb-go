@@ -56,69 +56,7 @@ func secondaryUniqueEliminationProof(
 	innerExpr expressions.RelationalExpression,
 	ctx PlanContext,
 ) secondaryUniqueProof {
-	// Clause 1, first half. "It is a match candidate, therefore the store called
-	// it READABLE" holds only on planning runs that ASKED. Go's filter is fed by
-	// the SELECT and DML generator paths; every other entry point — the
-	// metadata-only harness, offline tools, rule unit tests — leaves the
-	// configuration at its zero value, which permits every index to be scanned
-	// and asserts nothing about any index's state. Java needs no equivalent
-	// because its filter has no unstated callers.
-	//
-	// The demand is therefore for AFFIRMATIVE evidence, not for the absence of
-	// contrary evidence: a run that never consulted a store may still plan an
-	// index scan, but it may not prove anything from an index's declared
-	// uniqueness. That makes every unwritten planning path safe by construction
-	// rather than safe by everyone remembering to thread a config field.
-	//
-	// THE CEILING ON TESTING THIS, stated because the alternative is someone
-	// reading the branch as untested. The DECLINE below cannot be reached
-	// through the live SQL/FDB path, and that is a fact about the generator
-	// rather than a gap in coverage: cascadesGenerator.fetchIndexStateSnapshot
-	// reads states through FDBRecordStore.PeekIndexStates, which iterates the
-	// METADATA's indexes and defaults an absent entry to READABLE. The snapshot
-	// is therefore DENSE — exactly one entry per metadata index — so a schema
-	// that has a unique index to prove anything from can never produce the empty
-	// map readableIndexesFrom turns into UNKNOWN. The only route to UNKNOWN
-	// there is a schema with no indexes at all, where there is nothing to prove.
-	//
-	// So the decline is pinned at unit level and the FDB path pins only the
-	// POSITIVE direction — that states ARE established there, observable as the
-	// proof firing at all. Switching the snapshot to the raw index-state
-	// subspace, whose domain is whatever keys happen to exist rather than what
-	// the metadata names, would make the map empty on a healthy fresh store and
-	// silently turn every R2/R3 off everywhere. Losing an optimization is not a
-	// wrong answer, so nothing would fail on correctness; what catches it is the
-	// sqldriver probe's narrowed-by assertions, plus the density fact pinned
-	// directly at its source in store_api_test.go.
-	if !ctx.GetPlannerConfiguration().ReadableIndexes.IndexStatesEstablished() {
-		return secondaryUniqueProof{}
-	}
-	// The proof is a statement about an INSTANT, so it licenses nothing unless
-	// the whole result is produced at ONE read version.
-	//
-	// A secondary UNIQUE index guarantees at most one row per key value at any
-	// single read version. A paged auto-commit statement spans many: each page
-	// runs its own transaction (cascades_generator.go's fetchPage, when no
-	// explicit transaction was captured), so between pages a value may be
-	// deleted from one row and re-inserted on another with a higher key. The
-	// index is never violated at any instant, and the value is emitted twice.
-	//
-	// BOTH routes are withheld, not just full elision. R3 narrows retention to
-	// the exempt subset, so a non-exempt value — the ordinary case — is
-	// retained nowhere and duplicates across the page boundary exactly as the
-	// elided plan does.
-	//
-	// The PRIMARY-KEY arm beside this one is deliberately NOT gated, and the
-	// asymmetry is the whole reason this clause is specific to the secondary
-	// arm: a primary key IS the row's identity, so a row that moved carries a
-	// different value and cannot duplicate one already emitted. Only a
-	// SECONDARY unique value can migrate to a new identity and be seen twice.
-	//
-	// This is not a Java parity question — Java never draws this proof at all
-	// — and it is not a general property of pagination: the full hash DISTINCT
-	// keeps deduplicating across pages, which is precisely the guarantee the
-	// elision would otherwise remove.
-	if !ctx.GetPlannerConfiguration().SingleReadVersion {
+	if !secondaryUniqueProofGatesOpen(ctx) {
 		return secondaryUniqueProof{}
 	}
 
@@ -155,122 +93,11 @@ func secondaryUniqueEliminationProof(
 	var residual secondaryUniqueProof
 
 	for _, candidate := range ctx.GetMatchCandidates() {
-		// Clause 1, second half.
-		if candidate == nil {
+		keyColumns, ok := secondaryUniqueCandidateKeyColumns(candidate, recordType, layoutType, projectedOrds)
+		if !ok {
 			continue
 		}
-		// Clause 2 — the declared intent.
-		if !candidate.IsUnique() {
-			continue
-		}
-		// Clause 7, candidate side: a candidate spanning several record types
-		// makes no statement about this stream's single type.
-		candidateTypes := candidate.GetRecordTypes()
-		if len(candidateTypes) != 1 || candidateTypes[0] != recordType {
-			continue
-		}
-		// Clauses 3 and 4. The authority is the shared cardinality gate, NOT
-		// createsDuplicates directly: createsDuplicates answers only the fan-out
-		// question, while the gate additionally refuses a candidate whose
-		// traversal was rejected (scalar nesting, unsupported FAN_OUT shape,
-		// inconsistent metadata) and a SPARSE candidate carrying a stored
-		// predicate. Reaching for the narrow signal where the codebase already
-		// has the affirmative one is how a second admission authority is born.
-		//
-		// Fan-out (clause 3): UNIQUE on a fan-out index constrains index
-		// ENTRIES, and a record whose repeated field is empty produces no entry
-		// at all, so the key says nothing about base-row distinctness. This
-		// covers the nested-under-a-repeated-parent case a leaf's own FanType
-		// does not reveal.
-		//
-		// Sparseness (clause 4) is the one failure whose consequence is WRONG
-		// ROWS and whose cause is invisible in the index's key definition: a
-		// WHERE-filtered index omits every record its stored predicate rejects,
-		// so its UNIQUE declaration constrains only the rows the predicate
-		// ADMITS and says nothing whatever about the excluded rows, which may
-		// hold arbitrarily many duplicates of an admitted value.
-		if !candidatePreservesBaseRecordCardinality(candidate) {
-			continue
-		}
-		// Clause 5. The key columns must BE the columns, not a derived value:
-		// a unique index over f(col) says nothing about col. plainFieldColumns
-		// refuses any function-keyed component and any root key expression whose
-		// top-level scalar fields do not match the declared column names.
-		keyColumns, plain := candidatePlainFieldColumnsForShortcut(candidate)
-		if !plain || len(keyColumns) == 0 {
-			continue
-		}
-		// Clause 6. Every key column must be projected as a BARE, top-level
-		// field, resolved to an ordinal in THIS layout. Two distinct failures
-		// are prevented: a many-to-one projection (f(pk)) being credited as
-		// injective, and a same-named column from a DIFFERENT source being
-		// credited as covering this one's key.
-		if !uniqueKeysCovered(keyColumns, layoutType, projectedOrds) {
-			continue
-		}
-		// Clause 8. A unique STORAGE key is not yet a unique LOGICAL row, and it
-		// fails in two opposite directions:
-		//
-		//   NULL — under NULLS DISTINCT the uniqueness check is skipped when an
-		//   indexed component is NULL, so one NULL prefix holds arbitrarily many
-		//   entries distinguished only by their appended primary key. A UNIQUE
-		//   index on a nullable column permits (NULL),(NULL),(NULL) while
-		//   SELECT DISTINCT col must return one row.
-		//
-		//   FLOAT/DOUBLE — FDB preserves distinct raw NaN sign and payload
-		//   encodings, so two tuple keys the index happily holds are ONE logical
-		//   value to values.CompareFloat64 (faithful to Double.compare). Storage
-		//   identity finer than logical equality means eliding emits two rows
-		//   where DISTINCT emits one.
-		//
-		// Together those two are the index's EXEMPT SET, and the proof this
-		// clause needs is that the exempt set is EMPTY ON THIS STREAM. That is a
-		// fact about the ROWS ARRIVING, not about the catalog, and reading it as
-		// a catalog question is what made this arm inert: the SQL DDL rejects a
-		// NOT NULL scalar column, so every SQL-expressible secondary unique index
-		// has a nullable key and the catalog-wide form is false for all of them.
-		//
-		// Two routes discharge it here, in strength order.
-		//
-		// R1, the catalog route: every key component declared NOT NULL and none
-		// FLOAT/DOUBLE, over the AUTHORITATIVE physical key component types — an
-		// Unknown type fails closed, because a visible literal cannot substitute
-		// for missing metadata. Strongest and cheapest, and it stays unrelaxed:
-		// it is what fires for a record-layer API caller whose key CAN be NOT
-		// NULL. An arm that only fires once this predicate is widened is a wrong
-		// arm, not a too-strict predicate.
-		//
-		// R2, the predicate route: a NULL-rejecting conjunct on every key column,
-		// strictly between the scan and this DISTINCT, empties the NULL half of
-		// the exempt set on this stream even though the catalog permits NULLs.
-		// The FLOAT/DOUBLE half is NOT overridable and is not overridden — a
-		// predicate that rejects NULL admits every NaN encoding.
-		//
-		// R2's soundness rests entirely on three-valued semantics: the row whose
-		// key column is NULL evaluates the conjunct to UNKNOWN and is DROPPED by
-		// the filter executor, not passed through as TRUE.
-		//
-		// The THIRD outcome — R3 — is what happens when neither route
-		// discharges it. The obligation is not abandoned; it is redirected. The
-		// index still guarantees at most one row per NON-exempt key value, so
-		// the operator is kept and narrowed to dedup exactly the exempt subset.
-		// That claim needs nothing about the stream, so this candidate is
-		// remembered unconditionally and used if no other candidate proves
-		// better.
-		//
-		// All three arguments are stated in the index's own KEY COLUMN ORDER,
-		// and the gate reads them POSITIONALLY — component i's declared type is
-		// paired with component i's stream evidence. keyColumns comes from
-		// candidatePlainFieldColumnsForShortcut and the types from the same
-		// candidate's GetKeyComponentTypes, so the two are the same list read
-		// twice; nullRejectionPerKeyColumn is built by walking keyColumns in
-		// order for exactly that reason. A source that supplied either in some
-		// other order would not be caught here, which is why neither is ever
-		// re-ordered, filtered, or compacted between here and the candidate.
-		if !properties.SecondaryUniqueKeyEnforcedOnStream(
-			keyComponentTypesOf(candidate), len(keyColumns),
-			nullRejectionPerKeyColumn(keyColumns, layoutType, nullRejected),
-		) {
+		if !secondaryUniqueKeyEnforced(candidate, keyColumns, layoutType, nullRejected) {
 			if residual.IndexName == "" {
 				residual = secondaryUniqueProof{
 					IndexName:   candidate.CandidateName(),
@@ -288,6 +115,215 @@ func secondaryUniqueEliminationProof(
 		}
 	}
 	return residual
+}
+
+// secondaryUniqueProofGatesOpen reports whether the planning run may prove
+// anything from an index's declared uniqueness at all.
+func secondaryUniqueProofGatesOpen(ctx PlanContext) bool {
+	// Clause 1, first half. "It is a match candidate, therefore the store called
+	// it READABLE" holds only on planning runs that ASKED. Go's filter is fed by
+	// the SELECT and DML generator paths; every other entry point — the
+	// metadata-only harness, offline tools, rule unit tests — leaves the
+	// configuration at its zero value, which permits every index to be scanned
+	// and asserts nothing about any index's state. Java needs no equivalent
+	// because its filter has no unstated callers.
+	//
+	// The demand is therefore for AFFIRMATIVE evidence, not for the absence of
+	// contrary evidence: a run that never consulted a store may still plan an
+	// index scan, but it may not prove anything from an index's declared
+	// uniqueness. That makes every unwritten planning path safe by construction
+	// rather than safe by everyone remembering to thread a config field.
+	//
+	// THE CEILING ON TESTING THIS, stated because the alternative is someone
+	// reading the branch as untested. The DECLINE below cannot be reached
+	// through the live SQL/FDB path, and that is a fact about the generator
+	// rather than a gap in coverage: cascadesGenerator.fetchIndexStateSnapshot
+	// reads states through FDBRecordStore.PeekIndexStates, which iterates the
+	// METADATA's indexes and defaults an absent entry to READABLE. The snapshot
+	// is therefore DENSE — exactly one entry per metadata index — so a schema
+	// that has a unique index to prove anything from can never produce the empty
+	// map readableIndexesFrom turns into UNKNOWN. The only route to UNKNOWN
+	// there is a schema with no indexes at all, where there is nothing to prove.
+	//
+	// So the decline is pinned at unit level and the FDB path pins only the
+	// POSITIVE direction — that states ARE established there, observable as the
+	// proof firing at all. Switching the snapshot to the raw index-state
+	// subspace, whose domain is whatever keys happen to exist rather than what
+	// the metadata names, would make the map empty on a healthy fresh store and
+	// silently turn every R2/R3 off everywhere. Losing an optimization is not a
+	// wrong answer, so nothing would fail on correctness; what catches it is the
+	// sqldriver probe's narrowed-by assertions, plus the density fact pinned
+	// directly at its source in store_api_test.go.
+	if !ctx.GetPlannerConfiguration().ReadableIndexes.IndexStatesEstablished() {
+		return false
+	}
+	// The proof is a statement about an INSTANT, so it licenses nothing unless
+	// the whole result is produced at ONE read version.
+	//
+	// A secondary UNIQUE index guarantees at most one row per key value at any
+	// single read version. A paged auto-commit statement spans many: each page
+	// runs its own transaction (cascades_generator.go's fetchPage, when no
+	// explicit transaction was captured), so between pages a value may be
+	// deleted from one row and re-inserted on another with a higher key. The
+	// index is never violated at any instant, and the value is emitted twice.
+	//
+	// BOTH routes are withheld, not just full elision. R3 narrows retention to
+	// the exempt subset, so a non-exempt value — the ordinary case — is
+	// retained nowhere and duplicates across the page boundary exactly as the
+	// elided plan does.
+	//
+	// The PRIMARY-KEY arm beside this one is deliberately NOT gated, and the
+	// asymmetry is the whole reason this clause is specific to the secondary
+	// arm: a primary key IS the row's identity, so a row that moved carries a
+	// different value and cannot duplicate one already emitted. Only a
+	// SECONDARY unique value can migrate to a new identity and be seen twice.
+	//
+	// This is not a Java parity question — Java never draws this proof at all
+	// — and it is not a general property of pagination: the full hash DISTINCT
+	// keeps deduplicating across pages, which is precisely the guarantee the
+	// elision would otherwise remove.
+	if !ctx.GetPlannerConfiguration().SingleReadVersion {
+		return false
+	}
+	return true
+}
+
+// secondaryUniqueCandidateKeyColumns discharges clauses 1-7 for one candidate
+// and returns its plain key columns; ok is false when it proves nothing.
+func secondaryUniqueCandidateKeyColumns(
+	candidate MatchCandidate,
+	recordType string,
+	layoutType values.Type,
+	projectedOrds map[int]struct{},
+) (keyColumns []string, ok bool) {
+	// Clause 1, second half.
+	if candidate == nil {
+		return nil, false
+	}
+	// Clause 2 — the declared intent.
+	if !candidate.IsUnique() {
+		return nil, false
+	}
+	// Clause 7, candidate side: a candidate spanning several record types
+	// makes no statement about this stream's single type.
+	candidateTypes := candidate.GetRecordTypes()
+	if len(candidateTypes) != 1 || candidateTypes[0] != recordType {
+		return nil, false
+	}
+	// Clauses 3 and 4. The authority is the shared cardinality gate, NOT
+	// createsDuplicates directly: createsDuplicates answers only the fan-out
+	// question, while the gate additionally refuses a candidate whose
+	// traversal was rejected (scalar nesting, unsupported FAN_OUT shape,
+	// inconsistent metadata) and a SPARSE candidate carrying a stored
+	// predicate. Reaching for the narrow signal where the codebase already
+	// has the affirmative one is how a second admission authority is born.
+	//
+	// Fan-out (clause 3): UNIQUE on a fan-out index constrains index
+	// ENTRIES, and a record whose repeated field is empty produces no entry
+	// at all, so the key says nothing about base-row distinctness. This
+	// covers the nested-under-a-repeated-parent case a leaf's own FanType
+	// does not reveal.
+	//
+	// Sparseness (clause 4) is the one failure whose consequence is WRONG
+	// ROWS and whose cause is invisible in the index's key definition: a
+	// WHERE-filtered index omits every record its stored predicate rejects,
+	// so its UNIQUE declaration constrains only the rows the predicate
+	// ADMITS and says nothing whatever about the excluded rows, which may
+	// hold arbitrarily many duplicates of an admitted value.
+	if !candidatePreservesBaseRecordCardinality(candidate) {
+		return nil, false
+	}
+	// Clause 5. The key columns must BE the columns, not a derived value:
+	// a unique index over f(col) says nothing about col. plainFieldColumns
+	// refuses any function-keyed component and any root key expression whose
+	// top-level scalar fields do not match the declared column names.
+	var plain bool
+	keyColumns, plain = candidatePlainFieldColumnsForShortcut(candidate)
+	if !plain || len(keyColumns) == 0 {
+		return nil, false
+	}
+	// Clause 6. Every key column must be projected as a BARE, top-level
+	// field, resolved to an ordinal in THIS layout. Two distinct failures
+	// are prevented: a many-to-one projection (f(pk)) being credited as
+	// injective, and a same-named column from a DIFFERENT source being
+	// credited as covering this one's key.
+	if !uniqueKeysCovered(keyColumns, layoutType, projectedOrds) {
+		return nil, false
+	}
+	return keyColumns, true
+}
+
+// secondaryUniqueKeyEnforced discharges clause 8 for a candidate that
+// satisfies clauses 1-7: whether the index's exempt set is empty on this stream.
+func secondaryUniqueKeyEnforced(
+	candidate MatchCandidate,
+	keyColumns []string,
+	layoutType values.Type,
+	nullRejected map[int]struct{},
+) bool {
+	// Clause 8. A unique STORAGE key is not yet a unique LOGICAL row, and it
+	// fails in two opposite directions:
+	//
+	//   NULL — under NULLS DISTINCT the uniqueness check is skipped when an
+	//   indexed component is NULL, so one NULL prefix holds arbitrarily many
+	//   entries distinguished only by their appended primary key. A UNIQUE
+	//   index on a nullable column permits (NULL),(NULL),(NULL) while
+	//   SELECT DISTINCT col must return one row.
+	//
+	//   FLOAT/DOUBLE — FDB preserves distinct raw NaN sign and payload
+	//   encodings, so two tuple keys the index happily holds are ONE logical
+	//   value to values.CompareFloat64 (faithful to Double.compare). Storage
+	//   identity finer than logical equality means eliding emits two rows
+	//   where DISTINCT emits one.
+	//
+	// Together those two are the index's EXEMPT SET, and the proof this
+	// clause needs is that the exempt set is EMPTY ON THIS STREAM. That is a
+	// fact about the ROWS ARRIVING, not about the catalog, and reading it as
+	// a catalog question is what made this arm inert: the SQL DDL rejects a
+	// NOT NULL scalar column, so every SQL-expressible secondary unique index
+	// has a nullable key and the catalog-wide form is false for all of them.
+	//
+	// Two routes discharge it here, in strength order.
+	//
+	// R1, the catalog route: every key component declared NOT NULL and none
+	// FLOAT/DOUBLE, over the AUTHORITATIVE physical key component types — an
+	// Unknown type fails closed, because a visible literal cannot substitute
+	// for missing metadata. Strongest and cheapest, and it stays unrelaxed:
+	// it is what fires for a record-layer API caller whose key CAN be NOT
+	// NULL. An arm that only fires once this predicate is widened is a wrong
+	// arm, not a too-strict predicate.
+	//
+	// R2, the predicate route: a NULL-rejecting conjunct on every key column,
+	// strictly between the scan and this DISTINCT, empties the NULL half of
+	// the exempt set on this stream even though the catalog permits NULLs.
+	// The FLOAT/DOUBLE half is NOT overridable and is not overridden — a
+	// predicate that rejects NULL admits every NaN encoding.
+	//
+	// R2's soundness rests entirely on three-valued semantics: the row whose
+	// key column is NULL evaluates the conjunct to UNKNOWN and is DROPPED by
+	// the filter executor, not passed through as TRUE.
+	//
+	// The THIRD outcome — R3 — is what happens when neither route
+	// discharges it. The obligation is not abandoned; it is redirected. The
+	// index still guarantees at most one row per NON-exempt key value, so
+	// the operator is kept and narrowed to dedup exactly the exempt subset.
+	// That claim needs nothing about the stream, so this candidate is
+	// remembered unconditionally and used if no other candidate proves
+	// better.
+	//
+	// All three arguments are stated in the index's own KEY COLUMN ORDER,
+	// and the gate reads them POSITIONALLY — component i's declared type is
+	// paired with component i's stream evidence. keyColumns comes from
+	// candidatePlainFieldColumnsForShortcut and the types from the same
+	// candidate's GetKeyComponentTypes, so the two are the same list read
+	// twice; nullRejectionPerKeyColumn is built by walking keyColumns in
+	// order for exactly that reason. A source that supplied either in some
+	// other order would not be caught here, which is why neither is ever
+	// re-ordered, filtered, or compacted between here and the candidate.
+	return properties.SecondaryUniqueKeyEnforcedOnStream(
+		keyComponentTypesOf(candidate), len(keyColumns),
+		nullRejectionPerKeyColumn(keyColumns, layoutType, nullRejected),
+	)
 }
 
 // secondaryUniqueProof is clause 8's three-way answer.

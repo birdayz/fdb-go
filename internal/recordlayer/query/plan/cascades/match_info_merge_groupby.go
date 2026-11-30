@@ -92,57 +92,114 @@ func pullUpChildGroupByMappings(
 		candidateExpressionCorrelations = expressions.GetCorrelatedToOfExpression(candidateExpression)
 	}
 
-	pullMatched := func(
-		input *BiMap[values.Value, values.Value],
-	) (*BiMap[values.Value, values.Value], bool) {
-		output := NewValueBiMap()
-		ok := true
-		input.Range(func(queryValue, candidateValue values.Value) bool {
-			pulledQuery, queryOK := pullUpGroupByValue(
-				queryValue,
-				queryResult,
-				queryAlias,
-				matchedQueryConstantAliases,
-			)
-			candidateConstantAliases := differenceCorrelationSets(
-				values.GetCorrelatedToWithoutChildrenOfValue(candidateValue),
-				candidateExpressionCorrelations,
-			)
-			pulledCandidate, candidateOK := pullUpGroupByValue(
-				candidateValue,
-				candidateResult,
-				candidateAlias,
-				candidateConstantAliases,
-			)
-			if !queryOK || !candidateOK {
-				ok = false
-				return false
-			}
-			if pulledQuery != nil && pulledCandidate != nil {
-				ok = putValueBiMapChecked(
-					output,
-					pulledQuery,
-					pulledCandidate,
-				)
-			}
-			return ok
-		})
-		return output, ok
+	pull := &groupByChildPull{
+		queryResult:                     queryResult,
+		queryAlias:                      queryAlias,
+		candidateResult:                 candidateResult,
+		candidateAlias:                  candidateAlias,
+		queryExpressionCorrelations:     queryExpressionCorrelations,
+		matchedQueryConstantAliases:     matchedQueryConstantAliases,
+		candidateExpressionCorrelations: candidateExpressionCorrelations,
 	}
 
-	unmatched := NewCorrValueBiMap()
-	unpullableUnmatched := false
-	unmatchedCollision := false
-	groupByMappings.UnmatchedAggregatesMap().Range(
+	unmatched, unpullableUnmatched, unmatchedCollision := pull.pullUnmatched(
+		groupByMappings.UnmatchedAggregatesMap(),
+	)
+	if unmatchedCollision {
+		return nil, false
+	}
+	if unpullableUnmatched {
+		return EmptyGroupByMappings(), true
+	}
+
+	matchedGroupings, ok := pull.pullMatched(
+		groupByMappings.MatchedGroupingsMap(),
+	)
+	if !ok {
+		return nil, false
+	}
+	matchedAggregates, ok := pull.pullMatched(
+		groupByMappings.MatchedAggregatesMap(),
+	)
+	if !ok {
+		return nil, false
+	}
+	return NewGroupByMappings(
+		matchedGroupings,
+		matchedAggregates,
+		unmatched,
+	), true
+}
+
+// groupByChildPull carries the query/candidate context for pulling one child's
+// group-by metadata up through its result values.
+type groupByChildPull struct {
+	queryResult                     values.Value
+	queryAlias                      values.CorrelationIdentifier
+	candidateResult                 values.Value
+	candidateAlias                  values.CorrelationIdentifier
+	queryExpressionCorrelations     map[values.CorrelationIdentifier]struct{}
+	matchedQueryConstantAliases     map[values.CorrelationIdentifier]struct{}
+	candidateExpressionCorrelations map[values.CorrelationIdentifier]struct{}
+}
+
+// pullMatched pulls every matched (query, candidate) value pair up.
+func (p *groupByChildPull) pullMatched(
+	input *BiMap[values.Value, values.Value],
+) (*BiMap[values.Value, values.Value], bool) {
+	output := NewValueBiMap()
+	ok := true
+	input.Range(func(queryValue, candidateValue values.Value) bool {
+		pulledQuery, queryOK := pullUpGroupByValue(
+			queryValue,
+			p.queryResult,
+			p.queryAlias,
+			p.matchedQueryConstantAliases,
+		)
+		candidateConstantAliases := differenceCorrelationSets(
+			values.GetCorrelatedToWithoutChildrenOfValue(candidateValue),
+			p.candidateExpressionCorrelations,
+		)
+		pulledCandidate, candidateOK := pullUpGroupByValue(
+			candidateValue,
+			p.candidateResult,
+			p.candidateAlias,
+			candidateConstantAliases,
+		)
+		if !queryOK || !candidateOK {
+			ok = false
+			return false
+		}
+		if pulledQuery != nil && pulledCandidate != nil {
+			ok = putValueBiMapChecked(
+				output,
+				pulledQuery,
+				pulledCandidate,
+			)
+		}
+		return ok
+	})
+	return output, ok
+}
+
+// pullUnmatched pulls every unmatched aggregate up; it reports whether one was
+// unpullable (the child's mappings are then discarded) or collided (failure).
+func (p *groupByChildPull) pullUnmatched(
+	input *BiMap[values.CorrelationIdentifier, values.Value],
+) (unmatched *BiMap[values.CorrelationIdentifier, values.Value], unpullableUnmatched bool, unmatchedCollision bool) {
+	unmatched = NewCorrValueBiMap()
+	unpullableUnmatched = false
+	unmatchedCollision = false
+	input.Range(
 		func(alias values.CorrelationIdentifier, queryValue values.Value) bool {
 			constantAliases := differenceCorrelationSets(
 				values.GetCorrelatedToWithoutChildrenOfValue(queryValue),
-				queryExpressionCorrelations,
+				p.queryExpressionCorrelations,
 			)
 			pulledQuery, pullOK := pullUpGroupByValue(
 				queryValue,
-				queryResult,
-				queryAlias,
+				p.queryResult,
+				p.queryAlias,
 				constantAliases,
 			)
 			if !pullOK {
@@ -166,30 +223,7 @@ func pullUpChildGroupByMappings(
 			return true
 		},
 	)
-	if unmatchedCollision {
-		return nil, false
-	}
-	if unpullableUnmatched {
-		return EmptyGroupByMappings(), true
-	}
-
-	matchedGroupings, ok := pullMatched(
-		groupByMappings.MatchedGroupingsMap(),
-	)
-	if !ok {
-		return nil, false
-	}
-	matchedAggregates, ok := pullMatched(
-		groupByMappings.MatchedAggregatesMap(),
-	)
-	if !ok {
-		return nil, false
-	}
-	return NewGroupByMappings(
-		matchedGroupings,
-		matchedAggregates,
-		unmatched,
-	), true
+	return unmatched, unpullableUnmatched, unmatchedCollision
 }
 
 func copyCorrelationSet(

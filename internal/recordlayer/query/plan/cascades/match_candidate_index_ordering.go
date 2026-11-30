@@ -9,6 +9,7 @@
 package cascades
 
 import (
+	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
 	"fdb.dev/internal/recordlayer/query/plan/plans"
 )
@@ -424,168 +425,214 @@ func (c *ValueIndexScanMatchCandidate) ComputeMatchedOrderingParts(
 	}
 	regularInfo := matchInfo.GetRegularMatchInfo()
 	bindings := regularInfo.GetParameterBindingMap()
-	prefix := c.ComputeBoundParameterPrefixMap(bindings)
-	duplicateProducingColumns := c.duplicateProducingColumns()
-
-	var parts []*MatchedOrderingPart
-	// Signed-zero-widened equality can claim its own order but not carry a
-	// suffix, even when it fills the last index coordinate.
-	suffixCarried := true
-	// The suffix requires every key position passed, including pinned fan-out.
-	passed := 0
+	scan := &matchedOrderingScan{
+		c:        c,
+		bindings: bindings,
+		prefix:   c.ComputeBoundParameterPrefixMap(bindings),
+		// Signed-zero-widened equality can claim its own order but not carry a
+		// suffix, even when it fills the last index coordinate.
+		suffixCarried: true,
+		isReverse:     isReverse,
+	}
+	scan.duplicateProducingColumns = c.duplicateProducingColumns()
 	// Share physical float classification with the plan-side splitKeyOrder.
-	columnCouldBeFloat := plans.IndexColumnCouldBeFloat(c.keyComponentTypes, c.orderingKeyLayout(), c.floatQuestionColumnNames(), duplicateProducingColumns)
+	scan.columnCouldBeFloat = plans.IndexColumnCouldBeFloat(c.keyComponentTypes, c.orderingKeyLayout(), c.floatQuestionColumnNames(), scan.duplicateProducingColumns)
 	for _, paramID := range sortParameterIDs {
-		idx := -1
-		for i, alias := range c.sargableAliases {
-			if alias == paramID {
-				idx = i
-				break
-			}
-		}
-		if idx < 0 || idx >= len(c.columnNames) {
+		if !scan.extendWithParameter(paramID) {
 			break
-		}
-
-		cr := bindings[paramID]
-		// Java skips equality-pinned exploded elements; ranges stop ordering.
-		// Widened signed-zero equality cannot carry a suffix either.
-		if duplicateProducingColumns[idx] {
-			if plans.EqualityPinsSinglePhysicalKeyOnColumn(prefix[paramID], columnCouldBeFloat(idx)) {
-				passed++
-				continue
-			}
-			break
-		}
-
-		// Use the candidate's column Value (FieldValue, or
-		// CardinalityValue(FieldValue) for a function-keyed column) so the
-		// ordering part carries the SAME Value the query's sort key does —
-		// resolved against the record row layout it indexes, so the key states
-		// a column identity rather than a display name.
-		// An ordering claim terminates at a coordinate whose physical key order
-		// is not its logical order. A FLOAT/DOUBLE column is such a coordinate:
-		// NaN payloads pack into two disjoint blocks (negative NaN before -Inf,
-		// positive NaN after +Inf) while the comparator ranks every NaN equal
-		// and greatest. Stop before emitting it — and, because the loop stops,
-		// the PK-suffix continuation below is skipped too, which is required:
-		// all NaNs are ONE logical tie class split across two physical ranges,
-		// so no later column is ordered within that tie.
-		//
-		// A coordinate PINNED to one physical key is exempt, float or not: it
-		// is FIXED, not sorted, so it claims no order and the columns after it
-		// stay claimable. The duplicate-producing arm above does NOT cover this
-		// — it is gated on duplicateProducingColumns[idx] and never sees an
-		// ordinary column. Ask the plan-side authorities instead — the same
-		// EqualityBoundCoordinateClaimsOwnOrder / EqualityPinsSinglePhysicalKey
-		// OnColumn pair splitKeyOrder consults, fed the same per-coordinate
-		// type answer (IndexColumnCouldBeFloat) — so the two derivations
-		// classify every coordinate alike: a widened equality claims its own
-		// order on both sides (SORTED there), a pinned equality is FIXED on both
-		// sides even after a widened one, and nothing after a widened
-		// coordinate is claimed sorted on either.
-		//
-		// TWO questions, deliberately asked separately, because a signed-zero
-		// float equality answers them differently and answering both with one
-		// predicate is what previously cost this coordinate its own claim:
-		//
-		//   claimsOwnOrder  — may THIS column be emitted as an ordering part?
-		//   carriesTheSuffix — may LATER columns claim order THROUGH it?
-		//
-		// A zero-valued float equality spans BOTH signed zeros. It therefore
-		// pins no single key and cannot carry the suffix (a later column
-		// restarts at the block boundary), yet the executor's range set opens
-		// the two zero blocks in KEY ORDER — reversed wholesale under a reverse
-		// scan. So it claims its own order while terminating the suffix.
-		//
-		// That enumeration order is the WHOLE ground. Do not reason instead that
-		// the admitted rows share one logical value and so satisfy any ORDER BY:
-		// the predicate comparator and the sort comparator disagree on signed
-		// zeros by design (see plans.EqualityBoundCoordinateClaimsOwnOrder), so
-		// the claim is directional and a DESC request is not free.
-		canExtend := c.keyColumnCanExtendOrderingClaim(idx)
-		claimsOwnOrder := plans.EqualityBoundCoordinateClaimsOwnOrder(cr) || canExtend
-		// canExtend ("this column is not a float") still short-circuits: a
-		// non-float coordinate has no signed zero, so it carries the suffix
-		// whether it is equality-bound or merely sorted.
-		//
-		// A FLOAT coordinate must prove it pins, and the operand alone cannot
-		// prove it. An IN-list binding arrives UNKNOWN-typed, which the
-		// operand-only predicate reads as "not a float" and pins on — so the
-		// per-binding leg advertised a PK order the runtime signed-zero widening
-		// does not deliver. Ask the column-aware authority, the same one the
-		// plans-side derivation asks per coordinate (splitKeyOrder's pins), so
-		// neither half can classify this coordinate differently from the other.
-		pinsOneKey := plans.EqualityPinsSinglePhysicalKeyOnColumn(cr, columnCouldBeFloat(idx))
-		carriesTheSuffix := canExtend || pinsOneKey
-		// Past a coordinate that does not carry the suffix, only a coordinate
-		// PINNED to one physical key may still be emitted: every admitted row
-		// carries its one value within every block of the widened coordinate,
-		// so it is FIXED everywhere in the stream (`d = 0.0 AND b = 1` binds B
-		// FIXED; the plan-side rich form says the same). A coordinate that is
-		// merely sorted, or itself widened, restarts at each block boundary and
-		// is not ordered across the stream, so it ends the claim here — and the
-		// PK suffix stays refused (suffixCarried) whatever follows.
-		if !suffixCarried && !pinsOneKey {
-			break
-		}
-		if !claimsOwnOrder {
-			break
-		}
-
-		colValue := c.orderingColumnValue(idx)
-		if colValue == nil {
-			break
-		}
-
-		// A plain column orders tuple-naturally; an order-wrapped column
-		// orders in its function's direction (forward scan), flipped whole —
-		// direction and null placement together — under a reverse scan.
-		sortOrder := c.columnMatchedSortOrder(idx, isReverse)
-
-		parts = append(parts, NewMatchedOrderingPart(paramID, colValue, cr, sortOrder))
-		passed++
-
-		// Emitted, but nothing may claim order THROUGH it. Recording the
-		// refusal AFTER the append rather than breaking before it is the whole
-		// point of the split: the coordinate keeps its own claim. The PK
-		// suffix, however, must be refused — the equality spans two physical
-		// blocks, so a later sorted column restarts at the boundary and is not
-		// ordered across them (do not call this a "tie class": for signed zeros
-		// the two comparators disagree, so the admitted rows are two sort
-		// values, not one) — and the loop continuing for pinned coordinates
-		// does not refuse it either: the gate below counts emitted parts
-		// against the key length, and a fully pinned tail fills that count.
-		if !carriesTheSuffix {
-			suffixCarried = false
 		}
 	}
 
 	// Go synthesizes Java's full-key PK placeholders only after the whole key
 	// carries suffix order; trimming affects order, not universal-index storage.
-	if passed == len(c.columnNames) && suffixCarried {
-		for _, col := range plans.TrimmedPKSuffix(c.trimmableKeyColumnNames(), c.pkColumnNames) {
-			// The suffix terminates on the same rule as the key columns: a
-			// FLOAT/DOUBLE PK column cannot extend the claim.
-			if !values.ColumnCanExtendOrderingClaim(c.orderingKeyLayout(), col) {
-				break
-			}
-			colValue := c.bakeOrderingColumn(col)
-			if colValue == nil {
-				break
-			}
-			sortOrder := MatchedSortOrderAscending
-			if isReverse {
-				sortOrder = MatchedSortOrderDescending
-			}
-			// PK parts have no sargable alias by design; the parameter id
-			// is only informational on MatchedOrderingPart (no production
-			// consumer reads it), so a fresh identifier is used.
-			parts = append(parts, NewMatchedOrderingPart(
-				values.UniqueCorrelationIdentifier(), colValue, nil, sortOrder))
+	if scan.passed == len(c.columnNames) && scan.suffixCarried {
+		scan.appendPKSuffixParts()
+	}
+	return scan.parts
+}
+
+// matchedOrderingScan is the mutable state of one ComputeMatchedOrderingParts
+// walk over the sort parameters.
+type matchedOrderingScan struct {
+	c                         *ValueIndexScanMatchCandidate
+	bindings                  map[values.CorrelationIdentifier]*predicates.ComparisonRange
+	prefix                    map[values.CorrelationIdentifier]*predicates.ComparisonRange
+	duplicateProducingColumns []bool
+	columnCouldBeFloat        func(int) bool
+	isReverse                 bool
+	parts                     []*MatchedOrderingPart
+	suffixCarried             bool
+	// The suffix requires every key position passed, including pinned fan-out.
+	passed int
+}
+
+// extendWithParameter processes one sort parameter and reports whether the
+// walk continues to the next one.
+func (s *matchedOrderingScan) extendWithParameter(paramID values.CorrelationIdentifier) bool {
+	c := s.c
+	idx := -1
+	for i, alias := range c.sargableAliases {
+		if alias == paramID {
+			idx = i
+			break
 		}
 	}
-	return parts
+	if idx < 0 || idx >= len(c.columnNames) {
+		return false
+	}
+
+	cr := s.bindings[paramID]
+	// Java skips equality-pinned exploded elements; ranges stop ordering.
+	// Widened signed-zero equality cannot carry a suffix either.
+	if s.duplicateProducingColumns[idx] {
+		if plans.EqualityPinsSinglePhysicalKeyOnColumn(s.prefix[paramID], s.columnCouldBeFloat(idx)) {
+			s.passed++
+			return true
+		}
+		return false
+	}
+
+	return s.claimParameter(paramID, idx, cr)
+}
+
+// claimParameter classifies one resolved sort parameter and emits its ordering
+// part when the claim may extend; it reports whether the walk continues.
+func (s *matchedOrderingScan) claimParameter(paramID values.CorrelationIdentifier, idx int, cr *predicates.ComparisonRange) bool {
+	c := s.c
+	// Use the candidate's column Value (FieldValue, or
+	// CardinalityValue(FieldValue) for a function-keyed column) so the
+	// ordering part carries the SAME Value the query's sort key does —
+	// resolved against the record row layout it indexes, so the key states
+	// a column identity rather than a display name.
+	// An ordering claim terminates at a coordinate whose physical key order
+	// is not its logical order. A FLOAT/DOUBLE column is such a coordinate:
+	// NaN payloads pack into two disjoint blocks (negative NaN before -Inf,
+	// positive NaN after +Inf) while the comparator ranks every NaN equal
+	// and greatest. Stop before emitting it — and, because the loop stops,
+	// the PK-suffix continuation below is skipped too, which is required:
+	// all NaNs are ONE logical tie class split across two physical ranges,
+	// so no later column is ordered within that tie.
+	//
+	// A coordinate PINNED to one physical key is exempt, float or not: it
+	// is FIXED, not sorted, so it claims no order and the columns after it
+	// stay claimable. The duplicate-producing arm above does NOT cover this
+	// — it is gated on duplicateProducingColumns[idx] and never sees an
+	// ordinary column. Ask the plan-side authorities instead — the same
+	// EqualityBoundCoordinateClaimsOwnOrder / EqualityPinsSinglePhysicalKey
+	// OnColumn pair splitKeyOrder consults, fed the same per-coordinate
+	// type answer (IndexColumnCouldBeFloat) — so the two derivations
+	// classify every coordinate alike: a widened equality claims its own
+	// order on both sides (SORTED there), a pinned equality is FIXED on both
+	// sides even after a widened one, and nothing after a widened
+	// coordinate is claimed sorted on either.
+	//
+	// TWO questions, deliberately asked separately, because a signed-zero
+	// float equality answers them differently and answering both with one
+	// predicate is what previously cost this coordinate its own claim:
+	//
+	//   claimsOwnOrder  — may THIS column be emitted as an ordering part?
+	//   carriesTheSuffix — may LATER columns claim order THROUGH it?
+	//
+	// A zero-valued float equality spans BOTH signed zeros. It therefore
+	// pins no single key and cannot carry the suffix (a later column
+	// restarts at the block boundary), yet the executor's range set opens
+	// the two zero blocks in KEY ORDER — reversed wholesale under a reverse
+	// scan. So it claims its own order while terminating the suffix.
+	//
+	// That enumeration order is the WHOLE ground. Do not reason instead that
+	// the admitted rows share one logical value and so satisfy any ORDER BY:
+	// the predicate comparator and the sort comparator disagree on signed
+	// zeros by design (see plans.EqualityBoundCoordinateClaimsOwnOrder), so
+	// the claim is directional and a DESC request is not free.
+	canExtend := c.keyColumnCanExtendOrderingClaim(idx)
+	claimsOwnOrder := plans.EqualityBoundCoordinateClaimsOwnOrder(cr) || canExtend
+	// canExtend ("this column is not a float") still short-circuits: a
+	// non-float coordinate has no signed zero, so it carries the suffix
+	// whether it is equality-bound or merely sorted.
+	//
+	// A FLOAT coordinate must prove it pins, and the operand alone cannot
+	// prove it. An IN-list binding arrives UNKNOWN-typed, which the
+	// operand-only predicate reads as "not a float" and pins on — so the
+	// per-binding leg advertised a PK order the runtime signed-zero widening
+	// does not deliver. Ask the column-aware authority, the same one the
+	// plans-side derivation asks per coordinate (splitKeyOrder's pins), so
+	// neither half can classify this coordinate differently from the other.
+	pinsOneKey := plans.EqualityPinsSinglePhysicalKeyOnColumn(cr, s.columnCouldBeFloat(idx))
+	carriesTheSuffix := canExtend || pinsOneKey
+	// Past a coordinate that does not carry the suffix, only a coordinate
+	// PINNED to one physical key may still be emitted: every admitted row
+	// carries its one value within every block of the widened coordinate,
+	// so it is FIXED everywhere in the stream (`d = 0.0 AND b = 1` binds B
+	// FIXED; the plan-side rich form says the same). A coordinate that is
+	// merely sorted, or itself widened, restarts at each block boundary and
+	// is not ordered across the stream, so it ends the claim here — and the
+	// PK suffix stays refused (suffixCarried) whatever follows.
+	if !s.suffixCarried && !pinsOneKey {
+		return false
+	}
+	if !claimsOwnOrder {
+		return false
+	}
+
+	return s.emitOrderingPart(paramID, idx, cr, carriesTheSuffix)
+}
+
+// emitOrderingPart emits the ordering part of a coordinate that may claim its
+// own order; it reports whether the walk continues.
+func (s *matchedOrderingScan) emitOrderingPart(paramID values.CorrelationIdentifier, idx int, cr *predicates.ComparisonRange, carriesTheSuffix bool) bool {
+	c := s.c
+	colValue := c.orderingColumnValue(idx)
+	if colValue == nil {
+		return false
+	}
+
+	// A plain column orders tuple-naturally; an order-wrapped column
+	// orders in its function's direction (forward scan), flipped whole —
+	// direction and null placement together — under a reverse scan.
+	sortOrder := c.columnMatchedSortOrder(idx, s.isReverse)
+
+	s.parts = append(s.parts, NewMatchedOrderingPart(paramID, colValue, cr, sortOrder))
+	s.passed++
+
+	// Emitted, but nothing may claim order THROUGH it. Recording the
+	// refusal AFTER the append rather than breaking before it is the whole
+	// point of the split: the coordinate keeps its own claim. The PK
+	// suffix, however, must be refused — the equality spans two physical
+	// blocks, so a later sorted column restarts at the boundary and is not
+	// ordered across them (do not call this a "tie class": for signed zeros
+	// the two comparators disagree, so the admitted rows are two sort
+	// values, not one) — and the loop continuing for pinned coordinates
+	// does not refuse it either: the gate below counts emitted parts
+	// against the key length, and a fully pinned tail fills that count.
+	if !carriesTheSuffix {
+		s.suffixCarried = false
+	}
+	return true
+}
+
+// appendPKSuffixParts appends the trimmed primary-key suffix parts.
+func (s *matchedOrderingScan) appendPKSuffixParts() {
+	c := s.c
+	for _, col := range plans.TrimmedPKSuffix(c.trimmableKeyColumnNames(), c.pkColumnNames) {
+		// The suffix terminates on the same rule as the key columns: a
+		// FLOAT/DOUBLE PK column cannot extend the claim.
+		if !values.ColumnCanExtendOrderingClaim(c.orderingKeyLayout(), col) {
+			break
+		}
+		colValue := c.bakeOrderingColumn(col)
+		if colValue == nil {
+			break
+		}
+		sortOrder := MatchedSortOrderAscending
+		if s.isReverse {
+			sortOrder = MatchedSortOrderDescending
+		}
+		// PK parts have no sargable alias by design; the parameter id
+		// is only informational on MatchedOrderingPart (no production
+		// consumer reads it), so a fresh identifier is used.
+		s.parts = append(s.parts, NewMatchedOrderingPart(
+			values.UniqueCorrelationIdentifier(), colValue, nil, sortOrder))
+	}
 }
 
 // orderingColumns states what each key column orders the scan plan by: a

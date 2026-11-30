@@ -234,22 +234,8 @@ func PhysicalEqualityShapeForComponent(
 
 	constant, isConstant := values.EvaluateConstant(cmp.Operand)
 	if isConstant && constant == nil {
-		if cmp.Type == predicates.ComparisonEquals {
-			return PhysicalEqualityComponentShape{
-				LogicalEquality:          true,
-				PhysicallyFixed:          true,
-				Unsatisfiable:            true,
-				SuccessfulSeekUpperBound: 1,
-				ProvenRowMultiplicity:    OfCardinality(0),
-			}
-		}
-		if cmp.Type == predicates.ComparisonNotDistinctFrom {
-			return PhysicalEqualityComponentShape{
-				LogicalEquality:          true,
-				PhysicallyFixed:          true,
-				SuccessfulSeekUpperBound: 1,
-				ProvenRowMultiplicity:    OfCardinality(1),
-			}
+		if shape, decided := physicalEqualityNullConstantShape(cmp.Type); decided {
+			return shape
 		}
 	}
 	if physicalEqualityTypeUnknown(physicalType) {
@@ -262,62 +248,7 @@ func PhysicalEqualityShapeForComponent(
 
 	usesFloatWire := physicalEqualityUsesFloatWire(effectiveType, constant, isConstant)
 	if isConstant {
-		if !usesFloatWire {
-			return PhysicalEqualityComponentShape{
-				LogicalEquality:          true,
-				PhysicallyFixed:          true,
-				SuccessfulSeekUpperBound: 1,
-				ProvenRowMultiplicity:    OfCardinality(1),
-			}
-		}
-		floating, ok := coercePhysicalEqualityFloat(constant, effectiveType)
-		if !ok {
-			// A constant that cannot be represented as the authoritative float
-			// wire type is not a physical-fixedness proof. Type checking normally
-			// prevents this shape; failing closed keeps hand-built plans sound.
-			return unknown
-		}
-		if math.IsNaN(floating) {
-			// Every NaN sign and payload is its own tuple key, in two blocks
-			// at the ends of the coordinate. A terminal NaN equality reads both
-			// blocks (the executor's NaN-block binder): two seeks, never
-			// physically fixed, and no row-count proof, since even a UNIQUE
-			// index holds one entry per NaN payload. A NaN followed by a
-			// constrained component would need a key filter across the blocks,
-			// which the binder refuses, so it stays unsupported here.
-			if terminalWidening {
-				return PhysicalEqualityComponentShape{
-					LogicalEquality:          true,
-					MayFanOut:                true,
-					SuccessfulSeekUpperBound: 2,
-					ProvenRowMultiplicity:    UnknownCardinality(),
-				}
-			}
-			unknown.UnsupportedKnownNaN = true
-			unknown.MayFanOut = true
-			return unknown
-		}
-		if floating == 0 {
-			seeks := int64(2)
-			if terminalWidening {
-				seeks = 1
-			}
-			return PhysicalEqualityComponentShape{
-				LogicalEquality:          true,
-				MayFanOut:                true,
-				PhysicallyFixed:          false,
-				SuccessfulSeekUpperBound: seeks,
-				ProvenRowMultiplicity:    OfCardinality(2),
-			}
-		}
-		// Finite nonzero values, subnormals, and infinities each have one
-		// physical tuple representation after authoritative-width coercion.
-		return PhysicalEqualityComponentShape{
-			LogicalEquality:          true,
-			PhysicallyFixed:          true,
-			SuccessfulSeekUpperBound: 1,
-			ProvenRowMultiplicity:    OfCardinality(1),
-		}
+		return physicalEqualityConstantShape(constant, effectiveType, usesFloatWire, terminalWidening, unknown)
 	}
 
 	if usesFloatWire || physicalEqualityTypeUnknown(effectiveType) {
@@ -337,6 +268,98 @@ func PhysicalEqualityShapeForComponent(
 	// A dynamic value against an authoritative non-float key cannot acquire a
 	// signed-zero branch. Its physical key remains fixed even when the RHS itself
 	// was declared Unknown.
+	return PhysicalEqualityComponentShape{
+		LogicalEquality:          true,
+		PhysicallyFixed:          true,
+		SuccessfulSeekUpperBound: 1,
+		ProvenRowMultiplicity:    OfCardinality(1),
+	}
+}
+
+// physicalEqualityNullConstantShape classifies an equality against a NULL
+// constant; decided is false when the comparison type is neither = nor
+// IS NOT DISTINCT FROM.
+func physicalEqualityNullConstantShape(cmpType predicates.ComparisonType) (shape PhysicalEqualityComponentShape, decided bool) {
+	if cmpType == predicates.ComparisonEquals {
+		return PhysicalEqualityComponentShape{
+			LogicalEquality:          true,
+			PhysicallyFixed:          true,
+			Unsatisfiable:            true,
+			SuccessfulSeekUpperBound: 1,
+			ProvenRowMultiplicity:    OfCardinality(0),
+		}, true
+	}
+	if cmpType == predicates.ComparisonNotDistinctFrom {
+		return PhysicalEqualityComponentShape{
+			LogicalEquality:          true,
+			PhysicallyFixed:          true,
+			SuccessfulSeekUpperBound: 1,
+			ProvenRowMultiplicity:    OfCardinality(1),
+		}, true
+	}
+	return PhysicalEqualityComponentShape{}, false
+}
+
+// physicalEqualityConstantShape classifies an equality against a known
+// non-NULL constant under an authoritative physical type; unknown is the
+// fail-closed shape.
+func physicalEqualityConstantShape(
+	constant any,
+	effectiveType values.Type,
+	usesFloatWire bool,
+	terminalWidening bool,
+	unknown PhysicalEqualityComponentShape,
+) PhysicalEqualityComponentShape {
+	if !usesFloatWire {
+		return PhysicalEqualityComponentShape{
+			LogicalEquality:          true,
+			PhysicallyFixed:          true,
+			SuccessfulSeekUpperBound: 1,
+			ProvenRowMultiplicity:    OfCardinality(1),
+		}
+	}
+	floating, ok := coercePhysicalEqualityFloat(constant, effectiveType)
+	if !ok {
+		// A constant that cannot be represented as the authoritative float
+		// wire type is not a physical-fixedness proof. Type checking normally
+		// prevents this shape; failing closed keeps hand-built plans sound.
+		return unknown
+	}
+	if math.IsNaN(floating) {
+		// Every NaN sign and payload is its own tuple key, in two blocks
+		// at the ends of the coordinate. A terminal NaN equality reads both
+		// blocks (the executor's NaN-block binder): two seeks, never
+		// physically fixed, and no row-count proof, since even a UNIQUE
+		// index holds one entry per NaN payload. A NaN followed by a
+		// constrained component would need a key filter across the blocks,
+		// which the binder refuses, so it stays unsupported here.
+		if terminalWidening {
+			return PhysicalEqualityComponentShape{
+				LogicalEquality:          true,
+				MayFanOut:                true,
+				SuccessfulSeekUpperBound: 2,
+				ProvenRowMultiplicity:    UnknownCardinality(),
+			}
+		}
+		unknown.UnsupportedKnownNaN = true
+		unknown.MayFanOut = true
+		return unknown
+	}
+	if floating == 0 {
+		seeks := int64(2)
+		if terminalWidening {
+			seeks = 1
+		}
+		return PhysicalEqualityComponentShape{
+			LogicalEquality:          true,
+			MayFanOut:                true,
+			PhysicallyFixed:          false,
+			SuccessfulSeekUpperBound: seeks,
+			ProvenRowMultiplicity:    OfCardinality(2),
+		}
+	}
+	// Finite nonzero values, subnormals, and infinities each have one
+	// physical tuple representation after authoritative-width coercion.
 	return PhysicalEqualityComponentShape{
 		LogicalEquality:          true,
 		PhysicallyFixed:          true,

@@ -95,23 +95,87 @@ func enumerateSelectSubsumptionPredicateAlternatives(
 		candidateSelect.GetQuantifiers()...,
 	)
 
+	if !selectSubsumptionPredicatesWellFormed(
+		originalQueryPredicates, translatedQueryPredicates, candidatePredicates,
+	) {
+		return true
+	}
+
+	groups := collectSelectSubsumptionPredicateGroups(
+		originalQueryPredicates, translatedQueryPredicates,
+		candidatePredicates, candidateQuantifiers, bindingAliasMap,
+	)
+
+	selectedMappings := make([][]*PredicateMapping, len(groups))
+	var enumerate func(int) bool
+	enumerate = func(depth int) bool {
+		if depth == len(groups) {
+			var mappingSnapshot []*PredicateMapping
+			for _, selected := range selectedMappings {
+				mappingSnapshot = append(mappingSnapshot, selected...)
+			}
+			return visit(func() (
+				map[values.CorrelationIdentifier]*predicates.ComparisonRange,
+				*PredicateMultiMap,
+				bool,
+			) {
+				return buildSelectSubsumptionPredicateAlternative(
+					originalQueryPredicates,
+					translatedQueryPredicates,
+					candidatePredicates,
+					mappingSnapshot,
+				)
+			})
+		}
+
+		for _, alternative := range groups[depth].alternatives {
+			selectedMappings[depth] = alternative
+			if !enumerate(depth + 1) {
+				return false
+			}
+		}
+		selectedMappings[depth] = nil
+		return true
+	}
+	return enumerate(0)
+}
+
+// selectSubsumptionPredicatesWellFormed reports whether every query-side and
+// candidate-side predicate is well formed for implication.
+func selectSubsumptionPredicatesWellFormed(
+	originalQueryPredicates []predicates.QueryPredicate,
+	translatedQueryPredicates []predicates.QueryPredicate,
+	candidatePredicates []predicates.QueryPredicate,
+) bool {
 	for predicateIndex := range originalQueryPredicates {
 		if !selectSubsumptionImplicationPredicateWellFormed(
 			originalQueryPredicates[predicateIndex],
 		) || !selectSubsumptionImplicationPredicateWellFormed(
 			translatedQueryPredicates[predicateIndex],
 		) {
-			return true
+			return false
 		}
 	}
 	for _, candidatePredicate := range candidatePredicates {
 		if !selectSubsumptionImplicationPredicateWellFormed(
 			candidatePredicate,
 		) {
-			return true
+			return false
 		}
 	}
+	return true
+}
 
+// collectSelectSubsumptionPredicateGroups groups the implied mappings by
+// candidate predicate identity, in first-discovery order, and computes each
+// group's alternatives.
+func collectSelectSubsumptionPredicateGroups(
+	originalQueryPredicates []predicates.QueryPredicate,
+	translatedQueryPredicates []predicates.QueryPredicate,
+	candidatePredicates []predicates.QueryPredicate,
+	candidateQuantifiers []expressions.Quantifier,
+	bindingAliasMap *AliasMap,
+) []selectSubsumptionPredicateCandidateGroup {
 	groups := make([]selectSubsumptionPredicateCandidateGroup, 0)
 	groupMappings := make([][]*PredicateMapping, 0)
 	groupIndexes := make(map[string]int, len(candidatePredicates))
@@ -172,39 +236,7 @@ func enumerateSelectSubsumptionPredicateAlternatives(
 			groupMappings[groupIndex],
 		)
 	}
-
-	selectedMappings := make([][]*PredicateMapping, len(groups))
-	var enumerate func(int) bool
-	enumerate = func(depth int) bool {
-		if depth == len(groups) {
-			var mappingSnapshot []*PredicateMapping
-			for _, selected := range selectedMappings {
-				mappingSnapshot = append(mappingSnapshot, selected...)
-			}
-			return visit(func() (
-				map[values.CorrelationIdentifier]*predicates.ComparisonRange,
-				*PredicateMultiMap,
-				bool,
-			) {
-				return buildSelectSubsumptionPredicateAlternative(
-					originalQueryPredicates,
-					translatedQueryPredicates,
-					candidatePredicates,
-					mappingSnapshot,
-				)
-			})
-		}
-
-		for _, alternative := range groups[depth].alternatives {
-			selectedMappings[depth] = alternative
-			if !enumerate(depth + 1) {
-				return false
-			}
-		}
-		selectedMappings[depth] = nil
-		return true
-	}
-	return enumerate(0)
+	return groups
 }
 
 // selectSubsumptionGroupAlternatives turns one candidate's mappings into the
@@ -311,9 +343,49 @@ func buildSelectSubsumptionPredicateAlternative(
 	}
 
 	predicateMapBuilder := NewPredicateMultiMapBuilder()
-	parameterBindingMap := make(map[values.CorrelationIdentifier]*predicates.ComparisonRange)
 	mappedQueryPredicates := make(map[string]struct{}, len(originalQueryPredicates))
 	coveredCandidatePredicates := make(map[string]struct{}, len(selectedMappings))
+
+	parameterBindingMap, ok := putSelectedSubsumptionMappings(
+		selectedMappings, predicateMapBuilder, mappedQueryPredicates, coveredCandidatePredicates,
+	)
+	if !ok {
+		return nil, nil, false
+	}
+
+	putResidualSubsumptionMappings(
+		originalQueryPredicates, translatedQueryPredicates, predicateMapBuilder, mappedQueryPredicates,
+	)
+
+	for _, candidatePredicate := range candidatePredicates {
+		candidateKey := predicateKey(candidatePredicate)
+		if _, covered := coveredCandidatePredicates[candidateKey]; covered {
+			continue
+		}
+		if !selectSubsumptionCandidatePredicateIsNonFiltering(
+			candidatePredicate,
+		) {
+			return nil, nil, false
+		}
+	}
+
+	predicateMap := predicateMapBuilder.BuildMaybe()
+	if predicateMap == nil {
+		return nil, nil, false
+	}
+	return parameterBindingMap, predicateMap, true
+}
+
+// putSelectedSubsumptionMappings records every selected candidate mapping and
+// merges their parameter bindings; ok is false when a mapping is malformed or
+// its bindings conflict.
+func putSelectedSubsumptionMappings(
+	selectedMappings []*PredicateMapping,
+	predicateMapBuilder *PredicateMultiMapBuilder,
+	mappedQueryPredicates map[string]struct{},
+	coveredCandidatePredicates map[string]struct{},
+) (map[values.CorrelationIdentifier]*predicates.ComparisonRange, bool) {
+	parameterBindingMap := make(map[values.CorrelationIdentifier]*predicates.ComparisonRange)
 
 	for _, mapping := range selectedMappings {
 		if mapping == nil ||
@@ -326,7 +398,7 @@ func buildSelectSubsumptionPredicateAlternative(
 			selectSubsumptionPredicateIsNil(
 				mapping.GetCandidatePredicate(),
 			) {
-			return nil, nil, false
+			return nil, false
 		}
 
 		originalQueryPredicate := mapping.GetOriginalQueryPredicate()
@@ -339,12 +411,12 @@ func buildSelectSubsumptionPredicateAlternative(
 		comparisonRange := mapping.GetComparisonRange()
 		if parameterAlias == nil {
 			if comparisonRange != nil {
-				return nil, nil, false
+				return nil, false
 			}
 			continue
 		}
 		if parameterAlias.IsZero() {
-			return nil, nil, false
+			return nil, false
 		}
 		if comparisonRange == nil {
 			// Java retains the placeholder alias for a multi-range predicate
@@ -352,7 +424,7 @@ func buildSelectSubsumptionPredicateAlternative(
 			placeholder, ok := mapping.GetCandidatePredicate().(*predicates.Placeholder)
 			if !ok || !selectSubsumptionCandidatePredicateIsNonFiltering(placeholder) ||
 				placeholder.GetParameterAlias() != *parameterAlias {
-				return nil, nil, false
+				return nil, false
 			}
 			continue
 		}
@@ -365,10 +437,20 @@ func buildSelectSubsumptionPredicateAlternative(
 			},
 		)
 		if !merged {
-			return nil, nil, false
+			return nil, false
 		}
 	}
+	return parameterBindingMap, true
+}
 
+// putResidualSubsumptionMappings completes the product with a fresh TRUE
+// residual mapping for each original query predicate no selected mapping used.
+func putResidualSubsumptionMappings(
+	originalQueryPredicates []predicates.QueryPredicate,
+	translatedQueryPredicates []predicates.QueryPredicate,
+	predicateMapBuilder *PredicateMultiMapBuilder,
+	mappedQueryPredicates map[string]struct{},
+) {
 	seenOriginalPredicates := make(
 		map[string]struct{},
 		len(originalQueryPredicates),
@@ -404,22 +486,4 @@ func buildSelectSubsumptionPredicateAlternative(
 		)
 		mappedQueryPredicates[queryKey] = struct{}{}
 	}
-
-	for _, candidatePredicate := range candidatePredicates {
-		candidateKey := predicateKey(candidatePredicate)
-		if _, covered := coveredCandidatePredicates[candidateKey]; covered {
-			continue
-		}
-		if !selectSubsumptionCandidatePredicateIsNonFiltering(
-			candidatePredicate,
-		) {
-			return nil, nil, false
-		}
-	}
-
-	predicateMap := predicateMapBuilder.BuildMaybe()
-	if predicateMap == nil {
-		return nil, nil, false
-	}
-	return parameterBindingMap, predicateMap, true
 }

@@ -68,44 +68,11 @@ func tryMergeRegularMatchInfoWithPrimaryKeyDistinct(
 	if bindingAliasMap == nil {
 		bindingAliasMap = EmptyAliasMap()
 	}
-	seenAliases := make(map[values.CorrelationIdentifier]struct{}, len(children))
-	seenChildren := make(map[*PartialMatchImpl]struct{}, len(children))
-	for _, child := range children {
-		alias := child.quantifier.GetAlias()
-		if _, duplicate := seenAliases[alias]; duplicate {
-			return nil, false
-		}
-		seenAliases[alias] = struct{}{}
-		if _, bound := bindingAliasMap.GetTargetOrEmpty(alias); !bound {
-			return nil, false
-		}
-		childImpl, ok := child.partialMatch.(*PartialMatchImpl)
-		if !ok {
-			return nil, false
-		}
-		if _, duplicate := seenChildren[childImpl]; duplicate {
-			return nil, false
-		}
-		seenChildren[childImpl] = struct{}{}
+	if !validateMergeChildren(bindingAliasMap, children) {
+		return nil, false
 	}
 
-	parameterMaps := make(
-		[]map[values.CorrelationIdentifier]*predicates.ComparisonRange,
-		0,
-		len(children)+1,
-	)
-	for _, child := range children {
-		if child.partialMatch == nil ||
-			child.partialMatch.GetRegularMatchInfo() == nil {
-			return nil, false
-		}
-		parameterMaps = append(
-			parameterMaps,
-			child.partialMatch.GetRegularMatchInfo().GetParameterBindingMap(),
-		)
-	}
-	parameterMaps = append(parameterMaps, parameterBindingMap)
-	mergedParameters, ok := tryMergeParameterBindings(parameterMaps...)
+	mergedParameters, ok := mergeChildParameterBindings(children, parameterBindingMap)
 	if !ok {
 		return nil, false
 	}
@@ -134,6 +101,88 @@ func tryMergeRegularMatchInfoWithPrimaryKeyDistinct(
 		return nil, false
 	}
 
+	resolvedRollUp, ok := resolveMergedRollUp(rollUpToGroupingValues, regularChildren)
+	if !ok {
+		return nil, false
+	}
+
+	mi := newRegularMatchInfo(
+		mergedParameters,
+		bindingAliasMap,
+		predicateMap,
+		orderingParts,
+		maxMatchMap,
+		groupByMappings,
+		resolvedRollUp,
+		additionalPlanConstraint,
+		requiresPrimaryKeyDistinct,
+	)
+	for _, child := range children {
+		mi.SetChildPartialMatch(
+			child.quantifier.GetAlias(),
+			child.partialMatch,
+		)
+	}
+	return mi, true
+}
+
+// validateMergeChildren reports whether the children bind distinct, mapped
+// aliases to distinct partial matches.
+func validateMergeChildren(bindingAliasMap *AliasMap, children []quantifierPartialMatch) bool {
+	seenAliases := make(map[values.CorrelationIdentifier]struct{}, len(children))
+	seenChildren := make(map[*PartialMatchImpl]struct{}, len(children))
+	for _, child := range children {
+		alias := child.quantifier.GetAlias()
+		if _, duplicate := seenAliases[alias]; duplicate {
+			return false
+		}
+		seenAliases[alias] = struct{}{}
+		if _, bound := bindingAliasMap.GetTargetOrEmpty(alias); !bound {
+			return false
+		}
+		childImpl, ok := child.partialMatch.(*PartialMatchImpl)
+		if !ok {
+			return false
+		}
+		if _, duplicate := seenChildren[childImpl]; duplicate {
+			return false
+		}
+		seenChildren[childImpl] = struct{}{}
+	}
+	return true
+}
+
+// mergeChildParameterBindings merges the children's parameter bindings with
+// the node's own.
+func mergeChildParameterBindings(
+	children []quantifierPartialMatch,
+	parameterBindingMap map[values.CorrelationIdentifier]*predicates.ComparisonRange,
+) (map[values.CorrelationIdentifier]*predicates.ComparisonRange, bool) {
+	parameterMaps := make(
+		[]map[values.CorrelationIdentifier]*predicates.ComparisonRange,
+		0,
+		len(children)+1,
+	)
+	for _, child := range children {
+		if child.partialMatch == nil ||
+			child.partialMatch.GetRegularMatchInfo() == nil {
+			return nil, false
+		}
+		parameterMaps = append(
+			parameterMaps,
+			child.partialMatch.GetRegularMatchInfo().GetParameterBindingMap(),
+		)
+	}
+	parameterMaps = append(parameterMaps, parameterBindingMap)
+	return tryMergeParameterBindings(parameterMaps...)
+}
+
+// resolveMergedRollUp resolves the roll-up grouping values of a merge: the
+// node's own, or the single one a regular child carries.
+func resolveMergedRollUp(
+	rollUpToGroupingValues []values.Value,
+	regularChildren []quantifierPartialMatch,
+) ([]values.Value, bool) {
 	resolvedRollUp := rollUpToGroupingValues
 	if rollUpToGroupingValues != nil {
 		for _, child := range regularChildren {
@@ -155,25 +204,7 @@ func tryMergeRegularMatchInfoWithPrimaryKeyDistinct(
 			resolvedRollUp = childRollUp
 		}
 	}
-
-	mi := newRegularMatchInfo(
-		mergedParameters,
-		bindingAliasMap,
-		predicateMap,
-		orderingParts,
-		maxMatchMap,
-		groupByMappings,
-		resolvedRollUp,
-		additionalPlanConstraint,
-		requiresPrimaryKeyDistinct,
-	)
-	for _, child := range children {
-		mi.SetChildPartialMatch(
-			child.quantifier.GetAlias(),
-			child.partialMatch,
-		)
-	}
-	return mi, true
+	return resolvedRollUp, true
 }
 
 // tryMergeParameterBindings intersects parameter ranges from every child and
@@ -258,85 +289,16 @@ func pullUpGroupByValue(
 	}
 
 	if values.ValuesStructurallyEqual(value, resultValue) {
-		if quantifiedRecord, ok := resultValue.(*values.QuantifiedRecordValue); ok {
-			// QuantifiedRecordValue's top-level QuantifiedValue.pullUp
-			// shortcut translates the alias while preserving the concrete
-			// queried-record carrier. The generic MatchValue rule would
-			// instead produce a QuantifiedObjectValue.
-			aliases, err := values.NewAliasMap([]values.AliasPair{{
-				Source: quantifiedRecord.Alias,
-				Target: upperAlias,
-			}})
-			if err != nil {
-				return nil, false
-			}
-			// Checked, because `nil, true` in this function is the LEGITIMATE
-			// "no pull-up available" answer: a rebase that failed would return
-			// exactly that and be read as a lawful decline by the caller.
-			rebased, rebaseErr := values.RebaseValueChecked(quantifiedRecord, aliases)
-			if rebaseErr != nil {
-				return nil, false
-			}
-			return rebased, true
-		}
-		qov, err := values.NewQuantifiedObjectValue(
-			upperAlias,
-			resultValue.Type(),
-		)
-		return qov, err == nil
+		return pullUpGroupByEqualResult(resultValue, upperAlias)
 	}
 
 	if result, isQOV := values.AsQuantifiedObjectValue(resultValue); isQOV {
-		if containsUnanchoredFieldValue(value) {
-			return nil, true
-		}
-		allowedAliases := copyCorrelationSet(constantAliases)
-		allowedAliases[result.Correlation()] = struct{}{}
-		if !correlationSetContainsAll(
-			allowedAliases,
-			values.GetCorrelatedToOfValue(value),
-		) {
-			return nil, true
-		}
-		aliases, err := values.NewAliasMap([]values.AliasPair{{
-			Source: result.Correlation(),
-			Target: upperAlias,
-		}})
-		if err != nil {
-			return nil, false
-		}
-		rebased, rebaseErr := values.RebaseValueChecked(value, aliases)
-		if rebaseErr != nil {
-			return nil, false
-		}
-		return rebased, true
+		return rebaseGroupByValueOntoUpper(value, constantAliases, result.Correlation(), upperAlias)
 	}
 
 	switch result := resultValue.(type) {
 	case *values.QuantifiedRecordValue:
-		if containsUnanchoredFieldValue(value) {
-			return nil, true
-		}
-		allowedAliases := copyCorrelationSet(constantAliases)
-		allowedAliases[result.Alias] = struct{}{}
-		if !correlationSetContainsAll(
-			allowedAliases,
-			values.GetCorrelatedToOfValue(value),
-		) {
-			return nil, true
-		}
-		aliases, err := values.NewAliasMap([]values.AliasPair{{
-			Source: result.Alias,
-			Target: upperAlias,
-		}})
-		if err != nil {
-			return nil, false
-		}
-		rebased, rebaseErr := values.RebaseValueChecked(value, aliases)
-		if rebaseErr != nil {
-			return nil, false
-		}
-		return rebased, true
+		return rebaseGroupByValueOntoUpper(value, constantAliases, result.Alias, upperAlias)
 	case *values.ObjectValue:
 		// Java ObjectValue is a plain LeafValue, not a QuantifiedValue.
 		// It has neither the quantified passthrough shortcut nor a
@@ -362,6 +324,81 @@ func pullUpGroupByValue(
 	if err != nil {
 		return nil, false
 	}
+	return uniqueGroupPullUpCompensation(compensations, upperBase)
+}
+
+// pullUpGroupByEqualResult pulls up a value structurally equal to the result.
+func pullUpGroupByEqualResult(
+	resultValue values.Value,
+	upperAlias values.CorrelationIdentifier,
+) (pulled values.Value, ok bool) {
+	if quantifiedRecord, ok := resultValue.(*values.QuantifiedRecordValue); ok {
+		// QuantifiedRecordValue's top-level QuantifiedValue.pullUp
+		// shortcut translates the alias while preserving the concrete
+		// queried-record carrier. The generic MatchValue rule would
+		// instead produce a QuantifiedObjectValue.
+		aliases, err := values.NewAliasMap([]values.AliasPair{{
+			Source: quantifiedRecord.Alias,
+			Target: upperAlias,
+		}})
+		if err != nil {
+			return nil, false
+		}
+		// Checked, because `nil, true` in this function is the LEGITIMATE
+		// "no pull-up available" answer: a rebase that failed would return
+		// exactly that and be read as a lawful decline by the caller.
+		rebased, rebaseErr := values.RebaseValueChecked(quantifiedRecord, aliases)
+		if rebaseErr != nil {
+			return nil, false
+		}
+		return rebased, true
+	}
+	qov, err := values.NewQuantifiedObjectValue(
+		upperAlias,
+		resultValue.Type(),
+	)
+	return qov, err == nil
+}
+
+// rebaseGroupByValueOntoUpper rebases a value correlated only to the result
+// alias (and the constant aliases) onto the upper alias.
+func rebaseGroupByValueOntoUpper(
+	value values.Value,
+	constantAliases map[values.CorrelationIdentifier]struct{},
+	resultAlias values.CorrelationIdentifier,
+	upperAlias values.CorrelationIdentifier,
+) (pulled values.Value, ok bool) {
+	if containsUnanchoredFieldValue(value) {
+		return nil, true
+	}
+	allowedAliases := copyCorrelationSet(constantAliases)
+	allowedAliases[resultAlias] = struct{}{}
+	if !correlationSetContainsAll(
+		allowedAliases,
+		values.GetCorrelatedToOfValue(value),
+	) {
+		return nil, true
+	}
+	aliases, err := values.NewAliasMap([]values.AliasPair{{
+		Source: resultAlias,
+		Target: upperAlias,
+	}})
+	if err != nil {
+		return nil, false
+	}
+	rebased, rebaseErr := values.RebaseValueChecked(value, aliases)
+	if rebaseErr != nil {
+		return nil, false
+	}
+	return rebased, true
+}
+
+// uniqueGroupPullUpCompensation applies every compensation to the upper base
+// and returns the single distinct result; more than one fails closed.
+func uniqueGroupPullUpCompensation(
+	compensations []groupPullUpCompensation,
+	upperBase values.Value,
+) (values.Value, bool) {
 	var unique []values.Value
 	for _, compensation := range compensations {
 		candidate := compensation(upperBase)
@@ -417,109 +454,134 @@ func collectGroupPullUpCompensations(
 		if simplified := values.SimplifyValue(result); simplified != result {
 			return collectGroupPullUpCompensations(requested, simplified)
 		}
-
-		requestedField, ok := values.AsFieldValue(requested)
-		if !ok {
-			return nil
-		}
-		resultBase, resultPath, resultOK := decomposeGroupFieldPath(resultField)
-		requestedBase, requestedPath, requestedOK := decomposeGroupFieldPath(requestedField)
-		if !resultOK || !requestedOK || resultBase == nil ||
-			!values.ValuesStructurallyEqual(resultBase, requestedBase) {
-			return nil
-		}
-		suffix, prefixOK := stripGroupFieldPathPrefix(requestedPath, resultPath)
-		if !prefixOK {
-			return nil
-		}
-		return []groupPullUpCompensation{
-			func(upper values.Value) values.Value {
-				return applyGroupFieldPath(upper, suffix, requested.Type())
-			},
-		}
+		return collectGroupFieldCompensations(requested, resultField)
 	}
 
 	switch result := result.(type) {
 	case *values.RecordConstructorValue:
-		var compensations []groupPullUpCompensation
-		for ordinal, field := range result.Fields {
-			childCompensations := collectGroupPullUpCompensations(
-				requested,
-				field.Value,
-			)
-			for _, childCompensation := range childCompensations {
-				fieldName := field.Name
-				fieldOrdinal := ordinal
-				fieldType := field.Value.Type()
-				downstream := childCompensation
-				compensations = append(
-					compensations,
-					func(upper values.Value) values.Value {
-						fieldValue := applyGroupFieldPath(
-							upper,
-							[]groupFieldPathStep{{
-								field:    fieldName,
-								ordinal:  fieldOrdinal,
-								resolved: true,
-							}},
-							fieldType,
-						)
-						return downstream(fieldValue)
-					},
-				)
-			}
-		}
-		return compensations
+		return collectRecordConstructorCompensations(requested, result)
 
 	default:
-		resultQOV, isResultQOV := values.AsQuantifiedObjectValue(result)
-		if !isResultQOV {
-			break
-		}
-		if requestedField, ok := values.AsFieldValue(requested); ok {
-			requestedBase, requestedPath, pathOK := decomposeGroupFieldPath(requestedField)
-			if !pathOK ||
-				requestedBase == nil ||
-				!values.ValuesStructurallyEqual(result, requestedBase) {
-				return nil
-			}
-			return []groupPullUpCompensation{
+		return collectQuantifiedResultCompensations(requested, result)
+	}
+}
+
+// collectGroupFieldCompensations is the field-result arm of
+// collectGroupPullUpCompensations once the result's constructor projection has
+// been simplified away.
+func collectGroupFieldCompensations(
+	requested values.Value,
+	resultField values.FieldValue,
+) []groupPullUpCompensation {
+	requestedField, ok := values.AsFieldValue(requested)
+	if !ok {
+		return nil
+	}
+	resultBase, resultPath, resultOK := decomposeGroupFieldPath(resultField)
+	requestedBase, requestedPath, requestedOK := decomposeGroupFieldPath(requestedField)
+	if !resultOK || !requestedOK || resultBase == nil ||
+		!values.ValuesStructurallyEqual(resultBase, requestedBase) {
+		return nil
+	}
+	suffix, prefixOK := stripGroupFieldPathPrefix(requestedPath, resultPath)
+	if !prefixOK {
+		return nil
+	}
+	return []groupPullUpCompensation{
+		func(upper values.Value) values.Value {
+			return applyGroupFieldPath(upper, suffix, requested.Type())
+		},
+	}
+}
+
+// collectRecordConstructorCompensations pulls the requested value up through
+// each field of a record-constructor result.
+func collectRecordConstructorCompensations(
+	requested values.Value,
+	result *values.RecordConstructorValue,
+) []groupPullUpCompensation {
+	var compensations []groupPullUpCompensation
+	for ordinal, field := range result.Fields {
+		childCompensations := collectGroupPullUpCompensations(
+			requested,
+			field.Value,
+		)
+		for _, childCompensation := range childCompensations {
+			fieldName := field.Name
+			fieldOrdinal := ordinal
+			fieldType := field.Value.Type()
+			downstream := childCompensation
+			compensations = append(
+				compensations,
 				func(upper values.Value) values.Value {
-					return applyGroupFieldPath(
+					fieldValue := applyGroupFieldPath(
 						upper,
-						requestedPath,
-						requested.Type(),
+						[]groupFieldPathStep{{
+							field:    fieldName,
+							ordinal:  fieldOrdinal,
+							resolved: true,
+						}},
+						fieldType,
 					)
+					return downstream(fieldValue)
 				},
-			}
+			)
 		}
-		if _, isQuantifiedObject := values.AsQuantifiedObjectValue(requested); isQuantifiedObject {
-			return nil
-		}
-		correlatedTo := values.GetCorrelatedToOfValue(requested)
-		if len(correlatedTo) != 1 {
-			return nil
-		}
-		if _, matchesResultAlias := correlatedTo[resultQOV.Correlation()]; !matchesResultAlias {
+	}
+	return compensations
+}
+
+// collectQuantifiedResultCompensations pulls the requested value up through a
+// quantified-object result; any other result shape yields no compensation.
+func collectQuantifiedResultCompensations(
+	requested values.Value,
+	result values.Value,
+) []groupPullUpCompensation {
+	resultQOV, isResultQOV := values.AsQuantifiedObjectValue(result)
+	if !isResultQOV {
+		return nil
+	}
+	if requestedField, ok := values.AsFieldValue(requested); ok {
+		requestedBase, requestedPath, pathOK := decomposeGroupFieldPath(requestedField)
+		if !pathOK ||
+			requestedBase == nil ||
+			!values.ValuesStructurallyEqual(result, requestedBase) {
 			return nil
 		}
 		return []groupPullUpCompensation{
 			func(upper values.Value) values.Value {
-				translation := values.NewTranslationMapBuilder().
-					When(resultQOV.Correlation()).
-					Then(func(
-						_ values.CorrelationIdentifier,
-						_ values.Value,
-					) values.Value {
-						return upper
-					}).
-					Build()
-				return values.TranslateCorrelations(requested, translation)
+				return applyGroupFieldPath(
+					upper,
+					requestedPath,
+					requested.Type(),
+				)
 			},
 		}
 	}
-
-	return nil
+	if _, isQuantifiedObject := values.AsQuantifiedObjectValue(requested); isQuantifiedObject {
+		return nil
+	}
+	correlatedTo := values.GetCorrelatedToOfValue(requested)
+	if len(correlatedTo) != 1 {
+		return nil
+	}
+	if _, matchesResultAlias := correlatedTo[resultQOV.Correlation()]; !matchesResultAlias {
+		return nil
+	}
+	return []groupPullUpCompensation{
+		func(upper values.Value) values.Value {
+			translation := values.NewTranslationMapBuilder().
+				When(resultQOV.Correlation()).
+				Then(func(
+					_ values.CorrelationIdentifier,
+					_ values.Value,
+				) values.Value {
+					return upper
+				}).
+				Build()
+			return values.TranslateCorrelations(requested, translation)
+		},
+	}
 }
 
 type groupFieldPathStep struct {

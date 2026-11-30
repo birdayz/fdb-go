@@ -248,39 +248,16 @@ func tryMultiAggregateIntersection(
 
 	// Collect aggregate-index candidates that are relevant (record
 	// types overlap with the scan).
-	var aggCands []*AggregateIndexMatchCandidate
-	for _, cand := range candidates {
-		ac, ok := cand.(*AggregateIndexMatchCandidate)
-		if !ok {
-			continue
-		}
-		if !recordTypesOverlap(scanTypes, ac.GetRecordTypes()) {
-			continue
-		}
-		aggCands = append(aggCands, ac)
-	}
+	aggCands := collectOverlappingAggregateCandidates(candidates, scanTypes)
 	if len(aggCands) < len(aggs) {
 		return
 	}
 
 	// For each aggregate in the GroupBy, find the first candidate that
 	// matches it. Each candidate is used at most once.
-	used := make([]bool, len(aggCands))
-	matched := make([]*AggregateIndexMatchCandidate, len(aggs))
-	for i := range aggs {
-		for j, ac := range aggCands {
-			if used[j] {
-				continue
-			}
-			if ac.MatchesSingleAggregateOf(gb, i) {
-				matched[i] = ac
-				used[j] = true
-				break
-			}
-		}
-		if matched[i] == nil {
-			return // aggregate not covered — can't intersect
-		}
+	matched, ok := matchAggregatesToCandidates(gb, aggs, aggCands)
+	if !ok {
+		return // aggregate not covered — can't intersect
 	}
 
 	// Verify all candidates share the same grouping columns (Java's
@@ -288,12 +265,8 @@ func tryMultiAggregateIntersection(
 	// matched the GroupBy's grouping keys in MatchesSingleAggregateOf,
 	// so they're all equal by transitivity. But let's be explicit.
 	groupCols := matched[0].groupCols
-	for _, mc := range matched[1:] {
-		if !slices.EqualFunc(mc.groupPaths, matched[0].groupPaths, func(x, y []string) bool {
-			return slices.EqualFunc(x, y, eqFold)
-		}) {
-			return
-		}
+	if !groupingPathsAgree(matched) {
+		return
 	}
 
 	// The same partition as the single-aggregate path, over the first leg's
@@ -304,157 +277,16 @@ func tryMultiAggregateIntersection(
 		return
 	}
 
-	// Build child aggregate-index scan plans. Each child MUST be a
-	// RecordQueryAggregateIndexPlan (not a bare RecordQueryIndexPlan): an
-	// aggregate index stores the running aggregate IN the index entry
-	// (key=group cols, value=aggregate) and points at no base record, so a
-	// plain index scan would try to fetch a non-existent record and emit
-	// zero rows. The aggregate-index executor instead flows a row of
-	// {groupCol: value, "FUNC(col)": aggregate} — the same shape the
-	// single-aggregate path produces — which the comparison key and the
-	// merge step below depend on.
-	// The legs and the merge run in one direction; see reverseServesARequest.
-	build := func(reverse bool) *plans.RecordQueryMultiIntersectionOnValuesPlan {
-		childPlans := make([]plans.RecordQueryPlan, len(matched))
-		for i, mc := range matched {
-			prefix := rekeyScanPrefix(partition.scanPrefix, matched[0], mc)
-			if !candidateBindingRangesEligible(mc, prefix) {
-				return nil
-			}
-			sp := mc.ToScanPlan(call.Context, prefix, reverse)
-			idxPlan := extractIndexPlan(sp)
-			if idxPlan == nil {
-				return nil
-			}
-			// Multi-intersection is a merge, not a hash match: every child must
-			// physically stream in the complete logical grouping-key order. A
-			// permuted grouping layout is not contiguous, and an unbound raw
-			// FLOAT/DOUBLE (or Unknown) coordinate has tuple NaN regions that are
-			// not congruent with the query comparator. Decline the optimization;
-			// the ordinary streaming aggregate remains correct.
-			if mc.GetPhysicalGroupingPrefixCount() != len(groupCols) ||
-				properties.PhysicalOrderingPrefixLength(
-					idxPlan.GetScanComparisons(), idxPlan.GetKeyComponentTypes(), len(groupCols),
-				) != len(groupCols) {
-				return nil
-			}
-			var recordTypeName string
-			if rts := mc.GetRecordTypes(); len(rts) > 0 {
-				recordTypeName = rts[0]
-			}
-			resultType, ok := aggregateIndexOutputType(mc)
-			if !ok {
-				return nil
-			}
-			aggPlan, err := plans.NewRecordQueryAggregateIndexPlan(
-				idxPlan, recordTypeName, resultType, mc.aggFunction.String(),
-			)
-			if err != nil {
-				call.Fail(err)
-				return nil
-			}
-			childPlans[i] = aggPlan.WithGroupColumns(mc.groupCols, mc.aggColumn).
-				WithCandidateGroupingCount(len(mc.groupCols)).
-				WithEntryReader(mc.indexEntryToRecordValue(resultType)).
-				WithColumnPaths(mc.groupPaths, mc.aggPath).
-				WithGroupColumnLayout(mc.GetBaseRowType())
-		}
-
-		// Comparison key = grouping column FieldValues. The aggregate-index
-		// cursor flows each grouping column under its (uppercased) metadata
-		// name, so the comparison key matches identical group values across the
-		// per-aggregate streams. With a WHERE-equality prefix (cat='books')
-		// each stream emits exactly that one group; the keys still match.
-		// Each child row's layout is [groupCols..., FUNC(col)] (the
-		// aggregateIndexCursor's posType), so a grouping-column comparison key IS
-		// slot i — baked at plan time, read positionally per child row.
-		comparisonRoot, ok := aggregateRowQOV(childPlans[0].GetResultType())
-		if !ok {
-			return nil
-		}
-		comparisonKey := make([]values.Value, len(groupCols))
-		for i := range groupCols {
-			resolved, resolveErr := values.ResolveFieldOrdinals(comparisonRoot, []int{i})
-			if resolveErr != nil {
-				call.Fail(resolveErr)
-				return nil
-			}
-			comparisonKey[i] = resolved
-		}
-
-		// Result value = Record(groupCol0, ..., agg0, agg1, ...) under the
-		// GroupBy's column names, so the merge publishes the GroupBy's row.
-		// Grouping columns are identical across all streams; each aggregate is
-		// picked up from its respective stream. Mirrors Java's
-		// computeIntersectionResultValue().
-		// The merge cursor evaluates the result value against the CONCATENATION
-		// of the matched child rows, each child spanning len(groupCols)+1 slots
-		// ([groupCols..., FUNC(col)]). Child i's aggregate sits at its span's last
-		// slot. Baked, both read positionally.
-		childWidth := len(groupCols) + 1
-		mergedRoot, ok := aggregateMergedRowQOV(childPlans)
-		if !ok {
-			return nil
-		}
-		outputNames := gb.OutputColumnNames()
-		if len(outputNames) != len(groupCols)+len(aggs) {
-			return nil
-		}
-		fields := make([]values.RecordConstructorField, 0, len(groupCols)+len(aggs))
-		for i := range groupCols {
-			groupValue, resolveErr := values.ResolveFieldOrdinals(mergedRoot, []int{i})
-			if resolveErr != nil {
-				call.Fail(resolveErr)
-				return nil
-			}
-			fields = append(fields, values.RecordConstructorField{
-				Name:  outputNames[i],
-				Value: groupValue,
-			})
-		}
-		for i := range aggs {
-			pickUp, resolveErr := values.ResolveFieldOrdinals(
-				mergedRoot, []int{i*childWidth + len(groupCols)})
-			if resolveErr != nil {
-				call.Fail(resolveErr)
-				return nil
-			}
-			fields = append(fields, values.RecordConstructorField{
-				Name:  outputNames[len(groupCols)+i],
-				Value: pickUp,
-			})
-		}
-		// The GroupBy's native row is positional: a repeated aggregate keeps its name.
-		resultValue := values.NewRawRecordConstructorValue(fields...)
-
-		// Memoize each leg and hand the plan real quantifiers. Passing nil left
-		// a two-leg intersection with NO edges in the memo at all: both children
-		// executed while the optimizer could see neither, so nothing costed the
-		// legs and nothing could rewrite through them (6 unreachable edges,
-		// RFC-183 §14, ReasonNoQuantifier).
-		//
-		// MemoizeFinalExpression, not MemoizeExpression: a fresh singleton per leg.
-		// The legs here differ (SUM vs COUNT over different indexes) so interning
-		// would not collapse them today, but this is the construction that DID
-		// collapse the recursive-DFS legs, and the cost of being explicit is zero.
-		childQuants := make([]expressions.Quantifier, len(childPlans))
-		for i, cp := range childPlans {
-			childQuants[i] = expressions.NewPhysicalQuantifier(
-				call.MemoizeFinalExpression(&scanPlanExpression{plan: cp}))
-		}
-
-		// The multi-intersection carries its stream edges directly (RFC-184 W2).
-		merge, err := plans.NewRecordQueryMultiIntersectionOnValuesPlanFromQuantifiers(
-			childQuants, comparisonKey, resultValue,
-		)
-		if err != nil {
-			call.Fail(err)
-			return nil
-		}
-		return merge.WithReverse(reverse)
+	x := &multiAggIntersection{
+		call:      call,
+		gb:        gb,
+		aggs:      aggs,
+		matched:   matched,
+		groupCols: groupCols,
+		partition: partition,
 	}
 	for _, reverse := range []bool{false, true} {
-		merge := build(reverse)
+		merge := x.build(reverse)
 		if merge == nil {
 			return
 		}
@@ -472,6 +304,255 @@ func tryMultiAggregateIntersection(
 			return
 		}
 	}
+}
+
+// collectOverlappingAggregateCandidates collects the aggregate-index
+// candidates whose record types overlap with the scan.
+func collectOverlappingAggregateCandidates(
+	candidates []MatchCandidate,
+	scanTypes []string,
+) []*AggregateIndexMatchCandidate {
+	var aggCands []*AggregateIndexMatchCandidate
+	for _, cand := range candidates {
+		ac, ok := cand.(*AggregateIndexMatchCandidate)
+		if !ok {
+			continue
+		}
+		if !recordTypesOverlap(scanTypes, ac.GetRecordTypes()) {
+			continue
+		}
+		aggCands = append(aggCands, ac)
+	}
+	return aggCands
+}
+
+// matchAggregatesToCandidates picks, for each aggregate in the GroupBy, the
+// first unused candidate that matches it; ok is false when one is uncovered.
+func matchAggregatesToCandidates(
+	gb *expressions.GroupByExpression,
+	aggs []expressions.AggregateSpec,
+	aggCands []*AggregateIndexMatchCandidate,
+) (matched []*AggregateIndexMatchCandidate, ok bool) {
+	used := make([]bool, len(aggCands))
+	matched = make([]*AggregateIndexMatchCandidate, len(aggs))
+	for i := range aggs {
+		for j, ac := range aggCands {
+			if used[j] {
+				continue
+			}
+			if ac.MatchesSingleAggregateOf(gb, i) {
+				matched[i] = ac
+				used[j] = true
+				break
+			}
+		}
+		if matched[i] == nil {
+			return nil, false
+		}
+	}
+	return matched, true
+}
+
+// groupingPathsAgree reports whether every matched candidate has the same
+// grouping paths as the first.
+func groupingPathsAgree(matched []*AggregateIndexMatchCandidate) bool {
+	for _, mc := range matched[1:] {
+		if !slices.EqualFunc(mc.groupPaths, matched[0].groupPaths, func(x, y []string) bool {
+			return slices.EqualFunc(x, y, eqFold)
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
+// multiAggIntersection is the state shared by the legs of one multi-aggregate
+// intersection build.
+type multiAggIntersection struct {
+	call      *ExpressionRuleCall
+	gb        *expressions.GroupByExpression
+	aggs      []expressions.AggregateSpec
+	matched   []*AggregateIndexMatchCandidate
+	groupCols []string
+	partition *aggregatePredicatePartition
+}
+
+// build builds the multi-intersection of the matched legs.
+// The legs and the merge run in one direction; see reverseServesARequest.
+func (x *multiAggIntersection) build(reverse bool) *plans.RecordQueryMultiIntersectionOnValuesPlan {
+	childPlans := x.buildLegPlans(reverse)
+	if childPlans == nil {
+		return nil
+	}
+	comparisonKey, ok := x.comparisonKey(childPlans)
+	if !ok {
+		return nil
+	}
+	resultValue, ok := x.mergedResultValue(childPlans)
+	if !ok {
+		return nil
+	}
+
+	// Memoize each leg and hand the plan real quantifiers. Passing nil left
+	// a two-leg intersection with NO edges in the memo at all: both children
+	// executed while the optimizer could see neither, so nothing costed the
+	// legs and nothing could rewrite through them (6 unreachable edges,
+	// RFC-183 §14, ReasonNoQuantifier).
+	//
+	// MemoizeFinalExpression, not MemoizeExpression: a fresh singleton per leg.
+	// The legs here differ (SUM vs COUNT over different indexes) so interning
+	// would not collapse them today, but this is the construction that DID
+	// collapse the recursive-DFS legs, and the cost of being explicit is zero.
+	childQuants := make([]expressions.Quantifier, len(childPlans))
+	for i, cp := range childPlans {
+		childQuants[i] = expressions.NewPhysicalQuantifier(
+			x.call.MemoizeFinalExpression(&scanPlanExpression{plan: cp}))
+	}
+
+	// The multi-intersection carries its stream edges directly (RFC-184 W2).
+	merge, err := plans.NewRecordQueryMultiIntersectionOnValuesPlanFromQuantifiers(
+		childQuants, comparisonKey, resultValue,
+	)
+	if err != nil {
+		x.call.Fail(err)
+		return nil
+	}
+	return merge.WithReverse(reverse)
+}
+
+// buildLegPlans builds one aggregate-index scan plan per matched candidate; it
+// returns nil when any leg cannot be built.
+func (x *multiAggIntersection) buildLegPlans(reverse bool) []plans.RecordQueryPlan {
+	// Build child aggregate-index scan plans. Each child MUST be a
+	// RecordQueryAggregateIndexPlan (not a bare RecordQueryIndexPlan): an
+	// aggregate index stores the running aggregate IN the index entry
+	// (key=group cols, value=aggregate) and points at no base record, so a
+	// plain index scan would try to fetch a non-existent record and emit
+	// zero rows. The aggregate-index executor instead flows a row of
+	// {groupCol: value, "FUNC(col)": aggregate} — the same shape the
+	// single-aggregate path produces — which the comparison key and the
+	// merge step below depend on.
+	childPlans := make([]plans.RecordQueryPlan, len(x.matched))
+	for i, mc := range x.matched {
+		prefix := rekeyScanPrefix(x.partition.scanPrefix, x.matched[0], mc)
+		if !candidateBindingRangesEligible(mc, prefix) {
+			return nil
+		}
+		sp := mc.ToScanPlan(x.call.Context, prefix, reverse)
+		idxPlan := extractIndexPlan(sp)
+		if idxPlan == nil {
+			return nil
+		}
+		// Multi-intersection is a merge, not a hash match: every child must
+		// physically stream in the complete logical grouping-key order. A
+		// permuted grouping layout is not contiguous, and an unbound raw
+		// FLOAT/DOUBLE (or Unknown) coordinate has tuple NaN regions that are
+		// not congruent with the query comparator. Decline the optimization;
+		// the ordinary streaming aggregate remains correct.
+		if mc.GetPhysicalGroupingPrefixCount() != len(x.groupCols) ||
+			properties.PhysicalOrderingPrefixLength(
+				idxPlan.GetScanComparisons(), idxPlan.GetKeyComponentTypes(), len(x.groupCols),
+			) != len(x.groupCols) {
+			return nil
+		}
+		var recordTypeName string
+		if rts := mc.GetRecordTypes(); len(rts) > 0 {
+			recordTypeName = rts[0]
+		}
+		resultType, ok := aggregateIndexOutputType(mc)
+		if !ok {
+			return nil
+		}
+		aggPlan, err := plans.NewRecordQueryAggregateIndexPlan(
+			idxPlan, recordTypeName, resultType, mc.aggFunction.String(),
+		)
+		if err != nil {
+			x.call.Fail(err)
+			return nil
+		}
+		childPlans[i] = aggPlan.WithGroupColumns(mc.groupCols, mc.aggColumn).
+			WithCandidateGroupingCount(len(mc.groupCols)).
+			WithEntryReader(mc.indexEntryToRecordValue(resultType)).
+			WithColumnPaths(mc.groupPaths, mc.aggPath).
+			WithGroupColumnLayout(mc.GetBaseRowType())
+	}
+	return childPlans
+}
+
+// comparisonKey is the grouping-column FieldValues the legs are merged on.
+func (x *multiAggIntersection) comparisonKey(childPlans []plans.RecordQueryPlan) ([]values.Value, bool) {
+	// Comparison key = grouping column FieldValues. The aggregate-index
+	// cursor flows each grouping column under its (uppercased) metadata
+	// name, so the comparison key matches identical group values across the
+	// per-aggregate streams. With a WHERE-equality prefix (cat='books')
+	// each stream emits exactly that one group; the keys still match.
+	// Each child row's layout is [groupCols..., FUNC(col)] (the
+	// aggregateIndexCursor's posType), so a grouping-column comparison key IS
+	// slot i — baked at plan time, read positionally per child row.
+	comparisonRoot, ok := aggregateRowQOV(childPlans[0].GetResultType())
+	if !ok {
+		return nil, false
+	}
+	comparisonKey := make([]values.Value, len(x.groupCols))
+	for i := range x.groupCols {
+		resolved, resolveErr := values.ResolveFieldOrdinals(comparisonRoot, []int{i})
+		if resolveErr != nil {
+			x.call.Fail(resolveErr)
+			return nil, false
+		}
+		comparisonKey[i] = resolved
+	}
+	return comparisonKey, true
+}
+
+// mergedResultValue is the record the merge publishes: the grouping columns
+// and each leg's aggregate.
+func (x *multiAggIntersection) mergedResultValue(childPlans []plans.RecordQueryPlan) (*values.RecordConstructorValue, bool) {
+	// Result value = Record(groupCol0, ..., agg0, agg1, ...) under the
+	// GroupBy's column names, so the merge publishes the GroupBy's row.
+	// Grouping columns are identical across all streams; each aggregate is
+	// picked up from its respective stream. Mirrors Java's
+	// computeIntersectionResultValue().
+	// The merge cursor evaluates the result value against the CONCATENATION
+	// of the matched child rows, each child spanning len(groupCols)+1 slots
+	// ([groupCols..., FUNC(col)]). Child i's aggregate sits at its span's last
+	// slot. Baked, both read positionally.
+	childWidth := len(x.groupCols) + 1
+	mergedRoot, ok := aggregateMergedRowQOV(childPlans)
+	if !ok {
+		return nil, false
+	}
+	outputNames := x.gb.OutputColumnNames()
+	if len(outputNames) != len(x.groupCols)+len(x.aggs) {
+		return nil, false
+	}
+	fields := make([]values.RecordConstructorField, 0, len(x.groupCols)+len(x.aggs))
+	for i := range x.groupCols {
+		groupValue, resolveErr := values.ResolveFieldOrdinals(mergedRoot, []int{i})
+		if resolveErr != nil {
+			x.call.Fail(resolveErr)
+			return nil, false
+		}
+		fields = append(fields, values.RecordConstructorField{
+			Name:  outputNames[i],
+			Value: groupValue,
+		})
+	}
+	for i := range x.aggs {
+		pickUp, resolveErr := values.ResolveFieldOrdinals(
+			mergedRoot, []int{i*childWidth + len(x.groupCols)})
+		if resolveErr != nil {
+			x.call.Fail(resolveErr)
+			return nil, false
+		}
+		fields = append(fields, values.RecordConstructorField{
+			Name:  outputNames[len(x.groupCols)+i],
+			Value: pickUp,
+		})
+	}
+	// The GroupBy's native row is positional: a repeated aggregate keeps its name.
+	resultValue := values.NewRawRecordConstructorValue(fields...)
+	return resultValue, true
 }
 
 var _ ExpressionRule = (*AggregateDataAccessRule)(nil)

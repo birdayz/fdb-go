@@ -46,15 +46,53 @@ func flatMapBaseWithRetainedSources(
 	if err != nil {
 		return PlanExprBase{}, err
 	}
-	type selectedLeg struct {
-		quantifier    expressions.Quantifier
-		alias         values.CorrelationIdentifier
-		nullSupplying bool
-	}
-	legs := []selectedLeg{
+	legs := []flatMapSelectedLeg{
 		{quantifier: outerQ, alias: outerAlias, nullSupplying: nullSupplyingOuter},
 		{quantifier: innerQ, alias: innerAlias, nullSupplying: nullSupplyingInner},
 	}
+	directSelectedRecord, err := flatMapDirectSelectedRecord(resultValue, legs)
+	if err != nil {
+		return PlanExprBase{}, err
+	}
+	additional, err := flatMapChildRetainedSources(resultValue, baseLayout, legs)
+	if err != nil {
+		return PlanExprBase{}, err
+	}
+	var directResultLayout values.OrdinalLayout
+	if _, identityResult := values.AsQuantifiedObjectValue(resultValue); !identityResult &&
+		(len(additional) != 0 || directSelectedRecord) {
+		directResultLayout, additional, err = flatMapDirectResultLayout(resultValue, nullSupplying, additional)
+		if err != nil {
+			return PlanExprBase{}, err
+		}
+	}
+	if len(additional) == 0 && !directSelectedRecord {
+		if directResultLayout != nil && len(directResultLayout.WindowSources()) != 0 {
+			return newPlanExprBaseForProvidedLayout(
+				"RecordQueryFlatMapPlan", resultValue, directResultLayout,
+			)
+		}
+		return base, nil
+	}
+	layout, err := flatMapRetainedSourceLayout(resultValue, baseLayout, nullSupplying, additional)
+	if err != nil {
+		return PlanExprBase{}, err
+	}
+	return newPlanExprBaseForProvidedLayout(
+		"RecordQueryFlatMapPlan", resultValue, layout,
+	)
+}
+
+// flatMapSelectedLeg is one direct leg of a FlatMap with its binding alias.
+type flatMapSelectedLeg struct {
+	quantifier    expressions.Quantifier
+	alias         values.CorrelationIdentifier
+	nullSupplying bool
+}
+
+// flatMapDirectSelectedRecord reports whether a selected leg retains a
+// record-valued source directly as one RC output slot.
+func flatMapDirectSelectedRecord(resultValue values.Value, legs []flatMapSelectedLeg) (bool, error) {
 	// A record-valued UNNEST can be retained directly as one RC output slot.
 	// That is already a complete object proof; unlike a scalar ordinal seed it
 	// does not necessarily make newPlanExprBaseForRetainedResult choose the
@@ -80,7 +118,7 @@ func flatMapBaseWithRetainedSources(
 				}
 				selectedSource, sourceErr := leg.quantifier.RequireFlowedObjectValue()
 				if sourceErr != nil {
-					return PlanExprBase{}, fmt.Errorf(
+					return false, fmt.Errorf(
 						"RecordQueryFlatMapPlan retained direct source: %w", sourceErr,
 					)
 				}
@@ -90,6 +128,16 @@ func flatMapBaseWithRetainedSources(
 			}
 		}
 	}
+	return directSelectedRecord, nil
+}
+
+// flatMapChildRetainedSources collects the exact sources a selected child
+// already packed into its carrier, expressed as one-slot output windows.
+func flatMapChildRetainedSources(
+	resultValue values.Value,
+	baseLayout values.OrdinalLayout,
+	legs []flatMapSelectedLeg,
+) ([]values.OrdinalOutputSource, error) {
 	// Hoisted out of the leg loop: the set is a property of the result program,
 	// which does not change per leg.
 	ownedByResult := producerOwnedCorrelations(resultValue)
@@ -122,7 +170,7 @@ func flatMapBaseWithRetainedSources(
 			}
 			childNullSupplying, nullErr := values.LayoutWindowNullSupplying(childLayout, source)
 			if nullErr != nil {
-				return PlanExprBase{}, fmt.Errorf(
+				return nil, fmt.Errorf(
 					"RecordQueryFlatMapPlan retained source presence: %w", nullErr,
 				)
 			}
@@ -137,13 +185,13 @@ func flatMapBaseWithRetainedSources(
 				leg.alias, values.PhysicalCarrierType(childLayout),
 			)
 			if bindingErr != nil {
-				return PlanExprBase{}, bindingErr
+				return nil, bindingErr
 			}
 			childValue, reanchorErr = values.TranslatePhaseRoot(
 				childValue, childLayout.Carrier(), legBinding,
 			)
 			if reanchorErr != nil {
-				return PlanExprBase{}, fmt.Errorf(
+				return nil, fmt.Errorf(
 					"RecordQueryFlatMapPlan retained source leg binding: %w", reanchorErr,
 				)
 			}
@@ -166,7 +214,7 @@ func flatMapBaseWithRetainedSources(
 				)
 			}
 			if reanchorErr != nil {
-				return PlanExprBase{}, fmt.Errorf(
+				return nil, fmt.Errorf(
 					"RecordQueryFlatMapPlan retained source output: %w", reanchorErr,
 				)
 			}
@@ -181,54 +229,63 @@ func flatMapBaseWithRetainedSources(
 			})
 		}
 	}
-	var directResultLayout values.OrdinalLayout
-	if _, identityResult := values.AsQuantifiedObjectValue(resultValue); !identityResult &&
-		(len(additional) != 0 || directSelectedRecord) {
-		// Direct result-program windows are the nearest producer authority. An
-		// optional child-proven source with the same correlation cannot be added
-		// to the same OrdinalLayout: layouts deliberately identify windows by
-		// exact correlation and reject two different object types under one name.
-		// Keep the direct window in that case. Existential lowering can still
-		// separate a whole-row/retained-source collision before constructing its
-		// identity FlatMap; a materializing RC cannot publish both objects itself.
-		//
-		// Discover direct windows through the values-owned factory after candidate
-		// collection. The ordinary base may be an identity layout when the RC has
-		// no baked ordinal, and a top-level field-mode source would otherwise be
-		// invisible until the final factory call where it conflicts too late.
-		directLayout, directErr := values.NewFlatOrdinalLayoutForRetainedResult(
-			resultValue, nullSupplying,
+	return additional, nil
+}
+
+// flatMapDirectResultLayout discovers the direct result-program windows and
+// drops the child-proven candidates that collide with them.
+func flatMapDirectResultLayout(
+	resultValue values.Value,
+	nullSupplying []values.QuantifiedObjectValue,
+	additional []values.OrdinalOutputSource,
+) (values.OrdinalLayout, []values.OrdinalOutputSource, error) {
+	// Direct result-program windows are the nearest producer authority. An
+	// optional child-proven source with the same correlation cannot be added
+	// to the same OrdinalLayout: layouts deliberately identify windows by
+	// exact correlation and reject two different object types under one name.
+	// Keep the direct window in that case. Existential lowering can still
+	// separate a whole-row/retained-source collision before constructing its
+	// identity FlatMap; a materializing RC cannot publish both objects itself.
+	//
+	// Discover direct windows through the values-owned factory after candidate
+	// collection. The ordinary base may be an identity layout when the RC has
+	// no baked ordinal, and a top-level field-mode source would otherwise be
+	// invisible until the final factory call where it conflicts too late.
+	directLayout, directErr := values.NewFlatOrdinalLayoutForRetainedResult(
+		resultValue, nullSupplying,
+	)
+	if directErr != nil {
+		return nil, nil, fmt.Errorf(
+			"RecordQueryFlatMapPlan direct retained-source layout: %w", directErr,
 		)
-		if directErr != nil {
-			return PlanExprBase{}, fmt.Errorf(
-				"RecordQueryFlatMapPlan direct retained-source layout: %w", directErr,
-			)
-		}
-		directResultLayout = directLayout
-		directResultCorrelations := make(map[values.CorrelationIdentifier]struct{})
-		for _, source := range directLayout.WindowSources() {
-			if source != nil && !source.Correlation().IsZero() {
-				directResultCorrelations[source.Correlation()] = struct{}{}
-			}
-		}
-		filtered := additional[:0]
-		for _, candidate := range additional {
-			if _, direct := directResultCorrelations[candidate.Source.Correlation()]; direct {
-				continue
-			}
-			filtered = append(filtered, candidate)
-		}
-		additional = filtered
 	}
-	if len(additional) == 0 && !directSelectedRecord {
-		if directResultLayout != nil && len(directResultLayout.WindowSources()) != 0 {
-			return newPlanExprBaseForProvidedLayout(
-				"RecordQueryFlatMapPlan", resultValue, directResultLayout,
-			)
+	directResultCorrelations := make(map[values.CorrelationIdentifier]struct{})
+	for _, source := range directLayout.WindowSources() {
+		if source != nil && !source.Correlation().IsZero() {
+			directResultCorrelations[source.Correlation()] = struct{}{}
 		}
-		return base, nil
 	}
+	filtered := additional[:0]
+	for _, candidate := range additional {
+		if _, direct := directResultCorrelations[candidate.Source.Correlation()]; direct {
+			continue
+		}
+		filtered = append(filtered, candidate)
+	}
+	additional = filtered
+	return directLayout, additional, nil
+}
+
+// flatMapRetainedSourceLayout builds the output layout publishing the retained
+// source windows.
+func flatMapRetainedSourceLayout(
+	resultValue values.Value,
+	baseLayout values.OrdinalLayout,
+	nullSupplying []values.QuantifiedObjectValue,
+	additional []values.OrdinalOutputSource,
+) (values.OrdinalLayout, error) {
 	var layout values.OrdinalLayout
+	var err error
 	if _, identityResult := values.AsQuantifiedObjectValue(resultValue); identityResult {
 		// A bare record-QOV result uses the ordinary identity carrier rather than
 		// a RecordConstructorValue. Preserve that carrier and add only the
@@ -238,13 +295,13 @@ func flatMapBaseWithRetainedSources(
 		// has already crossed the selected child and exact declared-edge proofs
 		// above.
 		if len(baseLayout.WindowSources()) != 0 {
-			return PlanExprBase{}, fmt.Errorf(
+			return nil, fmt.Errorf(
 				"RecordQueryFlatMapPlan retained identity layout already publishes source windows",
 			)
 		}
 		recordType, isRecord := values.PhysicalCarrierType(baseLayout).(*values.RecordType)
 		if !isRecord || recordType == nil {
-			return PlanExprBase{}, fmt.Errorf(
+			return nil, fmt.Errorf(
 				"RecordQueryFlatMapPlan retained identity result is not an exact record",
 			)
 		}
@@ -271,13 +328,11 @@ func flatMapBaseWithRetainedSources(
 		)
 	}
 	if err != nil {
-		return PlanExprBase{}, fmt.Errorf(
+		return nil, fmt.Errorf(
 			"RecordQueryFlatMapPlan retained source output layout: %w", err,
 		)
 	}
-	return newPlanExprBaseForProvidedLayout(
-		"RecordQueryFlatMapPlan", resultValue, layout,
-	)
+	return layout, nil
 }
 
 // reanchorInputValueToOutput exposes the FlatMap's retained result program as
@@ -291,9 +346,62 @@ func (p *RecordQueryFlatMapPlan) reanchorInputValueToOutput(value values.Value) 
 	if err != nil {
 		return nil, fmt.Errorf("RecordQueryFlatMapPlan output layout: %w", err)
 	}
-	reanchored := value
 	outer := p.GetOuter()
 	inner := p.GetInner()
+	reanchored, err := p.normalizeLegSourceNames(value, outer, inner)
+	if err != nil {
+		return nil, err
+	}
+	traverseOuter, traverseInner, err := p.legTraversal(reanchored, outer, inner)
+	if err != nil {
+		return nil, err
+	}
+	if traverseOuter {
+		if outer != nil {
+			reanchored, traverseInner, err = p.reanchorThroughOuter(reanchored, outer, inner, traverseInner)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	// The inner can itself be a positional producer. Multiway join lowering
+	// commonly chooses exactly this orientation: an outer scan and an inner
+	// FlatMap whose result retains two nested whole-object legs. A parent
+	// aggregate can still read either buried inner leg (P.PRICE, I.QTY).
+	// Crossing only the outer lineage leaves both roots behind, and the upper
+	// flattened RC can no longer recover which nested inner slot supplied
+	// them. Normalize through the inner producer before matching the upper
+	// result program. Values owned by the outer leg are preserved fail-closed
+	// by the inner materializer.
+	if traverseInner {
+		reanchored, err = p.reanchorThroughInner(reanchored, inner)
+		if err != nil {
+			return nil, err
+		}
+	}
+	reanchored, err = values.ReanchorOwnedValueThroughProducer(
+		reanchored, p.resultValue, layout.Carrier(),
+		producerOwnedCorrelations(p.resultValue),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("RecordQueryFlatMapPlan result lineage: %w", err)
+	}
+	reanchored, err = values.ReanchorValueForLayout(
+		reanchored, layout.Carrier(), layout,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("RecordQueryFlatMapPlan output carrier: %w", err)
+	}
+	return reanchored, nil
+}
+
+// normalizeLegSourceNames normalizes the value at each declared leg alias.
+func (p *RecordQueryFlatMapPlan) normalizeLegSourceNames(
+	value values.Value,
+	outer, inner RecordQueryPlan,
+) (values.Value, error) {
+	var err error
+	reanchored := value
 	// A logical table source can retain its nominal record name (T1) while the
 	// selected physical source window is the same exact row with an anonymous
 	// top-level name. Normalize at the FlatMap's declared leg alias before
@@ -325,6 +433,14 @@ func (p *RecordQueryFlatMapPlan) reanchorInputValueToOutput(value values.Value) 
 			return nil, fmt.Errorf("RecordQueryFlatMapPlan inner source normalization: %w", err)
 		}
 	}
+	return reanchored, nil
+}
+
+// legTraversal decides which legs' lineage the value may cross.
+func (p *RecordQueryFlatMapPlan) legTraversal(
+	reanchored values.Value,
+	outer, inner RecordQueryPlan,
+) (traverseOuter, traverseInner bool, err error) {
 	// A chained FlatMap's outer may itself be a positional merge. Its exact
 	// layout retains the buried leg identities as whole-object windows; map
 	// those before matching the upper FlatMap's flattened result fields. The
@@ -333,8 +449,8 @@ func (p *RecordQueryFlatMapPlan) reanchorInputValueToOutput(value values.Value) 
 	// fallback before S's nested ownership is recovered.
 	//
 	_, currentRooted := values.GetCorrelatedToOfValue(reanchored)[values.CurrentCorrelation()]
-	traverseOuter := !currentRooted
-	traverseInner := !currentRooted
+	traverseOuter = !currentRooted
+	traverseInner = !currentRooted
 	if !currentRooted {
 		correlations := values.GetCorrelatedToOfValue(reanchored)
 		ownedByOuter := correlationsReadChildLineage(correlations, outer, p.outerAlias)
@@ -365,136 +481,129 @@ func (p *RecordQueryFlatMapPlan) reanchorInputValueToOutput(value values.Value) 
 		if outer != nil {
 			outerLayout, layoutErr := outer.ProvidedOutputLayout()
 			if layoutErr != nil {
-				return nil, fmt.Errorf("RecordQueryFlatMapPlan outer layout: %w", layoutErr)
+				return false, false, fmt.Errorf("RecordQueryFlatMapPlan outer layout: %w", layoutErr)
 			}
 			traverseOuter = valueReferencesExactQOV(reanchored, outerLayout.Carrier())
 		}
 		if inner != nil {
 			innerLayout, layoutErr := inner.ProvidedOutputLayout()
 			if layoutErr != nil {
-				return nil, fmt.Errorf("RecordQueryFlatMapPlan inner layout: %w", layoutErr)
+				return false, false, fmt.Errorf("RecordQueryFlatMapPlan inner layout: %w", layoutErr)
 			}
 			traverseInner = valueReferencesExactQOV(reanchored, innerLayout.Carrier())
 		}
 	}
-	if traverseOuter {
-		if outer != nil {
-			if outerMaterializer, ok := descendantValueMaterializer(outer); ok {
-				reanchored, err = outerMaterializer.reanchorInputValueToOutput(reanchored)
-				if _, materializesResult := p.resultValue.(*values.RecordConstructorValue); err == nil && materializesResult {
-					reanchored, err = translateFlatMapChildOutputToBinding(
-						reanchored, outer, p.outerAlias,
-					)
-				}
-			} else {
-				outerLayout, layoutErr := outer.ProvidedOutputLayout()
-				if layoutErr != nil {
-					return nil, fmt.Errorf("RecordQueryFlatMapPlan outer layout: %w", layoutErr)
-				}
-				// A non-materializing join still publishes a retained result
-				// program that maps its named source windows to output ordinals.
-				// Normalize through that producer before asking the layout to bind
-				// the result. The layout is exact and deliberately rejects a
-				// logical anonymous O row against its named ORDERS source window;
-				// the producer RC is the checked authority that proves O.ID is
-				// output ordinal 0. Without this step an identity FlatMap and a
-				// materializing sort discard O's source window while a parent keeps
-				// the now-unbindable O root.
-				// The ownership set comes from the CHILD's result program, which is
-				// the producer here. This FlatMap's own outer edge is deliberately
-				// not in it: that edge denotes the child's finished OUTPUT row, and
-				// crossing it is translateFlatMapChildOutputToBinding's job below.
-				reanchored, err = values.ReanchorOwnedValueThroughProducer(
-					reanchored, outer.GetResultValue(), outerLayout.Carrier(),
-					producerOwnedCorrelations(outer.GetResultValue()),
-				)
-				if err != nil {
-					return nil, fmt.Errorf("RecordQueryFlatMapPlan outer producer lineage: %w", err)
-				}
-				reanchored, err = values.ReanchorValueForLayout(
-					reanchored, outerLayout.Carrier(), outerLayout,
-				)
-				// Both lineage branches end on the CHILD's private current
-				// carrier, so both owe the same crossing back to the binding the
-				// result program addresses that row through. Only the
-				// materializer branch used to pay it, and the omission is
-				// invisible until the two legs have the SAME exact row: the
-				// child-current field then name-matches BOTH legs' slots in the
-				// result RC, the producer bridge declines rather than guess, and
-				// the value arrives at the output layout still rooted on a
-				// one-leg row it cannot address. Measured on
-				// `SELECT x.id FROM (SELECT id FROM t) x JOIN (SELECT id FROM t) y
-				// ON x.id = y.id`: root RECORD(ID) against target RECORD(ID,ID).
-				if _, materializesResult := p.resultValue.(*values.RecordConstructorValue); err == nil && materializesResult {
-					reanchored, err = translateFlatMapChildOutputToBinding(
-						reanchored, outer, p.outerAlias,
-					)
-				}
-			}
-			if err != nil {
-				return nil, fmt.Errorf("RecordQueryFlatMapPlan outer lineage: %w", err)
-			}
-			// traverseInner was decided BEFORE this crossing, against the value
-			// as it arrived. The crossing can re-root it onto the outer leg's
-			// own row, and a value that now names only that row has been
-			// ANSWERED — handing it to the inner leg's lineage asks that
-			// materializer to map a foreign current row, which is a hard error
-			// rather than a decline:
-			//
-			//   RecordQueryFlatMapPlan inner lineage: ... reanchor.field:
-			//   current root and target have different exact types:
-			//   root RECORD(ID,COL1,ID,COL1), target RECORD(ID,T1_ID,ID,T2_ID)
-			//
-			// on `SELECT t1.id FROM t1 JOIN t1 AS x ON x.id = t1.id
-			//     WHERE EXISTS (SELECT 1 FROM t2, t3 WHERE t2.t1_id = t1.id)`,
-			// where the outer join's row was offered to the EXISTS leg's join.
-			// Re-ask the question the value can now answer. A value that names
-			// the inner leg too still traverses both, and one the outer leg
-			// could not claim is untouched here and still traverses the inner.
-			if traverseInner && inner != nil && valueAnsweredByChild(reanchored, outer, p.outerAlias) {
-				answeredByInner, innerErr := valueNamesChild(reanchored, inner, p.innerAlias)
-				if innerErr != nil {
-					return nil, fmt.Errorf("RecordQueryFlatMapPlan inner layout: %w", innerErr)
-				}
-				traverseInner = answeredByInner ||
-					correlationsReadChildLineage(values.GetCorrelatedToOfValue(reanchored), inner, p.innerAlias)
-			}
+	return traverseOuter, traverseInner, nil
+}
+
+// reanchorThroughOuter crosses the outer leg's lineage; the crossing can
+// answer the value, which re-decides whether the inner leg is traversed.
+func (p *RecordQueryFlatMapPlan) reanchorThroughOuter(
+	reanchored values.Value,
+	outer, inner RecordQueryPlan,
+	traverseInner bool,
+) (values.Value, bool, error) {
+	var err error
+	if outerMaterializer, ok := descendantValueMaterializer(outer); ok {
+		reanchored, err = outerMaterializer.reanchorInputValueToOutput(reanchored)
+		if _, materializesResult := p.resultValue.(*values.RecordConstructorValue); err == nil && materializesResult {
+			reanchored, err = translateFlatMapChildOutputToBinding(
+				reanchored, outer, p.outerAlias,
+			)
+		}
+	} else {
+		outerLayout, layoutErr := outer.ProvidedOutputLayout()
+		if layoutErr != nil {
+			return nil, false, fmt.Errorf("RecordQueryFlatMapPlan outer layout: %w", layoutErr)
+		}
+		// A non-materializing join still publishes a retained result
+		// program that maps its named source windows to output ordinals.
+		// Normalize through that producer before asking the layout to bind
+		// the result. The layout is exact and deliberately rejects a
+		// logical anonymous O row against its named ORDERS source window;
+		// the producer RC is the checked authority that proves O.ID is
+		// output ordinal 0. Without this step an identity FlatMap and a
+		// materializing sort discard O's source window while a parent keeps
+		// the now-unbindable O root.
+		// The ownership set comes from the CHILD's result program, which is
+		// the producer here. This FlatMap's own outer edge is deliberately
+		// not in it: that edge denotes the child's finished OUTPUT row, and
+		// crossing it is translateFlatMapChildOutputToBinding's job below.
+		reanchored, err = values.ReanchorOwnedValueThroughProducer(
+			reanchored, outer.GetResultValue(), outerLayout.Carrier(),
+			producerOwnedCorrelations(outer.GetResultValue()),
+		)
+		if err != nil {
+			return nil, false, fmt.Errorf("RecordQueryFlatMapPlan outer producer lineage: %w", err)
+		}
+		reanchored, err = values.ReanchorValueForLayout(
+			reanchored, outerLayout.Carrier(), outerLayout,
+		)
+		// Both lineage branches end on the CHILD's private current
+		// carrier, so both owe the same crossing back to the binding the
+		// result program addresses that row through. Only the
+		// materializer branch used to pay it, and the omission is
+		// invisible until the two legs have the SAME exact row: the
+		// child-current field then name-matches BOTH legs' slots in the
+		// result RC, the producer bridge declines rather than guess, and
+		// the value arrives at the output layout still rooted on a
+		// one-leg row it cannot address. Measured on
+		// `SELECT x.id FROM (SELECT id FROM t) x JOIN (SELECT id FROM t) y
+		// ON x.id = y.id`: root RECORD(ID) against target RECORD(ID,ID).
+		if _, materializesResult := p.resultValue.(*values.RecordConstructorValue); err == nil && materializesResult {
+			reanchored, err = translateFlatMapChildOutputToBinding(
+				reanchored, outer, p.outerAlias,
+			)
 		}
 	}
-	// The inner can itself be a positional producer. Multiway join lowering
-	// commonly chooses exactly this orientation: an outer scan and an inner
-	// FlatMap whose result retains two nested whole-object legs. A parent
-	// aggregate can still read either buried inner leg (P.PRICE, I.QTY).
-	// Crossing only the outer lineage leaves both roots behind, and the upper
-	// flattened RC can no longer recover which nested inner slot supplied
-	// them. Normalize through the inner producer before matching the upper
-	// result program. Values owned by the outer leg are preserved fail-closed
-	// by the inner materializer.
-	if traverseInner {
-		if innerMaterializer, ok := descendantValueMaterializer(inner); ok {
-			reanchored, err = innerMaterializer.reanchorInputValueToOutput(reanchored)
-			if _, materializesResult := p.resultValue.(*values.RecordConstructorValue); err == nil && materializesResult {
-				reanchored, err = translateFlatMapChildOutputToBinding(
-					reanchored, inner, p.innerAlias,
-				)
-			}
-			if err != nil {
-				return nil, fmt.Errorf("RecordQueryFlatMapPlan inner lineage: %w", err)
-			}
+	if err != nil {
+		return nil, false, fmt.Errorf("RecordQueryFlatMapPlan outer lineage: %w", err)
+	}
+	// traverseInner was decided BEFORE this crossing, against the value
+	// as it arrived. The crossing can re-root it onto the outer leg's
+	// own row, and a value that now names only that row has been
+	// ANSWERED — handing it to the inner leg's lineage asks that
+	// materializer to map a foreign current row, which is a hard error
+	// rather than a decline:
+	//
+	//   RecordQueryFlatMapPlan inner lineage: ... reanchor.field:
+	//   current root and target have different exact types:
+	//   root RECORD(ID,COL1,ID,COL1), target RECORD(ID,T1_ID,ID,T2_ID)
+	//
+	// on `SELECT t1.id FROM t1 JOIN t1 AS x ON x.id = t1.id
+	//     WHERE EXISTS (SELECT 1 FROM t2, t3 WHERE t2.t1_id = t1.id)`,
+	// where the outer join's row was offered to the EXISTS leg's join.
+	// Re-ask the question the value can now answer. A value that names
+	// the inner leg too still traverses both, and one the outer leg
+	// could not claim is untouched here and still traverses the inner.
+	if traverseInner && inner != nil && valueAnsweredByChild(reanchored, outer, p.outerAlias) {
+		answeredByInner, innerErr := valueNamesChild(reanchored, inner, p.innerAlias)
+		if innerErr != nil {
+			return nil, false, fmt.Errorf("RecordQueryFlatMapPlan inner layout: %w", innerErr)
 		}
+		traverseInner = answeredByInner ||
+			correlationsReadChildLineage(values.GetCorrelatedToOfValue(reanchored), inner, p.innerAlias)
 	}
-	reanchored, err = values.ReanchorOwnedValueThroughProducer(
-		reanchored, p.resultValue, layout.Carrier(),
-		producerOwnedCorrelations(p.resultValue),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("RecordQueryFlatMapPlan result lineage: %w", err)
-	}
-	reanchored, err = values.ReanchorValueForLayout(
-		reanchored, layout.Carrier(), layout,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("RecordQueryFlatMapPlan output carrier: %w", err)
+	return reanchored, traverseInner, nil
+}
+
+// reanchorThroughInner crosses the inner leg's lineage when it is a
+// positional producer.
+func (p *RecordQueryFlatMapPlan) reanchorThroughInner(
+	reanchored values.Value,
+	inner RecordQueryPlan,
+) (values.Value, error) {
+	var err error
+	if innerMaterializer, ok := descendantValueMaterializer(inner); ok {
+		reanchored, err = innerMaterializer.reanchorInputValueToOutput(reanchored)
+		if _, materializesResult := p.resultValue.(*values.RecordConstructorValue); err == nil && materializesResult {
+			reanchored, err = translateFlatMapChildOutputToBinding(
+				reanchored, inner, p.innerAlias,
+			)
+		}
+		if err != nil {
+			return nil, fmt.Errorf("RecordQueryFlatMapPlan inner lineage: %w", err)
+		}
 	}
 	return reanchored, nil
 }

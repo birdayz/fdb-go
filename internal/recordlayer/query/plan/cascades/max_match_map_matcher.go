@@ -139,22 +139,7 @@ func recurseQueryResultValue(
 		return matchResults{{value: currentQueryValue, result: notMatched()}}
 	}
 
-	// Descend all parent matchers and track whether any parent still
-	// has potential matches in this subtree.
-	var localMatchers []*incrementalValueMatcher
-	anyParentsMatching := false
-	if descendOrdinal >= 0 {
-		localMatchers = make([]*incrementalValueMatcher, 0, len(parentMatchers)+1)
-		for _, m := range parentMatchers {
-			if m.anyMatches() {
-				anyParentsMatching = true
-			}
-			descended := descendMatcher(m, currentQueryValue, descendOrdinal)
-			localMatchers = append(localMatchers, descended)
-		}
-	} else {
-		localMatchers = make([]*incrementalValueMatcher, 0, 1)
-	}
+	localMatchers, anyParentsMatching := descendParentMatchers(parentMatchers, currentQueryValue, descendOrdinal)
 
 	// Memoization: if no parent is matching and we already computed
 	// this value, return the cached result.
@@ -184,124 +169,31 @@ func recurseQueryResultValue(
 	// bestMatches tracks the best result we've found so far. When
 	// no parent is matching we can prune aggressively (local decisions
 	// only); otherwise we must keep all variants, in insertion order.
-	isPruning := !anyParentsMatching
-	var bestValue values.Value
-	var bestResult matchResult
-	bestMaxDepth := -1
-	var allResults matchResults // used when !isPruning
-
-	putResult := func(v values.Value, r matchResult) {
-		if isPruning {
-			if bestMaxDepth == -1 || r.maxDepth < bestMaxDepth {
-				bestValue = v
-				bestResult = r
-				bestMaxDepth = r.maxDepth
-			}
-		} else {
-			if bestMaxDepth == -1 || r.maxDepth < bestMaxDepth {
-				bestMaxDepth = r.maxDepth
-			}
-			allResults = allResults.put(v, r)
-		}
+	acc := &matchAccumulator{
+		isPruning:    !anyParentsMatching,
+		bestMaxDepth: -1,
 	}
 
-	toResults := func() matchResults {
-		if bestMaxDepth == -1 {
-			return matchResults{{value: currentQueryValue, result: notMatched()}}
-		}
-		if isPruning {
-			return matchResults{{value: bestValue, result: bestResult}}
-		}
-		return allResults
-	}
-
-	var ve ValueEquivalence
-	if len(valueEquivalence) > 0 {
-		ve = valueEquivalence[0]
-	}
+	ve := firstValueEquivalence(valueEquivalence)
 
 	children := currentQueryValue.Children()
 	if len(children) == 0 {
 		// Leaf value: compute directly.
 		result := computeForCurrent(maxDepthBound, currentQueryValue, candidateValue,
 			rangedOverAliases, nil, ve)
-		putResult(currentQueryValue, result)
+		acc.put(currentQueryValue, result)
 	} else {
 		// Try direct match if no parents are matching but current level
 		// potentially matches. If successful, this is the maximum match
 		// (no need to descend further).
 		directMatchFound := false
 		if !anyParentsMatching && isCurrentMatching {
-			if matched, candidateMatch := findMatchingReachableCandidateWithEquivalence(
-				currentQueryValue, candidateValue, ve); matched {
-				vm := map[string]maxMatchEntry{
-					values.ExplainValue(currentQueryValue): {
-						queryValue:     currentQueryValue,
-						candidateValue: candidateMatch,
-					},
-				}
-				putResult(currentQueryValue, matchResultOf(vm, 0))
-				directMatchFound = true
-			}
+			directMatchFound = putDirectMatch(acc, currentQueryValue, candidateValue, ve)
 		}
 
 		if !directMatchFound {
-			// Compute the maxDepthBound for children recursion.
-			childrenMaxDepthBound := maxDepthBound
-			if maxDepthBound < math.MaxInt32 {
-				anyLocalMatching := false
-				for _, lm := range localMatchers {
-					if lm.anyMatches() {
-						anyLocalMatching = true
-						break
-					}
-				}
-				if !anyLocalMatching {
-					childrenMaxDepthBound = maxDepthBound - 1
-				} else {
-					childrenMaxDepthBound = math.MaxInt32
-				}
-			}
-
-			// Recurse into each child, collecting per-child results.
-			childrenResults := make([][]matchResultEntry, len(children))
-			for i, child := range children {
-				childrenResults[i] = recurseQueryResultValue(
-					child, candidateValue, rangedOverAliases,
-					i, localMatchers, childrenMaxDepthBound, memoMap, inProgress,
-					valueEquivalence...,
-				)
-			}
-
-			// Cross-product of all children's results: for each
-			// combination, reconstruct the parent with the variant
-			// children and compute the parent-level result.
-			crossProductChildren(childrenResults, func(combo []matchResultEntry) {
-				areAllSame := true
-				childValues := make([]values.Value, len(children))
-				for i, entry := range combo {
-					childValues[i] = entry.value
-					if entry.value != children[i] {
-						areAllSame = false
-					}
-				}
-
-				var resultQueryValue values.Value
-				if areAllSame {
-					resultQueryValue = currentQueryValue
-				} else {
-					resultQueryValue = values.WithChildren(currentQueryValue, childValues)
-				}
-
-				// Build the children result entries in the format
-				// computeForCurrent expects.
-				childEntries := make([]matchResultEntry, len(combo))
-				copy(childEntries, combo)
-
-				result := computeForCurrent(maxDepthBound, resultQueryValue,
-					candidateValue, rangedOverAliases, childEntries, ve)
-				putResult(resultQueryValue, result)
-			})
+			recurseChildrenMatches(currentQueryValue, children, candidateValue, rangedOverAliases,
+				localMatchers, maxDepthBound, memoMap, inProgress, acc, ve, valueEquivalence)
 		}
 	}
 
@@ -309,7 +201,7 @@ func recurseQueryResultValue(
 	// and recurse with the expanded version. Ports Java's
 	// MaxMatchMapSimplificationRuleSet (ExpandRecordRule +
 	// ExpandFusedFieldValueRule).
-	if anyParentsMatching || bestMaxDepth > 0 {
+	if anyParentsMatching || acc.bestMaxDepth > 0 {
 		for _, expanded := range expandValueForMatching(currentQueryValue) {
 			expandedResults := recurseQueryResultValue(
 				expanded, candidateValue, rangedOverAliases,
@@ -317,12 +209,12 @@ func recurseQueryResultValue(
 				valueEquivalence...,
 			)
 			for _, entry := range expandedResults {
-				putResult(entry.value, entry.result)
+				acc.put(entry.value, entry.result)
 			}
 		}
 	}
 
-	results := toResults()
+	results := acc.results(currentQueryValue)
 
 	// Memoize if appropriate.
 	if !anyParentsMatching {
@@ -330,6 +222,168 @@ func recurseQueryResultValue(
 	}
 
 	return results
+}
+
+// firstValueEquivalence is the optional leading ValueEquivalence, or nil.
+func firstValueEquivalence(valueEquivalence []ValueEquivalence) ValueEquivalence {
+	var ve ValueEquivalence
+	if len(valueEquivalence) > 0 {
+		ve = valueEquivalence[0]
+	}
+	return ve
+}
+
+// putDirectMatch records the direct match of the current value against the
+// candidate, if there is one, and reports whether it did.
+func putDirectMatch(
+	acc *matchAccumulator,
+	currentQueryValue values.Value,
+	candidateValue values.Value,
+	ve ValueEquivalence,
+) bool {
+	if matched, candidateMatch := findMatchingReachableCandidateWithEquivalence(
+		currentQueryValue, candidateValue, ve); matched {
+		vm := map[string]maxMatchEntry{
+			values.ExplainValue(currentQueryValue): {
+				queryValue:     currentQueryValue,
+				candidateValue: candidateMatch,
+			},
+		}
+		acc.put(currentQueryValue, matchResultOf(vm, 0))
+		return true
+	}
+	return false
+}
+
+// descendParentMatchers descends all parent matchers into the current value
+// and reports whether any parent still has potential matches in this subtree.
+func descendParentMatchers(
+	parentMatchers []*incrementalValueMatcher,
+	currentQueryValue values.Value,
+	descendOrdinal int,
+) (localMatchers []*incrementalValueMatcher, anyParentsMatching bool) {
+	// Descend all parent matchers and track whether any parent still
+	// has potential matches in this subtree.
+	if descendOrdinal >= 0 {
+		localMatchers = make([]*incrementalValueMatcher, 0, len(parentMatchers)+1)
+		for _, m := range parentMatchers {
+			if m.anyMatches() {
+				anyParentsMatching = true
+			}
+			descended := descendMatcher(m, currentQueryValue, descendOrdinal)
+			localMatchers = append(localMatchers, descended)
+		}
+	} else {
+		localMatchers = make([]*incrementalValueMatcher, 0, 1)
+	}
+	return localMatchers, anyParentsMatching
+}
+
+// matchAccumulator tracks the best result found so far for one recursion level.
+type matchAccumulator struct {
+	isPruning    bool
+	bestValue    values.Value
+	bestResult   matchResult
+	bestMaxDepth int
+	allResults   matchResults // used when !isPruning
+}
+
+func (m *matchAccumulator) put(v values.Value, r matchResult) {
+	if m.isPruning {
+		if m.bestMaxDepth == -1 || r.maxDepth < m.bestMaxDepth {
+			m.bestValue = v
+			m.bestResult = r
+			m.bestMaxDepth = r.maxDepth
+		}
+	} else {
+		if m.bestMaxDepth == -1 || r.maxDepth < m.bestMaxDepth {
+			m.bestMaxDepth = r.maxDepth
+		}
+		m.allResults = m.allResults.put(v, r)
+	}
+}
+
+func (m *matchAccumulator) results(currentQueryValue values.Value) matchResults {
+	if m.bestMaxDepth == -1 {
+		return matchResults{{value: currentQueryValue, result: notMatched()}}
+	}
+	if m.isPruning {
+		return matchResults{{value: m.bestValue, result: m.bestResult}}
+	}
+	return m.allResults
+}
+
+// recurseChildrenMatches recurses into each child of the current value and
+// records the cross-product of the children's results in acc.
+func recurseChildrenMatches(
+	currentQueryValue values.Value,
+	children []values.Value,
+	candidateValue values.Value,
+	rangedOverAliases map[values.CorrelationIdentifier]struct{},
+	localMatchers []*incrementalValueMatcher,
+	maxDepthBound int,
+	memoMap map[values.Value]matchResults,
+	inProgress map[values.Value]struct{},
+	acc *matchAccumulator,
+	ve ValueEquivalence,
+	valueEquivalence []ValueEquivalence,
+) {
+	// Compute the maxDepthBound for children recursion.
+	childrenMaxDepthBound := maxDepthBound
+	if maxDepthBound < math.MaxInt32 {
+		anyLocalMatching := false
+		for _, lm := range localMatchers {
+			if lm.anyMatches() {
+				anyLocalMatching = true
+				break
+			}
+		}
+		if !anyLocalMatching {
+			childrenMaxDepthBound = maxDepthBound - 1
+		} else {
+			childrenMaxDepthBound = math.MaxInt32
+		}
+	}
+
+	// Recurse into each child, collecting per-child results.
+	childrenResults := make([][]matchResultEntry, len(children))
+	for i, child := range children {
+		childrenResults[i] = recurseQueryResultValue(
+			child, candidateValue, rangedOverAliases,
+			i, localMatchers, childrenMaxDepthBound, memoMap, inProgress,
+			valueEquivalence...,
+		)
+	}
+
+	// Cross-product of all children's results: for each
+	// combination, reconstruct the parent with the variant
+	// children and compute the parent-level result.
+	crossProductChildren(childrenResults, func(combo []matchResultEntry) {
+		areAllSame := true
+		childValues := make([]values.Value, len(children))
+		for i, entry := range combo {
+			childValues[i] = entry.value
+			if entry.value != children[i] {
+				areAllSame = false
+			}
+		}
+
+		var resultQueryValue values.Value
+		if areAllSame {
+			resultQueryValue = currentQueryValue
+		} else {
+			resultQueryValue = values.WithChildren(currentQueryValue, childValues)
+		}
+
+		// Build the children result entries in the format
+		// computeForCurrent expects.
+		childEntries := make([]matchResultEntry, len(combo))
+		copy(childEntries, combo)
+
+		result := computeForCurrent(maxDepthBound, resultQueryValue,
+			candidateValue, rangedOverAliases, childEntries, ve)
+		acc.put(resultQueryValue, result)
+	})
 }
 
 // matchResultEntry pairs a Value variant with its matchResult.
