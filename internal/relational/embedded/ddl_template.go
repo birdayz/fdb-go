@@ -44,21 +44,8 @@ func buildSchemaTemplate(s *antlrgen.CreateSchemaTemplateStatementContext) (*met
 	// RecordTypeKey() unless intermingled), and store_row_versions decides whether
 	// the __ROW_VERSION pseudo-column exists for index planning.
 	if oc := s.OptionsClause(); oc != nil {
-		for _, opt := range oc.AllOption() {
-			switch {
-			case opt.ENABLE_LONG_ROWS() != nil:
-				b.SetEnableLongRows(opt.BooleanLiteral().TRUE() != nil)
-			case opt.INTERMINGLE_TABLES() != nil:
-				b.SetIntermingleTables(opt.BooleanLiteral().TRUE() != nil)
-			case opt.STORE_ROW_VERSIONS() != nil:
-				b.SetStoreRowVersions(opt.BooleanLiteral().TRUE() != nil)
-			default:
-				// Unreachable through the grammar (option's three alternatives are
-				// exhaustive) — defensive default matching Java's
-				// Assert.failUnchecked(ErrorCode.SYNTAX_ERROR, ...).
-				return nil, api.NewErrorf(api.ErrCodeSyntaxError,
-					"unknown option in schema template creation: %s", opt.GetText())
-			}
+		if err := applySchemaTemplateOptions(oc, b); err != nil {
+			return nil, err
 		}
 	}
 
@@ -68,46 +55,13 @@ func buildSchemaTemplate(s *antlrgen.CreateSchemaTemplateStatementContext) (*met
 	}
 
 	// First pass: register tables (indexes reference them by name).
-	for _, clause := range s.AllTemplateClause() {
-		td := clause.TableDefinition()
-		if td == nil {
-			continue
-		}
-		tableName := functions.NormalizeIdentifier(td.Uid().GetText())
-		cols, pkCols, err := parseTableDefinition(td, b)
-		if err != nil {
-			// Propagate a specific *api.Error (e.g. 42701 duplicate column, 42703 PK over an
-			// unknown column) as its OWN SQLSTATE instead of masking it under 42F59
-			// (ErrCodeInvalidSchemaTemplate) — 42F59 means "invalid schema template", the
-			// wrong code for a duplicate column. Java's DdlVisitor does not wrap in-template
-			// errors either; ExceptionUtil maps each exception to its specific ErrorCode. A
-			// non-structured parse error still wraps (it carries no SQLSTATE to surface).
-			var apiErr *api.Error
-			if errors.As(err, &apiErr) {
-				return nil, err
-			}
-			return nil, api.NewErrorf(api.ErrCodeInvalidSchemaTemplate,
-				"table %q: %v", tableName, err)
-		}
-		b.AddTablePrimaryKeyPaths(tableName, cols, pkCols)
+	if err := registerTemplateTables(s, b); err != nil {
+		return nil, err
 	}
 
 	// Stored queries, with their DECLAREd functions rewritten to standalone
 	// temporary functions (DdlVisitor.rewriteDeclaredFunctionToStandalone).
-	for _, clause := range s.AllTemplateClause() {
-		sq := clause.StoredQueryDefinition()
-		if sq == nil {
-			continue
-		}
-		var temps []string
-		if db := sq.DeclareBlock(); db != nil {
-			for _, df := range db.AllDeclaredFunction() {
-				temps = append(temps, "CREATE TEMPORARY FUNCTION "+ctxText(df.GetFunctionName())+
-					ctxText(df.SqlParameterDeclarationList())+" ON COMMIT DROP FUNCTION AS "+ctxText(df.GetFunctionBody()))
-			}
-		}
-		b.AddStoredQuery(functions.NormalizeIdentifier(sq.GetQueryName().GetText()), ctxText(sq.GetStoredQuery()), temps)
-	}
+	registerStoredQueries(s, b)
 
 	// SQL functions, then views, in clause order, each compiled against the
 	// template so far (DdlVisitor.java:551-558).
@@ -129,6 +83,87 @@ func buildSchemaTemplate(s *antlrgen.CreateSchemaTemplateStatementContext) (*met
 	}
 
 	// Second pass: register indexes.
+	if err := registerTemplateIndexes(s, b); err != nil {
+		return nil, err
+	}
+	// Java generates every index first and then moves each index's table to the
+	// end, in clause order (DdlVisitor.java:559-564), which decides the record
+	// type keys, union field numbers and index versions the template stores.
+	b.MoveIndexedTablesToEnd()
+
+	return b.Build()
+}
+
+// applySchemaTemplateOptions applies the WITH OPTIONS clause to the builder.
+func applySchemaTemplateOptions(oc antlrgen.IOptionsClauseContext, b *metadata.Builder) error {
+	for _, opt := range oc.AllOption() {
+		switch {
+		case opt.ENABLE_LONG_ROWS() != nil:
+			b.SetEnableLongRows(opt.BooleanLiteral().TRUE() != nil)
+		case opt.INTERMINGLE_TABLES() != nil:
+			b.SetIntermingleTables(opt.BooleanLiteral().TRUE() != nil)
+		case opt.STORE_ROW_VERSIONS() != nil:
+			b.SetStoreRowVersions(opt.BooleanLiteral().TRUE() != nil)
+		default:
+			// Unreachable through the grammar (option's three alternatives are
+			// exhaustive) — defensive default matching Java's
+			// Assert.failUnchecked(ErrorCode.SYNTAX_ERROR, ...).
+			return api.NewErrorf(api.ErrCodeSyntaxError,
+				"unknown option in schema template creation: %s", opt.GetText())
+		}
+	}
+	return nil
+}
+
+// registerTemplateTables registers the template's tables (indexes reference
+// them by name).
+func registerTemplateTables(s *antlrgen.CreateSchemaTemplateStatementContext, b *metadata.Builder) error {
+	for _, clause := range s.AllTemplateClause() {
+		td := clause.TableDefinition()
+		if td == nil {
+			continue
+		}
+		tableName := functions.NormalizeIdentifier(td.Uid().GetText())
+		cols, pkCols, err := parseTableDefinition(td, b)
+		if err != nil {
+			// Propagate a specific *api.Error (e.g. 42701 duplicate column, 42703 PK over an
+			// unknown column) as its OWN SQLSTATE instead of masking it under 42F59
+			// (ErrCodeInvalidSchemaTemplate) — 42F59 means "invalid schema template", the
+			// wrong code for a duplicate column. Java's DdlVisitor does not wrap in-template
+			// errors either; ExceptionUtil maps each exception to its specific ErrorCode. A
+			// non-structured parse error still wraps (it carries no SQLSTATE to surface).
+			var apiErr *api.Error
+			if errors.As(err, &apiErr) {
+				return err
+			}
+			return api.NewErrorf(api.ErrCodeInvalidSchemaTemplate,
+				"table %q: %v", tableName, err)
+		}
+		b.AddTablePrimaryKeyPaths(tableName, cols, pkCols)
+	}
+	return nil
+}
+
+// registerStoredQueries registers the stored queries of the template.
+func registerStoredQueries(s *antlrgen.CreateSchemaTemplateStatementContext, b *metadata.Builder) {
+	for _, clause := range s.AllTemplateClause() {
+		sq := clause.StoredQueryDefinition()
+		if sq == nil {
+			continue
+		}
+		var temps []string
+		if db := sq.DeclareBlock(); db != nil {
+			for _, df := range db.AllDeclaredFunction() {
+				temps = append(temps, "CREATE TEMPORARY FUNCTION "+ctxText(df.GetFunctionName())+
+					ctxText(df.SqlParameterDeclarationList())+" ON COMMIT DROP FUNCTION AS "+ctxText(df.GetFunctionBody()))
+			}
+		}
+		b.AddStoredQuery(functions.NormalizeIdentifier(sq.GetQueryName().GetText()), ctxText(sq.GetStoredQuery()), temps)
+	}
+}
+
+// registerTemplateIndexes registers the template's indexes.
+func registerTemplateIndexes(s *antlrgen.CreateSchemaTemplateStatementContext, b *metadata.Builder) error {
 	for _, clause := range s.AllTemplateClause() {
 		idxDef := clause.IndexDefinition()
 		if idxDef == nil {
@@ -140,17 +175,12 @@ func buildSchemaTemplate(s *antlrgen.CreateSchemaTemplateStatementContext) (*met
 			// does not wrap in-template index errors either. A non-structured error wraps.
 			var apiErr *api.Error
 			if errors.As(err, &apiErr) {
-				return nil, err
+				return err
 			}
-			return nil, api.NewErrorf(api.ErrCodeInvalidSchemaTemplate, "index: %v", err)
+			return api.NewErrorf(api.ErrCodeInvalidSchemaTemplate, "index: %v", err)
 		}
 	}
-	// Java generates every index first and then moves each index's table to the
-	// end, in clause order (DdlVisitor.java:559-564), which decides the record
-	// type keys, union field numbers and index versions the template stores.
-	b.MoveIndexedTablesToEnd()
-
-	return b.Build()
+	return nil
 }
 
 // registerView is Java's DdlVisitor.getViewMetadata: the query text as

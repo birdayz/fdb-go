@@ -274,141 +274,177 @@ func parseFromSource(simpleTable *antlrgen.SimpleTableContext) (*fromSource, err
 	}
 	// Additional comma-separated sources become implicit cross joins; the
 	// WHERE clause supplies any join predicate.
+	extraCrossJoins, err := parseExtraCrossJoins(sources.AllTableSource()[1:])
+	if err != nil {
+		return nil, err
+	}
+	// Resolve FROM source: derived table `FROM (SELECT ...) AS alias` or
+	// a plain atom table.
+	if subItem, isSub := srcBase.TableSourceItem().(*antlrgen.SubqueryTableItemContext); isSub {
+		return parseDerivedFromSource(subItem, srcBase, fromClause, extraCrossJoins)
+	}
+
+	if inlineItem := srcBase.TableSourceItem(); isInlineSourceItem(inlineItem) {
+		return parseInlineFromSource(inlineItem, srcBase, fromClause, extraCrossJoins)
+	}
+
+	return parseAtomFromSource(srcBase, fromClause, extraCrossJoins)
+}
+
+// parseExtraCrossJoins turns the comma-separated sources after the first into
+// implicit cross joins, each followed by its own JOIN parts.
+func parseExtraCrossJoins(extras []antlrgen.ITableSourceContext) ([]joinClause, error) {
 	var extraCrossJoins []joinClause
-	for _, extra := range sources.AllTableSource()[1:] {
+	for _, extra := range extras {
 		eb, isBase := extra.(*antlrgen.TableSourceBaseContext)
 		if !isBase {
 			return nil, api.NewErrorf(api.ErrCodeUnsupportedOperation,
 				"unsupported extra table source %T", extra)
 		}
-		// A comma source's own JOINs (`FROM a, b JOIN c ON …`) follow it, left
-		// to right, each ON seeing every source before it, as Java's
-		// fragment does: a × (b ⋈ c) is (a × b) ⋈ c for an INNER or LEFT
-		// join. A RIGHT or FULL join there would preserve rows the flattened
-		// order cannot, so it stays refused.
-		groupStart := len(extraCrossJoins)
-		switch item := eb.TableSourceItem().(type) {
-		case *antlrgen.AtomTableItemContext:
-			// A comma source may be a LATERAL ARRAY UNNEST (`FROM t, t.arr AS x
-			// [AT ord]`) or a plain table cross-join. The parser carries the
-			// un-flattened uid segments + the AT alias through; the translator
-			// classifies (segment 0 = an in-scope source alias whose record type
-			// has an array field named by the remaining segments → unnest, else
-			// table). AT is NOT rejected here — the translator binds it for the
-			// unnest case and rejects it (WRONG_OBJECT_TYPE) for the table case.
-			// RFC-142.
-			parts := uidSegments(item.TableName())
-			tblName := strings.Join(parts, ".")
-			alias := tblName
-			// Use GetAlias() so implicit aliases (`FROM a, b alias`) parse.
-			if item.GetAlias() != nil {
-				alias = functions.NormalizeIdentifier(item.GetAlias().GetText())
-			}
-			extraCrossJoins = append(extraCrossJoins, joinClause{
-				tableName:     tblName,
-				joinType:      joinTypeInner,
-				alias:         alias,
-				aliasExplicit: item.GetAlias() != nil,
-				onExpr:        nil,
-				segments:      parts,
-				atAlias:       atAliasOf(item),
-				fromComma:     true,
-			})
-		case *antlrgen.SubqueryTableItemContext:
-			alias := ""
-			if item.GetAlias() != nil {
-				alias = functions.NormalizeIdentifier(item.GetAlias().GetText())
-			}
-			if alias == "" {
-				return nil, api.NewError(api.ErrCodeUnsupportedOperation,
-					"derived table in FROM must have an alias")
-			}
-			extraCrossJoins = append(extraCrossJoins, joinClause{
-				tableName:    alias,
-				joinType:     joinTypeInner,
-				alias:        alias,
-				onExpr:       nil,
-				derivedQuery: item.Query(),
-				fromComma:    true,
-			})
-		case *antlrgen.InlineTableItemContext, *antlrgen.TableValuedFunctionContext:
-			alias := inlineValuesCarrierAlias(item, len(extraCrossJoins)+1)
-			extraCrossJoins = append(extraCrossJoins, joinClause{
-				tableName:    alias,
-				joinType:     joinTypeInner,
-				alias:        alias,
-				inlineValues: item,
-				fromComma:    true,
-			})
-		default:
-			return nil, api.NewErrorf(api.ErrCodeUnsupportedOperation,
-				"FROM: comma-separated sources must be plain table names, got %T",
-				eb.TableSourceItem())
-		}
-		if len(eb.AllJoinPart()) > 0 {
-			parts, err := parseJoinParts(eb, extraCrossJoins[groupStart].alias)
-			if err != nil {
-				return nil, err
-			}
-			for _, jc := range parts {
-				if jc.joinType == joinTypeRight || jc.joinType == joinTypeFull {
-					return nil, api.NewError(api.ErrCodeUnsupportedOperation,
-						"a RIGHT or FULL JOIN on a comma-separated FROM source is not supported")
-				}
-			}
-			extraCrossJoins = append(extraCrossJoins, parts...)
+		var err error
+		extraCrossJoins, err = appendCommaSource(extraCrossJoins, eb)
+		if err != nil {
+			return nil, err
 		}
 	}
-	// Resolve FROM source: derived table `FROM (SELECT ...) AS alias` or
-	// a plain atom table.
-	if subItem, isSub := srcBase.TableSourceItem().(*antlrgen.SubqueryTableItemContext); isSub {
+	return extraCrossJoins, nil
+}
+
+// appendCommaSource appends one comma source and its own JOIN parts.
+func appendCommaSource(extraCrossJoins []joinClause, eb *antlrgen.TableSourceBaseContext) ([]joinClause, error) {
+	// A comma source's own JOINs (`FROM a, b JOIN c ON …`) follow it, left
+	// to right, each ON seeing every source before it, as Java's
+	// fragment does: a × (b ⋈ c) is (a × b) ⋈ c for an INNER or LEFT
+	// join. A RIGHT or FULL join there would preserve rows the flattened
+	// order cannot, so it stays refused.
+	groupStart := len(extraCrossJoins)
+	switch item := eb.TableSourceItem().(type) {
+	case *antlrgen.AtomTableItemContext:
+		// A comma source may be a LATERAL ARRAY UNNEST (`FROM t, t.arr AS x
+		// [AT ord]`) or a plain table cross-join. The parser carries the
+		// un-flattened uid segments + the AT alias through; the translator
+		// classifies (segment 0 = an in-scope source alias whose record type
+		// has an array field named by the remaining segments → unnest, else
+		// table). AT is NOT rejected here — the translator binds it for the
+		// unnest case and rejects it (WRONG_OBJECT_TYPE) for the table case.
+		// RFC-142.
+		parts := uidSegments(item.TableName())
+		tblName := strings.Join(parts, ".")
+		alias := tblName
+		// Use GetAlias() so implicit aliases (`FROM a, b alias`) parse.
+		if item.GetAlias() != nil {
+			alias = functions.NormalizeIdentifier(item.GetAlias().GetText())
+		}
+		extraCrossJoins = append(extraCrossJoins, joinClause{
+			tableName:     tblName,
+			joinType:      joinTypeInner,
+			alias:         alias,
+			aliasExplicit: item.GetAlias() != nil,
+			onExpr:        nil,
+			segments:      parts,
+			atAlias:       atAliasOf(item),
+			fromComma:     true,
+		})
+	case *antlrgen.SubqueryTableItemContext:
 		alias := ""
-		if subItem.GetAlias() != nil {
-			alias = functions.NormalizeIdentifier(subItem.GetAlias().GetText())
+		if item.GetAlias() != nil {
+			alias = functions.NormalizeIdentifier(item.GetAlias().GetText())
 		}
 		if alias == "" {
-			return nil, api.NewError(api.ErrCodeUnsupportedOperation, "derived table in FROM must have an alias")
+			return nil, api.NewError(api.ErrCodeUnsupportedOperation,
+				"derived table in FROM must have an alias")
 		}
-		// A derived-table primary source can still be followed by explicit JOIN
-		// clauses (`FROM (SELECT ...) x LEFT JOIN t ON ...`). Parse them here so
-		// they are not silently dropped (no LEFT/RIGHT alias-promotion applies to
-		// a derived primary).
-		joins, jErr := parseJoinClauses(srcBase, alias, extraCrossJoins)
-		if jErr != nil {
-			return nil, jErr
-		}
-		fs := &fromSource{
-			tableName:          alias,
-			tableAlias:         alias,
-			tableAliasExplicit: true,
-			sourceSegments:     []string{alias},
-			joins:              joins,
-			whereExpr:          fromClause.WhereExpr(),
-			derivedQuery:       subItem.Query(),
-		}
-		assignFromLegBindingIDs(fs)
-		return fs, nil
+		extraCrossJoins = append(extraCrossJoins, joinClause{
+			tableName:    alias,
+			joinType:     joinTypeInner,
+			alias:        alias,
+			onExpr:       nil,
+			derivedQuery: item.Query(),
+			fromComma:    true,
+		})
+	case *antlrgen.InlineTableItemContext, *antlrgen.TableValuedFunctionContext:
+		alias := inlineValuesCarrierAlias(item, len(extraCrossJoins)+1)
+		extraCrossJoins = append(extraCrossJoins, joinClause{
+			tableName:    alias,
+			joinType:     joinTypeInner,
+			alias:        alias,
+			inlineValues: item,
+			fromComma:    true,
+		})
+	default:
+		return nil, api.NewErrorf(api.ErrCodeUnsupportedOperation,
+			"FROM: comma-separated sources must be plain table names, got %T",
+			eb.TableSourceItem())
 	}
-
-	if inlineItem := srcBase.TableSourceItem(); isInlineSourceItem(inlineItem) {
-		alias := inlineValuesCarrierAlias(inlineItem, 0)
-		joins, jErr := parseJoinClauses(srcBase, alias, extraCrossJoins)
-		if jErr != nil {
-			return nil, jErr
+	if len(eb.AllJoinPart()) > 0 {
+		parts, err := parseJoinParts(eb, extraCrossJoins[groupStart].alias)
+		if err != nil {
+			return nil, err
 		}
-		fs := &fromSource{
-			tableName:          alias,
-			tableAlias:         alias,
-			tableAliasExplicit: true,
-			sourceSegments:     []string{alias},
-			inlineValues:       inlineItem,
-			joins:              joins,
-			whereExpr:          fromClause.WhereExpr(),
+		for _, jc := range parts {
+			if jc.joinType == joinTypeRight || jc.joinType == joinTypeFull {
+				return nil, api.NewError(api.ErrCodeUnsupportedOperation,
+					"a RIGHT or FULL JOIN on a comma-separated FROM source is not supported")
+			}
 		}
-		assignFromLegBindingIDs(fs)
-		return fs, nil
+		extraCrossJoins = append(extraCrossJoins, parts...)
 	}
+	return extraCrossJoins, nil
+}
 
+// parseDerivedFromSource builds the fromSource of a derived-table primary.
+func parseDerivedFromSource(subItem *antlrgen.SubqueryTableItemContext, srcBase *antlrgen.TableSourceBaseContext, fromClause antlrgen.IFromClauseContext, extraCrossJoins []joinClause) (*fromSource, error) {
+	alias := ""
+	if subItem.GetAlias() != nil {
+		alias = functions.NormalizeIdentifier(subItem.GetAlias().GetText())
+	}
+	if alias == "" {
+		return nil, api.NewError(api.ErrCodeUnsupportedOperation, "derived table in FROM must have an alias")
+	}
+	// A derived-table primary source can still be followed by explicit JOIN
+	// clauses (`FROM (SELECT ...) x LEFT JOIN t ON ...`). Parse them here so
+	// they are not silently dropped (no LEFT/RIGHT alias-promotion applies to
+	// a derived primary).
+	joins, jErr := parseJoinClauses(srcBase, alias, extraCrossJoins)
+	if jErr != nil {
+		return nil, jErr
+	}
+	fs := &fromSource{
+		tableName:          alias,
+		tableAlias:         alias,
+		tableAliasExplicit: true,
+		sourceSegments:     []string{alias},
+		joins:              joins,
+		whereExpr:          fromClause.WhereExpr(),
+		derivedQuery:       subItem.Query(),
+	}
+	assignFromLegBindingIDs(fs)
+	return fs, nil
+}
+
+// parseInlineFromSource builds the fromSource of an inline VALUES / table-valued
+// function primary.
+func parseInlineFromSource(inlineItem antlrgen.ITableSourceItemContext, srcBase *antlrgen.TableSourceBaseContext, fromClause antlrgen.IFromClauseContext, extraCrossJoins []joinClause) (*fromSource, error) {
+	alias := inlineValuesCarrierAlias(inlineItem, 0)
+	joins, jErr := parseJoinClauses(srcBase, alias, extraCrossJoins)
+	if jErr != nil {
+		return nil, jErr
+	}
+	fs := &fromSource{
+		tableName:          alias,
+		tableAlias:         alias,
+		tableAliasExplicit: true,
+		sourceSegments:     []string{alias},
+		inlineValues:       inlineItem,
+		joins:              joins,
+		whereExpr:          fromClause.WhereExpr(),
+	}
+	assignFromLegBindingIDs(fs)
+	return fs, nil
+}
+
+// parseAtomFromSource builds the fromSource of a plain table primary.
+func parseAtomFromSource(srcBase *antlrgen.TableSourceBaseContext, fromClause antlrgen.IFromClauseContext, extraCrossJoins []joinClause) (*fromSource, error) {
 	atomItem, ok := srcBase.TableSourceItem().(*antlrgen.AtomTableItemContext)
 	if !ok {
 		return nil, api.NewErrorf(api.ErrCodeUnsupportedOperation,

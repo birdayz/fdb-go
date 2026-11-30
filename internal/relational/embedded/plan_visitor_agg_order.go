@@ -85,6 +85,38 @@ func (v *PlanVisitor) visitSelectGroupBy(op logical.LogicalOperator, cls *select
 	// (DuplicateGroupByJavaProbe): Java 42702s every duplicate shape
 	// BEFORE planning; the check therefore sits at aggregate BUILD time,
 	// not in the planner.
+	if err := v.rejectDuplicateGroupKeys(cls, fs, keys); err != nil {
+		return nil, "", err
+	}
+	if fs != nil && fs.enclosingScope != nil {
+		sq := selectQueryFromClassification(cls, fs)
+		if resolver := buildSelectScope(sq, v.md, v.templateName, v.cteScopes); resolver != nil {
+			if err := correlatedStarColumnsToExpressions(cls.aggCols, outerColumnSegsFilter(sq, resolver)); err != nil {
+				return nil, "", err
+			}
+		}
+	}
+	aggOp, outputAggCols := newAggregateOperator(op, cls, fs, keys, strip)
+	op = aggOp
+
+	// Every SQL aggregate has one public output boundary. It is deliberately
+	// deferred until after ORDER BY so hidden sort/HAVING accumulators remain
+	// available on the canonical [keys..., calls...] row.
+	if proj, antlr, slotCols := buildPostAggregateProjection(op, outputAggCols, strip); proj != nil {
+		cls.postAggSlotCols = slotCols
+		cls.postSortStripProj = append([]string(nil), proj.Projections...)
+		cls.postSortStripAliases = append([]string(nil), proj.Aliases...)
+		cls.postSortAggregateOutputOrdinals = append([]int(nil), proj.AggregateOutputOrdinals...)
+		cls.postSortIsComputed = append([]bool(nil), proj.IsComputed...)
+		cls.postSortSQLNames = append([]string(nil), proj.SQLNames...)
+		cls.postAggExprs = antlr
+	}
+
+	return op, stripPrefix, nil
+}
+
+// rejectDuplicateGroupKeys rejects duplicate grouping expressions with 42702.
+func (v *PlanVisitor) rejectDuplicateGroupKeys(cls *selectClassification, fs *fromSource, keys []logical.GroupKey) error {
 	exprKeyVals := make([]values.Value, len(cls.groupBy))
 	if exprKeyCount := func() (n int) {
 		for _, k := range cls.groupBy {
@@ -117,19 +149,17 @@ func (v *PlanVisitor) visitSelectGroupBy(op logical.LogicalOperator, cls *select
 				same = values.SemanticEqualsUnderAliasMap(exprKeyVals[i], exprKeyVals[j], nil)
 			}
 			if same {
-				return nil, "", api.NewErrorf(api.ErrCodeAmbiguousColumn,
+				return api.NewErrorf(api.ErrCodeAmbiguousColumn,
 					"Ambiguous columns for %s", keys[j].Display)
 			}
 		}
 	}
-	if fs != nil && fs.enclosingScope != nil {
-		sq := selectQueryFromClassification(cls, fs)
-		if resolver := buildSelectScope(sq, v.md, v.templateName, v.cteScopes); resolver != nil {
-			if err := correlatedStarColumnsToExpressions(cls.aggCols, outerColumnSegsFilter(sq, resolver)); err != nil {
-				return nil, "", err
-			}
-		}
-	}
+	return nil
+}
+
+// newAggregateOperator wraps op in the canonical [keys..., calls...] aggregate
+// and returns it with the visible output columns.
+func newAggregateOperator(op logical.LogicalOperator, cls *selectClassification, fs *fromSource, keys []logical.GroupKey, strip func(string) string) (*logical.LogicalAggregate, []aggSelectCol) {
 	aggCalls, aggProvenance, hasDistinct := logicalAggregateCalls(cls.aggCols, cls.countStar, strip)
 	outputAggCols := visibleAggregateOutputColumns(cls.aggCols, cls.countStar, cls.countStarAlias)
 	// Every aggregate's internal ABI is canonical and alias-free:
@@ -145,22 +175,7 @@ func (v *PlanVisitor) visitSelectGroupBy(op logical.LogicalOperator, cls *select
 	aggOp.CallProvenanceCols = len(cls.aggCols)
 	aggOp.HasDistinctAggregate = hasDistinct
 	aggOp.OutputSlots = buildAggregateOutputSlots(keys, outputAggCols, strip)
-	op = aggOp
-
-	// Every SQL aggregate has one public output boundary. It is deliberately
-	// deferred until after ORDER BY so hidden sort/HAVING accumulators remain
-	// available on the canonical [keys..., calls...] row.
-	if proj, antlr, slotCols := buildPostAggregateProjection(op, outputAggCols, strip); proj != nil {
-		cls.postAggSlotCols = slotCols
-		cls.postSortStripProj = append([]string(nil), proj.Projections...)
-		cls.postSortStripAliases = append([]string(nil), proj.Aliases...)
-		cls.postSortAggregateOutputOrdinals = append([]int(nil), proj.AggregateOutputOrdinals...)
-		cls.postSortIsComputed = append([]bool(nil), proj.IsComputed...)
-		cls.postSortSQLNames = append([]string(nil), proj.SQLNames...)
-		cls.postAggExprs = antlr
-	}
-
-	return op, stripPrefix, nil
+	return aggOp, outputAggCols
 }
 
 // groupKeysEquivalent compares already-bound keys by source value. Keys not
@@ -197,26 +212,16 @@ func (v *PlanVisitor) visitOrderBy(op logical.LogicalOperator, simpleTable *antl
 	if orderByCtx == nil {
 		return op
 	}
-
-	strip := func(s string) string {
-		if stripPrefix != "" && strings.HasPrefix(unicode15.ToUpperString(s), stripPrefix) {
-			return s[len(stripPrefix):]
-		}
-		return s
-	}
-
-	// resolveGroupByAlias rewrites a GROUP BY alias to the underlying
-	// column name. Returns the resolved name and true when the alias
-	// matched; otherwise returns the original name and false.
-	resolveGroupByAlias := func(name string) (string, bool) {
-		if groupByAliases == nil {
-			return name, false
-		}
-		idx, ok := groupByAliases[unicode15.ToUpperString(name)]
-		if !ok || idx >= len(groupBy) {
-			return name, false
-		}
-		return groupBy[idx], true
+	sc := orderBySortContext{
+		selectCols:             selectCols,
+		selectAliases:          selectAliases,
+		aggCols:                aggCols,
+		stripPrefix:            stripPrefix,
+		groupBy:                groupBy,
+		groupByAliases:         groupByAliases,
+		deferredStripProj:      deferredStripProj,
+		deferredStripAliases:   deferredStripAliases,
+		deferredOutputOrdinals: deferredOutputOrdinals,
 	}
 
 	obExprs := orderByCtx.AllOrderByExpression()
@@ -229,119 +234,168 @@ func (v *PlanVisitor) visitOrderBy(op logical.LogicalOperator, simpleTable *antl
 	keys := make([]logical.SortKey, 0, len(obExprs))
 
 	for _, obExpr := range obExprs {
-		ascending := true
-		var nullsFirst *bool
-		if oc := obExpr.OrderClause(); oc != nil {
-			if oc.DESC() != nil {
-				ascending = false
-			}
-			if oc.NULLS() != nil {
-				f := oc.FIRST() != nil
-				nullsFirst = &f
-			}
-		}
-
-		dir := logical.SortAsc
-		if !ascending {
-			dir = logical.SortDesc
-		}
-		nf := ascending // default: ASC → NULLS FIRST, DESC → NULLS LAST
-		if nullsFirst != nil {
-			nf = *nullsFirst
-		}
-
-		// Handle positional references `ORDER BY N`.
-		posName, pos, isPos, posErr := resolveSelectListPosition("ORDER BY", obExpr.Expression(), selectCols, selectAliases, aggCols, false)
-		if posErr != nil {
-			// Error during positional resolution — this was already
-			// validated by classifySelectElements, so this shouldn't
-			// happen. Build what we have so far.
+		key, ok := sc.sortKey(obExpr)
+		if !ok {
 			break
 		}
-		if isPos {
-			// Pos carries the SELECT-list position: a positional key IS an
-			// output ordinal by SQL definition, so the translator bakes it
-			// directly to the projection's output slot. Under a DEFERRED
-			// strip the sort input is the aggregate's INTERNAL layout whose
-			// slots differ from the visible ones. Retain the selected output
-			// position and its native aggregate ordinal through rebasing.
-			if len(deferredStripProj) > 0 && pos >= 1 && pos <= len(deferredStripProj) {
-				sk := logical.SortKey{Expr: deferredStripProj[pos-1], Dir: dir, NullsFirst: nf, Pos: pos}
-				if pos <= len(deferredOutputOrdinals) && deferredOutputOrdinals[pos-1] >= 0 {
-					sk.AggregateOutputOrdinal = deferredOutputOrdinals[pos-1]
-					sk.HasAggregateOutputOrdinal = true
-				}
-				keys = append(keys, sk)
-				continue
-			}
-			// The positional name is ALIAS-preferred but this sort sits
-			// BELOW the final projection, where the alias does not exist
-			// and may collide with a same-named SOURCE column. Rebase to
-			// the item's UNDERLYING text (selectCols) as the no-catalog
-			// fallback. Pos is pure INFORMATION (the ordinal into THIS
-			// select's list): upgradeSortKeyValues resolves it into the
-			// OUTER projection's typed item Value (clearing Pos), and the
-			// translator bakes a surviving Pos only into a select-list-
-			// carrying input (aggregate reshaping projection or union).
-			expr := strip(posName)
-			if pos >= 1 && pos <= len(selectCols) && selectCols[pos-1] != "" {
-				expr = strip(selectCols[pos-1])
-			}
-			keys = append(keys, logical.SortKey{Expr: expr, Dir: dir, NullsFirst: nf, Pos: pos})
-			continue
-		}
-
-		// Prefer plain column / aggregate lookup.
-		colName, nameErr := columnNameFromExpr(obExpr.Expression(), "ORDER BY expression")
-		if nameErr == nil {
-			bareRef := exprIsBareColumnRef(obExpr.Expression())
-			kb, kq, kqf, ksegs := splitColumnRef(obExpr.Expression())
-			origColName := colName
-			outputPos := 0
-			if len(deferredStripProj) > 0 {
-				outputPos, _ = selectOutputAliasPosition(obExpr.Expression(), deferredStripAliases)
-				if outputPos > 0 && outputPos <= len(deferredStripProj) {
-					colName = deferredStripProj[outputPos-1]
-				}
-			}
-			// Resolve GROUP BY alias (`ORDER BY z` where `GROUP BY
-			// x.col1 AS z`) to the underlying column before building
-			// the sort key, so the Cascades planner sees a field that
-			// actually exists in the aggregate output schema.
-			// An output alias already owns its rebased expression. Only an
-			// unresolved authored bare name can name an ephemeral GROUP alias.
-			if bareRef && outputPos == 0 {
-				if resolved, ok := resolveGroupByAlias(colName); ok {
-					colName = resolved
-				}
-			}
-			// The selected output slot survives rebasing. Its rendered name is
-			// diagnostic, not another alias to resolve in a subsequent pass.
-			sk := logical.SortKey{Expr: strip(colName), Dir: dir, NullsFirst: nf, Pos: outputPos, BareRef: bareRef, Bare: kb, Qualifier: kq, Qualified: kqf, Segs: ksegs}
-			if outputPos > 0 && outputPos <= len(deferredOutputOrdinals) && deferredOutputOrdinals[outputPos-1] >= 0 {
-				sk.AggregateOutputOrdinal = deferredOutputOrdinals[outputPos-1]
-				sk.HasAggregateOutputOrdinal = true
-			}
-			if kb != "" && (colName != origColName || sk.Expr != colName) {
-				// A COLUMN key rebased/alias-resolved to an internal OUTPUT
-				// name, or with its prefix stripped — BARE from here on
-				// (the group-key strip rule); the parse-tree segments
-				// describe the original reference, not this name.
-				// Expression keys keep zero segments.
-				sk.Bare, sk.Qualifier, sk.Qualified = sk.Expr, "", false
-			}
-			keys = append(keys, sk)
-		} else {
-			// Expression ORDER BY — use canonical text to get
-			// proper spacing (GetText concatenates without whitespace).
-			keys = append(keys, logical.SortKey{Expr: canonicalTextOf(obExpr.Expression()), Dir: dir, NullsFirst: nf})
-		}
+		keys = append(keys, key)
 	}
 
 	if len(keys) == 0 {
 		return op
 	}
 	return logical.NewSort(op, keys)
+}
+
+// orderBySortContext carries the SELECT-list and aggregate state ORDER BY keys
+// are resolved against.
+type orderBySortContext struct {
+	selectCols, selectAliases []string
+	aggCols                   []aggSelectCol
+	stripPrefix               string
+	groupBy                   []string
+	groupByAliases            map[string]int
+	deferredStripProj         []string
+	deferredStripAliases      []string
+	deferredOutputOrdinals    []int
+}
+
+func (c orderBySortContext) strip(s string) string {
+	if c.stripPrefix != "" && strings.HasPrefix(unicode15.ToUpperString(s), c.stripPrefix) {
+		return s[len(c.stripPrefix):]
+	}
+	return s
+}
+
+// resolveGroupByAlias rewrites a GROUP BY alias to the underlying
+// column name. Returns the resolved name and true when the alias
+// matched; otherwise returns the original name and false.
+func (c orderBySortContext) resolveGroupByAlias(name string) (string, bool) {
+	if c.groupByAliases == nil {
+		return name, false
+	}
+	idx, ok := c.groupByAliases[unicode15.ToUpperString(name)]
+	if !ok || idx >= len(c.groupBy) {
+		return name, false
+	}
+	return c.groupBy[idx], true
+}
+
+// sortKey builds the sort key of one ORDER BY item; ok is false when the
+// positional resolution failed and the keys built so far are all there is.
+func (c orderBySortContext) sortKey(obExpr antlrgen.IOrderByExpressionContext) (logical.SortKey, bool) {
+	ascending := true
+	var nullsFirst *bool
+	if oc := obExpr.OrderClause(); oc != nil {
+		if oc.DESC() != nil {
+			ascending = false
+		}
+		if oc.NULLS() != nil {
+			f := oc.FIRST() != nil
+			nullsFirst = &f
+		}
+	}
+
+	dir := logical.SortAsc
+	if !ascending {
+		dir = logical.SortDesc
+	}
+	nf := ascending // default: ASC → NULLS FIRST, DESC → NULLS LAST
+	if nullsFirst != nil {
+		nf = *nullsFirst
+	}
+
+	// Handle positional references `ORDER BY N`.
+	posName, pos, isPos, posErr := resolveSelectListPosition("ORDER BY", obExpr.Expression(), c.selectCols, c.selectAliases, c.aggCols, false)
+	if posErr != nil {
+		// Error during positional resolution — this was already
+		// validated by classifySelectElements, so this shouldn't
+		// happen. Build what we have so far.
+		return logical.SortKey{}, false
+	}
+	if isPos {
+		return c.positionalSortKey(posName, pos, dir, nf), true
+	}
+
+	// Prefer plain column / aggregate lookup.
+	colName, nameErr := columnNameFromExpr(obExpr.Expression(), "ORDER BY expression")
+	if nameErr == nil {
+		return c.columnSortKey(obExpr, colName, dir, nf), true
+	}
+	// Expression ORDER BY — use canonical text to get
+	// proper spacing (GetText concatenates without whitespace).
+	return logical.SortKey{Expr: canonicalTextOf(obExpr.Expression()), Dir: dir, NullsFirst: nf}, true
+}
+
+func (c orderBySortContext) positionalSortKey(posName string, pos int, dir logical.SortDir, nf bool) logical.SortKey {
+	// Pos carries the SELECT-list position: a positional key IS an
+	// output ordinal by SQL definition, so the translator bakes it
+	// directly to the projection's output slot. Under a DEFERRED
+	// strip the sort input is the aggregate's INTERNAL layout whose
+	// slots differ from the visible ones. Retain the selected output
+	// position and its native aggregate ordinal through rebasing.
+	if len(c.deferredStripProj) > 0 && pos >= 1 && pos <= len(c.deferredStripProj) {
+		sk := logical.SortKey{Expr: c.deferredStripProj[pos-1], Dir: dir, NullsFirst: nf, Pos: pos}
+		if pos <= len(c.deferredOutputOrdinals) && c.deferredOutputOrdinals[pos-1] >= 0 {
+			sk.AggregateOutputOrdinal = c.deferredOutputOrdinals[pos-1]
+			sk.HasAggregateOutputOrdinal = true
+		}
+		return sk
+	}
+	// The positional name is ALIAS-preferred but this sort sits
+	// BELOW the final projection, where the alias does not exist
+	// and may collide with a same-named SOURCE column. Rebase to
+	// the item's UNDERLYING text (selectCols) as the no-catalog
+	// fallback. Pos is pure INFORMATION (the ordinal into THIS
+	// select's list): upgradeSortKeyValues resolves it into the
+	// OUTER projection's typed item Value (clearing Pos), and the
+	// translator bakes a surviving Pos only into a select-list-
+	// carrying input (aggregate reshaping projection or union).
+	expr := c.strip(posName)
+	if pos >= 1 && pos <= len(c.selectCols) && c.selectCols[pos-1] != "" {
+		expr = c.strip(c.selectCols[pos-1])
+	}
+	return logical.SortKey{Expr: expr, Dir: dir, NullsFirst: nf, Pos: pos}
+}
+
+func (c orderBySortContext) columnSortKey(obExpr antlrgen.IOrderByExpressionContext, colName string, dir logical.SortDir, nf bool) logical.SortKey {
+	bareRef := exprIsBareColumnRef(obExpr.Expression())
+	kb, kq, kqf, ksegs := splitColumnRef(obExpr.Expression())
+	origColName := colName
+	outputPos := 0
+	if len(c.deferredStripProj) > 0 {
+		outputPos, _ = selectOutputAliasPosition(obExpr.Expression(), c.deferredStripAliases)
+		if outputPos > 0 && outputPos <= len(c.deferredStripProj) {
+			colName = c.deferredStripProj[outputPos-1]
+		}
+	}
+	// Resolve GROUP BY alias (`ORDER BY z` where `GROUP BY
+	// x.col1 AS z`) to the underlying column before building
+	// the sort key, so the Cascades planner sees a field that
+	// actually exists in the aggregate output schema.
+	// An output alias already owns its rebased expression. Only an
+	// unresolved authored bare name can name an ephemeral GROUP alias.
+	if bareRef && outputPos == 0 {
+		if resolved, ok := c.resolveGroupByAlias(colName); ok {
+			colName = resolved
+		}
+	}
+	// The selected output slot survives rebasing. Its rendered name is
+	// diagnostic, not another alias to resolve in a subsequent pass.
+	sk := logical.SortKey{Expr: c.strip(colName), Dir: dir, NullsFirst: nf, Pos: outputPos, BareRef: bareRef, Bare: kb, Qualifier: kq, Qualified: kqf, Segs: ksegs}
+	if outputPos > 0 && outputPos <= len(c.deferredOutputOrdinals) && c.deferredOutputOrdinals[outputPos-1] >= 0 {
+		sk.AggregateOutputOrdinal = c.deferredOutputOrdinals[outputPos-1]
+		sk.HasAggregateOutputOrdinal = true
+	}
+	if kb != "" && (colName != origColName || sk.Expr != colName) {
+		// A COLUMN key rebased/alias-resolved to an internal OUTPUT
+		// name, or with its prefix stripped — BARE from here on
+		// (the group-key strip rule); the parse-tree segments
+		// describe the original reference, not this name.
+		// Expression keys keep zero segments.
+		sk.Bare, sk.Qualifier, sk.Qualified = sk.Expr, "", false
+	}
+	return sk
 }
 
 // qualifyShadowedSortKeys redirects a BARE ORDER BY sort key that binds to a

@@ -8,6 +8,7 @@ import (
 	"fdb.dev/internal/recordlayer/query/plan/cascades/properties"
 	"fdb.dev/internal/recordlayer/query/plan/plans"
 	"fdb.dev/internal/relational/parser"
+	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query"
 	"fdb.dev/internal/relational/query/logical"
 	"fdb.dev/internal/relational/relapi"
@@ -139,6 +140,21 @@ func planPhysicalDMLWithMetadata(
 		return nil, err
 	}
 
+	logicalOp, err := buildHarnessDMLLogicalPlan(dml, md)
+	if err != nil {
+		return nil, err
+	}
+	logicalOp, err = validateHarnessDMLLogicalPlan(dml, logicalOp, md)
+	if err != nil {
+		return nil, err
+	}
+	return planHarnessDMLLogicalPlan(logicalOp, md, stats, reach, popts)
+}
+
+// buildHarnessDMLLogicalPlan builds the DELETE or UPDATE logical plan against
+// the schema catalog.
+func buildHarnessDMLLogicalPlan(dml antlrgen.IDmlStatementContext, md *recordlayer.RecordMetaData) (logical.LogicalOperator, error) {
+	var err error
 	// Route DELETE→delete-build, UPDATE→update-build against the schema catalog,
 	// exactly as planDML does. INSERT is out of scope (see PlanPhysicalDMLForTest).
 	var logicalOp logical.LogicalOperator
@@ -172,7 +188,12 @@ func planPhysicalDMLWithMetadata(
 	if logicalOp == nil {
 		return nil, api.NewError(api.ErrCodeUnsupportedQuery, "DML logical plan failed")
 	}
+	return logicalOp, nil
+}
 
+// validateHarnessDMLLogicalPlan runs planDML's target, source-table and function
+// guards and attaches RETURNING.
+func validateHarnessDMLLogicalPlan(dml antlrgen.IDmlStatementContext, logicalOp logical.LogicalOperator, md *recordlayer.RecordMetaData) (logical.LogicalOperator, error) {
 	if err := resolveQualifiedTableNames(logicalOp, defaultEmbeddedTemplate); err != nil {
 		return nil, err
 	}
@@ -213,7 +234,18 @@ func planPhysicalDMLWithMetadata(
 		}
 		logicalOp = returning
 	}
+	return logicalOp, nil
+}
 
+// planHarnessDMLLogicalPlan translates the logical plan to Cascades, runs the
+// DML EXISTS guards and plans it to a physical plan.
+func planHarnessDMLLogicalPlan(
+	logicalOp logical.LogicalOperator,
+	md *recordlayer.RecordMetaData,
+	stats properties.StatisticsProvider,
+	reach *cascades.ReachabilityCollector,
+	popts plannerOptions,
+) (plans.RecordQueryPlan, error) {
 	// Preserve production translation errors. The source-table sweep is still
 	// needed for attached subqueries, whose plans this harness does not translate.
 	ref, _, transErr := query.TranslateToCascadesWithError(logicalOp, md)

@@ -165,6 +165,19 @@ func (v *PlanVisitor) declareCTEs(ctesCtx antlrgen.ICtesContext) ([]*logical.CTE
 		predeclared[upper] = struct{}{}
 	}
 	recursive := ctesCtx.RECURSIVE() != nil
+	traversal := cteTraversalOrder(ctesCtx)
+	for _, nq := range ctesCtx.AllNamedQuery() {
+		producer, err := v.declareCTE(nq, recursive, traversal)
+		if err != nil {
+			return nil, err
+		}
+		declarations = append(declarations, producer)
+	}
+	return declarations, nil
+}
+
+// cteTraversalOrder reads the optional TRAVERSAL ORDER clause of a WITH.
+func cteTraversalOrder(ctesCtx antlrgen.ICtesContext) logical.TraversalOrder {
 	traversal := logical.TraversalAnyOrder
 	if toc := ctesCtx.TraversalOrderClause(); toc != nil {
 		traversal = logical.TraversalLevelOrder
@@ -174,166 +187,199 @@ func (v *PlanVisitor) declareCTEs(ctesCtx antlrgen.ICtesContext) ([]*logical.CTE
 			traversal = logical.TraversalPostOrder
 		}
 	}
-	for _, nq := range ctesCtx.AllNamedQuery() {
-		name := functions.FullIdToName(nq.GetName())
-		upper := unicode15.ToUpperString(name)
-		var aliases []string
-		if list, ok := nq.GetColumnAliases().(*antlrgen.FullIdListContext); ok && list != nil {
-			for _, id := range list.AllFullId() {
-				aliases = append(aliases, functions.FullIdToName(id))
-			}
-		}
-		var seedContext antlrgen.IQueryExpressionBodyContext
-		var seed logical.LogicalOperator
-		var innerDecls []*logical.CTEProducer
-		restoreInner := func() {}
-		if recursive {
-			if !containsTableRef(nq.Query().QueryExpressionBody(), upper) {
-				return nil, api.NewError(api.ErrCodeUnsupportedOperation, "condition is not met!")
-			}
-			if _, isSet := nq.Query().QueryExpressionBody().(*antlrgen.SetQueryContext); !isSet {
-				return nil, api.NewError(api.ErrCodeUnsupportedOperation, "recursive CTE requires UNION ALL body")
-			}
-			// A WITH inside the recursive body (`WITH RECURSIVE x AS (WITH
-			// RECURSIVE y AS (…) SELECT … FROM y UNION ALL …)`) is declared
-			// first, so the seed and the recursive leg both see it; its
-			// names leave scope with this named query.
-			if inner := nq.Query().Ctes(); inner != nil {
-				outerScopes, outerOn, outerProducers := maps.Clone(v.cteScopes), maps.Clone(v.cteOnScopes), v.cteProducers
-				restoreInner = func() {
-					v.cteScopes, v.cteOnScopes, v.cteProducers = outerScopes, outerOn, outerProducers
-				}
-				var innerErr error
-				innerDecls, innerErr = v.declareCTEs(inner)
-				if innerErr != nil {
-					restoreInner()
-					return nil, innerErr
-				}
-			}
-			setQuery := nq.Query().QueryExpressionBody().(*antlrgen.SetQueryContext)
-			seedContext = setQuery.GetLeft()
-			previousRecursive := v.inRecursiveCTEBody
-			v.inRecursiveCTEBody = true
-			var seedErr error
-			seed, seedErr = v.visitUnionBranch(seedContext)
-			v.inRecursiveCTEBody = previousRecursive
-			if seedErr != nil {
-				return nil, seedErr
-			}
-			logical.BindCTESources(seed, v.cteProducers)
-			source, exact := exactVirtualScopeSource(name, seed, v.md, nil, v.cteScopes)
-			if exact {
-				if len(aliases) > 0 && len(aliases) != len(source.Table.Columns()) {
-					return nil, api.NewErrorf(api.ErrCodeInvalidColumnReference, "cte query has %d column(s), however %d aliases defined", len(source.Table.Columns()), len(aliases))
-				}
-				// The body's self-reference reads the seed's row through a
-				// quantifier; the column list applies once the producer is
-				// complete, below.
-				v.cteScopes[upper] = quantifierNamedSource(source)
-				delete(v.cteOnScopes, upper)
-			} else {
-				v.cteScopes[upper] = semantic.ScopeSource{}
-				v.cteOnScopes[upper] = semantic.ScopeSource{}
-			}
-		}
+	return traversal
+}
 
-		producer, err := logical.PrepareCTE(name, recursive, v.cteProducers, func(registry logical.CTERegistry) (logical.LogicalOperator, error) {
-			previous, wasRecursive, previousBodies := v.cteProducers, v.inRecursiveCTEBody, v.preparedQueryBodies
-			v.cteProducers, v.inRecursiveCTEBody = registry, recursive
-			if recursive {
-				v.preparedQueryBodies = map[antlrgen.IQueryExpressionBodyContext]logical.LogicalOperator{seedContext: seed}
-				source := v.cteScopes[upper]
-				source.CTE = registry.Lookup(name, fullIDSegments(nq.GetName())...)
-				if source.CTE != nil {
-					source.CTE.SetBuildingSeed(seed)
-				}
-				v.cteScopes[upper] = source
-			}
-			defer func() {
-				v.cteProducers, v.inRecursiveCTEBody, v.preparedQueryBodies = previous, wasRecursive, previousBodies
-			}()
-			if len(innerDecls) == 0 {
-				return v.buildCTEBodyQuery(nq.Query())
-			}
-			body, err := v.VisitQueryBody(nq.Query().QueryExpressionBody())
-			if err != nil || body == nil {
-				return body, err
-			}
-			logical.BindCTESources(body, v.cteProducers)
-			// The recursive union stays the body (seed and recursive leg are
-			// its inputs); each leg carries the inner declarations it reads.
-			wrap := func(op logical.LogicalOperator) logical.LogicalOperator {
-				for i := len(innerDecls) - 1; i >= 0; i-- {
-					op = logical.NewCTEReference(innerDecls[i], op)
-				}
-				return op
-			}
-			if union, ok := body.(*logical.LogicalUnion); ok {
-				legs := make([]logical.LogicalOperator, len(union.Inputs))
-				for i, leg := range union.Inputs {
-					legs[i] = wrap(leg)
-				}
-				return logical.NewUnion(legs, union.Distinct), nil
-			}
-			return wrap(body), nil
-		}, logical.CTEColumns(aliases...), logical.CTETraversal(traversal), logical.CTENamePath(fullIDSegments(nq.GetName())...))
-		restoreInner()
-		if err != nil {
-			return nil, err
+// recursiveCTESeed is the state a recursive named query's seed leaves behind
+// for the producer's body build.
+type recursiveCTESeed struct {
+	seedContext  antlrgen.IQueryExpressionBodyContext
+	seed         logical.LogicalOperator
+	innerDecls   []*logical.CTEProducer
+	restoreInner func()
+}
+
+// declareCTE declares one named query and publishes its scope sources.
+func (v *PlanVisitor) declareCTE(nq antlrgen.INamedQueryContext, recursive bool, traversal logical.TraversalOrder) (*logical.CTEProducer, error) {
+	name := functions.FullIdToName(nq.GetName())
+	upper := unicode15.ToUpperString(name)
+	var aliases []string
+	if list, ok := nq.GetColumnAliases().(*antlrgen.FullIdListContext); ok && list != nil {
+		for _, id := range list.AllFullId() {
+			aliases = append(aliases, functions.FullIdToName(id))
 		}
-		if producer.Body() == nil {
-			return nil, api.NewError(api.ErrCodeUnsupportedQuery, "CTE body has no logical plan")
+	}
+	rs := recursiveCTESeed{restoreInner: func() {}}
+	if recursive {
+		var seedErr error
+		rs, seedErr = v.declareRecursiveCTESeed(nq, name, upper, aliases)
+		if seedErr != nil {
+			return nil, seedErr
 		}
-		{
-			var source semantic.ScopeSource
-			var exact bool
-			if recursive {
-				// The seed schema was only the temporary declaration used to
-				// bind self-references. Main-query consumers must resolve against
-				// the completed producer's common row, before their Values are
-				// built (QueryVisitor.handleRecursiveNamedQuery publishes the
-				// recursive union's quantifier, not the temporary scan).
-				scan := logical.NewScan(name, "")
-				scan.Source = logical.CTEScanSource(producer)
-				row, typeErr := query.LogicalResultTypeAfterUnionPromotionWithCTEs(scan, v.md, nil)
-				if typeErr != nil && v.md != nil {
-					return nil, api.NewErrorf(api.ErrCodeUnsupportedQuery,
-						"recursive CTE %q has no exact common result row: %v", name, typeErr)
-				}
-				if typeErr == nil {
-					source, exact = virtualScopeSourceFromResultType(name, scan, v.md, row, aliases, v.cteScopes)
-					if exact && len(aliases) == 0 {
-						source = quantifierNamedSource(source)
-					}
-				}
-			} else {
-				source, exact = exactVirtualScopeSource(name, producer.Body(), v.md, nil, v.cteScopes)
-			}
-			if !exact {
-				delete(v.cteScopes, upper)
-				v.cteOnScopes[upper] = semantic.ScopeSource{}
-			} else {
-				if len(aliases) > 0 && len(aliases) != len(source.Table.Columns()) {
-					return nil, api.NewErrorf(api.ErrCodeInvalidColumnReference, "cte query has %d column(s), however %d aliases defined", len(source.Table.Columns()), len(aliases))
-				}
-				v.cteScopes[upper] = applyCTEColumnAliases(source, nq.GetColumnAliases())
-				delete(v.cteOnScopes, upper)
-			}
+	}
+
+	producer, err := v.prepareCTEProducer(nq, name, upper, recursive, traversal, aliases, rs)
+	rs.restoreInner()
+	if err != nil {
+		return nil, err
+	}
+	if producer.Body() == nil {
+		return nil, api.NewError(api.ErrCodeUnsupportedQuery, "CTE body has no logical plan")
+	}
+	if err := v.publishCTEScopeSource(nq, producer, name, upper, aliases, recursive); err != nil {
+		return nil, err
+	}
+	source, ok := v.cteScopes[upper]
+	if ok {
+		source.CTE = producer
+		v.cteScopes[upper] = source
+	}
+	onSource, ok := v.cteOnScopes[upper]
+	if ok {
+		onSource.CTE = producer
+		v.cteOnScopes[upper] = onSource
+	}
+	v.cteProducers = v.cteProducers.With(producer)
+	return producer, nil
+}
+
+// declareRecursiveCTESeed declares a recursive named query's inner WITH, builds
+// its seed leg and publishes the temporary self-reference scope source.
+func (v *PlanVisitor) declareRecursiveCTESeed(nq antlrgen.INamedQueryContext, name, upper string, aliases []string) (recursiveCTESeed, error) {
+	rs := recursiveCTESeed{restoreInner: func() {}}
+	if !containsTableRef(nq.Query().QueryExpressionBody(), upper) {
+		return rs, api.NewError(api.ErrCodeUnsupportedOperation, "condition is not met!")
+	}
+	if _, isSet := nq.Query().QueryExpressionBody().(*antlrgen.SetQueryContext); !isSet {
+		return rs, api.NewError(api.ErrCodeUnsupportedOperation, "recursive CTE requires UNION ALL body")
+	}
+	// A WITH inside the recursive body (`WITH RECURSIVE x AS (WITH
+	// RECURSIVE y AS (…) SELECT … FROM y UNION ALL …)`) is declared
+	// first, so the seed and the recursive leg both see it; its
+	// names leave scope with this named query.
+	if inner := nq.Query().Ctes(); inner != nil {
+		outerScopes, outerOn, outerProducers := maps.Clone(v.cteScopes), maps.Clone(v.cteOnScopes), v.cteProducers
+		rs.restoreInner = func() {
+			v.cteScopes, v.cteOnScopes, v.cteProducers = outerScopes, outerOn, outerProducers
 		}
-		source, ok := v.cteScopes[upper]
-		if ok {
-			source.CTE = producer
+		var innerErr error
+		rs.innerDecls, innerErr = v.declareCTEs(inner)
+		if innerErr != nil {
+			rs.restoreInner()
+			return rs, innerErr
+		}
+	}
+	setQuery := nq.Query().QueryExpressionBody().(*antlrgen.SetQueryContext)
+	rs.seedContext = setQuery.GetLeft()
+	previousRecursive := v.inRecursiveCTEBody
+	v.inRecursiveCTEBody = true
+	var seedErr error
+	rs.seed, seedErr = v.visitUnionBranch(rs.seedContext)
+	v.inRecursiveCTEBody = previousRecursive
+	if seedErr != nil {
+		return rs, seedErr
+	}
+	logical.BindCTESources(rs.seed, v.cteProducers)
+	source, exact := exactVirtualScopeSource(name, rs.seed, v.md, nil, v.cteScopes)
+	if exact {
+		if len(aliases) > 0 && len(aliases) != len(source.Table.Columns()) {
+			return rs, api.NewErrorf(api.ErrCodeInvalidColumnReference, "cte query has %d column(s), however %d aliases defined", len(source.Table.Columns()), len(aliases))
+		}
+		// The body's self-reference reads the seed's row through a
+		// quantifier; the column list applies once the producer is
+		// complete, below.
+		v.cteScopes[upper] = quantifierNamedSource(source)
+		delete(v.cteOnScopes, upper)
+	} else {
+		v.cteScopes[upper] = semantic.ScopeSource{}
+		v.cteOnScopes[upper] = semantic.ScopeSource{}
+	}
+	return rs, nil
+}
+
+// prepareCTEProducer builds the CTE producer; the body is built lazily by the
+// callback, which sees the recursive seed through rs.
+func (v *PlanVisitor) prepareCTEProducer(nq antlrgen.INamedQueryContext, name, upper string, recursive bool, traversal logical.TraversalOrder, aliases []string, rs recursiveCTESeed) (*logical.CTEProducer, error) {
+	return logical.PrepareCTE(name, recursive, v.cteProducers, func(registry logical.CTERegistry) (logical.LogicalOperator, error) {
+		previous, wasRecursive, previousBodies := v.cteProducers, v.inRecursiveCTEBody, v.preparedQueryBodies
+		v.cteProducers, v.inRecursiveCTEBody = registry, recursive
+		if recursive {
+			v.preparedQueryBodies = map[antlrgen.IQueryExpressionBodyContext]logical.LogicalOperator{rs.seedContext: rs.seed}
+			source := v.cteScopes[upper]
+			source.CTE = registry.Lookup(name, fullIDSegments(nq.GetName())...)
+			if source.CTE != nil {
+				source.CTE.SetBuildingSeed(rs.seed)
+			}
 			v.cteScopes[upper] = source
 		}
-		onSource, ok := v.cteOnScopes[upper]
-		if ok {
-			onSource.CTE = producer
-			v.cteOnScopes[upper] = onSource
+		defer func() {
+			v.cteProducers, v.inRecursiveCTEBody, v.preparedQueryBodies = previous, wasRecursive, previousBodies
+		}()
+		if len(rs.innerDecls) == 0 {
+			return v.buildCTEBodyQuery(nq.Query())
 		}
-		v.cteProducers = v.cteProducers.With(producer)
-		declarations = append(declarations, producer)
+		body, err := v.VisitQueryBody(nq.Query().QueryExpressionBody())
+		if err != nil || body == nil {
+			return body, err
+		}
+		logical.BindCTESources(body, v.cteProducers)
+		// The recursive union stays the body (seed and recursive leg are
+		// its inputs); each leg carries the inner declarations it reads.
+		wrap := func(op logical.LogicalOperator) logical.LogicalOperator {
+			for i := len(rs.innerDecls) - 1; i >= 0; i-- {
+				op = logical.NewCTEReference(rs.innerDecls[i], op)
+			}
+			return op
+		}
+		if union, ok := body.(*logical.LogicalUnion); ok {
+			legs := make([]logical.LogicalOperator, len(union.Inputs))
+			for i, leg := range union.Inputs {
+				legs[i] = wrap(leg)
+			}
+			return logical.NewUnion(legs, union.Distinct), nil
+		}
+		return wrap(body), nil
+	}, logical.CTEColumns(aliases...), logical.CTETraversal(traversal), logical.CTENamePath(fullIDSegments(nq.GetName())...))
+}
+
+// publishCTEScopeSource publishes the producer's exact scope source for the
+// main query, or marks the name as ON-only when the schema is underivable.
+func (v *PlanVisitor) publishCTEScopeSource(nq antlrgen.INamedQueryContext, producer *logical.CTEProducer, name, upper string, aliases []string, recursive bool) error {
+	var source semantic.ScopeSource
+	var exact bool
+	if recursive {
+		// The seed schema was only the temporary declaration used to
+		// bind self-references. Main-query consumers must resolve against
+		// the completed producer's common row, before their Values are
+		// built (QueryVisitor.handleRecursiveNamedQuery publishes the
+		// recursive union's quantifier, not the temporary scan).
+		scan := logical.NewScan(name, "")
+		scan.Source = logical.CTEScanSource(producer)
+		row, typeErr := query.LogicalResultTypeAfterUnionPromotionWithCTEs(scan, v.md, nil)
+		if typeErr != nil && v.md != nil {
+			return api.NewErrorf(api.ErrCodeUnsupportedQuery,
+				"recursive CTE %q has no exact common result row: %v", name, typeErr)
+		}
+		if typeErr == nil {
+			source, exact = virtualScopeSourceFromResultType(name, scan, v.md, row, aliases, v.cteScopes)
+			if exact && len(aliases) == 0 {
+				source = quantifierNamedSource(source)
+			}
+		}
+	} else {
+		source, exact = exactVirtualScopeSource(name, producer.Body(), v.md, nil, v.cteScopes)
 	}
-	return declarations, nil
+	if !exact {
+		delete(v.cteScopes, upper)
+		v.cteOnScopes[upper] = semantic.ScopeSource{}
+	} else {
+		if len(aliases) > 0 && len(aliases) != len(source.Table.Columns()) {
+			return api.NewErrorf(api.ErrCodeInvalidColumnReference, "cte query has %d column(s), however %d aliases defined", len(source.Table.Columns()), len(aliases))
+		}
+		v.cteScopes[upper] = applyCTEColumnAliases(source, nq.GetColumnAliases())
+		delete(v.cteOnScopes, upper)
+	}
+	return nil
 }
 
 // declareViews declares, as named queries, every schema view the query reaches
