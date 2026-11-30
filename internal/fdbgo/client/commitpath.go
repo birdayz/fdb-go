@@ -35,6 +35,21 @@ func (input *commitInput) commit(ctx context.Context) (commitOutcome, error) {
 }
 
 func (input *commitInput) commitNative(ctx context.Context) (result commitOutcome, err error) {
+	proxy, commitEpoch, err := selectCommitProxyForAttempt(ctx, input)
+	if err != nil {
+		return result, err
+	}
+	result.epoch = commitEpoch
+
+	resp, err := sendCommitToProxy(ctx, input, proxy)
+	if err != nil {
+		return result, err
+	}
+
+	return finishCommitReply(ctx, input, proxy, commitEpoch, resp.Body)
+}
+
+func selectCommitProxyForAttempt(ctx context.Context, input *commitInput) (*ProxyInfo, int64, error) {
 	// beforeCommitProxySelect is the seam for the one window this function's
 	// design is about: between the caller entering Commit (where the cache token
 	// is captured) and the proxy selection below (where the attempt binds to a
@@ -48,7 +63,7 @@ func (input *commitInput) commitNative(ctx context.Context) (result commitOutcom
 		}
 	}
 	if err := ctx.Err(); err != nil {
-		return result, err
+		return nil, 0, err
 	}
 	// The epoch comes out of the SAME atomic load as the proxy, so it is the
 	// epoch of the cluster this attempt actually binds to — not an approximation
@@ -81,14 +96,16 @@ func (input *commitInput) commitNative(ctx context.Context) (result commitOutcom
 		case <-noProxyChanged:
 		case <-ctx.Done():
 		}
-		return result, input.unknownResult(ctx)
+		return nil, 0, input.unknownResult(ctx)
 	}
-	result.epoch = commitEpoch
+	return proxy, commitEpoch, nil
+}
 
+func sendCommitToProxy(ctx context.Context, input *commitInput, proxy *ProxyInfo) (transport.Response, error) {
 	conn, permit, err := input.db.getOrDialForSend(ctx, proxy.Address)
 	if err != nil {
 		input.db.handleDialError(ctx, proxy.Address)
-		return result, input.unknownResult(ctx)
+		return transport.Response{}, input.unknownResult(ctx)
 	}
 
 	defer permit.Release()
@@ -107,7 +124,7 @@ func (input *commitInput) commitNative(ctx context.Context) (result commitOutcom
 	if err := ctx.Err(); err != nil {
 		replyHandle.Cancel()
 		marshalBufPool.Put(poolBuf)
-		return result, err
+		return transport.Response{}, err
 	}
 	// Native owner drop cancels only this wait; queued bytes own their storage
 	// independently and may still reach the server after the actor is gone.
@@ -116,29 +133,31 @@ func (input *commitInput) commitNative(ctx context.Context) (result commitOutcom
 	if sendErr != nil {
 		replyHandle.Cancel()
 		if ctx.Err() != nil {
-			return result, ctx.Err()
+			return transport.Response{}, ctx.Err()
 		}
 		input.db.handleConnError(proxy.Address, conn)
-		return result, input.unknownResult(ctx)
+		return transport.Response{}, input.unknownResult(ctx)
 	}
 
 	// Wait for reply or proxy-change (commit_unknown_result either way).
 	resp, err := waitReplyOrProxiesChanged(replyCh, ctx, proxiesChanged)
 	if err != nil {
 		replyHandle.Cancel()
-		return result, input.unknownResult(ctx)
+		return transport.Response{}, input.unknownResult(ctx)
 	}
 	replyCleanup.release()
 	if resp.Err != nil {
 		if !isEndpointNotFound(resp.Err) {
 			input.db.handleConnError(proxy.Address, conn)
 		}
-		return result, input.unknownResult(ctx)
+		return transport.Response{}, input.unknownResult(ctx)
 	}
+	return resp, nil
+}
 
-	outcome, commitErr := parseCommitOutcome(resp.Body)
-	outcome.epoch = result.epoch
-	result = outcome
+func finishCommitReply(ctx context.Context, input *commitInput, proxy *ProxyInfo, epoch int64, body []byte) (commitOutcome, error) {
+	result, commitErr := parseCommitOutcome(body)
+	result.epoch = epoch
 	if result.conflictReply && result.hasConflictIndices {
 		// The indices name the read_conflict_ranges this request shipped (NativeAPI.actor.cpp:6711-6716).
 		result.conflictingKeys = newConflictingKeyMap(result.conflictIndices, input.readConflicts)
@@ -413,17 +432,8 @@ func buildCommitInputRequest(input *commitInput, replyToken transport.UID) (body
 	// (uint8 + []byte + []byte). Avoid copying 200+ mutations per batch.
 	mutations := *(*[]types.MutationRef)(unsafe.Pointer(&muts))
 
-	readCRSlice := crSlicePool.Get().(*[]types.KeyRangeRef)
-	readCRs := (*readCRSlice)[:0]
-	for _, kr := range readSnap {
-		readCRs = append(readCRs, types.KeyRangeRef{Begin: kr.Begin, End: kr.End})
-	}
-
-	writeCRSlice := crSlicePool.Get().(*[]types.KeyRangeRef)
-	writeCRs := (*writeCRSlice)[:0]
-	for _, kr := range writeSnap {
-		writeCRs = append(writeCRs, types.KeyRangeRef{Begin: kr.Begin, End: kr.End})
-	}
+	readCRSlice, readCRs := copyConflictRangesPooled(readSnap)
+	writeCRSlice, writeCRs := copyConflictRangesPooled(writeSnap)
 
 	// C++ applyTenantPrefix: when a tenant is set, prepend 8-byte big-endian tenant ID
 	// to all mutation keys, read/write conflict range keys. Skip metadataVersionKey.
@@ -439,44 +449,7 @@ func buildCommitInputRequest(input *commitInput, replyToken transport.UID) (body
 	// ranges already build fresh KeyRangeRef copies above, so they are not aliased.
 	var mutScratch *[]types.MutationRef
 	if input.tenantID >= 0 {
-		mutScratch = mutSlicePool.Get().(*[]types.MutationRef)
-		mutations = append((*mutScratch)[:0], mutations...)
-
-		var prefix [8]byte
-		binary.BigEndian.PutUint64(prefix[:], uint64(input.tenantID))
-		for i := range mutations {
-			m := &mutations[i]
-			if !bytes.Equal(m.Param1, metadataVersionKey) {
-				m.Param1 = append(prefix[:], m.Param1...)
-				if m.MutType == uint8(MutClearRange) {
-					m.Param2 = append(prefix[:], m.Param2...)
-				} else if m.MutType == uint8(MutSetVersionstampedKey) {
-					// The last 4 bytes of the key are a LE uint32 offset where the
-					// versionstamp should be placed. After prepending the tenant
-					// prefix, the offset must be adjusted by the prefix length.
-					// Matches C++ applyTenantPrefix (NativeAPI.actor.cpp:6533-6536).
-					if len(m.Param1) >= 4 {
-						off := binary.LittleEndian.Uint32(m.Param1[len(m.Param1)-4:])
-						off += 8 // tenant prefix is 8 bytes
-						binary.LittleEndian.PutUint32(m.Param1[len(m.Param1)-4:], off)
-					}
-				}
-			}
-		}
-		for i := range readCRs {
-			cr := &readCRs[i]
-			if !bytes.Equal(cr.Begin, metadataVersionKey) {
-				cr.Begin = append(prefix[:], cr.Begin...)
-				cr.End = append(prefix[:], cr.End...)
-			}
-		}
-		for i := range writeCRs {
-			cr := &writeCRs[i]
-			if !bytes.Equal(cr.Begin, metadataVersionKey) {
-				cr.Begin = append(prefix[:], cr.Begin...)
-				cr.End = append(prefix[:], cr.End...)
-			}
-		}
+		mutations, mutScratch = applyCommitTenantPrefix(input.tenantID, mutations, readCRs, writeCRs)
 	}
 
 	// MutationRef::serialize sends a ClearRange of exactly one key, [k, k\x00), as
@@ -484,17 +457,7 @@ func buildCommitInputRequest(input *commitInput, replyToken transport.UID) (body
 	// (CommitTransaction.h:318-334, 362). The rewrite happens after the tenant
 	// prefix, as in C++, and on the scratch copy: the zero-copy cast aliases
 	// the captured mutations.
-	for i := range mutations {
-		if !isSingleKeyClear(&mutations[i]) {
-			continue
-		}
-		if mutScratch == nil {
-			mutScratch = mutSlicePool.Get().(*[]types.MutationRef)
-			mutations = append((*mutScratch)[:0], mutations...)
-		}
-		m := &mutations[i]
-		m.Param1, m.Param2 = m.Param2, nil
-	}
+	mutations, mutScratch = rewriteSingleKeyClears(mutations, mutScratch)
 
 	// C++ CommitTransactionRequest flags (CommitProxyInterface.h):
 	//   FLAG_IS_LOCK_AWARE = 0x1 — allows system key writes through resolver
@@ -549,6 +512,70 @@ func buildCommitInputRequest(input *commitInput, replyToken transport.UID) (body
 	clearAndReturn(&crSlicePool, writeCRSlice)
 
 	return result, bufp
+}
+
+func copyConflictRangesPooled(ranges []KeyRange) (*[]types.KeyRangeRef, []types.KeyRangeRef) {
+	slicePtr := crSlicePool.Get().(*[]types.KeyRangeRef)
+	crs := (*slicePtr)[:0]
+	for _, kr := range ranges {
+		crs = append(crs, types.KeyRangeRef{Begin: kr.Begin, End: kr.End})
+	}
+	return slicePtr, crs
+}
+
+func applyCommitTenantPrefix(tenantID int64, mutations []types.MutationRef, readCRs, writeCRs []types.KeyRangeRef) ([]types.MutationRef, *[]types.MutationRef) {
+	mutScratch := mutSlicePool.Get().(*[]types.MutationRef)
+	mutations = append((*mutScratch)[:0], mutations...)
+
+	var prefix [8]byte
+	binary.BigEndian.PutUint64(prefix[:], uint64(tenantID))
+	for i := range mutations {
+		m := &mutations[i]
+		if !bytes.Equal(m.Param1, metadataVersionKey) {
+			m.Param1 = append(prefix[:], m.Param1...)
+			if m.MutType == uint8(MutClearRange) {
+				m.Param2 = append(prefix[:], m.Param2...)
+			} else if m.MutType == uint8(MutSetVersionstampedKey) {
+				// The last 4 bytes of the key are a LE uint32 offset where the
+				// versionstamp should be placed. After prepending the tenant
+				// prefix, the offset must be adjusted by the prefix length.
+				// Matches C++ applyTenantPrefix (NativeAPI.actor.cpp:6533-6536).
+				if len(m.Param1) >= 4 {
+					off := binary.LittleEndian.Uint32(m.Param1[len(m.Param1)-4:])
+					off += 8 // tenant prefix is 8 bytes
+					binary.LittleEndian.PutUint32(m.Param1[len(m.Param1)-4:], off)
+				}
+			}
+		}
+	}
+	prefixConflictRanges(prefix[:], readCRs)
+	prefixConflictRanges(prefix[:], writeCRs)
+	return mutations, mutScratch
+}
+
+func prefixConflictRanges(prefix []byte, crs []types.KeyRangeRef) {
+	for i := range crs {
+		cr := &crs[i]
+		if !bytes.Equal(cr.Begin, metadataVersionKey) {
+			cr.Begin = append(prefix, cr.Begin...)
+			cr.End = append(prefix, cr.End...)
+		}
+	}
+}
+
+func rewriteSingleKeyClears(mutations []types.MutationRef, mutScratch *[]types.MutationRef) ([]types.MutationRef, *[]types.MutationRef) {
+	for i := range mutations {
+		if !isSingleKeyClear(&mutations[i]) {
+			continue
+		}
+		if mutScratch == nil {
+			mutScratch = mutSlicePool.Get().(*[]types.MutationRef)
+			mutations = append((*mutScratch)[:0], mutations...)
+		}
+		m := &mutations[i]
+		m.Param1, m.Param2 = m.Param2, nil
+	}
+	return mutations, mutScratch
 }
 
 // isSingleKeyClear reports a ClearRange [k, k\x00): C++ equalsKeyAfter(param1, param2).
