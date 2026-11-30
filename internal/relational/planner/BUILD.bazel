@@ -7,6 +7,10 @@ package(default_visibility = ["//internal/relational/embedded:__pkg__"])
 go_library(
     name = "planner",
     srcs = [
+        "ast_inspect_agg.go",
+        "ast_inspect_colref.go",
+        "ast_inspect_text.go",
+        "ast_inspect_walk.go",
         "binding_allocator.go",
         "binding_offsets.go",
         "bound_exists_on.go",
@@ -119,6 +123,7 @@ go_library(
         "//internal/recordlayer/query/plan/cascades/values",
         "//internal/recordlayer/query/plan/plans",
         "//internal/recordlayer/vectorcodec",
+        "//internal/relational/ast",
         "//internal/relational/catalog",
         "//internal/relational/ddl/compiler",
         "//internal/relational/exceptionutil",
@@ -182,6 +187,9 @@ go_test(
         "aggregate_output_slot_domain_test.go",
         "aggregate_output_slot_recorded_test.go",
         "aggregate_ungrouped_candidate_test.go",
+        "ast_inspect_diff_corpus_test.go",
+        "ast_inspect_diff_fragments_test.go",
+        "ast_inspect_diff_test.go",
         "ast_text_diff_test.go",
         "binding_offsets_test.go",
         "block_select_access_test.go",
@@ -349,7 +357,8 @@ go_test(
         "version_index_covering_test.go",
     ],
     data = glob(["testdata/**"]) + [
-        # keep: TestExprShadowIdentityOverCorpus walks both SQL corpora
+        # keep: the identity and inspector corpus tests walk the SQL corpora
+        "//internal/relational/ast/parse:testdata/repo_sql_corpus.txt",  # keep
         "//internal/relational/conformance/yamsql:testdata",  # keep
         "//third_party/apple/fdb-record-layer:yamsql_corpus",  # keep
     ],
@@ -636,6 +645,13 @@ go_test(
         "ast_text_diff_test.go",
         "binding_offsets.go",
         "binding_offsets_test.go",
+        "ast_inspect_agg.go",
+        "ast_inspect_colref.go",
+        "ast_inspect_diff_corpus_test.go",
+        "ast_inspect_diff_fragments_test.go",
+        "ast_inspect_diff_test.go",
+        "ast_inspect_text.go",
+        "ast_inspect_walk.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [
@@ -654,6 +670,7 @@ go_test(
         "//internal/relational/ast/parse",
         "//internal/relational/conformance/coveringleaf",
         "//internal/relational/executor",
+        "//internal/relational/functions",
         "//internal/relational/metadata",
         "//internal/relational/parser",
         "//internal/relational/parser/gen",
