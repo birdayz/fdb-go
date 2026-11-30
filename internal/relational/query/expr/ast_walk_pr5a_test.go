@@ -324,6 +324,14 @@ var guardSQL = []string{
 	"SELECT ARRAY_AGG(id LIMIT 2147483648), ARRAY_AGG(DISTINCT id) FROM users",
 	"SELECT ARRAY_AGG(DISTINCT id LIMIT 2147483648), ARRAY_AGG(id) OVER () FROM users",
 	"SELECT ARRAY_AGG(id) OVER (), ARRAY_AGG(DISTINCT id) FROM users",
+	// Calls that are direct siblings inside one expression: the first error
+	// must stand, as in the recursive parse-tree guard.
+	"SELECT ARRAY_AGG(DISTINCT id) = ARRAY_AGG(id) FROM users",
+	"SELECT [ARRAY_AGG(DISTINCT id), ARRAY_AGG(id)] FROM users",
+	"SELECT * FROM users WHERE id IN (ARRAY_AGG(DISTINCT id), ARRAY_AGG(id))",
+	"SELECT ARRAY_AGG(id LIMIT 2147483648) = ARRAY_AGG(DISTINCT id) FROM users",
+	"SELECT ARRAY_AGG(id ORDER BY id) = ARRAY_AGG(id) FROM users",
+	"SELECT SUM(id) OVER () = SUM(id) FROM users",
 	"SELECT GROUP_CONCAT(name ORDER BY name SEPARATOR ',') FROM users",
 	"SELECT MAX_EVER(id) FROM users",
 	"SELECT 1",

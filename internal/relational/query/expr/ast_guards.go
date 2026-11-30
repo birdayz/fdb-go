@@ -7,7 +7,10 @@ import (
 
 // The statement guards of windowed_aggregate_guard.go over an AST. Each walks
 // the tree in source order, which is the order of the parse tree's children,
-// so the first error is the same.
+// so the first error is the same. ast.Inspect prunes only a node's children
+// when the callback returns false and still visits its later siblings, so each
+// callback stops at the top once it has a result: a later call must not
+// replace the first one's outcome.
 
 func isArrayAggCall(n ast.Node) (*ast.FuncCallExpr, bool) {
 	f, ok := n.(*ast.FuncCallExpr)
@@ -21,6 +24,9 @@ func RejectWindowedAggregateAST(node ast.Node) error {
 	}
 	windowed := false
 	ast.Inspect(node, func(n ast.Node) bool {
+		if windowed {
+			return false
+		}
 		if f, ok := n.(*ast.FuncCallExpr); ok && f.Kind() == ast.FuncAggregate {
 			if _, over := f.Over(); over {
 				windowed = true
@@ -39,9 +45,12 @@ func RejectWindowedAggregateAST(node ast.Node) error {
 func validateArrayAggCallsAST(node ast.Node) error {
 	var err error
 	ast.Inspect(node, func(n ast.Node) bool {
+		if err != nil {
+			return false
+		}
 		f, ok := isArrayAggCall(n)
 		if !ok {
-			return err == nil
+			return true
 		}
 		switch {
 		case f.Distinct():
@@ -62,6 +71,9 @@ func validateArrayAggCallsAST(node ast.Node) error {
 func RejectArrayAggOrderByAST(node ast.Node) error {
 	var err error
 	ast.Inspect(node, func(n ast.Node) bool {
+		if err != nil {
+			return false
+		}
 		if f, ok := isArrayAggCall(n); ok && len(f.OrderBy()) > 0 {
 			err = api.NewError(api.ErrCodeUnsupportedQuery, "an ORDER BY clause is not supported for ARRAY_AGG()")
 		}
