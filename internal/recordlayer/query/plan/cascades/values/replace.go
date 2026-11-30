@@ -326,6 +326,13 @@ func withChildrenUnchecked(v Value, newChildren []Value) Value {
 		}
 		return &NotValue{Child: newChildren[0]}
 
+	default:
+		return withChildrenExtendedUnchecked(v, newChildren)
+	}
+}
+
+func withChildrenExtendedUnchecked(v Value, newChildren []Value) Value {
+	switch vt := v.(type) {
 	// --- separate value_*.go files without WithChildren ---
 	case *LikeOperatorValue:
 		// Children() filters nil Probe/Pattern; reconstruct matching
@@ -403,6 +410,13 @@ func withChildrenUnchecked(v Value, newChildren []Value) Value {
 		cp := make([]Value, len(newChildren))
 		copy(cp, newChildren)
 		return &DerivedValue{ChildrenList: cp, ResultType: vt.ResultType}
+	default:
+		return withChildrenTailUnchecked(v, newChildren)
+	}
+}
+
+func withChildrenTailUnchecked(v Value, newChildren []Value) Value {
+	switch vt := v.(type) {
 	case *PickValue:
 		// PickValue.Children() includes Selector (position 0) only when
 		// non-nil, followed by Alternatives. Reconstruct with the same

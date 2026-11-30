@@ -137,83 +137,7 @@ func explainValueOrdinalsWithAliases(v Value, withOrdinals bool, aliases map[Cor
 		}
 		return valueLiteralString(cv.Value)
 	case *fieldValue:
-		// The raw field text has '#' DOUBLED so the '#<ordinal>' suffix below is
-		// unambiguous BY CONSTRUCTION: a quoted identifier may legally contain
-		// '#' (the lexer's DOUBLE_QUOTE_ID accepts any non-quote character), so
-		// without the escape a plain name-read of a field literally named "X#0"
-		// renders identically to an ordinal read of X at slot 0. With doubling,
-		// a rendering ends in an UNPAIRED '#' + digits iff it is an ordinal
-		// read — the rendering is injective over (field text, ordinal).
-		//
-		// EXPLAIN-FORMAT pin, not identity (RFC-176 P3): plan identity was
-		// once keyed on these renderings but is semantic since RFC-176 P2 — the escape stays because
-		// debugging output that collapses two DIFFERENT reads is still a bug
-		// (writeSemanticHash's FieldValue arm keeps the same injective
-		// discriminator).
-		//
-		// THE ESCAPE IS SCOPED TO THE ORDINAL RENDERING, because that is the
-		// only thing it disambiguates FROM. Without ordinals there is no
-		// `#<ordinal>` suffix for a literal `#` to be confused with, so doubling
-		// would corrupt the text while separating nothing — and this renderer's
-		// ordinal-free form is the NAME form (ColumnNameValue), where the text
-		// IS the contract: it keys a positional slot and a Datum map. Doubling
-		// there disagreed with ProjectionColumnName's plain-field arm, which
-		// returns Field verbatim, so one name-derivation route escaped a `#`
-		// and its sibling did not.
-		//
-		// THE NAME PATH IS THEREFORE SAFE BY CONSTRUCTION, not by the schema.
-		// It used to rest on DDL: a struct member name must be a valid protobuf
-		// identifier, so `CREATE TYPE AS STRUCT hst ("a#1" BIGINT, ...)` is
-		// rejected 42F59 `field name "a#1": a#1 it not a valid protobuf
-		// identifier` (measured, pinned in the sqldriver suite). That argument
-		// was load-bearing for NestedResolvedPath and it was ALSO INCOMPLETE:
-		// a derived name is minted from this renderer too, and a derived name
-		// is not a schema field, so DDL never constrained it. It carried an
-		// ordinal — the very `#` the escape then doubled — and reached a slot
-		// key as `(C1.ID##0 + 1)`. Ordinal-free name derivation removed the
-		// source; the gate removes the mechanism.
-		name := cv.Field
-		if withOrdinals {
-			name = strings.ReplaceAll(name, "#", "##")
-		}
-		// A multi-accessor baked path renders EVERY step as name#ordinal,
-		// dot-joined (Java FieldPath.toString, FieldValue.java:428-433) — the
-		// single-accessor rendering below is its one-step special case (the
-		// step name IS cv.Field by construction).
-		if cv.Resolved != nil && len(cv.Resolved.Accessors) > 1 {
-			steps := make([]string, len(cv.Resolved.Accessors))
-			for i, acc := range cv.Resolved.Accessors {
-				steps[i] = acc.Field
-				if withOrdinals {
-					steps[i] = strings.ReplaceAll(steps[i], "#", "##") +
-						"#" + strconv.Itoa(acc.Ordinal)
-				}
-			}
-			path := strings.Join(steps, ".")
-			if cv.Child != nil {
-				if child := explainValueOrdinalsWithAliases(cv.Child, withOrdinals, aliases); child != "" {
-					return child + "." + path
-				}
-			}
-			return path
-		}
-		if cv.Child != nil {
-			if child := explainValueOrdinalsWithAliases(cv.Child, withOrdinals, aliases); child != "" {
-				name = child + "." + name
-			}
-		}
-		// A baked ordinal accessor renders its ordinal (Java's FieldPath
-		// `#ordinal` syntax) alongside the name: two reads of DUPLICATE-named
-		// slots differ only by ordinal, and explain output rendering both as
-		// the bare name would make different plans read identically.
-		// FrontierPinned deliberately does NOT render: it is an
-		// evaluation-contract marker, not part of the value's identity.
-		// ColumnNameValue drops the discriminator: a column's NAME is the
-		// same whether the reference is lazy or baked.
-		if cv.Resolved != nil && withOrdinals {
-			return name + "#" + strconv.Itoa(cv.Resolved.Root().Ordinal)
-		}
-		return name
+		return explainFieldValueOrdinals(cv, withOrdinals, aliases)
 	case *ArithmeticValue:
 		return "(" + explainValueOrdinalsWithAliases(cv.Left, withOrdinals, aliases) + " " + cv.Op.symbol() + " " + explainValueOrdinalsWithAliases(cv.Right, withOrdinals, aliases) + ")"
 	case *StrictRankLimitValue:
@@ -234,13 +158,7 @@ func explainValueOrdinalsWithAliases(v Value, withOrdinals bool, aliases map[Cor
 		// Java's NotValue.explain: `NOT <child>`.
 		return "NOT " + explainValueOrdinalsWithAliases(cv.Child, withOrdinals, aliases)
 	case *PatternForLikeValue:
-		// Java's `pattern ESCAPE escape` (PatternForLikeValue.java:182-188);
-		// an absent ESCAPE, a NULL escape child, is not shown.
-		out := explainValueOrdinalsWithAliases(cv.PatternChild, withOrdinals, aliases)
-		if _, absent := cv.EscapeChild.(*NullValue); cv.EscapeChild != nil && !absent {
-			out += " ESCAPE " + explainValueOrdinalsWithAliases(cv.EscapeChild, withOrdinals, aliases)
-		}
-		return out
+		return explainPatternForLikeOrdinals(cv, withOrdinals, aliases)
 	case *LikeOperatorValue:
 		return explainValueOrdinalsWithAliases(cv.Probe, withOrdinals, aliases) + " LIKE " +
 			explainValueOrdinalsWithAliases(cv.Pattern, withOrdinals, aliases)
@@ -257,19 +175,7 @@ func explainValueOrdinalsWithAliases(v Value, withOrdinals bool, aliases map[Cor
 	case *NullValue:
 		return "NULL"
 	case *AggregateValue:
-		if cv.Op == AggCountStar {
-			return "COUNT(*)"
-		}
-		arg := explainValueOrdinalsWithAliases(cv.Operand, withOrdinals, aliases)
-		if cv.Op == AggArrayAgg {
-			if cv.IgnoreNulls {
-				arg += " IGNORE NULLS"
-			}
-			if cv.Limit != ArrayAggNoLimit {
-				arg += fmt.Sprintf(" LIMIT %d", cv.Limit)
-			}
-		}
-		return cv.Op.Symbol() + "(" + arg + ")"
+		return explainAggregateOrdinals(cv, withOrdinals, aliases)
 	case *quantifiedObjectValue:
 		if alias, ok := aliases[cv.correlation]; ok {
 			return alias
@@ -284,27 +190,9 @@ func explainValueOrdinalsWithAliases(v Value, withOrdinals bool, aliases map[Cor
 	case *ConstantObjectValue:
 		return "@" + cv.ConstantID
 	case *ParameterValue:
-		// Render with the same `?` sigil the grammar accepts:
-		// `?` for plain positional, `?N` once an ordinal is assigned,
-		// `?name` for the lexer's NAMED_PARAMETER form. Keeps Explain
-		// round-trippable to recognisable SQL.
-		switch {
-		case cv.Ordinal > 0:
-			return "?" + intToDec(int64(cv.Ordinal))
-		case cv.ParamName != "":
-			return "?" + cv.ParamName
-		default:
-			// Unnumbered positional `?` — the per-statement ordinal
-			// counter isn't wired yet, so render the surface form.
-			return "?"
-		}
+		return explainParameterValue(cv)
 	case *PickValue:
-		parts := make([]string, len(cv.Alternatives))
-		for i, a := range cv.Alternatives {
-			parts[i] = explainValueOrdinalsWithAliases(a, withOrdinals, aliases)
-		}
-		sel := explainValueOrdinalsWithAliases(cv.Selector, withOrdinals, aliases)
-		return "CASE(" + sel + ", [" + strings.Join(parts, ", ") + "])"
+		return explainPickValueOrdinals(cv, withOrdinals, aliases)
 	case *ConditionSelectorValue:
 		conds := make([]string, len(cv.Implications))
 		for i, c := range cv.Implications {
@@ -319,19 +207,7 @@ func explainValueOrdinalsWithAliases(v Value, withOrdinals bool, aliases map[Cor
 		// Renders `cardinality(<child>)`, e.g. `cardinality(_.int_arr)`.
 		return "cardinality(" + explainValueOrdinalsWithAliases(cv.Child, withOrdinals, aliases) + ")"
 	case *ScalarSubqueryValue:
-		alias := cv.Alias.Name()
-		if mapped, ok := aliases[cv.Alias]; ok {
-			alias = mapped
-		}
-		// The separator belongs to the alias, not to the keyword: a program
-		// whose SOLE unique root is this subquery has that root mapped to the
-		// empty string by ExplainPlanValues' collapse, and the alias is then
-		// absent rather than blank. `(SCALAR_SUBQUERY )` renders the collapse
-		// as a missing operand.
-		if alias == "" {
-			return "(SCALAR_SUBQUERY)"
-		}
-		return "(SCALAR_SUBQUERY " + alias + ")"
+		return explainScalarSubquery(cv, aliases)
 	case *UnmatchedAggregateValue:
 		alias := cv.UnmatchedID.Name()
 		if mapped, ok := aliases[cv.UnmatchedID]; ok {
@@ -344,6 +220,154 @@ func explainValueOrdinalsWithAliases(v Value, withOrdinals bool, aliases map[Cor
 		return cv.Explain()
 	}
 	return v.Name()
+}
+
+func explainScalarSubquery(cv *ScalarSubqueryValue, aliases map[CorrelationIdentifier]string) string {
+	alias := cv.Alias.Name()
+	if mapped, ok := aliases[cv.Alias]; ok {
+		alias = mapped
+	}
+	// The separator belongs to the alias, not to the keyword: a program
+	// whose SOLE unique root is this subquery has that root mapped to the
+	// empty string by ExplainPlanValues' collapse, and the alias is then
+	// absent rather than blank. `(SCALAR_SUBQUERY )` renders the collapse
+	// as a missing operand.
+	if alias == "" {
+		return "(SCALAR_SUBQUERY)"
+	}
+	return "(SCALAR_SUBQUERY " + alias + ")"
+}
+
+func explainPickValueOrdinals(cv *PickValue, withOrdinals bool, aliases map[CorrelationIdentifier]string) string {
+	parts := make([]string, len(cv.Alternatives))
+	for i, a := range cv.Alternatives {
+		parts[i] = explainValueOrdinalsWithAliases(a, withOrdinals, aliases)
+	}
+	sel := explainValueOrdinalsWithAliases(cv.Selector, withOrdinals, aliases)
+	return "CASE(" + sel + ", [" + strings.Join(parts, ", ") + "])"
+}
+
+func explainFieldValueOrdinals(cv *fieldValue, withOrdinals bool, aliases map[CorrelationIdentifier]string) string {
+	// The raw field text has '#' DOUBLED so the '#<ordinal>' suffix below is
+	// unambiguous BY CONSTRUCTION: a quoted identifier may legally contain
+	// '#' (the lexer's DOUBLE_QUOTE_ID accepts any non-quote character), so
+	// without the escape a plain name-read of a field literally named "X#0"
+	// renders identically to an ordinal read of X at slot 0. With doubling,
+	// a rendering ends in an UNPAIRED '#' + digits iff it is an ordinal
+	// read — the rendering is injective over (field text, ordinal).
+	//
+	// EXPLAIN-FORMAT pin, not identity (RFC-176 P3): plan identity was
+	// once keyed on these renderings but is semantic since RFC-176 P2 — the escape stays because
+	// debugging output that collapses two DIFFERENT reads is still a bug
+	// (writeSemanticHash's FieldValue arm keeps the same injective
+	// discriminator).
+	//
+	// THE ESCAPE IS SCOPED TO THE ORDINAL RENDERING, because that is the
+	// only thing it disambiguates FROM. Without ordinals there is no
+	// `#<ordinal>` suffix for a literal `#` to be confused with, so doubling
+	// would corrupt the text while separating nothing — and this renderer's
+	// ordinal-free form is the NAME form (ColumnNameValue), where the text
+	// IS the contract: it keys a positional slot and a Datum map. Doubling
+	// there disagreed with ProjectionColumnName's plain-field arm, which
+	// returns Field verbatim, so one name-derivation route escaped a `#`
+	// and its sibling did not.
+	//
+	// THE NAME PATH IS THEREFORE SAFE BY CONSTRUCTION, not by the schema.
+	// It used to rest on DDL: a struct member name must be a valid protobuf
+	// identifier, so `CREATE TYPE AS STRUCT hst ("a#1" BIGINT, ...)` is
+	// rejected 42F59 `field name "a#1": a#1 it not a valid protobuf
+	// identifier` (measured, pinned in the sqldriver suite). That argument
+	// was load-bearing for NestedResolvedPath and it was ALSO INCOMPLETE:
+	// a derived name is minted from this renderer too, and a derived name
+	// is not a schema field, so DDL never constrained it. It carried an
+	// ordinal — the very `#` the escape then doubled — and reached a slot
+	// key as `(C1.ID##0 + 1)`. Ordinal-free name derivation removed the
+	// source; the gate removes the mechanism.
+	name := cv.Field
+	if withOrdinals {
+		name = strings.ReplaceAll(name, "#", "##")
+	}
+	// A multi-accessor baked path renders EVERY step as name#ordinal,
+	// dot-joined (Java FieldPath.toString, FieldValue.java:428-433) — the
+	// single-accessor rendering below is its one-step special case (the
+	// step name IS cv.Field by construction).
+	if cv.Resolved != nil && len(cv.Resolved.Accessors) > 1 {
+		steps := make([]string, len(cv.Resolved.Accessors))
+		for i, acc := range cv.Resolved.Accessors {
+			steps[i] = acc.Field
+			if withOrdinals {
+				steps[i] = strings.ReplaceAll(steps[i], "#", "##") +
+					"#" + strconv.Itoa(acc.Ordinal)
+			}
+		}
+		path := strings.Join(steps, ".")
+		if cv.Child != nil {
+			if child := explainValueOrdinalsWithAliases(cv.Child, withOrdinals, aliases); child != "" {
+				return child + "." + path
+			}
+		}
+		return path
+	}
+	if cv.Child != nil {
+		if child := explainValueOrdinalsWithAliases(cv.Child, withOrdinals, aliases); child != "" {
+			name = child + "." + name
+		}
+	}
+	// A baked ordinal accessor renders its ordinal (Java's FieldPath
+	// `#ordinal` syntax) alongside the name: two reads of DUPLICATE-named
+	// slots differ only by ordinal, and explain output rendering both as
+	// the bare name would make different plans read identically.
+	// FrontierPinned deliberately does NOT render: it is an
+	// evaluation-contract marker, not part of the value's identity.
+	// ColumnNameValue drops the discriminator: a column's NAME is the
+	// same whether the reference is lazy or baked.
+	if cv.Resolved != nil && withOrdinals {
+		return name + "#" + strconv.Itoa(cv.Resolved.Root().Ordinal)
+	}
+	return name
+}
+
+func explainPatternForLikeOrdinals(cv *PatternForLikeValue, withOrdinals bool, aliases map[CorrelationIdentifier]string) string {
+	// Java's `pattern ESCAPE escape` (PatternForLikeValue.java:182-188);
+	// an absent ESCAPE, a NULL escape child, is not shown.
+	out := explainValueOrdinalsWithAliases(cv.PatternChild, withOrdinals, aliases)
+	if _, absent := cv.EscapeChild.(*NullValue); cv.EscapeChild != nil && !absent {
+		out += " ESCAPE " + explainValueOrdinalsWithAliases(cv.EscapeChild, withOrdinals, aliases)
+	}
+	return out
+}
+
+func explainAggregateOrdinals(cv *AggregateValue, withOrdinals bool, aliases map[CorrelationIdentifier]string) string {
+	if cv.Op == AggCountStar {
+		return "COUNT(*)"
+	}
+	arg := explainValueOrdinalsWithAliases(cv.Operand, withOrdinals, aliases)
+	if cv.Op == AggArrayAgg {
+		if cv.IgnoreNulls {
+			arg += " IGNORE NULLS"
+		}
+		if cv.Limit != ArrayAggNoLimit {
+			arg += fmt.Sprintf(" LIMIT %d", cv.Limit)
+		}
+	}
+	return cv.Op.Symbol() + "(" + arg + ")"
+}
+
+func explainParameterValue(cv *ParameterValue) string {
+	// Render with the same `?` sigil the grammar accepts:
+	// `?` for plain positional, `?N` once an ordinal is assigned,
+	// `?name` for the lexer's NAMED_PARAMETER form. Keeps Explain
+	// round-trippable to recognisable SQL.
+	switch {
+	case cv.Ordinal > 0:
+		return "?" + intToDec(int64(cv.Ordinal))
+	case cv.ParamName != "":
+		return "?" + cv.ParamName
+	default:
+		// Unnumbered positional `?` — the per-statement ordinal
+		// counter isn't wired yet, so render the surface form.
+		return "?"
+	}
 }
 
 // explainTypeName renders a Type as a short SQL-ish name for the

@@ -77,6 +77,19 @@ func writeSemanticHash(h io.Writer, v Value) {
 		_, _ = io.WriteString(h, "<nil>")
 		return
 	}
+	writeSemanticHashNode(h, v)
+	var scratch [1]Value
+	children := valueChildren(v, &scratch)
+	_, _ = io.WriteString(h, "(")
+	fnv64.WriteInt(h, int64(len(children)))
+	for _, c := range children {
+		_, _ = io.WriteString(h, ",")
+		writeSemanticHash(h, c)
+	}
+	_, _ = io.WriteString(h, ")")
+}
+
+func writeSemanticHashNode(h io.Writer, v Value) {
 	switch t := v.(type) {
 	// Correlation-bearing leaves: per-type tag ONLY, alias excluded.
 	case *quantifiedObjectValue:
@@ -89,7 +102,7 @@ func writeSemanticHash(h io.Writer, v Value) {
 	case *ConstantObjectValue:
 		if _, agnostic := h.(ConstantAgnosticHash); agnostic {
 			_, _ = io.WriteString(h, "const")
-			break
+			return
 		}
 		// alias excluded; ConstantID IS a discriminator (equality compares it).
 		_, _ = io.WriteString(h, "cov:"+t.ConstantID)
@@ -137,35 +150,46 @@ func writeSemanticHash(h io.Writer, v Value) {
 			_, _ = io.WriteString(h, f.Name+",")
 		}
 	case *fieldValue:
-		if isAdmittedFieldValue(t) {
-			_, _ = io.WriteString(h, "fieldpath:")
-			_, _ = h.Write(t.rootType.canonical)
-			for _, acc := range t.Resolved.Accessors {
-				_, _ = io.WriteString(h, "#")
-				fnv64.WriteInt(h, int64(acc.Ordinal))
-			}
-			break
+		writeFieldValueSemanticHash(h, t)
+	default:
+		writeSemanticHashLeafOrWindowed(h, v)
+	}
+}
+
+func writeFieldValueSemanticHash(h io.Writer, t *fieldValue) {
+	if isAdmittedFieldValue(t) {
+		_, _ = io.WriteString(h, "fieldpath:")
+		_, _ = h.Write(t.rootType.canonical)
+		for _, acc := range t.Resolved.Accessors {
+			_, _ = io.WriteString(h, "#")
+			fnv64.WriteInt(h, int64(acc.Ordinal))
 		}
-		// A BAKED node's identity is its ordinal PATH alone
-		// (Java resolvedAccessor.equals compares getOrdinal() only,
-		// FieldValue.java:675-689; the display name is rendering, not
-		// identity) — so the hash folds ONLY the per-step ordinals. Mixing
-		// the name in would break
-		// equal ⟹ same-hash for alias-mapped twins that compare equal.
-		// Lazy nodes keep the name bucket ('#' doubled, same escape as
-		// ExplainValue, so a field literally named "X#0" cannot collide with
-		// an ordinal discriminator); baked vs lazy are UNEQUAL by contract,
-		// and their prefixes differ. FrontierPinned is NOT hashed (excluded
-		// from identity).
-		if t.Resolved != nil {
-			_, _ = io.WriteString(h, "fieldpath:")
-			for _, acc := range t.Resolved.Accessors {
-				_, _ = io.WriteString(h, "#")
-				fnv64.WriteInt(h, int64(acc.Ordinal))
-			}
-		} else {
-			_, _ = io.WriteString(h, "field:"+strings.ReplaceAll(t.Field, "#", "##"))
+		return
+	}
+	// A BAKED node's identity is its ordinal PATH alone
+	// (Java resolvedAccessor.equals compares getOrdinal() only,
+	// FieldValue.java:675-689; the display name is rendering, not
+	// identity) — so the hash folds ONLY the per-step ordinals. Mixing
+	// the name in would break
+	// equal ⟹ same-hash for alias-mapped twins that compare equal.
+	// Lazy nodes keep the name bucket ('#' doubled, same escape as
+	// ExplainValue, so a field literally named "X#0" cannot collide with
+	// an ordinal discriminator); baked vs lazy are UNEQUAL by contract,
+	// and their prefixes differ. FrontierPinned is NOT hashed (excluded
+	// from identity).
+	if t.Resolved != nil {
+		_, _ = io.WriteString(h, "fieldpath:")
+		for _, acc := range t.Resolved.Accessors {
+			_, _ = io.WriteString(h, "#")
+			fnv64.WriteInt(h, int64(acc.Ordinal))
 		}
+	} else {
+		_, _ = io.WriteString(h, "field:"+strings.ReplaceAll(t.Field, "#", "##"))
+	}
+}
+
+func writeSemanticHashLeafOrWindowed(h io.Writer, v Value) {
+	switch t := v.(type) {
 	// Windowed/vector family (RFC-176 P1): fold the same discriminator set the
 	// EqualsWithoutChildren arms compare — Metric + EfSearch +
 	// IsReturningVectors for DistanceRowNumberValue, EfSearch +
@@ -189,7 +213,7 @@ func writeSemanticHash(h io.Writer, v Value) {
 	case *ConstantValue:
 		if _, agnostic := h.(ConstantAgnosticHash); agnostic {
 			_, _ = io.WriteString(h, "const")
-			break
+			return
 		}
 		_, _ = fmt.Fprintf(h, "const:%T=%v", t.Value, t.Value)
 	case *BooleanValue:
@@ -215,13 +239,4 @@ func writeSemanticHash(h io.Writer, v Value) {
 			_, _ = io.WriteString(h, "v:"+v.Name())
 		}
 	}
-	var scratch [1]Value
-	children := valueChildren(v, &scratch)
-	_, _ = io.WriteString(h, "(")
-	fnv64.WriteInt(h, int64(len(children)))
-	for _, c := range children {
-		_, _ = io.WriteString(h, ",")
-		writeSemanticHash(h, c)
-	}
-	_, _ = io.WriteString(h, ")")
 }

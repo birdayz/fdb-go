@@ -188,50 +188,14 @@ func ordinalSeedLegWindows(rc *RecordConstructorValue, acceptNested bool) (map[C
 		// The element's window lets its `<AS>.<AS>` shadow read resolve, and (H)'s
 		// field-id in the group-by consumes the element by rc index either way.
 		if isMixedSeedElement(f) {
-			elemQOV := f.Value.(*quantifiedObjectValue)
-			elemName := unicode15.ToUpperString(f.Name)
-			if _, dup := windows[elemQOV.correlation]; dup {
-				return nil, nil, nil // two element fields over one correlation — not a seed
+			if !addMixedSeedElementWindow(f, i, windows, counts, names, mergedFields) {
+				return nil, nil, nil
 			}
-			// The window's IDENTITY is the element QOV's own correlation, carried —
-			// and it is now the KEY as well. It used to be minted as
-			// NamedCorrelationIdentifier of the UPPER fold of that same correlation,
-			// with the correlation itself in scope: an identifier manufactured from
-			// the text of the identifier beside it. The fold is a no-op wherever the
-			// correlation is already upper and a FORGERY generator wherever it is not
-			// — the machine namespace is lowercase, so folding a minted q$N yields
-			// Q$N, which is exactly the spelling SameLeg exists to keep out of the
-			// minted leg's window.
-			windows[elemQOV.correlation] = OrdinalSeedLegWindow{
-				// The mixed seed's scalar element is a synthesized ONE-COLUMN flat
-				// run, numerically identical to what it has always been. Stamped
-				// rather than left to the zero value because a synthesized window is
-				// exactly the kind of producer that never decided.
-				Kind:   LegKindFlatRun,
-				Offset: i,
-				Typ:    &RecordType{Fields: []Field{{Name: elemName, FieldType: elemQOV.Type(), Ordinal: 0}}},
-				Alias:  elemQOV.correlation,
-			}
-			counts[elemQOV.correlation] = 1
-			names[elemQOV.correlation] = unicode15.ToUpperString(elemQOV.correlation.Name())
-			mergedFields[i] = Field{Name: elemName, FieldType: elemQOV.Type(), Ordinal: i}
 			curAlias = CorrelationIdentifier{}
 			continue
 		}
-		fv, isFV := f.Value.(*fieldValue)
-		if !isFV || fv.Resolved == nil || !fv.Resolved.FrontierPinned {
-			return nil, nil, nil
-		}
-		acc, single := fv.Resolved.Single()
-		if !single {
-			return nil, nil, nil
-		}
-		qov, isQOV := fv.Child.(*quantifiedObjectValue)
-		if !isQOV {
-			return nil, nil, nil
-		}
-		legType := qov.physicalFlowedRecordType()
-		if legType == nil {
+		fv, acc, qov, legType, ok := extractBakedSeedField(f)
+		if !ok {
 			return nil, nil, nil
 		}
 		alias := qov.correlation
@@ -273,6 +237,64 @@ func ordinalSeedLegWindows(rc *RecordConstructorValue, acceptNested bool) (map[C
 		return nil, nil, nil
 	}
 	return finalizeSeedWindows(windows, names, mergedFields, acceptNested, topLevelRuns(windows))
+}
+
+func addMixedSeedElementWindow(
+	f RecordConstructorField,
+	slot int,
+	windows map[CorrelationIdentifier]OrdinalSeedLegWindow,
+	counts map[CorrelationIdentifier]int,
+	names map[CorrelationIdentifier]string,
+	mergedFields []Field,
+) bool {
+	elemQOV := f.Value.(*quantifiedObjectValue)
+	elemName := unicode15.ToUpperString(f.Name)
+	if _, dup := windows[elemQOV.correlation]; dup {
+		return false // two element fields over one correlation — not a seed
+	}
+	// The window's IDENTITY is the element QOV's own correlation, carried —
+	// and it is now the KEY as well. It used to be minted as
+	// NamedCorrelationIdentifier of the UPPER fold of that same correlation,
+	// with the correlation itself in scope: an identifier manufactured from
+	// the text of the identifier beside it. The fold is a no-op wherever the
+	// correlation is already upper and a FORGERY generator wherever it is not
+	// — the machine namespace is lowercase, so folding a minted q$N yields
+	// Q$N, which is exactly the spelling SameLeg exists to keep out of the
+	// minted leg's window.
+	windows[elemQOV.correlation] = OrdinalSeedLegWindow{
+		// The mixed seed's scalar element is a synthesized ONE-COLUMN flat
+		// run, numerically identical to what it has always been. Stamped
+		// rather than left to the zero value because a synthesized window is
+		// exactly the kind of producer that never decided.
+		Kind:   LegKindFlatRun,
+		Offset: slot,
+		Typ:    &RecordType{Fields: []Field{{Name: elemName, FieldType: elemQOV.Type(), Ordinal: 0}}},
+		Alias:  elemQOV.correlation,
+	}
+	counts[elemQOV.correlation] = 1
+	names[elemQOV.correlation] = unicode15.ToUpperString(elemQOV.correlation.Name())
+	mergedFields[slot] = Field{Name: elemName, FieldType: elemQOV.Type(), Ordinal: slot}
+	return true
+}
+
+func extractBakedSeedField(f RecordConstructorField) (*fieldValue, resolvedAccessor, *quantifiedObjectValue, *RecordType, bool) {
+	fv, isFV := f.Value.(*fieldValue)
+	if !isFV || fv.Resolved == nil || !fv.Resolved.FrontierPinned {
+		return nil, resolvedAccessor{}, nil, nil, false
+	}
+	acc, single := fv.Resolved.Single()
+	if !single {
+		return nil, resolvedAccessor{}, nil, nil, false
+	}
+	qov, isQOV := fv.Child.(*quantifiedObjectValue)
+	if !isQOV {
+		return nil, resolvedAccessor{}, nil, nil, false
+	}
+	legType := qov.physicalFlowedRecordType()
+	if legType == nil {
+		return nil, resolvedAccessor{}, nil, nil, false
+	}
+	return fv, acc, qov, legType, true
 }
 
 // topLevelRuns snapshots the windows that TILE the merged row, in offset order,
@@ -387,175 +409,217 @@ func finalizeSeedWindows(windows map[CorrelationIdentifier]OrdinalSeedLegWindow,
 		if w.Kind == LegKindNested && len(w.Typ.Legs) > 0 {
 			return nil, nil, nil
 		}
-		for li, leg := range w.Typ.Legs {
-			if leg.Name == "" {
-				continue
-			}
-			// THE NARROW ENTRY'S FAIL-CLOSED DECLINE. A seed carrying a nested leg is
-			// refused outright rather than returned top-level-only: a caller given
-			// top-level-only windows would silently be missing sub-windows it WOULD
-			// have had for a flat box leg, and it has no way to tell the two apart.
-			if leg.Kind == LegKindNested && !acceptNested {
-				return nil, nil, nil
-			}
-			// A leg that states a NAME but no IDENTITY declines the whole seed.
-			//
-			// The map below is keyed by identity, so an Alias-less leg files under
-			// the ZERO key — and a second one OVERWRITES it. Two buried leaves then
-			// share one window: the first is silently dropped, the merged leg table
-			// reports one entry where the box has two, and every read qualified by
-			// the dropped leaf resolves into its sibling's slots. Nothing downstream
-			// can notice, because a window filed under the zero key is
-			// indistinguishable from a window nobody filed.
-			//
-			// NewRecordTypeLeg requires an explicit identity argument; this runtime
-			// check also rejects zero identities supplied through literals or callers.
-			//
-			// LOUD, not skip-this-leg: a seed missing a sub-window is a seed whose
-			// qualified reads resolve to the wrong slots, so the honest answer is no
-			// ordinal layout at all and the name model instead.
-			if leg.Alias.IsZero() {
-				return nil, nil, nil
-			}
-			if h := Census(); h != nil {
-				// The census's text predicate compares Name against the upper fold of
-				// this window's own correlation — exactly the text a folded key would
-				// have held.
-				h.LegIdentityConversion(LegSiteFinalizeSeedWindows, leg.Alias, w.Alias,
-					leg.Name == unicode15.ToUpperString(w.Alias.Name()))
-				h.LegIdentityLeg(leg)
-			}
-			// "Is this buried leg the box run's RIGHTMOST LEAF?" — an IDENTITY question,
-			// answered by the one comparison every identity question routes through.
-			//
-			// TWO producers mint the box QOV's correlation this compares against, and
-			// they answer this predicate DIFFERENTLY. Both dispositions are intended:
-			//
-			//  1. The unnest/mixed and chained seeds mint it through the translator's
-			//     unnestOuterCorrelation — sourceAlias(box), which recurses to a join's
-			//     RIGHT operand and upper-folds at every arm. So the box's correlation IS
-			//     its rightmost leaf's, and this predicate MATCHES for that leaf: the
-			//     REPLACE branch below swaps the box run's window for the leaf's
-			//     sub-window, which is what keeps an alias-qualified read off the concat.
-			//     This is the sourceBinding convention — a box run is named, and
-			//     identified, by its rightmost leaf — and the two spellings agree only
-			//     because that one chokepoint folds.
-			//  2. The PRISTINE gated-join seed mints it through the translator's
-			//     legBinding — sourceBinding(box) + "$BOX" for a join leg — whose stated
-			//     purpose is that the box level and the leaf level be DIFFERENT
-			//     identifiers (one plan carries both, and a shared name collides in the
-			//     widen invariant). So this predicate DECLINES for every buried leaf of
-			//     such a box, rightmost included.
-			//
-			// The decline is not a dropped window. The map KEY is the buried leg's own
-			// IDENTITY and the box run's key is the minted `C$BOX` binding's, so those
-			// are two different identifiers: the `taken` test below misses and the leaf
-			// sub-window is filed anyway — ADDED beside the box run rather than
-			// replacing it. The premise test pins both arms.
-			//
-			// Keying by identity rather than folded text keeps a buried `c` and a box
-			// `C` apart: as one text key they would collide while being two
-			// identities, which is the collision SameLeg exists to refuse.
-			//
-			// Under producer 1 the box and leaf identifiers are EQUAL by convention,
-			// not "box quantifier vs leaf": production mints sourceAlias(box) = "C". A
-			// fixture that hand-mints the box correlation as LOWERCASE "c" reds the
-			// planner/seed cross-agreement test for that reason alone.
-			if !SameLeg(leg.Alias, w.Alias) {
-				if _, taken := windows[leg.Alias]; taken {
-					continue
-				}
-			}
-			if leg.Kind == LegKindNested {
-				// A NESTED sub-leg occupies exactly ONE slot of the carrying run, and
-				// a read into it must DESCEND. Its window therefore names that slot and
-				// carries the leg's own row type.
-				//
-				// Typ is an EXTRACTION, never a slice — and this is not stylistic. The
-				// keyed readers bound a leg-local ordinal against Typ before composing;
-				// if Typ were a one-field wrapper record describing "the slot", every
-				// leg-local ordinal >= 1 would be declined and every ordinal 0 would
-				// resolve against the wrapper — a silent wrong-column read on exactly
-				// the shape the bound check exists to catch. Typ must be the LEG's own
-				// record type so the bound is the leg's real width.
-				if leg.Start < 0 || leg.Start >= len(w.Typ.Fields) {
-					return nil, nil, nil // malformed bounds on a nested leg — no layout at all
-				}
-				subType, isRT := w.Typ.Fields[leg.Start].FieldType.(*RecordType)
-				if !isRT || subType == nil {
-					// The carrying run says slot leg.Start holds a whole leg row and the
-					// TYPE says otherwise. Two producers disagreeing about a slot's shape
-					// is not something to approximate around.
-					return nil, nil, nil
-				}
-				// A sub-leg whose OWN row carries leg boundaries puts those two steps
-				// from the merged row, and this authority has no two-step window to
-				// express them with — the same refusal positionalMergeSpans makes on
-				// the executor side, stated here so the two walks decline together.
-				//
-				// IT MUST BE TESTED AT THE INSERTION, NOT ONLY AT THE HEAD OF THE
-				// LOOP, and that is a correctness requirement rather than tidiness.
-				// This loop RANGES the same map it inserts into, and Go's spec leaves
-				// it unspecified whether an entry added during iteration is visited.
-				// The head-of-loop guard above would therefore decline this seed on
-				// the runs where the range happens to reach the newly inserted
-				// sub-window and accept it on the runs where it does not — making
-				// ACCEPT/DECLINE depend on map iteration order, which is randomised.
-				// A planner whose layout decision is nondeterministic produces
-				// different plans for the same query on different runs.
-				if len(subType.Legs) > 0 {
-					return nil, nil, nil
-				}
-				// The `taken` test above already ran and is not repeated here: a second
-				// copy of the ADD-beside/REPLACE rule is a second place for it to drift.
-				windows[leg.Alias] = OrdinalSeedLegWindow{
-					Kind:   LegKindNested,
-					Offset: w.Offset + leg.Start,
-					Typ:    subType,
-					Alias:  leg.Alias,
-				}
-				names[leg.Alias] = leg.Name
-				continue
-			}
-			end := len(w.Typ.Fields)
-			if li+1 < len(w.Typ.Legs) {
-				end = w.Typ.Legs[li+1].Start
-			}
-			if leg.Start < 0 || end > len(w.Typ.Fields) || leg.Start >= end {
-				continue // malformed bounds — leave the buried read loud
-			}
-			sub := make([]Field, end-leg.Start)
-			for k := range sub {
-				f := w.Typ.Fields[leg.Start+k]
-				sub[k] = Field{Name: f.Name, FieldType: f.FieldType, Ordinal: k}
-			}
-			// The rightmost-leaf case (SameLeg above) REPLACES the box-run window with
-			// the LEAF's sub-window: the box IS its rightmost leaf
-			// (sourceBinding), so an alias-qualified read must window the leaf — the
-			// run-wide window would resolve the name across the whole concat, where an
-			// earlier buried leg carrying the same name makes it ambiguous — so the
-			// read declines rather than reaching the leaf it named. Also what keeps the merged type's
-			// Legs in lockstep with the executor twin, which emits EVERY sub of a box
-			// run (ordinalJoinSpansOf).
-			// Filed under the BURIED leg's own IDENTITY — the whole point of a
-			// sub-window is that a read correlated to the buried source addresses that
-			// source, not the box run carrying it, and the readers now arrive holding
-			// that correlation.
-			windows[leg.Alias] = OrdinalSeedLegWindow{
-				// A buried sub-leg of a clustered BOX run is a flat SLICE of that
-				// run — the sub slice built just above IS its columns.
-				Kind:   LegKindFlatRun,
-				Offset: w.Offset + leg.Start,
-				Typ:    &RecordType{Nullable: w.Typ.Nullable, Fields: sub},
-				Alias:  leg.Alias,
-			}
-			// The buried leg's own display binding, carried for the merged type's leg
-			// table. It is the leg's stated Name rather than a fold of its identity:
-			// the dotted channel's counterparty is the text a producer wrote, and
-			// re-deriving it from the identity would quietly re-spell it.
-			names[leg.Alias] = leg.Name
+		if !finalizeSeedSubWindowsForWindow(w, acceptNested, windows, names) {
+			return nil, nil, nil
 		}
 	}
+	mergedLegs := buildMergedSeedLegs(windows, names)
+	return windows, &RecordType{Fields: mergedFields, Legs: mergedLegs}, runs
+}
+
+func finalizeSeedSubWindowsForWindow(
+	w OrdinalSeedLegWindow,
+	acceptNested bool,
+	windows map[CorrelationIdentifier]OrdinalSeedLegWindow,
+	names map[CorrelationIdentifier]string,
+) bool {
+	for li, leg := range w.Typ.Legs {
+		if leg.Name == "" {
+			continue
+		}
+		// THE NARROW ENTRY'S FAIL-CLOSED DECLINE. A seed carrying a nested leg is
+		// refused outright rather than returned top-level-only: a caller given
+		// top-level-only windows would silently be missing sub-windows it WOULD
+		// have had for a flat box leg, and it has no way to tell the two apart.
+		if leg.Kind == LegKindNested && !acceptNested {
+			return false
+		}
+		// A leg that states a NAME but no IDENTITY declines the whole seed.
+		//
+		// The map below is keyed by identity, so an Alias-less leg files under
+		// the ZERO key — and a second one OVERWRITES it. Two buried leaves then
+		// share one window: the first is silently dropped, the merged leg table
+		// reports one entry where the box has two, and every read qualified by
+		// the dropped leaf resolves into its sibling's slots. Nothing downstream
+		// can notice, because a window filed under the zero key is
+		// indistinguishable from a window nobody filed.
+		//
+		// NewRecordTypeLeg requires an explicit identity argument; this runtime
+		// check also rejects zero identities supplied through literals or callers.
+		//
+		// LOUD, not skip-this-leg: a seed missing a sub-window is a seed whose
+		// qualified reads resolve to the wrong slots, so the honest answer is no
+		// ordinal layout at all and the name model instead.
+		if leg.Alias.IsZero() {
+			return false
+		}
+		if h := Census(); h != nil {
+			// The census's text predicate compares Name against the upper fold of
+			// this window's own correlation — exactly the text a folded key would
+			// have held.
+			h.LegIdentityConversion(LegSiteFinalizeSeedWindows, leg.Alias, w.Alias,
+				leg.Name == unicode15.ToUpperString(w.Alias.Name()))
+			h.LegIdentityLeg(leg)
+		}
+		// "Is this buried leg the box run's RIGHTMOST LEAF?" — an IDENTITY question,
+		// answered by the one comparison every identity question routes through.
+		//
+		// TWO producers mint the box QOV's correlation this compares against, and
+		// they answer this predicate DIFFERENTLY. Both dispositions are intended:
+		//
+		//  1. The unnest/mixed and chained seeds mint it through the translator's
+		//     unnestOuterCorrelation — sourceAlias(box), which recurses to a join's
+		//     RIGHT operand and upper-folds at every arm. So the box's correlation IS
+		//     its rightmost leaf's, and this predicate MATCHES for that leaf: the
+		//     REPLACE branch below swaps the box run's window for the leaf's
+		//     sub-window, which is what keeps an alias-qualified read off the concat.
+		//     This is the sourceBinding convention — a box run is named, and
+		//     identified, by its rightmost leaf — and the two spellings agree only
+		//     because that one chokepoint folds.
+		//  2. The PRISTINE gated-join seed mints it through the translator's
+		//     legBinding — sourceBinding(box) + "$BOX" for a join leg — whose stated
+		//     purpose is that the box level and the leaf level be DIFFERENT
+		//     identifiers (one plan carries both, and a shared name collides in the
+		//     widen invariant). So this predicate DECLINES for every buried leaf of
+		//     such a box, rightmost included.
+		//
+		// The decline is not a dropped window. The map KEY is the buried leg's own
+		// IDENTITY and the box run's key is the minted `C$BOX` binding's, so those
+		// are two different identifiers: the `taken` test below misses and the leaf
+		// sub-window is filed anyway — ADDED beside the box run rather than
+		// replacing it. The premise test pins both arms.
+		//
+		// Keying by identity rather than folded text keeps a buried `c` and a box
+		// `C` apart: as one text key they would collide while being two
+		// identities, which is the collision SameLeg exists to refuse.
+		//
+		// Under producer 1 the box and leaf identifiers are EQUAL by convention,
+		// not "box quantifier vs leaf": production mints sourceAlias(box) = "C". A
+		// fixture that hand-mints the box correlation as LOWERCASE "c" reds the
+		// planner/seed cross-agreement test for that reason alone.
+		if !SameLeg(leg.Alias, w.Alias) {
+			if _, taken := windows[leg.Alias]; taken {
+				continue
+			}
+		}
+		if leg.Kind == LegKindNested {
+			if !addNestedSeedSubWindow(w, leg, windows, names) {
+				return false
+			}
+			continue
+		}
+		addFlatSeedSubWindow(w, li, leg, windows, names)
+	}
+	return true
+}
+
+func addNestedSeedSubWindow(
+	w OrdinalSeedLegWindow,
+	leg RecordTypeLeg,
+	windows map[CorrelationIdentifier]OrdinalSeedLegWindow,
+	names map[CorrelationIdentifier]string,
+) bool {
+	// A NESTED sub-leg occupies exactly ONE slot of the carrying run, and
+	// a read into it must DESCEND. Its window therefore names that slot and
+	// carries the leg's own row type.
+	//
+	// Typ is an EXTRACTION, never a slice — and this is not stylistic. The
+	// keyed readers bound a leg-local ordinal against Typ before composing;
+	// if Typ were a one-field wrapper record describing "the slot", every
+	// leg-local ordinal >= 1 would be declined and every ordinal 0 would
+	// resolve against the wrapper — a silent wrong-column read on exactly
+	// the shape the bound check exists to catch. Typ must be the LEG's own
+	// record type so the bound is the leg's real width.
+	if leg.Start < 0 || leg.Start >= len(w.Typ.Fields) {
+		return false // malformed bounds on a nested leg — no layout at all
+	}
+	subType, isRT := w.Typ.Fields[leg.Start].FieldType.(*RecordType)
+	if !isRT || subType == nil {
+		// The carrying run says slot leg.Start holds a whole leg row and the
+		// TYPE says otherwise. Two producers disagreeing about a slot's shape
+		// is not something to approximate around.
+		return false
+	}
+	// A sub-leg whose OWN row carries leg boundaries puts those two steps
+	// from the merged row, and this authority has no two-step window to
+	// express them with — the same refusal positionalMergeSpans makes on
+	// the executor side, stated here so the two walks decline together.
+	//
+	// IT MUST BE TESTED AT THE INSERTION, NOT ONLY AT THE HEAD OF THE
+	// LOOP, and that is a correctness requirement rather than tidiness.
+	// This loop RANGES the same map it inserts into, and Go's spec leaves
+	// it unspecified whether an entry added during iteration is visited.
+	// The head-of-loop guard above would therefore decline this seed on
+	// the runs where the range happens to reach the newly inserted
+	// sub-window and accept it on the runs where it does not — making
+	// ACCEPT/DECLINE depend on map iteration order, which is randomised.
+	// A planner whose layout decision is nondeterministic produces
+	// different plans for the same query on different runs.
+	if len(subType.Legs) > 0 {
+		return false
+	}
+	// The `taken` test above already ran and is not repeated here: a second
+	// copy of the ADD-beside/REPLACE rule is a second place for it to drift.
+	windows[leg.Alias] = OrdinalSeedLegWindow{
+		Kind:   LegKindNested,
+		Offset: w.Offset + leg.Start,
+		Typ:    subType,
+		Alias:  leg.Alias,
+	}
+	names[leg.Alias] = leg.Name
+	return true
+}
+
+func addFlatSeedSubWindow(
+	w OrdinalSeedLegWindow,
+	li int,
+	leg RecordTypeLeg,
+	windows map[CorrelationIdentifier]OrdinalSeedLegWindow,
+	names map[CorrelationIdentifier]string,
+) {
+	end := len(w.Typ.Fields)
+	if li+1 < len(w.Typ.Legs) {
+		end = w.Typ.Legs[li+1].Start
+	}
+	if leg.Start < 0 || end > len(w.Typ.Fields) || leg.Start >= end {
+		return // malformed bounds — leave the buried read loud
+	}
+	sub := make([]Field, end-leg.Start)
+	for k := range sub {
+		f := w.Typ.Fields[leg.Start+k]
+		sub[k] = Field{Name: f.Name, FieldType: f.FieldType, Ordinal: k}
+	}
+	// The rightmost-leaf case (SameLeg above) REPLACES the box-run window with
+	// the LEAF's sub-window: the box IS its rightmost leaf
+	// (sourceBinding), so an alias-qualified read must window the leaf — the
+	// run-wide window would resolve the name across the whole concat, where an
+	// earlier buried leg carrying the same name makes it ambiguous — so the
+	// read declines rather than reaching the leaf it named. Also what keeps the merged type's
+	// Legs in lockstep with the executor twin, which emits EVERY sub of a box
+	// run (ordinalJoinSpansOf).
+	// Filed under the BURIED leg's own IDENTITY — the whole point of a
+	// sub-window is that a read correlated to the buried source addresses that
+	// source, not the box run carrying it, and the readers now arrive holding
+	// that correlation.
+	windows[leg.Alias] = OrdinalSeedLegWindow{
+		// A buried sub-leg of a clustered BOX run is a flat SLICE of that
+		// run — the sub slice built just above IS its columns.
+		Kind:   LegKindFlatRun,
+		Offset: w.Offset + leg.Start,
+		Typ:    &RecordType{Nullable: w.Typ.Nullable, Fields: sub},
+		Alias:  leg.Alias,
+	}
+	// The buried leg's own display binding, carried for the merged type's leg
+	// table. It is the leg's stated Name rather than a fold of its identity:
+	// the dotted channel's counterparty is the text a producer wrote, and
+	// re-deriving it from the identity would quietly re-spell it.
+	names[leg.Alias] = leg.Name
+}
+
+func buildMergedSeedLegs(
+	windows map[CorrelationIdentifier]OrdinalSeedLegWindow,
+	names map[CorrelationIdentifier]string,
+) []RecordTypeLeg {
 	// The merged type carries every window's boundary for the dotted-read bridge —
 	// but a clustered box RUN emits its SUBS only: the run's name is its rightmost
 	// leaf's (sourceBinding), and a run-level entry would shadow that leaf with the
@@ -605,7 +669,7 @@ func finalizeSeedWindows(windows map[CorrelationIdentifier]OrdinalSeedLegWindow,
 		}
 		return mergedLegs[i].Name < mergedLegs[j].Name
 	})
-	return windows, &RecordType{Fields: mergedFields, Legs: mergedLegs}, runs
+	return mergedLegs
 }
 
 // isMixedSeedElement reports whether an RC field is the MIXED-seed scalar element
