@@ -32,8 +32,8 @@ func TestShadowMatchesAPortedWalkAndTalliesItsFamilies(t *testing.T) {
 		t.Fatal(err)
 	}
 	sh := shadowOf(t)
-	if sh.Compared[expr.WalkKindPredicate] != 2 || sh.Matched[expr.WalkKindPredicate] != 2 || sh.SkippedTotal() != 0 || sh.TotalMismatches() != 0 {
-		t.Fatalf("compared %v matched %v skipped %d mismatches %v:\n%s", sh.Compared, sh.Matched, sh.SkippedTotal(), sh.Mismatches, Snapshot())
+	if sh.Compared[expr.WalkKindPredicate] != 2 || sh.Matched[expr.WalkKindPredicate] != 2 || Snapshot().Skipped() != 0 || sh.TotalMismatches() != 0 {
+		t.Fatalf("compared %v matched %v skipped %d mismatches %v:\n%s", sh.Compared, sh.Matched, Snapshot().Skipped(), sh.Mismatches, Snapshot())
 	}
 	for _, fam := range expr.PortedFamilies() {
 		want := 1
@@ -69,22 +69,53 @@ func TestShadowTellsTheASTWalkerAWhereClauseFromTheParent(t *testing.T) {
 	}
 }
 
-// The macro body walk is the one the AST walker has no entry point for yet.
-func TestShadowTalliesAnUnportedWalkAsSkippedNeverMatched(t *testing.T) {
+// A macro body walk is compared like the other entry kinds, and tallied by the
+// shape the body takes.
+func TestShadowComparesAMacroBodyWalkAndTalliesItsShape(t *testing.T) {
 	withHarness(t)
 	r := newResolver(t)
-	if _, err := r.WalkMacroBody(firstExpr(t, "SELECT id + 1 FROM users")); err != nil {
-		t.Fatal(err)
+	for _, body := range []string{"id + 1", "id = 1 AND active IS NULL", "id BETWEEN 1 AND 3"} {
+		if _, err := r.WalkMacroBody(firstExpr(t, "SELECT "+body+" FROM users")); err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
 	}
 	sh := shadowOf(t)
-	if sh.Compared[expr.WalkKindMacroBody] != 0 || sh.Matched[expr.WalkKindMacroBody] != 0 {
-		t.Errorf("an unported walk was counted: compared %v matched %v", sh.Compared, sh.Matched)
+	if sh.Compared[expr.WalkKindMacroBody] != 3 || sh.Matched[expr.WalkKindMacroBody] != 3 || sh.TotalMismatches() != 0 {
+		t.Errorf("macro bodies: compared %v matched %v mismatches %v:\n%s", sh.Compared, sh.Matched, sh.Mismatches, Snapshot())
 	}
-	if sh.Skipped[SkipCell{expr.WalkKindMacroBody, "macro-body"}] != 1 || sh.SkippedTotal() != 1 {
-		t.Errorf("skipped %v, want one macro-body", sh.Skipped)
+	for shape, want := range map[string]int{
+		expr.MacroShapePlain: 1, expr.MacroShapeAnd: 1, expr.MacroShapeCompare: 1, expr.MacroShapeIsNull: 1, expr.MacroShapeBetween: 1,
+		expr.MacroShapeXor: 0,
+	} {
+		if got := sh.MacroShapeHits(shape); got != want {
+			t.Errorf("shape %q reached %d times, want %d", shape, got, want)
+		}
+	}
+	if msg := sh.MacroShapeFloorFailures(1, []string{expr.MacroShapeXor}); !strings.Contains(msg, "xor") {
+		t.Errorf("the shape floor did not name the unreached shape: %q", msg)
+	}
+	if msg := sh.MacroShapeFloorFailures(1, []string{expr.MacroShapePlain, expr.MacroShapeBetween}); msg != "" {
+		t.Errorf("a reached shape failed the shape floor: %s", msg)
 	}
 	if msg := Snapshot().FloorFailures(); msg != "" {
-		t.Errorf("a skipped call failed the floors: %s", msg)
+		t.Errorf("a macro body walk failed the floors: %s", msg)
+	}
+}
+
+// A paired call the AST walker did not compare is a floor failure: the report
+// has no skipped calls to tally, so a missing comparison must not pass.
+func TestSkippedFloorRefusesAPairedCallThatWasNotCompared(t *testing.T) {
+	t.Parallel()
+	rep := Report{
+		Cells:  []Cell{{Kind: expr.WalkKindMacroBody, Outcome: Paired, ASTKind: "BinaryExpr", N: 2}},
+		Shadow: ShadowReport{Compared: map[expr.WalkKind]int{expr.WalkKindMacroBody: 1}},
+	}
+	if rep.Skipped() != 1 || !strings.Contains(rep.FloorFailures(), "skipped 1") {
+		t.Errorf("skipped %d, floors %q; want one skipped call to fail the floors", rep.Skipped(), rep.FloorFailures())
+	}
+	rep.Shadow.Compared[expr.WalkKindMacroBody] = 2
+	if rep.Skipped() != 0 || rep.FloorFailures() != "" {
+		t.Errorf("skipped %d, floors %q; want none", rep.Skipped(), rep.FloorFailures())
 	}
 }
 

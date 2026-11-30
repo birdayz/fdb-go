@@ -132,11 +132,7 @@ func TestASTWalkerMatchesTheANTLRWalkerOnTheGrammarPredicatesAndConstructors(t *
 		for _, where := range wheres {
 			t.Run(group+"/"+where, func(t *testing.T) {
 				t.Parallel()
-				for i, np := range whereBothIn(t, where, buildArrayScope, nil) {
-					if np != nil {
-						t.Errorf("%q (%s): the AST walker stopped at an unported %s (%s)", where, walkKinds[i], np.Family, np.Node)
-					}
-				}
+				whereBothIn(t, where, buildArrayScope, nil)
 			})
 		}
 	}
@@ -213,9 +209,7 @@ func TestASTWalkerInOverABoundArrayParameter(t *testing.T) {
 				r, rAST := expr.New(a, s), expr.New(a, s)
 				rAST.SetBindings(table.Fork(nil))
 				rAST.SetTokens(mustTokens(t, sql))
-				if _, np := walkBoth(t, kind, ctx, e, r, rAST); np != nil {
-					t.Errorf("%s (%s): stopped at an unported %s", sql, kind, np.Family)
-				}
+				walkBoth(t, kind, ctx, e, r, rAST)
 				expr.ObserveReleased(table, root)
 				for _, tok := range toks {
 					expr.UnbindParameter(tok)

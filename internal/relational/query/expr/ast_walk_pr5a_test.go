@@ -194,11 +194,7 @@ func TestASTWalkerMatchesTheANTLRWalkerOnFunctionsCastsAndAggregates(t *testing.
 				t.Run(group+"/"+where, func(t *testing.T) {
 					t.Parallel()
 					sql := temporal(where)
-					for i, np := range whereBothIn(t, sql, buildFunctionScope, nil) {
-						if np != nil {
-							t.Errorf("%q (%s): the AST walker stopped at an unported %s (%s)", where, walkKinds[i], np.Family, np.Node)
-						}
-					}
+					whereBothIn(t, sql, buildFunctionScope, nil)
 					a, s := buildFunctionScope(t)
 					legacy := walkLegacy(expr.New(a, s), expr.WalkKindPredicate, parseFirstWhereExpr(t, "SELECT * FROM users u WHERE "+sql))
 					mu.Lock()
@@ -242,11 +238,7 @@ func TestASTWalkerPR5aFamiliesAreWalked(t *testing.T) {
 	} {
 		t.Run(where, func(t *testing.T) {
 			t.Parallel()
-			for i, np := range whereBothIn(t, temporal(where), buildFunctionScope, nil) {
-				if np != nil {
-					t.Errorf("%s walk of %q stopped at family %q (%s)", walkKinds[i], where, np.Family, np.Node)
-				}
-			}
+			whereBothIn(t, temporal(where), buildFunctionScope, nil)
 		})
 	}
 }
@@ -383,9 +375,7 @@ func TestASTWalkerUsesTheSuppliedFunctionCatalog(t *testing.T) {
 					}
 					r, rAST := expr.NewWithFunctionCatalog(a, s, cat), expr.NewWithFunctionCatalog(a, s, cat)
 					rAST.SetTokens(mustTokens(t, "SELECT * FROM users u WHERE "+where))
-					if _, np := walkBoth(t, kind, ctx, e, r, rAST); np != nil {
-						t.Errorf("%s: stopped at %s", where, np.Family)
-					}
+					walkBoth(t, kind, ctx, e, r, rAST)
 				}
 			})
 		}

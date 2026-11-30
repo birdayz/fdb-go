@@ -77,7 +77,7 @@ func buildMacroScope(t *testing.T) (*semantic.Analyzer, *semantic.Scope) {
 
 // selectBoth walks the first select item of a statement with each entry kind,
 // as whereBothIn walks a WHERE clause: an expression whose parent is no WHERE.
-func selectBoth(t *testing.T, item string, build func(*testing.T) (*semantic.Analyzer, *semantic.Scope)) (notPorted []*expr.NotPortedError) {
+func selectBoth(t *testing.T, item string, build func(*testing.T) (*semantic.Analyzer, *semantic.Scope)) {
 	t.Helper()
 	sql := "SELECT " + item + " FROM users u"
 	for _, kind := range walkKinds {
@@ -89,10 +89,8 @@ func selectBoth(t *testing.T, item string, build func(*testing.T) (*semantic.Ana
 			t.Fatalf("%s: the call does not pair: %v", sql, outcome)
 		}
 		rAST.SetTokens(mustTokens(t, sql))
-		_, np := walkBoth(t, kind, ctx, e, r, rAST)
-		notPorted = append(notPorted, np)
+		walkBoth(t, kind, ctx, e, r, rAST)
 	}
-	return notPorted
 }
 
 type snippetGroup struct {
@@ -211,11 +209,7 @@ func TestASTWalkerMatchesTheANTLRWalkerOnUserFunctionsWindowsAndDistances(t *tes
 			for _, where := range g.where {
 				t.Run(name+"/"+where, func(t *testing.T) {
 					t.Parallel()
-					for i, np := range whereBothIn(t, where, g.build, nil) {
-						if np != nil {
-							t.Errorf("%q (%s): the AST walker stopped at an unported %s (%s)", where, walkKinds[i], np.Family, np.Node)
-						}
-					}
+					whereBothIn(t, where, g.build, nil)
 					a, s := g.build(t)
 					legacy := walkLegacy(expr.New(a, s), expr.WalkKindProjection, parseFirstWhereExpr(t, "SELECT * FROM users u WHERE "+where))
 					mu.Lock()
@@ -304,12 +298,8 @@ func TestASTWalkerRefusesAWindowedValueInWhereOnly(t *testing.T) {
 		for _, item := range items {
 			t.Run(item, func(t *testing.T) {
 				t.Parallel()
-				if np := whereBothIn(t, item, buildFunctionScope, nil); np[0] != nil {
-					t.Errorf("WHERE %s: stopped at %s", item, np[0].Family)
-				}
-				if np := selectBoth(t, item, buildFunctionScope); np[0] != nil {
-					t.Errorf("SELECT %s: stopped at %s", item, np[0].Family)
-				}
+				whereBothIn(t, item, buildFunctionScope, nil)
+				selectBoth(t, item, buildFunctionScope)
 				a, s := buildFunctionScope(t)
 				whereSQL := "SELECT * FROM users u WHERE " + item
 				wctx := parseFirstWhereExpr(t, whereSQL)
@@ -466,11 +456,7 @@ func TestASTWalkerPR5bFamiliesAreWalked(t *testing.T) {
 	} {
 		t.Run(where, func(t *testing.T) {
 			t.Parallel()
-			for i, np := range whereBothIn(t, where, buildMacroScope, nil) {
-				if np != nil {
-					t.Errorf("%s walk of %q stopped at family %q (%s)", walkKinds[i], where, np.Family, np.Node)
-				}
-			}
+			whereBothIn(t, where, buildMacroScope, nil)
 		})
 	}
 }

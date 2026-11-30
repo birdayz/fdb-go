@@ -1,6 +1,7 @@
 package expr
 
 import (
+	"fmt"
 	"slices"
 
 	"fdb.dev/internal/relational/ast"
@@ -83,9 +84,7 @@ type ReplayResult struct {
 }
 
 // Run walks e, the AST expression of the observed call, with the entry point
-// that kind names, on bindings b and the token table of its text. The walk of
-// a kind the AST walker has no entry point for fails with a *NotPortedError.
-// Its subqueries are answered from the observed walk's planner calls, matched
+// that kind names, on bindings b and the token table of its text. Its subqueries are answered from the observed walk's planner calls, matched
 // to the AST's by the byte span of the query in the text offsets converts; with
 // no converter they are matched by order alone.
 func (p *Replay) Run(kind WalkKind, e ast.Expr, b *Bindings, tokens *ast.Tokens, offsets *TokenOffsets) ReplayResult {
@@ -112,8 +111,10 @@ func (p *Replay) Run(kind WalkKind, e ast.Expr, b *Bindings, tokens *ast.Tokens,
 		out.Value, out.Err = r.WalkExpressionAST(e)
 	case WalkKindProjection:
 		out.Value, out.Err = r.WalkExpressionForProjectionAST(e)
+	case WalkKindMacroBody:
+		out.Value, out.Err = r.WalkMacroBodyAST(e)
 	default:
-		out.Err = &NotPortedError{Family: "macro-body", Node: "WalkMacroBody"}
+		out.Err = fmt.Errorf("expr replay: unknown walk kind %v", kind)
 	}
 	out.Ordinal = r.nextOrdinal
 	if replayed != nil {

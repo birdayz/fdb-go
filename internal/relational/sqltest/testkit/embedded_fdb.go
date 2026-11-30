@@ -45,6 +45,14 @@ func Main(m *testing.M) {
 	os.Exit(exprshadow.Wrap("exprshadow_sqltest", 0, func() int { return runTests(m) }))
 }
 
+// MainMacros is Main for a suite whose corpus defines and calls macros: it also
+// requires the macro body walks the floor names, once the cluster ran them.
+func MainMacros(m *testing.M, floor exprshadow.MacroFloor) {
+	os.Exit(exprshadow.WrapMacros("exprshadow_sqltest", 0,
+		func() (exprshadow.MacroFloor, bool) { return floor, clusterFilePath != "" },
+		func() int { return runTests(m) }))
+}
+
 func runTests(m *testing.M) (code int) {
 	checkRegistered()
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)

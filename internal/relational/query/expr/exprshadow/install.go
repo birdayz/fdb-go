@@ -63,7 +63,15 @@ func Run(m *testing.M, name string, minFamilyHits int) int {
 // WrapExcept is Wrap with the family floor's exempt cells not required
 // (FamilyFloorFailuresExcept).
 func WrapExcept(name string, minFamilyHits int, exempt []FloorExemption, run func() int) int {
-	return wrap(name, minFamilyHits, exempt, run)
+	return wrap(name, minFamilyHits, exempt, nil, run)
+}
+
+// WrapMacros is Wrap with a macro body floor: a lane whose corpus defines and
+// calls macros must reach macro body walks, in the shapes the floor names.
+// macros is asked after the run, and says whether the floor applies: a lane
+// that could not run its corpus (no Docker) has no macro bodies to reach.
+func WrapMacros(name string, minFamilyHits int, macros func() (MacroFloor, bool), run func() int) int {
+	return wrap(name, minFamilyHits, nil, macros, run)
 }
 
 // Wrap installs the harness (unless the knob is off), runs the test binary's
@@ -73,10 +81,10 @@ func WrapExcept(name string, minFamilyHits int, exempt []FloorExemption, run fun
 // runs all its tests, every ported family reached at least that often by each
 // entry kind that has compared calls.
 func Wrap(name string, minFamilyHits int, run func() int) int {
-	return wrap(name, minFamilyHits, nil, run)
+	return wrap(name, minFamilyHits, nil, nil, run)
 }
 
-func wrap(name string, minFamilyHits int, exempt []FloorExemption, run func() int) int {
+func wrap(name string, minFamilyHits int, exempt []FloorExemption, macros func() (MacroFloor, bool), run func() int) int {
 	Install()
 	code := run()
 	if !Enabled() {
@@ -92,6 +100,11 @@ func wrap(name string, minFamilyHits int, exempt []FloorExemption, run func() in
 	if minFamilyHits > 0 && !Filtered() {
 		if fam := rep.Shadow.FamilyFloorFailuresExcept(minFamilyHits, exempt); fam != "" {
 			msg += fam
+		}
+	}
+	if macros != nil && !Filtered() {
+		if floor, applies := macros(); applies {
+			msg += floor.Failures(rep.Shadow)
 		}
 	}
 	if msg != "" {

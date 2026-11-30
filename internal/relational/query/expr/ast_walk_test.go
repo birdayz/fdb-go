@@ -31,6 +31,8 @@ func walkLegacy(r *expr.Resolver, kind expr.WalkKind, ctx antlrgen.IExpressionCo
 		o.p, o.err = r.WalkPredicate(ctx)
 	case expr.WalkKindExpression:
 		o.v, o.err = r.WalkExpression(ctx)
+	case expr.WalkKindMacroBody:
+		o.v, o.err = r.WalkMacroBody(ctx)
 	default:
 		o.v, o.err = r.WalkExpressionForProjection(ctx)
 	}
@@ -55,6 +57,8 @@ func walkAST(r *expr.Resolver, kind expr.WalkKind, e ast.Expr, where bool) walkO
 		}
 	case expr.WalkKindExpression:
 		o.v, o.err = r.WalkExpressionAST(e)
+	case expr.WalkKindMacroBody:
+		o.v, o.err = r.WalkMacroBodyAST(e)
 	default:
 		o.v, o.err = r.WalkExpressionForProjectionAST(e)
 	}
@@ -68,20 +72,16 @@ var walkKinds = []expr.WalkKind{expr.WalkKindPredicate, expr.WalkKindExpression,
 // the AST walker on rAST, two resolvers of the same scope in the same state,
 // and requires everything to agree: the error, the value or predicate, the
 // value's explain text and type, and the positional-parameter counter, which it
-// reads off the ordinal the next '?' gets. It returns the ANTLR walk's outcome,
-// and notPorted when the AST walker stopped at a node kind it does not walk.
-func walkBoth(t *testing.T, kind expr.WalkKind, ctx antlrgen.IExpressionContext, e ast.Expr, r, rAST *expr.Resolver) (out walkOutcome, notPorted *expr.NotPortedError) {
+// reads off the ordinal the next '?' gets. It returns the ANTLR walk's outcome.
+func walkBoth(t *testing.T, kind expr.WalkKind, ctx antlrgen.IExpressionContext, e ast.Expr, r, rAST *expr.Resolver) (out walkOutcome) {
 	t.Helper()
 	sql, _ := exprshadow.TextOf(ctx)
 	out = walkLegacy(r, kind, ctx)
 	got := walkAST(rAST, kind, e, isWhereExpr(ctx))
-	if errors.As(got.err, &notPorted) {
-		return out, notPorted
-	}
 	clause := kind.String()
 	if err := exprshadow.CompareErrors(sql, clause, out.err, got.err); err != nil {
 		t.Errorf("%v", err)
-		return out, nil
+		return out
 	}
 	if out.err == nil {
 		if kind == expr.WalkKindPredicate {
@@ -110,18 +110,18 @@ func walkBoth(t *testing.T, kind expr.WalkKind, ctx antlrgen.IExpressionContext,
 	if le, ge := values.ExplainValue(l), values.ExplainValue(g); le != ge {
 		t.Errorf("%s: the counter after the walk gives %s, AST %s", sql, le, ge)
 	}
-	return out, nil
+	return out
 }
 
 // whereBoth walks a WHERE expression of sql with each entry kind, on fresh
 // resolvers, through walkBoth.
-func whereBoth(t *testing.T, where string, setup func(r *expr.Resolver)) (notPorted []*expr.NotPortedError) {
+func whereBoth(t *testing.T, where string, setup func(r *expr.Resolver)) {
 	t.Helper()
-	return whereBothIn(t, where, buildScope, setup)
+	whereBothIn(t, where, buildScope, setup)
 }
 
 // whereBothIn is whereBoth over the scope build makes.
-func whereBothIn(t *testing.T, where string, build func(*testing.T) (*semantic.Analyzer, *semantic.Scope), setup func(r *expr.Resolver)) (notPorted []*expr.NotPortedError) {
+func whereBothIn(t *testing.T, where string, build func(*testing.T) (*semantic.Analyzer, *semantic.Scope), setup func(r *expr.Resolver)) {
 	t.Helper()
 	sql := "SELECT * FROM users u WHERE " + where
 	for _, kind := range walkKinds {
@@ -141,10 +141,8 @@ func whereBothIn(t *testing.T, where string, build func(*testing.T) (*semantic.A
 			t.Fatal(err)
 		}
 		rAST.SetTokens(toks)
-		_, np := walkBoth(t, kind, ctx, e, r, rAST)
-		notPorted = append(notPorted, np)
+		walkBoth(t, kind, ctx, e, r, rAST)
 	}
-	return notPorted
 }
 
 // The families of PR3 walk to the same result as the ANTLR walker's, in every
@@ -178,20 +176,10 @@ func TestASTWalkerMatchesTheANTLRWalkerOnThePortedFamilies(t *testing.T) {
 	for _, where := range wheres {
 		t.Run(where, func(t *testing.T) {
 			t.Parallel()
-			for _, np := range whereBoth(t, where, nil) {
-				if np != nil {
-					if !isExpectedUnported(where) {
-						t.Errorf("%q: the AST walker stopped at an unported %s (%s)", where, np.Family, np.Node)
-					}
-				}
-			}
+			whereBoth(t, where, nil)
 		})
 	}
 }
-
-// isExpectedUnported lists the snippets of the test above whose node kinds a
-// later PR ports.
-func isExpectedUnported(string) bool { return false }
 
 // An EXISTS nested below a projection is rejected before anything else is
 // walked, so the AST walker must stop at it before it reports an error of an

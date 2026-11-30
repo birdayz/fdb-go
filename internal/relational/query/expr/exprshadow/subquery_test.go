@@ -83,8 +83,8 @@ func TestShadowReplaysSubqueriesWithoutPlanningThemAgain(t *testing.T) {
 		if got := p.count(); got != c.calls {
 			t.Errorf("%s: the planner was called %d times %v, want %d", c.name, got, p.calls, c.calls)
 		}
-		if sh := shadowOf(t); sh.Compared[expr.WalkKindPredicate] != 1 || sh.Matched[expr.WalkKindPredicate] != 1 || sh.TotalMismatches() != 0 || sh.SkippedTotal() != 0 {
-			t.Errorf("%s: compared %v matched %v skipped %d mismatches %v:\n%s", c.name, sh.Compared, sh.Matched, sh.SkippedTotal(), sh.Mismatches, Snapshot())
+		if sh := shadowOf(t); sh.Compared[expr.WalkKindPredicate] != 1 || sh.Matched[expr.WalkKindPredicate] != 1 || sh.TotalMismatches() != 0 || Snapshot().Skipped() != 0 {
+			t.Errorf("%s: compared %v matched %v skipped %d mismatches %v:\n%s", c.name, sh.Compared, sh.Matched, Snapshot().Skipped(), sh.Mismatches, Snapshot())
 		}
 		if sh := shadowOf(t); sh.HitsOf(expr.WalkKindPredicate, "exists-subquery") == 0 {
 			t.Errorf("%s: the AST walk reached no subquery", c.name)

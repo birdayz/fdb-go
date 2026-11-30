@@ -91,10 +91,7 @@ func subqueryBoth(t *testing.T, sql string, parse func(*testing.T, string) antlr
 			t.Fatalf("%s: the call does not pair: %v", sql, outcome)
 		}
 		rAST.SetTokens(mustTokens(t, sql))
-		out, np := walkBoth(t, kind, ctx, e, r, rAST)
-		if np != nil {
-			t.Errorf("%s (%s): the AST walker stopped at %s", sql, kind, np.Family)
-		}
+		out := walkBoth(t, kind, ctx, e, r, rAST)
 		if !slices.Equal(fl.calls, fa.calls) {
 			t.Errorf("%s (%s): the ANTLR walker called the planner %v, the AST walker %v", sql, kind, fl.calls, fa.calls)
 		}

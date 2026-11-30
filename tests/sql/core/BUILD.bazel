@@ -46,6 +46,8 @@ go_test(
         "//internal/relational/ddl",
         "//internal/relational/embedded",
         "//internal/relational/fleet",
+        "//internal/relational/query/expr",
+        "//internal/relational/query/expr/exprshadow",
         "//internal/relational/relapi",
         "//internal/relational/rowstruct",
         "//internal/relational/sqltest/testkit",

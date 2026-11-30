@@ -49,15 +49,8 @@ func TestASTWalkerMatchesTheANTLRWalkerOnAnArrayOfAOneFieldRecord(t *testing.T) 
 	for _, sn := range snippets {
 		t.Run(sn, func(t *testing.T) {
 			t.Parallel()
-			check := func(where string, np []*expr.NotPortedError) {
-				for i, p := range np {
-					if p != nil {
-						t.Errorf("%s %q (%s): the AST walker stopped at an unported %s (%s)", where, sn, walkKinds[i], p.Family, p.Node)
-					}
-				}
-			}
-			check("WHERE", whereBoth(t, sn, nil))
-			check("SELECT", selectBoth(t, sn, buildScope))
+			whereBoth(t, sn, nil)
+			selectBoth(t, sn, buildScope)
 
 			a, s := buildScope(t)
 			o := walkLegacy(expr.New(a, s), expr.WalkKindPredicate, parseFirstWhereExpr(t, "SELECT * FROM users u WHERE "+sn))

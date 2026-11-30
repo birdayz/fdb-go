@@ -13,8 +13,7 @@ import (
 // runs on the same Resolver and reuses the semantic core (resolve_*.go,
 // predicateValue, liftValueToPredicate), and it reproduces the ANTLR walker's
 // evaluation order, positions and errors, which the differential harness in
-// exprshadow compares call by call. A node kind it does not walk yet fails with
-// a *NotPortedError, never with a guess.
+// exprshadow compares call by call.
 
 // WalkPredicateAST is WalkPredicate over an AST expression that is not the
 // expression of a WHERE clause.
@@ -90,19 +89,6 @@ func PortedFamilies() []string {
 		string(famUserFunction), string(famWindow), string(famVectorDistance),
 		string(famCase), string(famSubquery),
 	}
-}
-
-// NotPortedError reports an entry point the AST walker does not walk yet, which
-// only the macro body walk is. The differential harness tallies it per family as
-// skipped, never as a pass.
-type NotPortedError struct {
-	// Family is the family of the node kind, Node its Go type.
-	Family string
-	Node   string
-}
-
-func (e *NotPortedError) Error() string {
-	return fmt.Sprintf("expr AST walker: %s (%s) is not ported yet", e.Family, e.Node)
 }
 
 // funcCallFamily classifies a call by the grammar alternative it was written as

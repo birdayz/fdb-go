@@ -14,6 +14,7 @@ go_library(
         "guard_statements.go",
         "guards.go",
         "install.go",
+        "macro_floor.go",
         "report.go",
         "shadow.go",
         "streams.go",

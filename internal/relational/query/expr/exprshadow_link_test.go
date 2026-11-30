@@ -5,6 +5,7 @@ import (
 	"os"
 	"testing"
 
+	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/expr/exprshadow"
 )
 
@@ -29,6 +30,12 @@ func TestMain(m *testing.M) {
 	// tests call, at least minFamilyHits times. A -test.run subset has no floor.
 	const minFamilyHits = 5
 	if msg := rep.Shadow.FamilyFloorFailures(minFamilyHits); msg != "" && !exprshadow.Filtered() {
+		fmt.Fprint(os.Stderr, msg)
+		code = 1
+	}
+	// Every shape of a macro body is walked at least once, and as often by the
+	// macro body tests as they have snippets of it.
+	if msg := rep.Shadow.MacroShapeFloorFailures(1, expr.MacroShapes()); msg != "" && !exprshadow.Filtered() {
 		fmt.Fprint(os.Stderr, msg)
 		code = 1
 	}
