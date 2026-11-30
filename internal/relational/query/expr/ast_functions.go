@@ -56,8 +56,8 @@ func (r *Resolver) walkScalarFunctionAST(f *ast.FuncCallExpr) (values.Value, err
 		if err != nil {
 			// The function is the better explanation for an argument this walker
 			// cannot shape when the planner has no catalogue entry for the call
-			// (walkScalarFunctionArgs); a node not walked yet says nothing about it.
-			if rej := unsupportedScalarFunctionRejection(name); rej != nil && !isNotPorted(err) {
+			// (walkScalarFunctionArgs).
+			if rej := unsupportedScalarFunctionRejection(name); rej != nil {
 				return nil, rej
 			}
 			return nil, err

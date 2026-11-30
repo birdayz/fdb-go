@@ -194,11 +194,7 @@ func TestASTWalkerMatchesTheANTLRWalkerOnFunctionsCastsAndAggregates(t *testing.
 				t.Run(group+"/"+where, func(t *testing.T) {
 					t.Parallel()
 					sql := temporal(where)
-					for i, np := range whereBothIn(t, sql, buildFunctionScope, nil) {
-						if np != nil {
-							t.Errorf("%q (%s): the AST walker stopped at an unported %s (%s)", where, walkKinds[i], np.Family, np.Node)
-						}
-					}
+					whereBothIn(t, sql, buildFunctionScope, nil)
 					a, s := buildFunctionScope(t)
 					legacy := walkLegacy(expr.New(a, s), expr.WalkKindPredicate, parseFirstWhereExpr(t, "SELECT * FROM users u WHERE "+sql))
 					mu.Lock()
@@ -223,9 +219,9 @@ func TestASTWalkerMatchesTheANTLRWalkerOnFunctionsCastsAndAggregates(t *testing.
 	}
 }
 
-// The node kinds a later PR ports stop the AST walker under a family of their
-// own, and the families of this PR are walked.
-func TestASTWalkerPR5aFamiliesAreWalkedAndTheRestAreTalliedApart(t *testing.T) {
+// The families of this PR are walked, and a CASE or an EXISTS below one of its
+// calls is too.
+func TestASTWalkerPR5aFamiliesAreWalked(t *testing.T) {
 	t.Parallel()
 	ported := map[string]bool{}
 	for _, f := range expr.PortedFamilies() {
@@ -236,28 +232,13 @@ func TestASTWalkerPR5aFamiliesAreWalkedAndTheRestAreTalliedApart(t *testing.T) {
 			t.Errorf("family %q is not ported", f)
 		}
 	}
-	for _, f := range []string{"case", "exists-subquery", "keyword"} {
-		if ported[f] {
-			t.Errorf("family %q is reported ported", f)
-		}
-	}
-	cases := []struct{ where, family string }{
-		{"cast(CASE WHEN active THEN 1 END AS STRING) = '1'", "case"},
-		{"abs(CASE WHEN active THEN 1 END) = 1", "case"},
-		{"count(EXISTS (SELECT 1 FROM users)) = 1", "exists-subquery"},
-	}
-	for _, c := range cases {
-		t.Run(c.where, func(t *testing.T) {
+	for _, where := range []string{
+		"cast(CASE WHEN active THEN 1 END AS STRING) = '1'", "abs(CASE WHEN active THEN 1 END) = 1",
+		"count(EXISTS (SELECT 1 FROM users)) = 1",
+	} {
+		t.Run(where, func(t *testing.T) {
 			t.Parallel()
-			for i, np := range whereBothIn(t, temporal(c.where), buildFunctionScope, nil) {
-				if np == nil {
-					// Only a walk that fails before the node is reached may not.
-					continue
-				}
-				if np.Family != c.family {
-					t.Errorf("%s walk of %q stopped at family %q (%s), want %q", walkKinds[i], c.where, np.Family, np.Node, c.family)
-				}
-			}
+			whereBothIn(t, temporal(where), buildFunctionScope, nil)
 		})
 	}
 }
@@ -394,9 +375,7 @@ func TestASTWalkerUsesTheSuppliedFunctionCatalog(t *testing.T) {
 					}
 					r, rAST := expr.NewWithFunctionCatalog(a, s, cat), expr.NewWithFunctionCatalog(a, s, cat)
 					rAST.SetTokens(mustTokens(t, "SELECT * FROM users u WHERE "+where))
-					if _, np := walkBoth(t, kind, ctx, e, r, rAST); np != nil {
-						t.Errorf("%s: stopped at %s", where, np.Family)
-					}
+					walkBoth(t, kind, ctx, e, r, rAST)
 				}
 			})
 		}

@@ -13,8 +13,7 @@ import (
 // runs on the same Resolver and reuses the semantic core (resolve_*.go,
 // predicateValue, liftValueToPredicate), and it reproduces the ANTLR walker's
 // evaluation order, positions and errors, which the differential harness in
-// exprshadow compares call by call. A node kind it does not walk yet fails with
-// a *NotPortedError, never with a guess.
+// exprshadow compares call by call.
 
 // WalkPredicateAST is WalkPredicate over an AST expression that is not the
 // expression of a WHERE clause.
@@ -51,8 +50,7 @@ func (r *Resolver) WalkExpressionForProjectionAST(e ast.Expr) (values.Value, err
 // astFamily groups the AST expression kinds by the PR that ports them.
 type astFamily string
 
-// The families of the AST expression kinds. The families up to famVectorDistance
-// are walked; every other family fails with a *NotPortedError that names it.
+// The families of the AST expression kinds. Every family is walked.
 const (
 	famLiteral    astFamily = "literal"
 	famParam      astFamily = "param"
@@ -80,7 +78,6 @@ const (
 
 	famCase     astFamily = "case"
 	famSubquery astFamily = "exists-subquery"
-	famKeyword  astFamily = "keyword"
 )
 
 // PortedFamilies names the families the AST walker walks.
@@ -90,69 +87,8 @@ func PortedFamilies() []string {
 		string(famPredicate), string(famArithmetic), string(famArray), string(famSubscript), string(famRecord),
 		string(famFunction), string(famCast), string(famAggregate),
 		string(famUserFunction), string(famWindow), string(famVectorDistance),
+		string(famCase), string(famSubquery),
 	}
-}
-
-// NotPortedError reports a node kind the AST walker does not walk yet. The
-// differential harness tallies it per family as skipped, never as a pass.
-type NotPortedError struct {
-	// Family is the family of the node kind, Node its Go type.
-	Family string
-	Node   string
-}
-
-func (e *NotPortedError) Error() string {
-	return fmt.Sprintf("expr AST walker: %s (%s) is not ported yet", e.Family, e.Node)
-}
-
-func notPorted(f astFamily, n ast.Node) error {
-	return &NotPortedError{Family: string(f), Node: fmt.Sprintf("%T", n)}
-}
-
-// exprFamily is the dispatch table of the AST walker: the family of every AST
-// expression kind. A BinaryExpr is classified by its operator.
-func exprFamily(e ast.Expr) astFamily {
-	switch x := e.(type) {
-	case *ast.LiteralExpr:
-		return famLiteral
-	case *ast.ParamExpr:
-		return famParam
-	case *ast.ColumnRefExpr:
-		return famColumn
-	case *ast.ParenExpr:
-		return famParen
-	case *ast.UnaryExpr:
-		return famLogic
-	case *ast.BinaryExpr:
-		switch {
-		case isLogicOp(x.Op()):
-			return famLogic
-		case isComparisonOp(x.Op()):
-			return famComparison
-		}
-		return famArithmetic
-	case *ast.BetweenExpr, *ast.InExpr, *ast.LikeExpr, *ast.IsExpr:
-		return famPredicate
-	case *ast.ExistsExpr, *ast.SubqueryExpr:
-		return famSubquery
-	case *ast.CaseExpr:
-		return famCase
-	case *ast.CastExpr:
-		return famCast
-	case *ast.FuncCallExpr:
-		return funcCallFamily(x)
-	case *ast.PositionExpr, *ast.SubstrExpr, *ast.TrimExpr, *ast.ExtractExpr, *ast.ValuesFuncExpr:
-		return famFunction
-	case *ast.RecordConstructorExpr:
-		return famRecord
-	case *ast.ArrayConstructorExpr:
-		return famArray
-	case *ast.SubscriptExpr:
-		return famSubscript
-	case *ast.KeywordExpr:
-		return famKeyword
-	}
-	return ""
 }
 
 // funcCallFamily classifies a call by the grammar alternative it was written as
@@ -196,11 +132,11 @@ func (r *Resolver) walkExpressionInnerAST(e ast.Expr, pos walkPos) (values.Value
 	if e == nil {
 		return nil, fmt.Errorf("expr.WalkExpression: nil context")
 	}
-	// An EXISTS below a projection is rejected before anything else is walked
-	// (walkExpressionInner); the AST walker does not walk EXISTS yet, and walking
-	// the operands first could report another error in its place.
-	if pos.isProjection() && containsExistsAST(e) {
-		return nil, notPorted(famSubquery, e)
+	// An EXISTS nested below a projection is rejected before anything else is
+	// walked (walkExpressionInner): walking the operands first could report
+	// another error in its place.
+	if pos.isProjection() && ContainsExistsAtomAST(e) && !isDirectlyFoldableProjectedExistsAST(e) {
+		return nil, &NestedExistsProjectionError{}
 	}
 	if b, ok := e.(*ast.BinaryExpr); ok && isLogicOp(b.Op()) {
 		pred, err := r.walkLogicalAST(b, pos)
@@ -219,31 +155,28 @@ func (r *Resolver) walkExpressionInnerAST(e ast.Expr, pos walkPos) (values.Value
 		}
 		return &predicateValue{pred: pred}, nil
 	case *ast.ExistsExpr:
-		return nil, notPorted(famSubquery, e)
+		// The same ExistsValue whatever the position: a SELECT item uses it as
+		// the column, every other position as the predicate it bridges to.
+		if pos.isProjection() {
+			return r.walkExistsValueAST(c, pos)
+		}
+		pred, err := r.walkExistsPredicateAST(c, pos)
+		if err != nil {
+			return nil, err
+		}
+		return &predicateValue{pred: pred}, nil
+	case *ast.ParenExpr:
+		// A parenthesised EXISTS in a projection folds as the bare one does; in an
+		// operand position the ExistsValue would sit above the FlatMap with its
+		// binding dead, so it stays on the predicate path there.
+		if pos.isProjection() {
+			if exists := existsAtomOfAST(c); exists != nil {
+				return r.walkExistsValueAST(exists, pos)
+			}
+		}
 	}
 	// The caller's position is propagated, not reset, so that (x) resolves as x.
 	return r.walkAtomInnerAST(e, walkMode{pos: pos})
-}
-
-// containsExistsAST is ContainsExistsAtom: an EXISTS at this query level, not
-// inside a scalar or IN subquery.
-func containsExistsAST(e ast.Expr) bool {
-	found := false
-	ast.Inspect(e, func(n ast.Node) bool {
-		switch x := n.(type) {
-		case *ast.ExistsExpr:
-			found = true
-		case *ast.SubqueryExpr:
-			return false
-		case *ast.InExpr:
-			if x.Query() != nil {
-				found = found || (x.Expr() != nil && containsExistsAST(x.Expr()))
-				return false
-			}
-		}
-		return !found
-	})
-	return found
 }
 
 // walkAtomAST is walkAtom: an atom in a boolean context, where a comparison is
@@ -294,6 +227,10 @@ func (r *Resolver) walkAtomInnerAST(atom ast.Expr, mode walkMode) (values.Value,
 			return nil, unsupportedShape(a)
 		}
 		return r.walkBinaryAtomAST(a, pos)
+	case *ast.CaseExpr:
+		return r.walkCaseAST(a, pos)
+	case *ast.SubqueryExpr:
+		return r.walkScalarSubqueryAST(a, pos)
 	case *ast.CastExpr, *ast.FuncCallExpr, *ast.PositionExpr, *ast.SubstrExpr, *ast.TrimExpr, *ast.ExtractExpr, *ast.ValuesFuncExpr:
 		return r.walkFunctionCallAST(a, pos)
 	case *ast.ArrayConstructorExpr:
@@ -304,9 +241,6 @@ func (r *Resolver) walkAtomInnerAST(atom ast.Expr, mode walkMode) (values.Value,
 		return r.walkRecordConstructorAST(a, pos)
 	case *ast.UnaryExpr, *ast.IsExpr, *ast.InExpr, *ast.LikeExpr, *ast.BetweenExpr, *ast.ExistsExpr, *ast.KeywordExpr:
 		return nil, unsupportedShape(a)
-	}
-	if fam := exprFamily(atom); fam != "" {
-		return nil, notPorted(fam, atom)
 	}
 	return nil, unsupportedShape(atom)
 }

@@ -4,6 +4,11 @@ load("@rules_go//go:def.bzl", "go_library", "go_test")
 
 package(default_visibility = ["//:__subpackages__"])
 
+exports_files(
+    ["testdata/repo_sql_corpus.txt"],
+    visibility = ["//internal/relational/planner:__pkg__"],
+)
+
 go_library(
     name = "parse",
     srcs = [
@@ -35,6 +40,7 @@ go_test(
         "argform_test.go",
         "corpus_conformance_test.go",
         "corpus_test.go",
+        "exists_guards_test.go",
         "followups_test.go",
         "fragments_test.go",
         "ident_bridge_test.go",
@@ -58,6 +64,7 @@ go_test(
         "//internal/relational/ast",
         "//internal/relational/parser",
         "//internal/relational/parser/gen",
+        "//internal/relational/query/expr/exprshadow",
         "//internal/relational/query/semantic",
         "//internal/relational/relapi",
         "@com_github_antlr4_go_antlr_v4//:antlr",

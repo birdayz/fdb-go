@@ -195,6 +195,9 @@ func (r Report) FloorFailures() string {
 	if msg := r.Shadow.floorFailure(); msg != "" {
 		msgs = append(msgs, msg)
 	}
+	if msg := r.skippedFloorFailure(); msg != "" {
+		msgs = append(msgs, msg)
+	}
 	if len(msgs) == 0 {
 		return ""
 	}

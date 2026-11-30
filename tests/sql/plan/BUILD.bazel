@@ -78,6 +78,8 @@ go_test(
         "//internal/relational/fleet",
         "//internal/relational/keyspace",
         "//internal/relational/metadata",
+        "//internal/relational/query/expr",
+        "//internal/relational/query/expr/exprshadow",
         "//internal/relational/relapi",
         "//internal/relational/sqltest/testkit",
         "//pkg/fdbgo/fdb",

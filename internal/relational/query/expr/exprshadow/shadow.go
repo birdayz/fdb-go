@@ -1,7 +1,6 @@
 package exprshadow
 
 import (
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -26,12 +25,17 @@ import (
 // before the walk: the AST walk then pins into the fork alone, not into the
 // planner's constraint set.
 //
+// Subqueries are not planned again: the legacy walk's planner is wrapped in a
+// recorder while it runs (expr.WalkObserver), and the AST walk is answered from
+// the recorded calls. The calls it makes must be the recorded ones, in order
+// and by the span of the query.
+//
 // Compared, exactly: the error (errorKey, with the shape of an unsupported
 // expression compared by type), the value or predicate (structurally), the
-// ExplainValue and the Type of a value, the counter after the walk, and the
-// pinned set after the walk. A walk that reaches a node kind the AST walker
-// does not walk fails with *expr.NotPortedError; the call is then skipped,
-// tallied per family, and never counted as matched.
+// ExplainValue and the Type of a value, the counter after the walk, the pinned
+// set after the walk, and the subquery planner calls. Every paired call is
+// compared: the AST walker walks every node kind, so the report has no skipped
+// calls and a floor requires it (a paired call that was not compared fails).
 
 // Mismatch kinds. Each is a floor: none may occur.
 const (
@@ -41,7 +45,14 @@ const (
 	shadowExplain = "explain differs"
 	shadowOrdinal = "positional-parameter counter differs"
 	shadowPins    = "pinned set differs"
+	// shadowSubqueries is a difference in the calls to the subquery planner, which
+	// the AST walk replays: the calls it makes must be the legacy walk's.
+	shadowSubqueries = "subquery planner calls differ"
 )
+
+// replayHookForTest, when set, runs just before the AST walk of every
+// compared call; a test sets it to inject a panic through the real path.
+var replayHookForTest func()
 
 // shadowState is what the harness records before a walk.
 type shadowState struct {
@@ -62,22 +73,24 @@ func beforeWalk(_ expr.WalkKind, ctx antlrgen.IExpressionContext) any {
 	return st
 }
 
+// pinnedOf is the observer's Pinned: what the statement's table has pinned now.
+func pinnedOf(state any) []int {
+	if st, _ := state.(*shadowState); st != nil && st.table != nil {
+		return st.table.Pinned()
+	}
+	return nil
+}
+
 type hitKey struct {
 	kind   expr.WalkKind
 	family string
 	pos    string
 }
 
-type skipKey struct {
-	kind   expr.WalkKind
-	family string
-}
-
 var (
 	shMu       sync.Mutex
 	shCompared = map[expr.WalkKind]int{}
 	shMatched  = map[expr.WalkKind]int{}
-	shSkipped  = map[skipKey]int{}
 	shHits     = map[hitKey]int{}
 	shMismatch = map[string]int{}
 	shExamples []string
@@ -90,14 +103,13 @@ func resetShadow() {
 	defer shMu.Unlock()
 	clear(shCompared)
 	clear(shMatched)
-	clear(shSkipped)
 	clear(shHits)
 	clear(shMismatch)
 	shExamples = nil
 }
 
 // shadowCall runs the AST walker for one paired call and tallies the result.
-func shadowCall(kind expr.WalkKind, e ast.Expr, text string, tokens *ast.Tokens, res expr.WalkResult) {
+func shadowCall(kind expr.WalkKind, e ast.Expr, text string, tokens *ast.Tokens, offsets *expr.TokenOffsets, res expr.WalkResult) {
 	if res.Replay == nil {
 		return
 	}
@@ -106,14 +118,10 @@ func shadowCall(kind expr.WalkKind, e ast.Expr, text string, tokens *ast.Tokens,
 	if st != nil && st.table != nil {
 		fork = st.table.Fork(st.pinned)
 	}
-	out := res.Replay.Run(kind, e, fork, tokens)
-	var np *expr.NotPortedError
-	if errors.As(out.Err, &np) {
-		shMu.Lock()
-		shSkipped[skipKey{kind, np.Family}]++
-		shMu.Unlock()
-		return
+	if replayHookForTest != nil {
+		replayHookForTest()
 	}
+	out := res.Replay.Run(kind, e, fork, tokens, offsets)
 	found := compareWalk(kind, text, res, out, st, fork)
 	shMu.Lock()
 	defer shMu.Unlock()
@@ -157,6 +165,9 @@ func compareWalk(kind expr.WalkKind, text string, legacy expr.WalkResult, got ex
 			add(shadowExplain, compareStrings(text, clause, explainString(legacy.Value), explainString(got.Value)))
 		}
 	}
+	if got.SubqueryMismatch != "" {
+		add(shadowSubqueries, &ShadowMismatchError{SQL: text, Clause: clause, Legacy: "the walk's recorded planner calls", AST: got.SubqueryMismatch})
+	}
 	if legacy.Replay.Ordinal != got.Ordinal {
 		add(shadowOrdinal, compareStrings(text, clause, fmt.Sprint(legacy.Replay.Ordinal), fmt.Sprint(got.Ordinal)))
 	}
@@ -189,24 +200,15 @@ func explainString(v values.Value) string {
 
 // ShadowReport tallies the AST walker's comparison.
 type ShadowReport struct {
-	// Compared is the paired calls whose AST walk ran to a result or an error
-	// (not skipped), Matched those that agreed in everything.
+	// Compared is the paired calls whose AST walk ran to a result or an error,
+	// Matched those that agreed in everything.
 	Compared, Matched map[expr.WalkKind]int
-	// Skipped is the paired calls the AST walker could not finish, by entry kind
-	// and the family of the node kind it stopped at.
-	Skipped map[SkipCell]int
 	// Hits is the AST nodes the compared calls dispatched, by entry kind, family
 	// and the walk position of the node.
 	Hits map[HitCell]int
 	// Mismatches counts disagreements by kind; Examples keeps the first few.
 	Mismatches map[string]int
 	Examples   []string
-}
-
-// SkipCell is a skipped tally: an entry kind and a family.
-type SkipCell struct {
-	Kind   expr.WalkKind
-	Family string
 }
 
 // HitCell is a hit tally: an entry kind, a family and the walk position.
@@ -221,11 +223,8 @@ func shadowSnapshot() ShadowReport {
 	defer shMu.Unlock()
 	r := ShadowReport{
 		Compared: maps.Clone(shCompared), Matched: maps.Clone(shMatched),
-		Skipped: map[SkipCell]int{}, Hits: map[HitCell]int{},
+		Hits:       map[HitCell]int{},
 		Mismatches: maps.Clone(shMismatch), Examples: slices.Clone(shExamples),
-	}
-	for k, n := range shSkipped {
-		r.Skipped[SkipCell{k.kind, k.family}] = n
 	}
 	for k, n := range shHits {
 		r.Hits[HitCell{k.kind, k.family, k.pos}] = n
@@ -237,15 +236,6 @@ func shadowSnapshot() ShadowReport {
 func (r ShadowReport) TotalMismatches() int {
 	n := 0
 	for _, c := range r.Mismatches {
-		n += c
-	}
-	return n
-}
-
-// SkippedTotal is the number of skipped calls of every kind and family.
-func (r ShadowReport) SkippedTotal() int {
-	n := 0
-	for _, c := range r.Skipped {
 		n += c
 	}
 	return n
@@ -271,9 +261,8 @@ func (r ShadowReport) FamilyFloorFailures(minHits int) string {
 	return r.FamilyFloorFailuresExcept(minHits, nil)
 }
 
-// FloorExemption excuses one cell of the family floor: a corpus lane whose
-// corpus reaches the family in that entry kind only under a node the AST
-// walker does not walk yet, so the walks are skipped and the cell stays empty.
+// FloorExemption excuses one cell of the family floor: a family a lane's corpus
+// never carries in that entry kind, so the cell stays empty.
 type FloorExemption struct {
 	Kind   expr.WalkKind
 	Family string
@@ -285,7 +274,10 @@ type FloorExemption struct {
 func (r ShadowReport) FamilyFloorFailuresExcept(minHits int, exempt []FloorExemption) string {
 	var msgs []string
 	for _, kind := range allKinds {
-		if r.Compared[kind] == 0 {
+		// A macro body is a boolean shape the walk builds itself or the ordinary
+		// projection walk: its floor is the shape floor (MacroShapeFloorFailures),
+		// since a body of one shape cannot reach every family.
+		if r.Compared[kind] == 0 || kind == expr.WalkKindMacroBody {
 			continue
 		}
 		for _, fam := range expr.PortedFamilies() {
@@ -314,23 +306,9 @@ func (r ShadowReport) String(paired map[expr.WalkKind]int) string {
 	var b strings.Builder
 	b.WriteString("AST walker comparison (per entry kind: paired / compared / matched / skipped):\n")
 	for _, k := range allKinds {
-		skipped := 0
-		for c, n := range r.Skipped {
-			if c.Kind == k {
-				skipped += n
-			}
-		}
-		fmt.Fprintf(&b, "  %-30s %7d %7d %7d %7d\n", k, paired[k], r.Compared[k], r.Matched[k], skipped)
+		fmt.Fprintf(&b, "  %-30s %7d %7d %7d %7d\n", k, paired[k], r.Compared[k], r.Matched[k], paired[k]-r.Compared[k])
 	}
-	b.WriteString("skipped, per entry kind and family of the node the AST walker stopped at:\n")
-	for _, c := range slices.SortedFunc(maps.Keys(r.Skipped), func(a, b SkipCell) int {
-		if a.Kind != b.Kind {
-			return int(a.Kind) - int(b.Kind)
-		}
-		return strings.Compare(a.Family, b.Family)
-	}) {
-		fmt.Fprintf(&b, "  %-30s %-20s %d\n", c.Kind, c.Family, r.Skipped[c])
-	}
+	b.WriteString(r.macroShapeString())
 	b.WriteString("ported families reached by compared calls, per entry kind (and walk position):\n")
 	for _, k := range allKinds {
 		if r.Compared[k] == 0 {

@@ -84,6 +84,9 @@ type Resolver struct {
 	// before walking WHERE predicates. nil means EXISTS subqueries
 	// decline with UnsupportedExpressionShapeError.
 	subqueryPlanner SubqueryPlanner
+	// astSubqueryPlanner is the AST walker's counterpart, set by
+	// SetASTSubqueryPlanner.
+	astSubqueryPlanner ASTSubqueryPlanner
 	// macroParams binds a macro body's parameter names while it is resolved.
 	macroParams []macroParam
 	// bindings and tokens are the statement's offset-keyed bindings and token

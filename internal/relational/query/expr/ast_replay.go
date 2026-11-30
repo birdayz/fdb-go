@@ -1,6 +1,7 @@
 package expr
 
 import (
+	"fmt"
 	"slices"
 
 	"fdb.dev/internal/relational/ast"
@@ -57,6 +58,9 @@ type Replay struct {
 	// where is that the observed predicate walk was of a WHERE clause's
 	// expression.
 	where bool
+	// recorder holds the subquery planner calls of the observed walk, nil when
+	// it had no planner.
+	recorder *subqueryRecorder
 }
 
 // beginReplay snapshots r before a walk.
@@ -74,16 +78,25 @@ type ReplayResult struct {
 	WalkResult
 	Ordinal int
 	Hits    []Hit
+	// SubqueryMismatch is how the AST walk's subquery planner calls differ from
+	// the observed walk's, empty when they are the same calls in the same order.
+	SubqueryMismatch string
 }
 
 // Run walks e, the AST expression of the observed call, with the entry point
-// that kind names, on bindings b and the token table of its text. The walk of
-// a kind the AST walker has no entry point for fails with a *NotPortedError.
-func (p *Replay) Run(kind WalkKind, e ast.Expr, b *Bindings, tokens *ast.Tokens) ReplayResult {
+// that kind names, on bindings b and the token table of its text. Its subqueries are answered from the observed walk's planner calls, matched
+// to the AST's by the byte span of the query in the text offsets converts; with
+// no converter they are matched by order alone.
+func (p *Replay) Run(kind WalkKind, e ast.Expr, b *Bindings, tokens *ast.Tokens, offsets *TokenOffsets) ReplayResult {
 	r := &Resolver{
 		analyzer: p.analyzer, scope: p.scope,
 		nextOrdinal: p.ordinalBefore, macroParams: slices.Clone(p.macroParams),
 		bindings: b, tokens: tokens, funcCat: p.funcCat, suppliedFuncCat: p.funcCat,
+	}
+	var replayed *subqueryReplay
+	if p.recorder != nil {
+		replayed = &subqueryReplay{calls: p.recorder.calls, offsets: offsets, table: b}
+		r.astSubqueryPlanner = replayed
 	}
 	var out ReplayResult
 	r.trace = func(h Hit) { out.Hits = append(out.Hits, h) }
@@ -98,9 +111,14 @@ func (p *Replay) Run(kind WalkKind, e ast.Expr, b *Bindings, tokens *ast.Tokens)
 		out.Value, out.Err = r.WalkExpressionAST(e)
 	case WalkKindProjection:
 		out.Value, out.Err = r.WalkExpressionForProjectionAST(e)
+	case WalkKindMacroBody:
+		out.Value, out.Err = r.WalkMacroBodyAST(e)
 	default:
-		out.Err = &NotPortedError{Family: "macro-body", Node: "WalkMacroBody"}
+		out.Err = fmt.Errorf("expr replay: unknown walk kind %v", kind)
 	}
 	out.Ordinal = r.nextOrdinal
+	if replayed != nil {
+		out.SubqueryMismatch = replayed.mismatch()
+	}
 	return out
 }

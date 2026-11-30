@@ -7,6 +7,7 @@ import (
 	"os"
 	"testing"
 
+	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/expr/exprshadow"
 	"fdb.dev/internal/testinstruments/querycensus"
 
@@ -72,7 +73,24 @@ func reportExprShadow(w io.Writer) bool {
 		fmt.Fprint(w, msg)
 		return true
 	}
+	// The package's tests define and call macros, so macro body walks are
+	// reached, in the shapes below. The others (XOR, and IN over a column, a
+	// parameter or a subquery) are not written by any test here, and the expr
+	// package's tests walk them.
+	if msg := plannerMacroFloor.Failures(rep.Shadow); msg != "" && exprshadow.Enabled() && !exprshadow.Filtered() {
+		fmt.Fprint(w, msg)
+		return true
+	}
 	return false
+}
+
+var plannerMacroFloor = exprshadow.MacroFloor{
+	MinCalls: 200,
+	Shapes: []string{
+		expr.MacroShapePlain, expr.MacroShapeAnd, expr.MacroShapeOr, expr.MacroShapeNot, expr.MacroShapeExists, expr.MacroShapeCompare,
+		expr.MacroShapeIsNull, expr.MacroShapeIsBool, expr.MacroShapeInList, expr.MacroShapeLike, expr.MacroShapeBetween, expr.MacroShapeCase,
+		expr.MacroShapeParen,
+	},
 }
 
 // plannerQualifierRecoveryFloors watches collapse at the live sites reached by

@@ -1,7 +1,6 @@
 package expr
 
 import (
-	"errors"
 	"fmt"
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
@@ -42,7 +41,7 @@ func (r *Resolver) walkPredicateOperandAST(e ast.Expr, operand bool) (predicates
 	case *ast.IsExpr, *ast.InExpr, *ast.LikeExpr, *ast.BetweenExpr:
 		return r.walkGrammarPredicateAST(e, posPredicate)
 	case *ast.ExistsExpr:
-		return nil, notPorted(famSubquery, e)
+		return r.walkExistsPredicateAST(c, posPredicate)
 	case *ast.ParenExpr:
 		// A parenthesised predicate: try the predicate recursion first, and fall
 		// back to the value path when the inside is not predicate-shaped.
@@ -50,9 +49,6 @@ func (r *Resolver) walkPredicateOperandAST(e ast.Expr, operand bool) (predicates
 		inner, err := r.walkPredicateAST(c.Inner())
 		if err == nil {
 			return inner, nil
-		}
-		if isNotPorted(err) {
-			return nil, err
 		}
 	}
 	var v values.Value
@@ -73,14 +69,20 @@ func (r *Resolver) walkPredicateOperandAST(e ast.Expr, operand bool) (predicates
 	return r.liftValueToPredicate(v)
 }
 
-func isNotPorted(err error) bool {
-	var np *NotPortedError
-	return errors.As(err, &np)
-}
-
 // walkNotValueAST is the NOT arm of walkExpressionInner.
 func (r *Resolver) walkNotValueAST(c *ast.UnaryExpr, pos walkPos) (values.Value, error) {
 	r.hit(famLogic, pos)
+	// NOT EXISTS in a projection is the negation of the projected ExistsValue,
+	// found structurally so that no other operand is walked twice.
+	if pos.isProjection() {
+		if exists := existsAtomOfAST(c.Operand()); exists != nil {
+			child, err := r.walkExistsValueAST(exists, pos)
+			if err != nil {
+				return nil, err
+			}
+			return values.NewNotValue(child), nil
+		}
+	}
 	// NOT over a bare boolean value is a NotValue, so a value set reaches
 	// through it; the atom is walked once, as the predicate path would walk it.
 	if atom := bareValueAtomAST(c.Operand()); atom != nil {

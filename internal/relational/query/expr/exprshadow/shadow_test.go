@@ -22,7 +22,8 @@ func shadowOf(t *testing.T) ShadowReport {
 func TestShadowMatchesAPortedWalkAndTalliesItsFamilies(t *testing.T) {
 	withHarness(t)
 	r := newResolver(t)
-	if _, err := r.WalkPredicate(whereExpr(t, "SELECT id FROM users WHERE (id = 1 AND active) OR NOT active OR id IN (1, 2) AND [1, 2][0] + 1 = 3 AND (id, 2) IS NULL AND CAST(id AS BIGINT) = abs(id) AND COUNT(*) = 1 AND cardinality([1]) = 1 AND euclidean_distance(id, id) = 1")); err != nil {
+	r.SetSubqueryPlanner(&legacyPlanner{})
+	if _, err := r.WalkPredicate(whereExpr(t, "SELECT id FROM users WHERE (id = 1 AND active) OR NOT active OR id IN (1, 2) AND [1, 2][0] + 1 = 3 AND (id, 2) IS NULL AND CAST(id AS BIGINT) = abs(id) AND COUNT(*) = 1 AND cardinality([1]) = 1 AND euclidean_distance(id, id) = 1 AND CASE WHEN active THEN 1 END = 1 AND EXISTS (SELECT 1 FROM users)")); err != nil {
 		t.Fatal(err)
 	}
 	// A windowed value is refused in a WHERE clause only, so it walks in the
@@ -31,8 +32,8 @@ func TestShadowMatchesAPortedWalkAndTalliesItsFamilies(t *testing.T) {
 		t.Fatal(err)
 	}
 	sh := shadowOf(t)
-	if sh.Compared[expr.WalkKindPredicate] != 2 || sh.Matched[expr.WalkKindPredicate] != 2 || sh.SkippedTotal() != 0 || sh.TotalMismatches() != 0 {
-		t.Fatalf("compared %v matched %v skipped %d mismatches %v:\n%s", sh.Compared, sh.Matched, sh.SkippedTotal(), sh.Mismatches, Snapshot())
+	if sh.Compared[expr.WalkKindPredicate] != 2 || sh.Matched[expr.WalkKindPredicate] != 2 || Snapshot().Skipped() != 0 || sh.TotalMismatches() != 0 {
+		t.Fatalf("compared %v matched %v skipped %d mismatches %v:\n%s", sh.Compared, sh.Matched, Snapshot().Skipped(), sh.Mismatches, Snapshot())
 	}
 	for _, fam := range expr.PortedFamilies() {
 		want := 1
@@ -68,23 +69,53 @@ func TestShadowTellsTheASTWalkerAWhereClauseFromTheParent(t *testing.T) {
 	}
 }
 
-func TestShadowTalliesAnUnportedWalkAsSkippedNeverMatched(t *testing.T) {
+// A macro body walk is compared like the other entry kinds, and tallied by the
+// shape the body takes.
+func TestShadowComparesAMacroBodyWalkAndTalliesItsShape(t *testing.T) {
 	withHarness(t)
 	r := newResolver(t)
-	for _, sql := range []string{"SELECT EXISTS (SELECT 1 FROM users) FROM users", "SELECT CASE WHEN active THEN 1 END FROM users"} {
-		// The ANTLR walk may fail for want of a subquery planner: the AST walk is
-		// skipped either way.
-		_, _ = r.WalkExpression(firstExpr(t, sql))
+	for _, body := range []string{"id + 1", "id = 1 AND active IS NULL", "id BETWEEN 1 AND 3"} {
+		if _, err := r.WalkMacroBody(firstExpr(t, "SELECT "+body+" FROM users")); err != nil {
+			t.Fatalf("%s: %v", body, err)
+		}
 	}
 	sh := shadowOf(t)
-	if sh.Compared[expr.WalkKindExpression] != 0 || sh.Matched[expr.WalkKindExpression] != 0 {
-		t.Errorf("an unported walk was counted: compared %v matched %v", sh.Compared, sh.Matched)
+	if sh.Compared[expr.WalkKindMacroBody] != 3 || sh.Matched[expr.WalkKindMacroBody] != 3 || sh.TotalMismatches() != 0 {
+		t.Errorf("macro bodies: compared %v matched %v mismatches %v:\n%s", sh.Compared, sh.Matched, sh.Mismatches, Snapshot())
 	}
-	if sh.Skipped[SkipCell{expr.WalkKindExpression, "exists-subquery"}] != 1 || sh.Skipped[SkipCell{expr.WalkKindExpression, "case"}] != 1 {
-		t.Errorf("skipped %v, want one exists-subquery and one case", sh.Skipped)
+	for shape, want := range map[string]int{
+		expr.MacroShapePlain: 1, expr.MacroShapeAnd: 1, expr.MacroShapeCompare: 1, expr.MacroShapeIsNull: 1, expr.MacroShapeBetween: 1,
+		expr.MacroShapeXor: 0,
+	} {
+		if got := sh.MacroShapeHits(shape); got != want {
+			t.Errorf("shape %q reached %d times, want %d", shape, got, want)
+		}
+	}
+	if msg := sh.MacroShapeFloorFailures(1, []string{expr.MacroShapeXor}); !strings.Contains(msg, "xor") {
+		t.Errorf("the shape floor did not name the unreached shape: %q", msg)
+	}
+	if msg := sh.MacroShapeFloorFailures(1, []string{expr.MacroShapePlain, expr.MacroShapeBetween}); msg != "" {
+		t.Errorf("a reached shape failed the shape floor: %s", msg)
 	}
 	if msg := Snapshot().FloorFailures(); msg != "" {
-		t.Errorf("a skipped call failed the floors: %s", msg)
+		t.Errorf("a macro body walk failed the floors: %s", msg)
+	}
+}
+
+// A paired call the AST walker did not compare is a floor failure: the report
+// has no skipped calls to tally, so a missing comparison must not pass.
+func TestSkippedFloorRefusesAPairedCallThatWasNotCompared(t *testing.T) {
+	t.Parallel()
+	rep := Report{
+		Cells:  []Cell{{Kind: expr.WalkKindMacroBody, Outcome: Paired, ASTKind: "BinaryExpr", N: 2}},
+		Shadow: ShadowReport{Compared: map[expr.WalkKind]int{expr.WalkKindMacroBody: 1}},
+	}
+	if rep.Skipped() != 1 || !strings.Contains(rep.FloorFailures(), "skipped 1") {
+		t.Errorf("skipped %d, floors %q; want one skipped call to fail the floors", rep.Skipped(), rep.FloorFailures())
+	}
+	rep.Shadow.Compared[expr.WalkKindMacroBody] = 2
+	if rep.Skipped() != 0 || rep.FloorFailures() != "" {
+		t.Errorf("skipped %d, floors %q; want none", rep.Skipped(), rep.FloorFailures())
 	}
 }
 
@@ -113,6 +144,31 @@ func TestShadowReportsAMismatch(t *testing.T) {
 	}
 	if msg := Snapshot().FloorFailures(); !strings.Contains(msg, "mismatches between the ANTLR walker and the AST walker") {
 		t.Errorf("the floors do not fail on a mismatch: %q", msg)
+	}
+}
+
+// A panic in the AST walk, injected through the real observer path, leaves the
+// call paired but not compared, so the skipped floor fails even when the
+// caller recovers the panic (as the planner's guards do).
+func TestSkippedFloorCatchesAPanickingASTWalk(t *testing.T) {
+	withHarness(t)
+	replayHookForTest = func() { panic("injected") }
+	t.Cleanup(func() { replayHookForTest = nil })
+	r := newResolver(t)
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("the injected panic did not reach the caller")
+			}
+		}()
+		_, _ = r.WalkPredicate(whereExpr(t, "SELECT id FROM users WHERE id = 1"))
+	}()
+	rep := Snapshot()
+	if rep.CountKind(expr.WalkKindPredicate, Paired) != 1 || rep.Shadow.Compared[expr.WalkKindPredicate] != 0 || rep.Skipped() != 1 {
+		t.Fatalf("paired %d compared %d skipped %d, want 1, 0, 1:\n%s", rep.CountKind(expr.WalkKindPredicate, Paired), rep.Shadow.Compared[expr.WalkKindPredicate], rep.Skipped(), rep)
+	}
+	if msg := rep.FloorFailures(); !strings.Contains(msg, "skipped 1, want 0") {
+		t.Errorf("the floors do not fail on a panicked AST walk: %q", msg)
 	}
 }
 
@@ -148,6 +204,7 @@ func TestShadowComparesEveryArm(t *testing.T) {
 			l.Err, g.Err = errors.New("a"), errors.New("b")
 		}, []string{shadowError}},
 		{"counter", func(_ *expr.WalkResult, g *expr.ReplayResult) { g.Ordinal = 3 }, []string{shadowOrdinal}},
+		{"subquery calls", func(_ *expr.WalkResult, g *expr.ReplayResult) { g.SubqueryMismatch = "one call too many" }, []string{shadowSubqueries}},
 	}
 	for _, c := range cases {
 		l, g := eq()
