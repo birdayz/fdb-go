@@ -2,7 +2,7 @@ package sqltest
 
 // A pooled connection keeps the catalog bytes its schema was loaded from
 // across ResetSession, and its next statement reuses the schema only while
-// the catalog still holds them (embedded connection.go cachedLoadSchema).
+// the catalog still holds them (embedded connection_schema.go cachedLoadSchema).
 // These tests change the catalog from ANOTHER connection between two
 // statements of a one-connection pool and require the next statement to see
 // the change: a template version re-pointed to, a template row rewritten in

@@ -1959,7 +1959,7 @@ CREATE TABLE B (id BIGINT, PRIMARY KEY (id))
 }
 
 // TestPlanHarness_AtOrdinalityRejectedInAggregateIndexDDL pins the AS-SELECT index DDL path
-// (ddl.go parseAsSelectIndexDefinition → runFromResolutionPostPasses' AT-ordinality
+// (ddl_index.go parseAsSelectIndexDefinition → runFromResolutionPostPasses' AT-ordinality
 // rejection — parseAggregateIndexDefinition is deleted, RFC-202 D1; the generator plans
 // the index's SELECT through the ordinary front end), a separate AtomTableItem consumer
 // from the query planner. `ga` HAS a column `p`, and the index body embeds

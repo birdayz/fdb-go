@@ -14,7 +14,7 @@ import (
 // indexGraphSignature is the translated graph an index definition's generator
 // reads, as a class signature: each expression's class, then its quantifiers
 // in order, an existential one marked "E:". It runs the path CREATE SCHEMA
-// TEMPLATE runs for an AS SELECT index (ddl.go) — visit, the FROM-resolution
+// TEMPLATE runs for an AS SELECT index (ddl_index.go) — visit, the FROM-resolution
 // post-passes, the translation Generate performs — against the template's
 // tables, so a test can pin that the shape it drives an arm with is the shape
 // that arm handles.

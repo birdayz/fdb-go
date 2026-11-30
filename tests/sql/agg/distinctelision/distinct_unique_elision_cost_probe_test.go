@@ -420,7 +420,7 @@ func duecRoundRatios(rs []float64) []float64 {
 // and the pre-emption is an api.Error{Code: 40001} whose cause is the marker.
 // errors.As reaches through both.
 //
-// Both FDB carriers are checked for the same reason connection.go checks both:
+// Both FDB carriers are checked for the same reason translateFDBError (connection_exec.go) checks both:
 // the pure-Go client surfaces a value-typed fdb.Error and the wire reader a
 // pointer-typed *wire.FDBError, and a run that hit the other one would be read as
 // healthy.
