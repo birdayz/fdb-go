@@ -54,8 +54,11 @@ func (b Binding) Pooled() bool { return b.Literal != nil }
 //
 // Nil: every method may be called on a nil table, which is an empty one:
 // lookups find nothing, Specialize returns its argument, and Bind, Pin and the
-// other recording methods do nothing. A resolver of synthesized text may hold one. A cached parse tree or binding program
-// never holds a table: the values are the statement's arguments.
+// other recording methods do nothing. A resolver of synthesized text may hold
+// one.
+//
+// A cached parse tree or binding program never holds a table: the values are
+// the statement's arguments.
 type Bindings struct {
 	stream antlr.CharStream
 	parent *Bindings
