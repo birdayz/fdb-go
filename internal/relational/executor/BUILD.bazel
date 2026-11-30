@@ -1,8 +1,11 @@
 load("@rules_go//go:def.bzl", "go_library", "go_test")
 
-# gazelle:default_visibility //internal/relational/embedded:__pkg__
+# gazelle:default_visibility //internal/relational/embedded:__pkg__,//internal/relational/planner:__pkg__
 
-package(default_visibility = ["//internal/relational/embedded:__pkg__"])
+package(default_visibility = [
+    "//internal/relational/embedded:__pkg__",
+    "//internal/relational/planner:__pkg__",
+])
 
 go_library(
     name = "executor",

@@ -5,12 +5,14 @@ package(default_visibility = ["//:__subpackages__"])
 go_library(
     name = "keyspace",
     srcs = [
+        "database_path.go",
         "domains.go",
         "keyspace.go",
     ],
     importpath = "fdb.dev/internal/relational/keyspace",
     visibility = ["//:__subpackages__"],
     deps = [
+        "//internal/relational/functions",
         "//internal/relational/relapi",
         "//pkg/fdbgo/fdb/subspace",
         "//pkg/fdbgo/fdb/tuple",
@@ -21,6 +23,8 @@ go_library(
 go_test(
     name = "keyspace_test",
     srcs = [
+        "database_in_prefix_test.go",
+        "database_path_test.go",
         "domains_test.go",
         "keyspace_test.go",
         "resolved_schema_subspace_test.go",

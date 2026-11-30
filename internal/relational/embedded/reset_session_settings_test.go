@@ -65,10 +65,10 @@ func TestResetSession_RestoresEveryPerBorrowSetting(t *testing.T) {
 	if got := snapshot(); got != fresh {
 		t.Errorf("after ResetSession the Go-local settings are %+v, want New's %+v", got, fresh)
 	}
-	if optBool(c.Options(), api.OptDryRun, false) {
+	if api.OptBool(c.Options(), api.OptDryRun, false) {
 		t.Error("DRY_RUN outlived the borrow")
 	}
-	if !optBool(c.Options(), api.OptRestrictDDLToSessionDatabase, false) {
+	if !api.OptBool(c.Options(), api.OptRestrictDDLToSessionDatabase, false) {
 		t.Error("ResetSession dropped the option set SetOptions installed")
 	}
 }

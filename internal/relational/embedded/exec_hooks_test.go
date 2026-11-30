@@ -23,7 +23,7 @@ func TestExecHooksReadConnectionStateAtCallTime(t *testing.T) {
 	}
 
 	c.SetOptions(api.NewOptionsBuilder().Set(api.OptMaxRows, 3).Build())
-	if got := relexec.OptInt64(h.Options(), api.OptMaxRows, -1); got != 3 {
+	if got := api.OptInt64(h.Options(), api.OptMaxRows, -1); got != 3 {
 		t.Fatalf("Options().MaxRows = %d, want the connection's 3", got)
 	}
 	c.failOnScanLimitReached, c.statementTimeout, c.maxResultBytes, c.slowQueryThresholdMicros = true, time.Second, 99, 7

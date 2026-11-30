@@ -6,9 +6,8 @@ package embedded
 
 import (
 	"context"
-	"strings"
 
-	"google.golang.org/protobuf/proto"
+	"fdb.dev/internal/relational/planner"
 
 	"fdb.dev/internal/relational/ddl/compiler"
 	"fdb.dev/internal/relational/functions"
@@ -44,7 +43,7 @@ func (c *EmbeddedConnection) execCreateTempFunction(ctx context.Context, ct *ant
 	}
 	var stored *metadatapb.PUserDefinedFunction
 	if body, isMacro := tf.RoutineBody().(*antlrgen.UserDefinedMacroFunctionStatementBodyContext); isMacro {
-		macro, err := buildMacroFunction(spec, body, md, nil)
+		macro, err := planner.BuildMacroFunction(spec, body, md, nil)
 		if err != nil {
 			return 0, err
 		}
@@ -55,12 +54,8 @@ func (c *EmbeddedConnection) execCreateTempFunction(ctx context.Context, ct *ant
 		if spec.ReturnsClause() != nil {
 			return 0, api.NewError(api.ErrCodeUnsupportedOperation, "unsupported explicit return type for SQL table function")
 		}
-		fn, err := sqlFunctionOf(spec, tf.RoutineBody())
-		if err != nil {
-			return 0, err
-		}
 		// Its body resolves against the functions declared so far.
-		if err := compileSQLFunction(fn, md, (&cascadesGenerator{c: c}).sessionTemplate()); err != nil {
+		if err := c.newGenerator().CompileSQLFunction(spec, tf.RoutineBody(), md); err != nil {
 			return 0, err
 		}
 		definition := functions.CtxText(ct)
@@ -118,21 +113,10 @@ func (tx *embeddedTx) dropTempFunction(name string) bool {
 // false when a definition may hold a parameter marker, whose bound value the
 // key would not carry; such a statement is not cached.
 func (tx *embeddedTx) planCacheComponent() (component string, ok bool) {
-	if tx == nil || len(tx.tempFunctions) == 0 {
+	if tx == nil {
 		return "", true
 	}
-	var b strings.Builder
-	for _, f := range tx.tempFunctions {
-		raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(f)
-		if err != nil {
-			return "", false
-		}
-		if def := f.GetSqlFunction().GetDefinition(); strings.ContainsAny(def, "?$") {
-			return "", false
-		}
-		writeLengthPrefixed(&b, string(raw))
-	}
-	return b.String(), true
+	return planner.PlanCacheComponent(tx.tempFunctions)
 }
 
 // withTempFunctions is md as this transaction sees it.

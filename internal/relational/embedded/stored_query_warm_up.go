@@ -151,7 +151,7 @@ func warmStoredQuery(ctx context.Context, cache *RelationalPlanCache, tmpl *meta
 		}
 		counts.TempFunctionsProcessed++
 	}
-	if _, err := newCascadesGenerator(c).Plan(ctx, q.Query); err != nil {
+	if _, err := c.newGenerator().Plan(ctx, q.Query); err != nil {
 		logFailure("stored query", q.Query, err)
 		counts.QueriesFailed++
 		return

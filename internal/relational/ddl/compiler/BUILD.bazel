@@ -1,8 +1,11 @@
 load("@rules_go//go:def.bzl", "go_library", "go_test")
 
-# gazelle:default_visibility //internal/relational/embedded:__pkg__
+# gazelle:default_visibility //internal/relational/embedded:__pkg__,//internal/relational/planner:__pkg__
 
-package(default_visibility = ["//internal/relational/embedded:__pkg__"])
+package(default_visibility = [
+    "//internal/relational/embedded:__pkg__",
+    "//internal/relational/planner:__pkg__",
+])
 
 go_library(
     name = "compiler",
@@ -17,7 +20,10 @@ go_library(
         "text_index_ddl.go",
     ],
     importpath = "fdb.dev/internal/relational/ddl/compiler",
-    visibility = ["//internal/relational/embedded:__pkg__"],
+    visibility = [
+        "//internal/relational/embedded:__pkg__",
+        "//internal/relational/planner:__pkg__",
+    ],
     deps = [
         "//internal/recordlayer/query/plan/cascades/predicates",
         "//internal/recordlayer/query/plan/cascades/values",

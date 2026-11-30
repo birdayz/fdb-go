@@ -160,10 +160,10 @@ If the plan looks right but the query is slow, the issue is in the executor (sca
 ## Key files
 
 ```
-internal/relational/embedded/plan_harness.go            — PlanQueryForTest: SQL+schema → plan (no FDB)
-internal/relational/embedded/plan_harness_test.go       — 19+ planner unit tests pinning plan shapes
+internal/relational/planner/plan_harness.go            — PlanQueryForTest: SQL+schema → plan (no FDB)
+internal/relational/planner/plan_harness_test.go       — 19+ planner unit tests pinning plan shapes
 bench/relational/stress/stress_test.go                   — 1M stress test (wall-clock validation)
-internal/relational/embedded/cascades_generator.go      — SQL → Cascades entry point + fetchTableStatistics
+internal/relational/planner/cascades_generator.go      — SQL → Cascades entry point + fetchTableStatistics
 internal/relational/query/cascades_translator.go        — logical → Cascades translation
 internal/recordlayer/query/plan/cascades/planner.go          — Cascades planner + WithStatistics
 internal/recordlayer/query/plan/cascades/planning_cost_model.go — 17-criterion cost model + NewPlanningCostModelLess(stats)

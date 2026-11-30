@@ -16,6 +16,7 @@ import (
 	fdb "fdb.dev/pkg/fdbgo/fdb"
 	"fdb.dev/pkg/fdbgo/fdb/subspace"
 
+	"fdb.dev/internal/relational/exceptionutil"
 	relexec "fdb.dev/internal/relational/executor"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/pkg/recordlayer"
@@ -209,7 +210,7 @@ func (tx *embeddedTx) terminate() { tx.terminated.Store(true) }
 // to fail an FDB call in flight (DIVERGENCES.md, RFC-272). Goroutine-safe; the
 // Rollback that follows releases it from the connection.
 func (tx *embeddedTx) abort(ctx context.Context) {
-	cause := contextCancellationError(ctx)
+	cause := exceptionutil.ContextCancellationError(ctx)
 	tx.abortCause.CompareAndSwap(nil, &cause)
 	tx.terminate()
 	if tx.rctx != nil { // the warm-up's planning-only transaction has none
@@ -415,7 +416,7 @@ func transactionConfigurer(opts *api.Options) recordlayer.TransactionConfigurer 
 		}
 		// FDBRecordContext: -1 (DEFAULT_TR_TIMEOUT_MILLIS) inherits the database's
 		// timeout, 0 disables it, and a positive value is the transaction's own.
-		if ms := relexec.OptInt64(opts, api.OptTransactionTimeout, -1); ms != -1 {
+		if ms := api.OptInt64(opts, api.OptTransactionTimeout, -1); ms != -1 {
 			if err := o.SetTimeout(ms); err != nil {
 				return err
 			}

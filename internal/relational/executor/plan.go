@@ -252,7 +252,7 @@ func (p *CascadesPlan) newPaginatingRows(ctx context.Context, cancel context.Can
 
 		indexDependencies: p.IndexDependencies,
 
-		maxRows:        OptInt64(h.Options(), api.OptMaxRows, math.MaxInt32),
+		maxRows:        api.OptInt64(h.Options(), api.OptMaxRows, math.MaxInt32),
 		maxResultBytes: h.MaxResultBytes(),
 		cols:           cols,
 		tx:             h.ActiveTx(),
@@ -279,7 +279,7 @@ func (p *CascadesPlan) newPaginatingRows(ctx context.Context, cancel context.Can
 		// memLimit<=0, not a nil state, so a missed accumulation site charges
 		// an unlimited counter rather than silently no-oping.
 		execState: recordlayer.NewExecuteState(
-			OptInt64(h.Options(), api.OptMaxStatementMemoryBytes, 0),
+			api.OptInt64(h.Options(), api.OptMaxStatementMemoryBytes, 0),
 		),
 		// The statement-scoped scratch, minted ONCE for the same reason
 		// execState is: each page rebuilds the cursor hierarchy, and an

@@ -57,7 +57,7 @@ var assignmentTable = []assigned{
 	{"internal/recordlayer/query/plan/plans/ordering.go", "isZeroFloatEqualityRange", "values.EvaluateConstant", 1, "analysis: constant ordering keys"},
 	{"internal/recordlayer/query/plan/plans/cost.go", "vectorScanCardinality", "Evaluate(nil)", 1, "analysis: a vector scan's literal K, for its cost"},
 	{"internal/recordlayer/query/plan/cascades/rule_sink_limit_into_vector_scan.go", "vectorScanAdjustedLimit", "Evaluate(nil)", 1, "analysis: a vector scan's literal K, folding the limit into the scan"},
-	{"internal/relational/embedded/logical_qualify.go", "globalRankVectorLimit", "Evaluate(nil)", 1, "analysis: a distance-rank QUALIFY's literal K (a K that does not evaluate is the runtime cap)"},
+	{"internal/relational/planner/logical_qualify.go", "globalRankVectorLimit", "Evaluate(nil)", 1, "analysis: a distance-rank QUALIFY's literal K (a K that does not evaluate is the runtime cap)"},
 	{"internal/recordlayer/query/plan/cascades/rule_match_intermediate.go", "narrowPromotedFloatScanBound", "values.EvaluateConstant", 1, "analysis: a FLOAT index scan bound; the residual keeps the promoted predicate"},
 
 	{"internal/relational/query/expr/resolve_in_like.go", "foldConstantInList", "Evaluate(nil)", 1, "IN (4.1(a)): ResolveIn's constant fork"},

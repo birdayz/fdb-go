@@ -56,9 +56,15 @@
 //     import embeddedEngineRoots (relational/embedded) or sqlDriverRoots (empty
 //     baseline: r8Allow). The embedded engine imports the executor, never the
 //     reverse; the executor reaches the connection through its Hooks.
+//   - R9 (Relational Planner _|_ Embedded Orchestrator): all files (prod and
+//     _test.go) under relationalPlannerRoots (relational/planner) must not
+//     import embeddedEngineRoots (relational/embedded) or sqlDriverRoots (empty
+//     baseline: r9Allow). The embedded engine imports the planner, never the
+//     reverse; the planner reaches the connection through its Hooks.
 package archdeps
 
 import (
+	"go/ast"
 	"path"
 	"path/filepath"
 	"strconv"
@@ -104,6 +110,9 @@ var (
 	}
 	statementExecutorRoots = []string{
 		"fdb.dev/internal/relational/executor",
+	}
+	relationalPlannerRoots = []string{
+		"fdb.dev/internal/relational/planner",
 	}
 	embeddedEngineRoots = []string{
 		"fdb.dev/internal/relational/embedded",
@@ -308,6 +317,7 @@ var (
 	l6Allow = map[string]map[string]bool{}
 	r7Allow = map[string]map[string]bool{}
 	r8Allow = map[string]map[string]bool{}
+	r9Allow = map[string]map[string]bool{}
 )
 
 func run(pass *analysis.Pass) (any, error) {
@@ -325,8 +335,6 @@ func run(pass *analysis.Pass) (any, error) {
 	inR4 := withinAny(pkgPath, coreRuntimeRoots) && !withinAny(pkgPath, coreRuntimeExemptions)
 	inL0 := withinAny(pkgPath, r2AllowedLeaves)
 	inL3 := inR1 && !inL0 && !inR2 && !withinAny(pkgPath, executorRoots)
-	inR7 := withinAny(pkgPath, ddlCompilerRoots)
-	inR8 := withinAny(pkgPath, statementExecutorRoots)
 	inL6 := withinAny(pkgPath, relationalCoreAPIRoots) && !withinAny(pkgPath, sqlDriverRoots) && !withinAny(pkgPath, relationalHarnessRoots)
 
 	for _, file := range pass.Files {
@@ -343,95 +351,70 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 
 			if inR1 && withinAny(imp, relationalRoots) && !isFileImportAllowed(r1Allow, filename, imp) {
-				pass.Report(analysis.Diagnostic{
-					Pos:     spec.Pos(),
-					End:     spec.End(),
-					Message: "archdeps (R1): record layer package " + pkgPath + " must not import relational package " + imp,
-				})
+				report(pass, spec, "archdeps (R1): record layer package "+pkgPath+" must not import relational package "+imp)
 			}
-
 			if inR2 && isR2Forbidden(imp) && !isFileImportAllowed(r2Allow, filename, imp) {
-				pass.Report(analysis.Diagnostic{
-					Pos:     spec.Pos(),
-					End:     spec.End(),
-					Message: "archdeps (R2): pure planner package " + pkgPath + " must not import storage/FDB package " + imp,
-				})
+				report(pass, spec, "archdeps (R2): pure planner package "+pkgPath+" must not import storage/FDB package "+imp)
 			}
-
 			if inR3 && (withinAny(imp, recordLayerRoots) || withinAny(imp, relationalRoots)) && !isFileImportAllowed(r3Allow, filename, imp) {
-				pass.Report(analysis.Diagnostic{
-					Pos:     spec.Pos(),
-					End:     spec.End(),
-					Message: "archdeps (R3): FDB client package " + pkgPath + " must not import upper-layer package " + imp,
-				})
+				report(pass, spec, "archdeps (R3): FDB client package "+pkgPath+" must not import upper-layer package "+imp)
 			}
-
 			if inR4 && !isTest && withinAny(imp, r4ForbiddenRoots) && !isFileImportAllowed(r4Allow, filename, imp) {
-				pass.Report(analysis.Diagnostic{
-					Pos:     spec.Pos(),
-					End:     spec.End(),
-					Message: "archdeps (R4): core production package " + pkgPath + " must not import test/harness/sim/linter package " + imp,
-				})
+				report(pass, spec, "archdeps (R4): core production package "+pkgPath+" must not import test/harness/sim/linter package "+imp)
 			}
-
 			if withinAny(imp, r5TestFrameworkRoots) && !r5Allow[pkgPath] {
-				pass.Report(analysis.Diagnostic{
-					Pos:     spec.Pos(),
-					End:     spec.End(),
-					Message: "archdeps (R5): package " + pkgPath + " is not allowlisted to import test framework " + imp + " (use stdlib testing)",
-				})
+				report(pass, spec, "archdeps (R5): package "+pkgPath+" is not allowlisted to import test framework "+imp+" (use stdlib testing)")
 			}
-
 			if inR3 && !isTest && within(imp, otelRoot) && !isFileImportAllowed(r6Allow, filename, imp) {
-				pass.Report(analysis.Diagnostic{
-					Pos:     spec.Pos(),
-					End:     spec.End(),
-					Message: "archdeps (R6): FDB client production package " + pkgPath + " must not import OpenTelemetry package " + imp,
-				})
+				report(pass, spec, "archdeps (R6): FDB client production package "+pkgPath+" must not import OpenTelemetry package "+imp)
 			}
-
 			if inL0 && isL0Forbidden(imp) && !isFileImportAllowed(l0Allow, filename, imp) {
-				pass.Report(analysis.Diagnostic{
-					Pos:     spec.Pos(),
-					End:     spec.End(),
-					Message: "archdeps (L0): leaf package " + pkgPath + " must not import upward package " + imp,
-				})
+				report(pass, spec, "archdeps (L0): leaf package "+pkgPath+" must not import upward package "+imp)
 			}
-
 			if inL3 && !isTest && (withinAny(imp, plannerRoots) || withinAny(imp, executorRoots)) && !isFileImportAllowed(l3Allow, filename, imp) {
-				pass.Report(analysis.Diagnostic{
-					Pos:     spec.Pos(),
-					End:     spec.End(),
-					Message: "archdeps (L3): storage production package " + pkgPath + " must not import planner/executor package " + imp,
-				})
+				report(pass, spec, "archdeps (L3): storage production package "+pkgPath+" must not import planner/executor package "+imp)
 			}
-
-			if inR7 && (withinAny(imp, embeddedEngineRoots) || withinAny(imp, sqlDriverRoots)) && !isFileImportAllowed(r7Allow, filename, imp) {
-				pass.Report(analysis.Diagnostic{
-					Pos:     spec.Pos(),
-					End:     spec.End(),
-					Message: "archdeps (R7): DDL compiler package " + pkgPath + " must not import embedded engine or sqldriver package " + imp,
-				})
-			}
-
-			if inR8 && (withinAny(imp, embeddedEngineRoots) || withinAny(imp, sqlDriverRoots)) && !isFileImportAllowed(r8Allow, filename, imp) {
-				pass.Report(analysis.Diagnostic{
-					Pos:     spec.Pos(),
-					End:     spec.End(),
-					Message: "archdeps (R8): statement executor package " + pkgPath + " must not import embedded engine or sqldriver package " + imp,
-				})
-			}
-
+			checkEmbeddedBoundaries(pass, spec, pkgPath, filename, imp)
 			if inL6 && !isTest && withinAny(imp, sqlDriverRoots) && !isFileImportAllowed(l6Allow, filename, imp) {
-				pass.Report(analysis.Diagnostic{
-					Pos:     spec.Pos(),
-					End:     spec.End(),
-					Message: "archdeps (L6): relational core/api production package " + pkgPath + " must not import sqldriver package " + imp,
-				})
+				report(pass, spec, "archdeps (L6): relational core/api production package "+pkgPath+" must not import sqldriver package "+imp)
 			}
 		}
 	}
 	return nil, nil
+}
+
+// report raises one diagnostic over an import spec.
+func report(pass *analysis.Pass, spec *ast.ImportSpec, message string) {
+	pass.Report(analysis.Diagnostic{Pos: spec.Pos(), End: spec.End(), Message: message})
+}
+
+// embeddedBoundary is one package-boundary rule of the embedded engine's split
+// (R7-R9): files under roots, production and test, must not import the embedded
+// engine or the SQL driver, which import them. allow is its baseline.
+type embeddedBoundary struct {
+	id      string
+	subject string
+	roots   []string
+	allow   map[string]map[string]bool
+}
+
+var embeddedBoundaries = []embeddedBoundary{
+	{"R7", "DDL compiler", ddlCompilerRoots, r7Allow},
+	{"R8", "statement executor", statementExecutorRoots, r8Allow},
+	{"R9", "relational planner", relationalPlannerRoots, r9Allow},
+}
+
+// checkEmbeddedBoundaries reports imp when pkgPath is under an embeddedBoundary's
+// roots and imp is the embedded engine or the SQL driver.
+func checkEmbeddedBoundaries(pass *analysis.Pass, spec *ast.ImportSpec, pkgPath, filename, imp string) {
+	if !withinAny(imp, embeddedEngineRoots) && !withinAny(imp, sqlDriverRoots) {
+		return
+	}
+	for _, rule := range embeddedBoundaries {
+		if withinAny(pkgPath, rule.roots) && !isFileImportAllowed(rule.allow, filename, imp) {
+			report(pass, spec, "archdeps ("+rule.id+"): "+rule.subject+" package "+pkgPath+" must not import embedded engine or sqldriver package "+imp)
+		}
+	}
 }
 
 // normalizePkgPath strips external _test suffixes and maps unembedded Bazel

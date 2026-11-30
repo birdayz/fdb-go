@@ -47,7 +47,7 @@ import (
 //     this census's debt bucket is about — the lazy dotted Field "spells both
 //     the qualified `B.ID` and a QUOTED identifier containing a dot in the same
 //     string".
-//   - core/embedded/colref.go:18, parseColRef — a LAST-dot split with 27
+//   - planner/colref.go, parseColRef — a LAST-dot split with 27
 //     production call sites. Most are display or lookup; three MANUFACTURE a
 //     qualifier that then decides something: logical_predicate.go:10329 (inner-
 //     vs-outer scoping of a projection field), cascades_generator.go:6376 (a

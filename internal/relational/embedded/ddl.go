@@ -10,13 +10,14 @@ package embedded
 import (
 	"context"
 	"database/sql/driver"
-	"regexp"
 	"strings"
+
+	"fdb.dev/internal/relational/keyspace"
+	"fdb.dev/internal/relational/planner"
 
 	"fdb.dev/internal/relational/catalog"
 	"fdb.dev/internal/relational/ddl/compiler"
 	relexec "fdb.dev/internal/relational/executor"
-	"fdb.dev/internal/relational/functions"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/pkg/recordlayer"
@@ -61,27 +62,9 @@ func (c *EmbeddedConnection) execDrop(ctx context.Context, ds antlrgen.IDropStat
 	}
 }
 
-// databasePathOf is a DDL statement's database path as Java reads it: the
-// path's uid normalized as an identifier (DdlVisitor's visitUid(ctx.path()
-// .uid()), IdentifierVisitor.visitUid: normalizeString of the uid's text), so
-// an unquoted path folds to upper case whole and a quoted one is kept as
-// written (measured against the JVM: `create database /test/x` stores
-// /TEST/X; conformance "the DSN's schema option reaches the schema Java's
-// does"). Go stored the path verbatim, a database row Java cannot reach.
-//
-// Every statement that takes a path reads it this way in Java: CREATE/DROP
-// DATABASE, CREATE/DROP SCHEMA, SHOW DATABASES WITH PREFIX
-// (MetadataPlanVisitor.visitShowDatabasesStatement, whose prefix Java then
-// ignores), DESCRIBE SCHEMA and COPY. The first five go through here; DESCRIBE
-// SCHEMA (0A000 in Go, RFC-257 WS-E) and COPY (no Go route, WS-K) must when
-// they are ported.
-func databasePathOf(text string) string {
-	return functions.NormalizeIdentifier(text)
-}
-
 func (c *EmbeddedConnection) execCreateDatabase(ctx context.Context, s *antlrgen.CreateDatabaseStatementContext) (int64, error) {
-	dbPath := databasePathOf(s.Path().GetText())
-	if err := validateDatabasePath(dbPath); err != nil {
+	dbPath := keyspace.DatabasePathOf(s.Path().GetText())
+	if err := keyspace.ValidateDatabasePath(dbPath); err != nil {
 		return 0, err
 	}
 	if err := c.checkDDLDatabaseScope("CREATE DATABASE", dbPath); err != nil {
@@ -92,8 +75,8 @@ func (c *EmbeddedConnection) execCreateDatabase(ctx context.Context, s *antlrgen
 }
 
 func (c *EmbeddedConnection) execDropDatabase(ctx context.Context, s *antlrgen.DropDatabaseStatementContext) (int64, error) {
-	dbPath := databasePathOf(s.Path().GetText())
-	if err := validateDatabasePath(dbPath); err != nil {
+	dbPath := keyspace.DatabasePathOf(s.Path().GetText())
+	if err := keyspace.ValidateDatabasePath(dbPath); err != nil {
 		return 0, err
 	}
 	if err := c.checkDDLDatabaseScope("DROP DATABASE", dbPath); err != nil {
@@ -108,7 +91,7 @@ func (c *EmbeddedConnection) execCreateSchema(ctx context.Context, s *antlrgen.C
 	// Java normalizes the whole uid, a path or a bare name, then splits it
 	// (visitUid, then SemanticAnalyzer.parseSchemaIdentifier): `create schema
 	// /FRL/db/test` creates TEST in /FRL/DB, and a quoted path keeps both segments.
-	schemaText := databasePathOf(s.SchemaId().GetText())
+	schemaText := keyspace.DatabasePathOf(s.SchemaId().GetText())
 	dbPath, schemaName, err := parseSchemaIdentifier(schemaText, c.sess.DBPath)
 	if err != nil {
 		return 0, err
@@ -138,7 +121,7 @@ func (c *EmbeddedConnection) execDropSchema(ctx context.Context, s *antlrgen.Dro
 	// (DdlVisitor.java:598-600, the raw uid text in single quotes). Resolving
 	// it against the session's database dropped a schema Java keeps.
 	rawUid := s.Uid().GetText()
-	schemaText := databasePathOf(rawUid)
+	schemaText := keyspace.DatabasePathOf(rawUid)
 	if !strings.HasPrefix(schemaText, "/") {
 		return 0, api.NewErrorf(api.ErrCodeUnknownDatabase,
 			"invalid database identifier in '%s'", rawUid)
@@ -172,7 +155,7 @@ func (c *EmbeddedConnection) execCreateSchemaTemplate(ctx context.Context, s *an
 	if err := c.checkSchemaTemplateDDLAllowed("CREATE SCHEMA TEMPLATE"); err != nil {
 		return 0, err
 	}
-	tmpl, err := buildSchemaTemplate(s)
+	tmpl, err := planner.BuildSchemaTemplate(s)
 	if err != nil {
 		return 0, err
 	}
@@ -283,14 +266,14 @@ func (c *EmbeddedConnection) ApplyMetadataOperation(ctx context.Context, op func
 // uses for its prefix. Comparison is at path-segment granularity, so /tenant-a
 // gets no authority over /tenant-abc.
 func (c *EmbeddedConnection) checkDDLDatabaseScope(operation, dbPath string) error {
-	if !optBool(c.Options(), api.OptRestrictDDLToSessionDatabase, false) {
+	if !api.OptBool(c.Options(), api.OptRestrictDDLToSessionDatabase, false) {
 		return nil
 	}
 	// No separate check for an unscopable session path: databaseInPrefix
 	// rejects "" and the bare root "/" outright, so a session that scopes
 	// nothing confers authority over nothing — not, as a raw prefix test would
 	// have it, authority over every database on the cluster.
-	if databaseInPrefix(dbPath, c.sess.DBPath) {
+	if keyspace.DatabaseInPrefix(dbPath, c.sess.DBPath) {
 		return nil
 	}
 	return api.NewCrossDatabaseDDLError(operation, c.sess.DBPath, dbPath)
@@ -319,7 +302,7 @@ func (c *EmbeddedConnection) checkDDLDatabaseScope(operation, dbPath string) err
 // templates namespaces the template NAME and performs template DDL on an
 // unrestricted administrative connection.
 func (c *EmbeddedConnection) checkSchemaTemplateDDLAllowed(operation string) error {
-	if !optBool(c.Options(), api.OptRestrictDDLToSessionDatabase, false) {
+	if !api.OptBool(c.Options(), api.OptRestrictDDLToSessionDatabase, false) {
 		return nil
 	}
 	return api.NewSchemaTemplateDDLRestrictedError(operation, c.sess.DBPath)
@@ -331,7 +314,7 @@ func (c *EmbeddedConnection) checkSchemaTemplateDDLAllowed(operation string) err
 func parseSchemaIdentifier(id, currentDB string) (dbPath, schemaName string, err error) {
 	if strings.HasPrefix(id, "/") {
 		// SemanticAnalyzer.parseSchemaURI validates the whole identifier.
-		if err := validateDatabasePath(id); err != nil {
+		if err := keyspace.ValidateDatabasePath(id); err != nil {
 			return "", "", err
 		}
 		idx := strings.LastIndex(id, "/")
@@ -346,20 +329,4 @@ func parseSchemaIdentifier(id, currentDB string) (dbPath, schemaName string, err
 		return id[:idx], id[idx+1:], nil
 	}
 	return currentDB, id, nil
-}
-
-// databaseURIPattern is SemanticAnalyzer.validateDatabaseUri's pattern
-// (Java's \w is ASCII [A-Za-z0-9_]).
-var databaseURIPattern = regexp.MustCompile(`^/[A-Za-z0-9_][-a-zA-Z0-9_/]*[A-Za-z0-9_]$`)
-
-// validateDatabasePath is SemanticAnalyzer.validateDatabaseUri, which Java's
-// DDL runs on every database path it parses (CREATE/DROP DATABASE, SHOW
-// DATABASES WITH PREFIX, a schema identifier with a path). Whether the path
-// names a database of a registered domain is decided later, where Java
-// resolves it (keyspace.ToDatabasePath).
-func validateDatabasePath(p string) error {
-	if !databaseURIPattern.MatchString(p) {
-		return api.NewErrorf(api.ErrCodeInvalidPath, "invalid database path '%s'", p)
-	}
-	return nil
 }

@@ -312,6 +312,32 @@ func NoOptions() *Options {
 	return noneRef
 }
 
+// OptInt64 reads an option as an int64, accepting either an int or an
+// int64 stored value (the option-default map uses both — MAX_ROWS /
+// scanned-rows are int, scanned-bytes / time are int64). Returns fallback
+// when the option is absent or of an unexpected type.
+func OptInt64(opts *Options, name OptionName, fallback int64) int64 {
+	switch v := opts.Get(name).(type) {
+	case int64:
+		return v
+	case int:
+		return int64(v)
+	case int32:
+		return int64(v)
+	default:
+		return fallback
+	}
+}
+
+// OptBool reads an option as a bool, returning fallback when the option is
+// absent or of an unexpected type. Companion to OptInt64.
+func OptBool(opts *Options, name OptionName, fallback bool) bool {
+	if v, ok := opts.Get(name).(bool); ok {
+		return v
+	}
+	return fallback
+}
+
 // DefaultOptionValues returns a copy of the default value map.
 // Mutating the returned map does not affect defaults.
 func DefaultOptionValues() map[OptionName]any {

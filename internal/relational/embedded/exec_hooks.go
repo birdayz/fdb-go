@@ -81,16 +81,6 @@ func (c *EmbeddedConnection) execEnv() *recordlayer.Env {
 	return c.sess.DB.Env()
 }
 
-// execLogSQL returns the canonical query text for an execution record, or ""
-// when execution logging is disabled. Gating here is what keeps the disabled
-// path free of the substring allocation canonicalTextOf performs.
-func (c *EmbeddedConnection) execLogSQL(parseCtx any) string {
-	if c == nil || c.execStatsLogger == nil {
-		return ""
-	}
-	return canonicalTextOf(parseCtx)
-}
-
 // The executor drives a transaction through relexec.Tx.
 
 func (tx *embeddedTx) Abort(ctx context.Context) { tx.abort(ctx) }

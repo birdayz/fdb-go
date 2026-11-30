@@ -25,6 +25,7 @@ import (
 	"fdb.dev/internal/relational/catalog"
 	relexec "fdb.dev/internal/relational/executor"
 	"fdb.dev/internal/relational/keyspace"
+	"fdb.dev/internal/relational/planner"
 	"fdb.dev/internal/relational/session"
 
 	"fdb.dev/internal/relational/relapi"
@@ -63,6 +64,9 @@ type EmbeddedConnection struct {
 	// execHooksCache is the connection's executor callbacks (exec_hooks.go).
 	execHooksCache atomic.Pointer[relexec.Hooks]
 
+	// plannerHooksCache is the connection's planner callbacks (planner_hooks.go).
+	plannerHooksCache atomic.Pointer[planner.Hooks]
+
 	// activeTx is non-nil when an explicit transaction is open (BeginTx called).
 	// nil means auto-commit mode.
 	activeTx *embeddedTx
@@ -83,13 +87,13 @@ type EmbeddedConnection struct {
 	schemaWitnesses map[string]witnessedSchema
 
 	// parses is the connection's parse cache (parse_cache.go).
-	parses parseCache
+	parses planner.ParseCache
 
 	// planCache caches Cascades physical plans. A driver installs its
 	// engine-wide RelationalPlanCache (SetPlanCache), which every connection
 	// it opens shares; a connection built without one lazily makes its own
 	// PlanCache on its first query. DDL invalidates it.
-	planCache queryPlanCache
+	planCache planner.QueryPlanCache
 
 	// offlineAllIndexesReadable plans with every index readable and no store,
 	// as Java plans a stored query at warm-up (WarmStoredQueries).

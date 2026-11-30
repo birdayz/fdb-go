@@ -11,6 +11,8 @@ import (
 	"context"
 	"database/sql/driver"
 
+	"fdb.dev/internal/relational/planner"
+
 	relexec "fdb.dev/internal/relational/executor"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query"
@@ -32,8 +34,8 @@ func (c *EmbeddedConnection) ExecContext(ctx context.Context, sql string, args [
 	defer c.beginStatement()()
 
 	defer c.releaseStatementParams()
-	gen := newCascadesGenerator(c)
-	gen.args = args
+	gen := c.newGenerator()
+	gen.SetArgs(args)
 	plan, err := gen.Plan(ctx, sql)
 	if err != nil {
 		return nil, relexec.TranslateFDBError(err)
@@ -81,8 +83,8 @@ func (c *EmbeddedConnection) QueryContext(ctx context.Context, sql string, args 
 	// cancels it.
 	statementOK := false
 	defer func() { endRead(statementOK) }()
-	gen := newCascadesGenerator(c)
-	gen.args = args
+	gen := c.newGenerator()
+	gen.SetArgs(args)
 	plan, err := gen.Plan(ctx, sql)
 	if err != nil {
 		return nil, relexec.TranslateFDBError(err)
@@ -107,7 +109,7 @@ func (c *EmbeddedConnection) QueryContext(ctx context.Context, sql string, args 
 	if err != nil {
 		return nil, relexec.TranslateFDBError(err)
 	}
-	rows = rowsOrEmpty(result.Rows)
+	rows = planner.RowsOrEmpty(result.Rows)
 	if observe := api.ResultSetMetaDataObserver(ctx); observe != nil {
 		if withMeta, ok := rows.(interface{ MetaData() api.ResultSetMetaData }); ok {
 			observe(withMeta.MetaData())
@@ -125,7 +127,7 @@ func (c *EmbeddedConnection) PlanExplain(ctx context.Context, sql string) (_ str
 	if err := c.ensureCatalogInit(ctx); err != nil {
 		return "", err
 	}
-	gen := newCascadesGenerator(c)
+	gen := c.newGenerator()
 	plan, err := gen.Plan(ctx, sql)
 	if err != nil {
 		return "", err

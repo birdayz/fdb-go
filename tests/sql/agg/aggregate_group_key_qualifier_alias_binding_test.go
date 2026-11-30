@@ -14,7 +14,7 @@ package sqltest
 //
 // That non-coverage is not an assertion, it is a measured and pinned fact, and
 // the pins live next to the function rather than here:
-// internal/relational/embedded/aggregate_group_key_reachability_test.go (why no
+// internal/relational/planner/aggregate_group_key_reachability_test.go (why no
 // SQL reaches the relaxation, and what re-arms it),
 // aggregate_group_key_call_site_guard_test.go (why the caller's OR makes the
 // matcher non-decisive), and aggregate_group_key_accessor_name_test.go (what

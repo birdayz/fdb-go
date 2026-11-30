@@ -94,7 +94,7 @@ func (s QualifierRecoverySiteLabel) String() string {
 	// its source identity directly; every class at this site is a revival.
 	case values.QualRecSiteProjScopeClassify:
 		return "projScopeClassify"
-	// QualRecSiteProjQualVsScan is embedded's projected-column qualifier check
+	// QualRecSiteProjQualVsScan is the relational planner's projected-column qualifier check
 	// (cascades_generator.go): a manufactured qualifier matched against the
 	// scan's name/alias, raising ErrCodeUndefinedColumn on a mismatch. This one
 	// decides an ERROR, which is the sharpest consequence in the family.

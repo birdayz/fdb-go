@@ -21,23 +21,6 @@ import (
 	"fdb.dev/pkg/recordlayer"
 )
 
-// OptInt64 reads an option as an int64, accepting either an int or an
-// int64 stored value (the option-default map uses both — MAX_ROWS /
-// scanned-rows are int, scanned-bytes / time are int64). Returns fallback
-// when the option is absent or of an unexpected type.
-func OptInt64(opts *api.Options, name api.OptionName, fallback int64) int64 {
-	switch v := opts.Get(name).(type) {
-	case int64:
-		return v
-	case int:
-		return int64(v)
-	case int32:
-		return int64(v)
-	default:
-		return fallback
-	}
-}
-
 // pageRowBudget returns the maximum number of rows the MAIN plan's current page
 // must produce given the active JDBC MAX_ROWS returned-row cap, or 0 when no cap
 // is active (unbounded page). Bounding the page cursor's ReturnedRowLimit to
@@ -84,7 +67,7 @@ func (r *PaginatingRows) pageTimeLimit() time.Duration {
 	if r.retryTimeLimit > 0 && r.retryTimeLimit < limit {
 		limit = r.retryTimeLimit
 	}
-	if millis := OptInt64(r.options(), api.OptExecutionTimeLimit, 0); millis > 0 && millis <= txPageTimeLimit.Milliseconds() {
+	if millis := api.OptInt64(r.options(), api.OptExecutionTimeLimit, 0); millis > 0 && millis <= txPageTimeLimit.Milliseconds() {
 		limit = min(limit, time.Duration(millis)*time.Millisecond)
 	}
 	return limit
@@ -129,12 +112,12 @@ func (r *PaginatingRows) executeProps() recordlayer.ExecuteProperties {
 
 	// Per-page scanned-records limit. MaxInt32 is the "no limit" sentinel
 	// (api default) — only wire a real (smaller) limit through.
-	if rows := OptInt64(opts, api.OptExecutionScannedRowsLimit, math.MaxInt32); rows > 0 && rows < math.MaxInt32 {
+	if rows := api.OptInt64(opts, api.OptExecutionScannedRowsLimit, math.MaxInt32); rows > 0 && rows < math.MaxInt32 {
 		props = props.WithScannedRecordsLimit(int(rows))
 	}
 
 	// Per-page scanned-bytes limit. MaxInt64 is the "no limit" sentinel.
-	if bytesLimit := OptInt64(opts, api.OptExecutionScannedBytesLimit, math.MaxInt64); bytesLimit > 0 && bytesLimit < math.MaxInt64 {
+	if bytesLimit := api.OptInt64(opts, api.OptExecutionScannedBytesLimit, math.MaxInt64); bytesLimit > 0 && bytesLimit < math.MaxInt64 {
 		props = props.WithScannedBytesLimit(bytesLimit)
 	}
 

@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"fdb.dev/internal/relational/relapi"
+	"fdb.dev/pkg/fdbgo/fdb/subspace"
 	"fdb.dev/pkg/recordlayer"
 )
 
@@ -168,4 +169,57 @@ func (c *EmbeddedConnection) ClearStatistics(ctx context.Context) (err error) {
 	// there, which is the one outcome an operator running clear is ruling out.
 	c.invalidatePlanCache()
 	return nil
+}
+
+// StatisticsStatus reports what the planner would decide about this
+// connection's collected statistics, without planning anything (see
+// planner.Generator.StatisticsStatus).
+func (c *EmbeddedConnection) StatisticsStatus(ctx context.Context) (_ StatisticsStatus, err error) {
+	defer c.recoverInto(&err)
+	if c.closed.Load() {
+		return StatisticsStatus{}, driver.ErrBadConn
+	}
+	return c.newGenerator().StatisticsStatus(ctx)
+}
+
+// statisticsLocation returns the two subspaces every statistics operation on
+// this connection needs: where THIS schema's entries live, and the root they
+// live under.
+//
+// It exists so the pair is derived in ONE place. Three operations need it —
+// collect, clear, and the planner's read — and each deriving it itself is three
+// chances to disagree about the database-path convention or the schema's case
+// folding. That failure is silent in the worst way: the collector writes where
+// the planner never looks, every command reports success, and the only symptom
+// is that plans never change.
+//
+// The fleet fan-out is the one caller that cannot use this, because it has no
+// single schema to bind a connection to. It goes through the same two keyspace
+// methods, and TestIntegration_Stats_FleetCollectIsReadableByTheConnection is
+// what proves the two agree.
+func (c *EmbeddedConnection) statisticsLocation(ctx context.Context) (recordlayer.StatisticsSubspace, subspace.Subspace, error) {
+	storeSubspace, err := c.sessionSchemaSubspace(ctx)
+	if err != nil {
+		return recordlayer.StatisticsSubspace{}, nil, err
+	}
+	return recordlayer.NewStatisticsSubspace(c.sess.Keyspace.StatisticsSubspace()), storeSubspace, nil
+}
+
+// statisticsTags returns the connection's FDB transaction tags, which statistics
+// collection and clear must carry.
+//
+// Threaded as a parameter rather than wrapped around the database. Wrapping
+// means reconstructing an *FDBDatabase, and this repo's copy-method gate
+// forbids the field-by-field form precisely because a dropped field is silent —
+// the first attempt here dropped env, which swaps a persisted timestamp's
+// seeded clock for the wall clock, unreplayably, and only when tags happen to
+// be configured. A parameter is visible at every call site.
+//
+// Why it matters at all: statement transactions and the planner's statistics
+// read are tagged by transactionConfigurer, but collection and clear do not go
+// through it — collection opens its own transaction per batch. Untagged, the
+// heaviest job in the system escapes the cluster's ratekeeper.
+func (c *EmbeddedConnection) statisticsTags() []string {
+	tags, _ := c.Options().Get(api.OptTransactionTags).([]string)
+	return tags
 }

@@ -23,7 +23,7 @@ func TestSetOption_MergesAndLastsOneBorrow(t *testing.T) {
 	if err := c.SetOption(api.OptDryRun, true); err != nil {
 		t.Fatal(err)
 	}
-	if !optBool(c.Options(), api.OptDryRun, false) || !optBool(c.Options(), api.OptRestrictDDLToSessionDatabase, false) {
+	if !api.OptBool(c.Options(), api.OptDryRun, false) || !api.OptBool(c.Options(), api.OptRestrictDDLToSessionDatabase, false) {
 		t.Fatalf("after SetOption: %v; want DRY_RUN and the connector's restriction", c.Options().AllEntries())
 	}
 	// A value outside the option's contract is refused and changes nothing.
@@ -39,16 +39,16 @@ func TestSetOption_MergesAndLastsOneBorrow(t *testing.T) {
 	if err := c.ResetSession(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if optBool(c.Options(), api.OptDryRun, false) {
+	if api.OptBool(c.Options(), api.OptDryRun, false) {
 		t.Fatal("DRY_RUN outlived the borrow: the next borrower's DML would store nothing")
 	}
-	if !optBool(c.Options(), api.OptRestrictDDLToSessionDatabase, false) {
+	if !api.OptBool(c.Options(), api.OptRestrictDDLToSessionDatabase, false) {
 		t.Fatal("ResetSession dropped the connector's option")
 	}
 }
 
 // The planner budgets go through their 0..MaxInt32 contract and, once set,
-// reach the planner options.
+// are what the connection reports for the planner to read.
 func TestSetOption_PlannerBudgetsValidated(t *testing.T) {
 	t.Parallel()
 	for _, name := range []api.OptionName{api.OptMaxTotalTaskCount, api.OptMaxTaskQueueSize, api.OptMaxNumMatchesPerRuleCall} {
@@ -66,12 +66,8 @@ func TestSetOption_PlannerBudgetsValidated(t *testing.T) {
 		if err := c.SetOption(name, 5); err != nil {
 			t.Fatalf("SetOption(%s, 5): %v", name, err)
 		}
-		po := plannerOptionsFrom(c.Options())
-		if got := map[api.OptionName]int{
-			api.OptMaxTotalTaskCount: po.maxTotalTaskCount, api.OptMaxTaskQueueSize: po.maxTaskQueueSize,
-			api.OptMaxNumMatchesPerRuleCall: po.maxNumMatchesPerRuleCall,
-		}[name]; got != 5 {
-			t.Fatalf("%s reached the planner as %d, want 5", name, got)
+		if got := api.OptInt64(c.Options(), name, -1); got != 5 {
+			t.Fatalf("%s reads back as %d, want 5", name, got)
 		}
 	}
 }

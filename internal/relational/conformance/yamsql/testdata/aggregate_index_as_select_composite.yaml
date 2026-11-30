@@ -6,7 +6,7 @@
 # IDX_MV_CAT_REGION_SUM).
 #
 # Key-expression bytes are pinned in
-# internal/relational/embedded/index_asselect_aggregate_test.go; this file is
+# internal/relational/planner/index_asselect_aggregate_test.go; this file is
 # the execution-side proof that the planner CHOOSES the index and the
 # atomic-mutation entries read back correctly.
 name: aggregate_index_as_select_composite

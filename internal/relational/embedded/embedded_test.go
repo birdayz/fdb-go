@@ -49,22 +49,6 @@ func TestParseSchemaIdentifier_AbsolutePath(t *testing.T) {
 	}
 }
 
-func TestValidateDatabasePath(t *testing.T) {
-	t.Parallel()
-	valid := []string{"/FRL/db", "/domain/db", "/a/b/c"}
-	for _, p := range valid {
-		if err := validateDatabasePath(p); err != nil {
-			t.Errorf("validateDatabasePath(%q): unexpected error: %v", p, err)
-		}
-	}
-	invalid := []string{"", "noslash", "db/sub", "/", "/trailing/"}
-	for _, p := range invalid {
-		if err := validateDatabasePath(p); err == nil {
-			t.Errorf("validateDatabasePath(%q): expected error, got nil", p)
-		}
-	}
-}
-
 func TestEmbeddedConnection_BeginTxUnsupportedIsolation(t *testing.T) {
 	t.Parallel()
 	conn := &EmbeddedConnection{}

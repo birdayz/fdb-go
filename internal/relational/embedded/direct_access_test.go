@@ -29,7 +29,7 @@ const directAccessSchema = "CREATE TYPE AS STRUCT ST1(st1_a bigint, st1_b uuid) 
 // same UUID.
 func TestStructToRecord_UUIDs(t *testing.T) {
 	t.Parallel()
-	tmpl, err := buildSchemaTemplateFromDDL(directAccessSchema)
+	tmpl, err := BuildSchemaTemplateFromDDL(directAccessSchema)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestStructToRecord_UUIDs(t *testing.T) {
 // (CANNOT_CONVERT_TYPE, "Unexpected Column type").
 func TestStructToRecord_Refusals(t *testing.T) {
 	t.Parallel()
-	tmpl, err := buildSchemaTemplateFromDDL(directAccessSchema)
+	tmpl, err := BuildSchemaTemplateFromDDL(directAccessSchema)
 	if err != nil {
 		t.Fatal(err)
 	}

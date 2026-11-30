@@ -745,6 +745,64 @@ func TestRules(t *testing.T) {
 			want:     0,
 		},
 
+		// R9: relational planner _|_ embedded engine and SQL driver
+		{
+			name:     "R9 prod planner importing embedded fails",
+			pkgPath:  "fdb.dev/internal/relational/planner",
+			filename: "internal/relational/planner/cascades_generator.go",
+			src:      srcImporting("embedded", "fdb.dev/internal/relational/embedded"),
+			want:     1,
+		},
+		{
+			name:     "R9 planner test importing embedded fails",
+			pkgPath:  "fdb.dev/internal/relational/planner",
+			filename: "internal/relational/planner/plan_harness_test.go",
+			src:      srcImporting("embedded", "fdb.dev/internal/relational/embedded"),
+			want:     1,
+		},
+		{
+			name:     "R9 planner test importing sqldriver fails",
+			pkgPath:  "fdb.dev/internal/relational/planner",
+			filename: "internal/relational/planner/plan_cache_test.go",
+			src:      srcImporting("sqldriver", "fdb.dev/pkg/relational/sqldriver"),
+			want:     1,
+		},
+		{
+			name:     "R9 prod planner importing sqldriver fails both R9 and L6",
+			pkgPath:  "fdb.dev/internal/relational/planner",
+			filename: "internal/relational/planner/plan_cache.go",
+			src:      srcImporting("sqldriver", "fdb.dev/pkg/relational/sqldriver"),
+			want:     2,
+		},
+		{
+			name:     "R9 external planner test importing embedded fails",
+			pkgPath:  "fdb.dev/internal/relational/planner_test",
+			filename: "internal/relational/planner/x_test.go",
+			src:      srcImporting("embedded", "fdb.dev/internal/relational/embedded"),
+			want:     1,
+		},
+		{
+			name:     "R9 planner importing executor and compiler passes",
+			pkgPath:  "fdb.dev/internal/relational/planner",
+			filename: "internal/relational/planner/hooks.go",
+			src:      srcImporting("relexec", "fdb.dev/internal/relational/executor"),
+			want:     0,
+		},
+		{
+			name:     "R9 embedded importing planner passes",
+			pkgPath:  "fdb.dev/internal/relational/embedded",
+			filename: "internal/relational/embedded/planner_hooks.go",
+			src:      srcImporting("planner", "fdb.dev/internal/relational/planner"),
+			want:     0,
+		},
+		{
+			name:     "R9 name-prefix sibling is not the planner",
+			pkgPath:  "fdb.dev/internal/relational/plannerx",
+			filename: "internal/relational/plannerx/x.go",
+			src:      srcImporting("plannerx", "fdb.dev/internal/relational/embedded"),
+			want:     0,
+		},
+
 		// External files skipped
 		{
 			name:     "external dependency file skipped",

@@ -2187,7 +2187,7 @@ parameter types.
 ## Engine-wide plan cache: literals are part of the key
 
 Go's driver shares one `RelationalPlanCache` across every connection of a connector, with Java's
-three stages, sizes, TTLs and PLAN_CACHE_* counts (`embedded/relational_plan_cache.go`). As in Java,
+three stages, sizes, TTLs and PLAN_CACHE_* counts (`internal/relational/planner/relational_plan_cache.go`). As in Java,
 the primary key is the template, and the query key holds the template version and the planner
 configuration with the store's readable-index view, so every schema of one template shares a plan.
 Java's secondary key is the literal-extracted query; Go plans literals and bound values in, so its

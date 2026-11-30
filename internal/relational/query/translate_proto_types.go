@@ -82,7 +82,7 @@ func TargetField(fd protoreflect.FieldDescriptor, ordinal int) values.Field {
 }
 
 // FieldTypeForFD maps a protoreflect.FieldDescriptor to a values.Type, mirroring
-// jdbcTypeNameForFD (internal/relational/embedded/select_helpers.go). Repeated/map
+// jdbcTypeNameForFD (internal/relational/planner/select_helpers.go). Repeated/map
 // and non-UUID message fields collapse to values.UnknownType — 7.6 doesn't model
 // nested/array element types for the anchored leg columns. Columns are nullable
 // (the flowed leg row doesn't carry per-column NOT NULL constraints).
