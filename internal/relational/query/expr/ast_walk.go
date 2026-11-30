@@ -258,7 +258,7 @@ func (r *Resolver) walkFunctionOperandAST(atom ast.Expr, mode walkMode) (values.
 	if err != nil {
 		return nil, err
 	}
-	return functions.FlattenRecordWithOneField(v), nil
+	return functions.FlattenRecordWithOneField(v)
 }
 
 // walkAtomInnerAST is walkAtomInner: it dispatches an atom's kind in the

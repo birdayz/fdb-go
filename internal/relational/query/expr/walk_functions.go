@@ -409,7 +409,11 @@ func (r *Resolver) walkScalarFunctionArgs(s *antlrgen.ScalarFunctionCallContext,
 			// arguments flatten too — `UPPER((name))` is UPPER of the string,
 			// not of a one-field record (ExpressionVisitor.java:392/:401 go
 			// through the same resolveFunction default).
-			args = append(args, functions.FlattenRecordWithOneField(v))
+			flat, err := functions.FlattenRecordWithOneField(v)
+			if err != nil {
+				return nil, err
+			}
+			args = append(args, flat)
 		}
 	}
 	return args, nil

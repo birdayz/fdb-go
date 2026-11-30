@@ -607,6 +607,7 @@ go_test(
     size = "large",
     srcs = [
         "array_comparison_java_probe_test.go",
+        "array_one_field_record_java_probe_test.go",
         "boolean_expression_position_java_probe_test.go",
         "case_condition_typing_java_probe_test.go",
         "case_parenthesized_condition_java_probe_test.go",

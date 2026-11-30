@@ -118,7 +118,11 @@ func (r *Resolver) expandMacroCall(macro *values.MacroFunction, name string, arg
 			bound[i] = macro.Defaults[i]
 			continue
 		}
-		if bound[i], err = promoteFunctionArgument(functions.FlattenRecordWithOneField(arg), param.FlowedType()); err != nil {
+		var flat values.Value
+		if flat, err = functions.FlattenRecordWithOneField(arg); err != nil {
+			return nil, err
+		}
+		if bound[i], err = promoteFunctionArgument(flat, param.FlowedType()); err != nil {
 			return nil, err
 		}
 	}

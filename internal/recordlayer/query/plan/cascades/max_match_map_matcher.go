@@ -373,6 +373,11 @@ func recurseChildrenMatches(
 			resultQueryValue = currentQueryValue
 		} else {
 			resultQueryValue = values.WithChildren(currentQueryValue, childValues)
+			if resultQueryValue == nil {
+				// The node cannot be rebuilt around this variant's children
+				// (WithChildren fails closed with nil); the variant matches nothing.
+				return
+			}
 		}
 
 		// Build the children result entries in the format

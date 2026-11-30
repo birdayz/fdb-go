@@ -66,6 +66,8 @@ go_library(
 go_test(
     name = "expr_test",
     srcs = [
+        "array_one_field_record_test.go",
+        "ast_walk_array_one_field_test.go",
         "ast_walk_pr4_test.go",
         "ast_walk_pr5a_test.go",
         "ast_walk_pr5b_test.go",

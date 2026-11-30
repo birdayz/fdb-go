@@ -31,6 +31,7 @@ go_test(
     name = "functions_test",
     srcs = [
         "ast_util_test.go",
+        "flatten_test.go",
         "functions_test.go",
         "proto_value_test.go",
     ],
@@ -39,6 +40,7 @@ go_test(
         "//internal/pb/demopb",
         "//internal/pb/sorting",
         "//internal/pb/storage",
+        "//internal/recordlayer/query/plan/cascades/values",
         "//internal/relational/relapi",
         "//pkg/recordlayer/metadatapb",
         "@org_golang_google_protobuf//proto",

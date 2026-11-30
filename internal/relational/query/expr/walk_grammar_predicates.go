@@ -169,7 +169,10 @@ func (r *Resolver) walkInExpressionList(atom antlrgen.IExpressionAtomContext, p 
 		// `b IN ((10), 20)` built a one-field record for the first item and
 		// died with 0AF00 "a comparison operand of complex type (record) is
 		// not supported" where Java answers the same rows as `IN (10, 20)`.
-		v = functions.FlattenRecordWithOneField(v)
+		v, err = functions.FlattenRecordWithOneField(v)
+		if err != nil {
+			return nil, err
+		}
 		// A bare NULL item is Java's AstNormalizer rejection (42809); any
 		// other NULL item — parenthesised, or a bound NULL — is an ARRAY
 		// element that cannot be NULL (0A000).

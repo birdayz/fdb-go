@@ -63,7 +63,7 @@ func (r *Resolver) walkCaseConsequent(ctx antlrgen.IExpressionContext) (values.V
 	if err != nil {
 		return nil, err
 	}
-	return functions.FlattenRecordWithOneField(v), nil
+	return functions.FlattenRecordWithOneField(v)
 }
 
 // flattenedExpression walks an EXPRESSION that is about to become a function
@@ -80,7 +80,7 @@ func (r *Resolver) flattenedExpression(ctx antlrgen.IExpressionContext) (values.
 	if err != nil {
 		return nil, err
 	}
-	return functions.FlattenRecordWithOneField(v), nil
+	return functions.FlattenRecordWithOneField(v)
 }
 
 // walkCaseFunctionCall handles searched CASE expressions:

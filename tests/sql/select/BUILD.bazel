@@ -10,6 +10,7 @@ go_test(
         "ambiguous_column_probe_test.go",
         "ambiguous_column_ref_rejected_fdb_test.go",
         "ambiguous_column_star_test.go",
+        "array_one_field_record_fdb_test.go",
         "cardinality_stale_key_rebuild_fdb_test.go",
         "case_colliding_names_fdb_test.go",
         "case_contexts_probe_test.go",

@@ -138,7 +138,10 @@ func (r *Resolver) walkInExpressionListAST(p *ast.InExpr) (predicates.QueryPredi
 		if err != nil {
 			return nil, err
 		}
-		v = functions.FlattenRecordWithOneField(v)
+		v, err = functions.FlattenRecordWithOneField(v)
+		if err != nil {
+			return nil, err
+		}
 		if isBareNullLiteralAST(e) {
 			return nil, &InListNullError{}
 		}

@@ -90,8 +90,13 @@ func upgradeHavingPredicate(op logical.LogicalOperator, sq *selectQuery, md *rec
 		// a subquery visitor's (an EXISTS body's ambiguous outer reference,
 		// 42702, as in Java, which resolves the subquery before it refuses a
 		// HAVING EXISTS; measured).
+		//
+		// INCOMPATIBLE_TYPE (22000) is surfaced too: the walker's is Java's
+		// SemanticException verbatim, e.g. a flattened argument no promotion can
+		// retype (`HAVING [(a)] = [(a)]`, measured), and a decline would hide it
+		// behind 0AF00.
 		var nested *api.Error
-		if errors.As(err, &nested) && nested.Code.Class() == "42" {
+		if errors.As(err, &nested) && (nested.Code.Class() == "42" || nested.Code == api.ErrCodeCannotConvertType) {
 			return nested
 		}
 		return nil

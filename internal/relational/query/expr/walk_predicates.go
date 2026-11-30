@@ -123,18 +123,41 @@ func (r *Resolver) walkPredicatedExpression(pred *antlrgen.PredicatedExpressionC
 		// Otherwise fall through — rc might be a bare paren-wrapped
 		// value (unusual in WHERE but legal syntactically).
 	}
-	v, err := r.walkAtom(atom)
+	// The WHOLE clause being a bare atom makes it nobody's function argument, so
+	// a one-field record inside it is not flattened: `WHERE [(id)]` is Java's
+	// 42804 "expected boolean expression", not the 22000 a flattened argument
+	// raises. The operand of NOT / AND / OR is an argument (resolveFunction), and
+	// a parenthesised atom is the Go-only condition read of `(cond)`
+	// (DIVERGENCES.md, "Parenthesized WHERE condition"), so both flatten.
+	var v values.Value
+	var err error
+	if _, paren := atom.(*antlrgen.RecordConstructorExpressionAtomContext); paren || isLogicalOperand(pred) {
+		v, err = r.walkAtom(atom)
+	} else {
+		v, err = r.walkAtomInner(atom, walkMode{pos: posPredicate})
+	}
 	if err != nil {
 		return nil, err
 	}
 	return r.liftValueToPredicate(v)
 }
 
+// isLogicalOperand reports whether the expression is a direct operand of NOT,
+// AND or OR.
+func isLogicalOperand(e antlrgen.IExpressionContext) bool {
+	switch e.GetParent().(type) {
+	case *antlrgen.NotExpressionContext, *antlrgen.LogicalExpressionContext:
+		return true
+	}
+	return false
+}
+
 // bareValueAtom returns the atom of an expression that is a bare value -- no
 // grammar predicate, not a comparison, not a parenthesised expression -- and
 // nil for any other shape. walkPredicatedExpression walks such an atom with
-// walkAtom and lifts it (liftValueToPredicate), so a caller holding one can walk
-// it once and decide between the value and the predicate.
+// walkAtomInner and lifts it (liftValueToPredicate), unless it is the operand of
+// NOT, AND or OR (walkAtom, which flattens a one-field record), so a caller
+// holding one can walk it once and decide between the value and the predicate.
 func bareValueAtom(expr antlrgen.IExpressionContext) antlrgen.IExpressionAtomContext {
 	pe, ok := expr.(*antlrgen.PredicatedExpressionContext)
 	if !ok || pe.Predicate() != nil {

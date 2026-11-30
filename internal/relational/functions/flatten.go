@@ -8,7 +8,10 @@
 package functions
 
 import (
+	"errors"
+
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
+	"fdb.dev/internal/relational/relapi"
 )
 
 // FlattenRecordWithOneField is Java's
@@ -52,22 +55,35 @@ import (
 // to its single element and is re-examined (so nested parens peel completely),
 // and any other node rebuilds itself with flattened children (so a record buried
 // under an array or a cast is still reached).
-func FlattenRecordWithOneField(v values.Value) values.Value {
+//
+// THE REBUILD CAN FAIL, and the failure is Java's: an array constructor keeps its
+// element type, so collapsing `[(id)]`'s record element to the scalar id makes
+// LightArrayConstructorValue.withChildren promote a scalar to a record, and
+// PromoteValue.inject refuses (SemanticException INCOMPATIBLE_TYPE, 22000 "A value
+// cannot be assigned to a variable …"; measured in
+// conformance/array_one_field_record_java_probe_test.go). That is returned as an
+// error, never as a nil Value: a caller that receives (nil, nil) has nothing to
+// distinguish it from "no value".
+func FlattenRecordWithOneField(v values.Value) (values.Value, error) {
 	if v == nil {
-		return nil
+		return nil, nil
 	}
 	if rc, ok := v.(*values.RecordConstructorValue); ok && len(rc.Fields) == 1 {
 		return FlattenRecordWithOneField(rc.Fields[0].Value)
 	}
 	children := v.Children()
 	if len(children) == 0 {
-		return v
+		return v, nil
 	}
 	newChildren := make([]values.Value, len(children))
 	changed := false
 	for i, c := range children {
-		newChildren[i] = FlattenRecordWithOneField(c)
-		if newChildren[i] != c {
+		flat, err := FlattenRecordWithOneField(c)
+		if err != nil {
+			return nil, err
+		}
+		newChildren[i] = flat
+		if flat != c {
 			changed = true
 		}
 	}
@@ -77,7 +93,33 @@ func FlattenRecordWithOneField(v values.Value) values.Value {
 	// unconditionally would silently drop nothing here but would make the
 	// no-op case depend on that switch's completeness.
 	if !changed {
-		return v
+		return v, nil
 	}
-	return values.WithChildren(v, newChildren)
+	rebuilt, err := values.WithChildrenChecked(v, newChildren)
+	if err != nil {
+		return nil, flattenRebuildError(err)
+	}
+	if rebuilt == nil {
+		return nil, api.NewError(api.ErrCodeInternalError,
+			"flattening a one-field record produced no value")
+	}
+	return rebuilt, nil
+}
+
+// incompatibleTypeMessage is Java's SemanticException INCOMPATIBLE_TYPE text.
+const incompatibleTypeMessage = "A value cannot be assigned to a variable because the type of the value does not match the type of the variable and cannot be promoted to the type of the variable."
+
+// flattenRebuildError is the verdict for a node that cannot be rebuilt around
+// its flattened children. A result type the new children cannot be promoted to
+// is Java's INCOMPATIBLE_TYPE: an array constructor refuses an element
+// (ReanchorResultTypeMismatch) and a PromoteValue refuses its new child
+// (*values.PromotionError), as PromoteValue.inject does. Anything else is not a
+// user error.
+func flattenRebuildError(err error) error {
+	var res *values.ResolutionError
+	var promotion *values.PromotionError
+	if (errors.As(err, &res) && res.Code() == values.ReanchorResultTypeMismatch) || errors.As(err, &promotion) {
+		return api.WrapError(api.ErrCodeCannotConvertType, incompatibleTypeMessage, err)
+	}
+	return api.WrapError(api.ErrCodeInternalError, "internal error", err)
 }
