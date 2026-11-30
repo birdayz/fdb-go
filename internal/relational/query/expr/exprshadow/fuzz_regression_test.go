@@ -40,6 +40,7 @@ func TestFuzzFoundArrayOfUntypedEmptyArrays(t *testing.T) {
 		"SELECT [[]] FROM users", "SELECT [[], []] FROM users", "SELECT [[], [1]] FROM users", "SELECT [[1], []] FROM users",
 		"SELECT [[], 1] FROM users", "SELECT [1, []] FROM users", "SELECT [[], 'a'] FROM users",
 		"SELECT [(1, []), (1, 2)] FROM users", "SELECT [(1, 2), (1, [])] FROM users", "SELECT [[(1, [])], [(1, 2)]] FROM users",
+		"SELECT [(1, []), (1, [])] FROM users", "SELECT [[(1, [])], [(1, [])]] FROM users",
 	}
 	for _, sql := range shapes {
 		r := newResolver(t)

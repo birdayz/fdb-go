@@ -177,10 +177,10 @@ func (r *Resolver) walkArrayConstructor(ac antlrgen.IArrayConstructorContext, al
 		vt := v.Type()
 		if elemType == nil {
 			elemType = vt
-		} else if next := values.MaximumType(elemType, vt); next != nil {
-			elemType = next
+		} else if next, err := foldElementType(elemType, vt); err != nil {
+			return nil, err
 		} else {
-			return nil, arrayElementTypeError(elemType, vt)
+			elemType = next
 		}
 		children = append(children, v)
 	}
@@ -226,32 +226,42 @@ func refuseUntypedEmptyArrayElement(children []values.Value) error {
 	return nil
 }
 
-// arrayElementTypeError is the refusal of two element types with no common
-// type. Java's Type.maximumType verifies that neither side is unresolved
-// (Verify on None.isUnresolved()) where its NONE arms do not apply, so a pair
-// that reaches the untyped empty array `[]` beside a non-array type is
-// INTERNAL_ERROR (XX000): `[[], 1]`, `[1, []]`, and the same inside records and
-// arrays (`[(1, []), (1, 2)]`, `[[(1, [])], [(1, 2)]]`). Any other pair is
-// SemanticException INCOMPATIBLE_TYPE, CANNOT_CONVERT_TYPE.
-func arrayElementTypeError(a, b values.Type) error {
-	if maximumReachesNone(a, b) {
-		return untypedEmptyArrayElementError()
+// foldElementType is one step of the array literal's element type fold, Java's
+// Type.maximumType of the type so far and the next element's. Where Java's
+// maximumType throws on its Verify of an unresolved side (the untyped empty
+// array's NONE, met outside its NONE arms), the literal is INTERNAL_ERROR
+// (XX000); where it has no result, SemanticException INCOMPATIBLE_TYPE,
+// CANNOT_CONVERT_TYPE.
+func foldElementType(a, b values.Type) (values.Type, error) {
+	if maximumThrows(a, b) {
+		return nil, untypedEmptyArrayElementError()
 	}
-	return api.NewErrorf(api.ErrCodeCannotConvertType,
+	if next := values.MaximumType(a, b); next != nil {
+		return next, nil
+	}
+	return nil, api.NewErrorf(api.ErrCodeCannotConvertType,
 		"could not resolve a common element type for the array literal")
 }
 
-// maximumReachesNone reports whether Java's Type.maximumType of a and b, which
-// has no result, fails on its Verify of an unresolved NONE side rather than
-// returning null. It follows maximumType's recursion: a record pair of one
-// arity fails on its first field pair without a maximum, a pair of non-erased
-// arrays on its element types.
-func maximumReachesNone(a, b values.Type) bool {
-	if a == nil || b == nil || values.MaximumType(a, b) != nil {
+// maximumThrows reports whether Java's Type.maximumType of a and b throws on
+// the Verify of an unresolved NONE side, following its recursion:
+//   - NONE beside an ARRAY is its NONE arm, a result; NONE beside anything else,
+//     NONE included (Java has no NONE-to-NONE promotion), reaches the Verify;
+//   - two non-erased arrays recurse into their element types;
+//   - two records of one arity recurse field by field, in order, and stop at the
+//     first field pair without a maximum (Java returns null there).
+//
+// Different codes otherwise return null or promote without reaching NONE.
+func maximumThrows(a, b values.Type) bool {
+	if a == nil || b == nil {
 		return false
 	}
 	if isNoneType(a) || isNoneType(b) {
-		return true
+		other := b
+		if isNoneType(b) {
+			other = a
+		}
+		return isNoneType(other) || other.Code() != values.TypeCodeArray
 	}
 	if a.Code() != b.Code() {
 		return false
@@ -260,7 +270,7 @@ func maximumReachesNone(a, b values.Type) bool {
 	case values.TypeCodeArray:
 		aa, ok1 := a.(*values.ArrayType)
 		ab, ok2 := b.(*values.ArrayType)
-		return ok1 && ok2 && !aa.IsErased() && !ab.IsErased() && maximumReachesNone(aa.ElementType, ab.ElementType)
+		return ok1 && ok2 && !aa.IsErased() && !ab.IsErased() && maximumThrows(aa.ElementType, ab.ElementType)
 	case values.TypeCodeRecord:
 		ra, ok1 := a.(*values.RecordType)
 		rb, ok2 := b.(*values.RecordType)
@@ -268,8 +278,12 @@ func maximumReachesNone(a, b values.Type) bool {
 			return false
 		}
 		for i := range ra.Fields {
-			if values.MaximumType(ra.Fields[i].FieldType, rb.Fields[i].FieldType) == nil {
-				return maximumReachesNone(ra.Fields[i].FieldType, rb.Fields[i].FieldType)
+			fa, fb := ra.Fields[i].FieldType, rb.Fields[i].FieldType
+			if maximumThrows(fa, fb) {
+				return true
+			}
+			if values.MaximumType(fa, fb) == nil {
+				return false
 			}
 		}
 	}

@@ -116,10 +116,10 @@ func (r *Resolver) walkArrayConstructorAST(ac *ast.ArrayConstructorExpr, mode wa
 		vt := v.Type()
 		if elemType == nil {
 			elemType = vt
-		} else if next := values.MaximumType(elemType, vt); next != nil {
-			elemType = next
+		} else if next, err := foldElementType(elemType, vt); err != nil {
+			return nil, err
 		} else {
-			return nil, arrayElementTypeError(elemType, vt)
+			elemType = next
 		}
 		children = append(children, v)
 	}
