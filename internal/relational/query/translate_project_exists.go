@@ -38,138 +38,17 @@ func (t *cascadesTranslator) translateProjectOverExistsFilter(
 	f *logical.LogicalFilter,
 	chain []logical.LogicalOperator,
 ) expressions.RelationalExpression {
-	// This method is an early-return consumer that bypasses translateFilter.
-	// A correlated-scalar carrier on f therefore cannot be left for the normal
-	// LEFT-scalar lowering: the EXISTS fold would consume only f's existential
-	// and uncorrelated-scalar lists and leave ScalarSubqueryValue unbound.
-	// Composition has no proven row-shape contract yet, so make the boundary
-	// explicit and typed-loud.
-	if len(f.CorrelatedScalarSubqueries) > 0 {
-		t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedQuery,
-			"projected EXISTS with a correlated scalar subquery in WHERE is not yet supported"))
+	f, ok := t.prepareProjectedExistsFilter(p, f)
+	if !ok {
 		return nil
 	}
-
-	// A projected ExistsValue is a distinct consumer whose alias must stay bound
-	// by the existential quantifier. Do not let the WHERE-marker fold below
-	// remove that subquery and then fall back to an ordinary projection with an
-	// unbound ExistsValue. Value substitution is not implemented yet, so retain
-	// the explicit correct-or-loud guard before rewriting f.
-	if projectionReferencesExistsSubquery(p.ProjectedValues) &&
-		hasKnownExistsTruth(f.ExistsSubqueries) {
-		t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedQuery,
-			"a projected cardinality-known EXISTS is not yet supported"))
+	innerRef, ok := t.translateProjectedExistsInput(f)
+	if !ok {
 		return nil
 	}
-
-	// This fold is an early-return path that bypasses translateFilter, so perform
-	// the same cardinality-known WHERE substitution here before building any
-	// existential quantifier. This is load-bearing for the widened arity>=3
-	// gathered-cluster path: a plain projection over that shape reaches this
-	// method even when the SELECT list does not contain an ExistsValue.
-	//
-	// Top-level WHERE markers are removed (or absorb the predicate as FALSE).
-	// A known truth that remains is a distinct, unsupported consumer/boolean
-	// position (projected ExistsValue, nested OR, ...); raw-semi-joining its
-	// fallback plan would ignore aggregate/pagination cardinality, so reject
-	// typed-loud. If every existential was folded, return nil and let the
-	// ordinary project path translate p.Input: translateFilter will perform the
-	// identical fold on the original logical tree.
-	f = t.foldKnownExists(f)
-	if hasKnownExistsTruth(f.ExistsSubqueries) {
-		t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedQuery,
-			"a cardinality-known EXISTS in this projection-fold position is not yet supported"))
+	fields, ok := projectedExistsFields(p)
+	if !ok {
 		return nil
-	}
-	if len(f.ExistsSubqueries) == 0 {
-		return nil
-	}
-
-	// Collect the FILTER's (uncorrelated) scalar subqueries. The fold's early
-	// return in translateProject bypasses translateFilter — which is where
-	// f.ScalarSubqueries would otherwise be registered — so a scalar subquery in
-	// the WHERE of a projected-EXISTS query (`SELECT id, EXISTS(...) FROM t1 WHERE
-	// price > (SELECT MAX(x) FROM t2)`) would never be pre-evaluated, leaving its
-	// value unbound (NULL) and the comparison silently dropped (RFC-141 R4,
-	// the projected variant). Register them here, exactly as
-	// translateFilter does, so the executor pre-evaluates and binds them. A
-	// CORRELATED scalar subquery in the WHERE is not collected here (Java's
-	// grammar cannot place one there either); only the uncorrelated list is
-	// pre-evaluated.
-	for _, ssq := range f.ScalarSubqueries {
-		t.scalarSubqueries = append(t.scalarSubqueries, ScalarSubqueryPlan{
-			Alias: ssq.Alias,
-			Plan:  ssq.Plan,
-		})
-	}
-
-	// This projected-EXISTS fold does NOT force enclosure on f.Input.
-	// An earlier `t.inInnerCluster = true` here was a name-model producer that
-	// has since been retired. It was never load-bearing: f.Input
-	// is scan / opaque-box (translateOp clears it) / LogicalCTE, and the only f.Input
-	// that can carry a name-model construct is a CTE body over a join/unnest — which
-	// projected-EXISTS-over-CTE declines (0AF00) unconditionally, so the enclosure's
-	// effect on the body was always discarded. Worse, where it WOULD become
-	// observable it flipped the WRONG way: for an enclosed multi-source unnest body
-	// (`FROM A, A.arr AS x, B WHERE <spanning>`), `=true` SUPPRESSES translateFilter's
-	// enclosed-gather rotation (the `!t.inInnerCluster` read there) → the spanning
-	// conjunct lands on an unbound element → silent-0; `=false` FIRES the rotation →
-	// the body gets the gathered path that the direct (non-wrapped) form already
-	// answers correctly. So the flag suppressed correct treatment rather than
-	// protecting it — clearing it is correct today (discarded) and correct-direction
-	// when the reach gap closes. The `!t.inInnerCluster` read in translateFilter is
-	// CALLER-CONTEXTUAL (a filter's "merge leg vs fresh root" is not subtree-derivable),
-	// so there is no clean local tree predicate to replace it — the genuine decouple
-	// is threading enclosure context as a downward parameter (Volcano required-property
-	// style), booked separately in TODO.md; it is not this lift's blocker.
-	//
-	// A JOIN input is NOT translated here: buildExistentialJoinSelect re-translates the
-	// legs itself and ignores innerRef, and translating the enclosed join anyway both
-	// wastes work and trips the name-model minted-binding decline for a duplicate-alias
-	// FROM the fold serves fine (its binding-keyed select owns the whole construction).
-	var innerRef *expressions.Reference
-	if _, isJoin := f.Input.(*logical.LogicalJoin); !isJoin {
-		prevEnclosure := t.inInnerCluster
-		t.inInnerCluster = false
-		innerRef = t.translateRef(f.Input)
-		t.inInnerCluster = prevEnclosure
-		if innerRef == nil {
-			return nil
-		}
-	}
-
-	fields := make([]values.RecordConstructorField, len(p.Projections))
-	for i, col := range p.Projections {
-		var v values.Value
-		if i < len(p.ProjectedValues) && p.ProjectedValues[i] != nil {
-			v = p.ProjectedValues[i]
-		} else {
-			// A logical projection is required to carry either an exact Value or
-			// purpose-specific non-Value metadata consumed by its owning
-			// translator. The EXISTS fold has no separate slot metadata.
-			return nil
-		}
-		// Verbatim, like every other output-name authority: `SELECT "id" AS
-		// "x", EXISTS(…) AS "e"` reported X and E here while the plain
-		// projection beside it reported x and e, because this arm mints the
-		// FlatMap's result type on its own.
-		name := col
-		if i < len(p.Aliases) && p.Aliases[i] != "" {
-			name = p.Aliases[i]
-		} else if _, isField := values.AsFieldValue(v); !isField {
-			// An UNALIASED COMPUTED (non-field) expression — `id + 1`, `COUNT(*)`,
-			// CASE, etc. The normal projection path names it with the GENERATED
-			// positional `_i` (the former column derivation's `_idx` rule;
-			// executeMap also stores the value under the `_i` key). Using the
-			// expression TEXT (`ID + 1`) here would change Rows.Columns() from `_0`
-			// to `ID + 1` purely because an EXISTS was added — and break a downstream
-			// positional reference to the generated column. Use the SAME positional
-			// name so the folded column's record key + Name + Label are identical to
-			// the non-EXISTS control on every axis (RecordConstructorValue.Evaluate
-			// keys the row by f.Name; the former column derivation derives Name/Label from it).
-			name = "_" + strconv.Itoa(i)
-		}
-		fields[i] = values.RecordConstructorField{Name: name, Value: v}
 	}
 	outputCount := len(fields)
 
@@ -183,67 +62,8 @@ func (t *cascadesTranslator) translateProjectOverExistsFilter(
 	// sort-key analog of rebaseOuterLegValue / the P1a alias-binding fix.
 	src := t.classifySortSource(f.Input)
 
-	// F2-LEFT: Java's Cascades cannot plan ANY ORDER BY over the LEFT
-	// projected-EXISTS fold (verified 4.12.11.0 — "could not plan query", even a
-	// bare key), and classifySortSource classifies only INNER as a join source, so
-	// a LEFT source's qualified sort key degrades to the bare last-leg-wins read and
-	// mis-orders on a column-name collision (`ORDER BY q.k` when both legs have `k`).
-	// Decline the fold when a LEFT source carries any ORDER BY (→ §8 → clean 0AF00),
-	// matching Java exactly — never a silent wrong order. Booked follow-on if the
-	// LEFT+ORDER-BY reach is ever wanted (a Go extension beyond Java's planner, with
-	// LEFT classified as a join source). INNER is unaffected.
-	if lj, ok := f.Input.(*logical.LogicalJoin); ok && lj.Kind == logical.JoinLeft {
-		for _, op := range chain {
-			if _, isSort := op.(*logical.LogicalSort); isSort {
-				return nil
-			}
-		}
-	}
-
-	// A COMPUTED (non-column) ORDER BY key that is NOT one of the projected SELECT outputs
-	// cannot be carried through the fold: collectExtraSortColumns can only append NAMED
-	// columns, so the sort re-applied above the folded FlatMap would read a record that lacks
-	// the expression's input columns and silently mis-order (e.g. `... ORDER BY col1 + 1`
-	// where `col1 + 1` is not selected). Bail the fold (→ the projected-EXISTS guard
-	// rejects the query cleanly with ErrCodeUnsupportedQuery) rather than return wrong rows. A
-	// SELECTED computed expression pulls up to its own output field and remains foldable.
-	for _, op := range chain {
-		s, ok := op.(*logical.LogicalSort)
-		if !ok {
-			continue
-		}
-		for _, k := range s.Keys {
-			// A NESTED key whose source column cannot be built is unfoldable, and it
-			// must bail HERE rather than fall through: it is nameable, so the
-			// nameability check below would wave it past, and collectExtraSortColumns
-			// would then skip it for a nil value — appending no hidden column and
-			// leaving the re-applied sort reading a field the folded record lacks.
-			// That is a SILENT wrong order, which is strictly worse than the loud
-			// failure it replaces. Declining yields a clean unsupported error.
-			if _, isNested := nestedResolvedSortKey(k); isNested {
-				if src.sortKeySourceValue(k) == nil {
-					return nil
-				}
-				// SETTLED, and it must not fall through to the rendered name.
-				// A nested key over a join renders THREE segments (`T1.N.SK`) and
-				// sortKeyName's split takes the LAST dot, manufacturing the
-				// qualifier `T1.N` — which contradicts the identity the key is
-				// holding (`T1`) and is the wrong-answer population the qualifier
-				// recovery census asserts at zero. The key's own correlation is
-				// that identity, sortKeySourceValue used it, and there is nothing
-				// left for a rendering to decide.
-				continue
-			}
-			if src.sortKeyName(k) != "" {
-				continue // a nameable column — appended as a hidden field or already in output
-			}
-			if k.Value == nil {
-				return nil // computed via raw ORDER BY text, not nameable → unfoldable
-			}
-			if _, ok := outputFieldValueIndex(k.Value, fields); !ok {
-				return nil // computed key absent from the projection → unfoldable; guard rejects
-			}
-		}
+	if t.existsFoldUnfoldable(f, chain, src, fields) {
+		return nil
 	}
 
 	// ORDER BY a column that is NOT in the SELECT output (e.g.
@@ -277,10 +97,238 @@ func (t *cascadesTranslator) translateProjectOverExistsFilter(
 		return nil
 	}
 
-	// Re-apply the intervening sort/limit on top of the folded projection.
-	// chain is top-to-bottom; we rebuild bottom-up, wrapping the folded result
-	// with the operator nearest the filter first, so the original nesting is
-	// preserved (Project(Sort(Limit(Filter))) → Sort(Limit(FoldedSelect))).
+	expr := t.reapplyExistsFoldChain(folded, chain, fields, src)
+	if expr == nil {
+		return nil
+	}
+
+	if len(extraSortCols) > 0 {
+		expr = t.projectedExistsCleanup(p, expr, outputCount)
+	}
+	return expr
+}
+
+// prepareProjectedExistsFilter applies the early-return guards, folds
+// cardinality-known EXISTS and registers the filter's scalar subqueries; ok is
+// false when the fold falls back to the ordinary projection path.
+func (t *cascadesTranslator) prepareProjectedExistsFilter(p *logical.LogicalProject, f *logical.LogicalFilter) (*logical.LogicalFilter, bool) {
+	// This method is an early-return consumer that bypasses translateFilter.
+	// A correlated-scalar carrier on f therefore cannot be left for the normal
+	// LEFT-scalar lowering: the EXISTS fold would consume only f's existential
+	// and uncorrelated-scalar lists and leave ScalarSubqueryValue unbound.
+	// Composition has no proven row-shape contract yet, so make the boundary
+	// explicit and typed-loud.
+	if len(f.CorrelatedScalarSubqueries) > 0 {
+		t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedQuery,
+			"projected EXISTS with a correlated scalar subquery in WHERE is not yet supported"))
+		return nil, false
+	}
+
+	// A projected ExistsValue is a distinct consumer whose alias must stay bound
+	// by the existential quantifier. Do not let the WHERE-marker fold below
+	// remove that subquery and then fall back to an ordinary projection with an
+	// unbound ExistsValue. Value substitution is not implemented yet, so retain
+	// the explicit correct-or-loud guard before rewriting f.
+	if projectionReferencesExistsSubquery(p.ProjectedValues) &&
+		hasKnownExistsTruth(f.ExistsSubqueries) {
+		t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedQuery,
+			"a projected cardinality-known EXISTS is not yet supported"))
+		return nil, false
+	}
+
+	// This fold is an early-return path that bypasses translateFilter, so perform
+	// the same cardinality-known WHERE substitution here before building any
+	// existential quantifier. This is load-bearing for the widened arity>=3
+	// gathered-cluster path: a plain projection over that shape reaches this
+	// method even when the SELECT list does not contain an ExistsValue.
+	//
+	// Top-level WHERE markers are removed (or absorb the predicate as FALSE).
+	// A known truth that remains is a distinct, unsupported consumer/boolean
+	// position (projected ExistsValue, nested OR, ...); raw-semi-joining its
+	// fallback plan would ignore aggregate/pagination cardinality, so reject
+	// typed-loud. If every existential was folded, return nil and let the
+	// ordinary project path translate p.Input: translateFilter will perform the
+	// identical fold on the original logical tree.
+	f = t.foldKnownExists(f)
+	if hasKnownExistsTruth(f.ExistsSubqueries) {
+		t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedQuery,
+			"a cardinality-known EXISTS in this projection-fold position is not yet supported"))
+		return nil, false
+	}
+	if len(f.ExistsSubqueries) == 0 {
+		return nil, false
+	}
+
+	// Collect the FILTER's (uncorrelated) scalar subqueries. The fold's early
+	// return in translateProject bypasses translateFilter — which is where
+	// f.ScalarSubqueries would otherwise be registered — so a scalar subquery in
+	// the WHERE of a projected-EXISTS query (`SELECT id, EXISTS(...) FROM t1 WHERE
+	// price > (SELECT MAX(x) FROM t2)`) would never be pre-evaluated, leaving its
+	// value unbound (NULL) and the comparison silently dropped (RFC-141 R4,
+	// the projected variant). Register them here, exactly as
+	// translateFilter does, so the executor pre-evaluates and binds them. A
+	// CORRELATED scalar subquery in the WHERE is not collected here (Java's
+	// grammar cannot place one there either); only the uncorrelated list is
+	// pre-evaluated.
+	for _, ssq := range f.ScalarSubqueries {
+		t.scalarSubqueries = append(t.scalarSubqueries, ScalarSubqueryPlan{
+			Alias: ssq.Alias,
+			Plan:  ssq.Plan,
+		})
+	}
+	return f, true
+}
+
+// This projected-EXISTS fold does NOT force enclosure on f.Input.
+// An earlier `t.inInnerCluster = true` here was a name-model producer that
+// has since been retired. It was never load-bearing: f.Input
+// is scan / opaque-box (translateOp clears it) / LogicalCTE, and the only f.Input
+// that can carry a name-model construct is a CTE body over a join/unnest — which
+// projected-EXISTS-over-CTE declines (0AF00) unconditionally, so the enclosure's
+// effect on the body was always discarded. Worse, where it WOULD become
+// observable it flipped the WRONG way: for an enclosed multi-source unnest body
+// (`FROM A, A.arr AS x, B WHERE <spanning>`), `=true` SUPPRESSES translateFilter's
+// enclosed-gather rotation (the `!t.inInnerCluster` read there) → the spanning
+// conjunct lands on an unbound element → silent-0; `=false` FIRES the rotation →
+// the body gets the gathered path that the direct (non-wrapped) form already
+// answers correctly. So the flag suppressed correct treatment rather than
+// protecting it — clearing it is correct today (discarded) and correct-direction
+// when the reach gap closes. The `!t.inInnerCluster` read in translateFilter is
+// CALLER-CONTEXTUAL (a filter's "merge leg vs fresh root" is not subtree-derivable),
+// so there is no clean local tree predicate to replace it — the genuine decouple
+// is threading enclosure context as a downward parameter (Volcano required-property
+// style), booked separately in TODO.md; it is not this lift's blocker.
+//
+// A JOIN input is NOT translated here: buildExistentialJoinSelect re-translates the
+// legs itself and ignores innerRef, and translating the enclosed join anyway both
+// wastes work and trips the name-model minted-binding decline for a duplicate-alias
+// FROM the fold serves fine (its binding-keyed select owns the whole construction).
+func (t *cascadesTranslator) translateProjectedExistsInput(f *logical.LogicalFilter) (*expressions.Reference, bool) {
+	var innerRef *expressions.Reference
+	if _, isJoin := f.Input.(*logical.LogicalJoin); !isJoin {
+		prevEnclosure := t.inInnerCluster
+		t.inInnerCluster = false
+		innerRef = t.translateRef(f.Input)
+		t.inInnerCluster = prevEnclosure
+		if innerRef == nil {
+			return nil, false
+		}
+	}
+	return innerRef, true
+}
+
+// projectedExistsFields builds the folded RecordConstructor's fields from the
+// projection; ok is false when a projected Value is unresolved.
+func projectedExistsFields(p *logical.LogicalProject) ([]values.RecordConstructorField, bool) {
+	fields := make([]values.RecordConstructorField, len(p.Projections))
+	for i, col := range p.Projections {
+		var v values.Value
+		if i < len(p.ProjectedValues) && p.ProjectedValues[i] != nil {
+			v = p.ProjectedValues[i]
+		} else {
+			// A logical projection is required to carry either an exact Value or
+			// purpose-specific non-Value metadata consumed by its owning
+			// translator. The EXISTS fold has no separate slot metadata.
+			return nil, false
+		}
+		// Verbatim, like every other output-name authority: `SELECT "id" AS
+		// "x", EXISTS(…) AS "e"` reported X and E here while the plain
+		// projection beside it reported x and e, because this arm mints the
+		// FlatMap's result type on its own.
+		name := col
+		if i < len(p.Aliases) && p.Aliases[i] != "" {
+			name = p.Aliases[i]
+		} else if _, isField := values.AsFieldValue(v); !isField {
+			// An UNALIASED COMPUTED (non-field) expression — `id + 1`, `COUNT(*)`,
+			// CASE, etc. The normal projection path names it with the GENERATED
+			// positional `_i` (the former column derivation's `_idx` rule;
+			// executeMap also stores the value under the `_i` key). Using the
+			// expression TEXT (`ID + 1`) here would change Rows.Columns() from `_0`
+			// to `ID + 1` purely because an EXISTS was added — and break a downstream
+			// positional reference to the generated column. Use the SAME positional
+			// name so the folded column's record key + Name + Label are identical to
+			// the non-EXISTS control on every axis (RecordConstructorValue.Evaluate
+			// keys the row by f.Name; the former column derivation derives Name/Label from it).
+			name = "_" + strconv.Itoa(i)
+		}
+		fields[i] = values.RecordConstructorField{Name: name, Value: v}
+	}
+	return fields, true
+}
+
+// existsFoldUnfoldable reports whether the fold must decline for the chained
+// ORDER BY: a LEFT source with any sort, or a key the fold cannot carry.
+func (t *cascadesTranslator) existsFoldUnfoldable(f *logical.LogicalFilter, chain []logical.LogicalOperator, src sortSource, fields []values.RecordConstructorField) bool {
+	// F2-LEFT: Java's Cascades cannot plan ANY ORDER BY over the LEFT
+	// projected-EXISTS fold (verified 4.12.11.0 — "could not plan query", even a
+	// bare key), and classifySortSource classifies only INNER as a join source, so
+	// a LEFT source's qualified sort key degrades to the bare last-leg-wins read and
+	// mis-orders on a column-name collision (`ORDER BY q.k` when both legs have `k`).
+	// Decline the fold when a LEFT source carries any ORDER BY (→ §8 → clean 0AF00),
+	// matching Java exactly — never a silent wrong order. Booked follow-on if the
+	// LEFT+ORDER-BY reach is ever wanted (a Go extension beyond Java's planner, with
+	// LEFT classified as a join source). INNER is unaffected.
+	if lj, ok := f.Input.(*logical.LogicalJoin); ok && lj.Kind == logical.JoinLeft {
+		for _, op := range chain {
+			if _, isSort := op.(*logical.LogicalSort); isSort {
+				return true
+			}
+		}
+	}
+
+	// A COMPUTED (non-column) ORDER BY key that is NOT one of the projected SELECT outputs
+	// cannot be carried through the fold: collectExtraSortColumns can only append NAMED
+	// columns, so the sort re-applied above the folded FlatMap would read a record that lacks
+	// the expression's input columns and silently mis-order (e.g. `... ORDER BY col1 + 1`
+	// where `col1 + 1` is not selected). Bail the fold (→ the projected-EXISTS guard
+	// rejects the query cleanly with ErrCodeUnsupportedQuery) rather than return wrong rows. A
+	// SELECTED computed expression pulls up to its own output field and remains foldable.
+	for _, op := range chain {
+		s, ok := op.(*logical.LogicalSort)
+		if !ok {
+			continue
+		}
+		for _, k := range s.Keys {
+			// A NESTED key whose source column cannot be built is unfoldable, and it
+			// must bail HERE rather than fall through: it is nameable, so the
+			// nameability check below would wave it past, and collectExtraSortColumns
+			// would then skip it for a nil value — appending no hidden column and
+			// leaving the re-applied sort reading a field the folded record lacks.
+			// That is a SILENT wrong order, which is strictly worse than the loud
+			// failure it replaces. Declining yields a clean unsupported error.
+			if _, isNested := nestedResolvedSortKey(k); isNested {
+				if src.sortKeySourceValue(k) == nil {
+					return true
+				}
+				// SETTLED, and it must not fall through to the rendered name.
+				// A nested key over a join renders THREE segments (`T1.N.SK`) and
+				// sortKeyName's split takes the LAST dot, manufacturing the
+				// qualifier `T1.N` — which contradicts the identity the key is
+				// holding (`T1`) and is the wrong-answer population the qualifier
+				// recovery census asserts at zero. The key's own correlation is
+				// that identity, sortKeySourceValue used it, and there is nothing
+				// left for a rendering to decide.
+				continue
+			}
+			if src.sortKeyName(k) != "" {
+				continue // a nameable column — appended as a hidden field or already in output
+			}
+			if k.Value == nil {
+				return true // computed via raw ORDER BY text, not nameable → unfoldable
+			}
+			if _, ok := outputFieldValueIndex(k.Value, fields); !ok {
+				return true // computed key absent from the projection → unfoldable; guard rejects
+			}
+		}
+	}
+	return false
+}
+
+// Re-apply the intervening sort/limit on top of the folded projection.
+// chain is top-to-bottom; we rebuild bottom-up, wrapping the folded result
+// with the operator nearest the filter first, so the original nesting is
+// preserved (Project(Sort(Limit(Filter))) → Sort(Limit(FoldedSelect))).
+func (t *cascadesTranslator) reapplyExistsFoldChain(folded expressions.RelationalExpression, chain []logical.LogicalOperator, fields []values.RecordConstructorField, src sortSource) expressions.RelationalExpression {
 	expr := folded
 	for i := len(chain) - 1; i >= 0; i-- {
 		ref := expressions.InitialOf(expr)
@@ -304,60 +352,61 @@ func (t *cascadesTranslator) translateProjectOverExistsFilter(
 			return nil
 		}
 	}
+	return expr
+}
 
-	// Java's final pull-up: when extra ORDER BY columns were appended, re-project
-	// only the original output so the sort columns don't leak into the result.
-	//
-	// RFC-141 ROOT FIX (P2): the cleanup MUST reuse the ORIGINAL per-column
-	// alias provenance — leaving an unaliased column UNALIASED — so adding a hidden
-	// sort column does not change any visible column's public label. The earlier
-	// code force-aliased EVERY field to its datum Name (projAliases[i] = name),
-	// which turned `SELECT t1.id` into an explicit alias `T1.ID` (label leaked the
-	// qualifier) and re-aliased the EXISTS column to its raw expression. The fold's
-	// first `outputCount` fields are the original SELECT outputs (extras are
-	// appended after), so p.Aliases[i] (""==unaliased) is the original provenance.
-	// We also preserve each projected value's TYPE (FieldValue.Typ = the folded
-	// field's value type), so the EXISTS column stays BOOLEAN through the cleanup.
-	if len(extraSortCols) > 0 {
-		cleanupQ := expressions.ForEachQuantifier(expressions.InitialOf(expr))
-		cleanupRow, err := cleanupQ.RequireFlowedObjectValue()
-		if err != nil {
-			t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
-				"projected-EXISTS cleanup has no exact flowed row: %v", err))
+// Java's final pull-up: when extra ORDER BY columns were appended, re-project
+// only the original output so the sort columns don't leak into the result.
+//
+// RFC-141 ROOT FIX (P2): the cleanup MUST reuse the ORIGINAL per-column
+// alias provenance — leaving an unaliased column UNALIASED — so adding a hidden
+// sort column does not change any visible column's public label. The earlier
+// code force-aliased EVERY field to its datum Name (projAliases[i] = name),
+// which turned `SELECT t1.id` into an explicit alias `T1.ID` (label leaked the
+// qualifier) and re-aliased the EXISTS column to its raw expression. The fold's
+// first `outputCount` fields are the original SELECT outputs (extras are
+// appended after), so p.Aliases[i] (""==unaliased) is the original provenance.
+// We also preserve each projected value's TYPE (FieldValue.Typ = the folded
+// field's value type), so the EXISTS column stays BOOLEAN through the cleanup.
+func (t *cascadesTranslator) projectedExistsCleanup(p *logical.LogicalProject, expr expressions.RelationalExpression, outputCount int) expressions.RelationalExpression {
+	cleanupQ := expressions.ForEachQuantifier(expressions.InitialOf(expr))
+	cleanupRow, err := cleanupQ.RequireFlowedObjectValue()
+	if err != nil {
+		t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
+			"projected-EXISTS cleanup has no exact flowed row: %v", err))
+		return nil
+	}
+	projVals := make([]values.Value, outputCount)
+	projAliases := make([]string, outputCount)
+	for i := 0; i < outputCount; i++ {
+		// FieldValue.Field MUST equal the fold's f.Name exactly: the folded
+		// output record is keyed by f.Name and FieldValue.Evaluate does an
+		// exact-key lookup (no qualified→bare fallback). The cleanup column's
+		// datum Name then equals that key, so a Scan never reads NULL.
+		// The cleanup column reads the fold's output slot i
+		// (the fold RC's first outputCount fields ARE the output columns in
+		// order) — baked, so it resolves positionally on the folded row.
+		resolved, resolveErr := values.ResolveFieldOrdinals(cleanupRow, []int{i})
+		if resolveErr != nil {
+			t.setTranslateErr(resolveErr)
 			return nil
 		}
-		projVals := make([]values.Value, outputCount)
-		projAliases := make([]string, outputCount)
-		for i := 0; i < outputCount; i++ {
-			// FieldValue.Field MUST equal the fold's f.Name exactly: the folded
-			// output record is keyed by f.Name and FieldValue.Evaluate does an
-			// exact-key lookup (no qualified→bare fallback). The cleanup column's
-			// datum Name then equals that key, so a Scan never reads NULL.
-			// The cleanup column reads the fold's output slot i
-			// (the fold RC's first outputCount fields ARE the output columns in
-			// order) — baked, so it resolves positionally on the folded row.
-			resolved, resolveErr := values.ResolveFieldOrdinals(cleanupRow, []int{i})
-			if resolveErr != nil {
-				t.setTranslateErr(resolveErr)
-				return nil
-			}
-			projVals[i] = resolved
-			// Reuse the original SELECT-list alias (""==unaliased) so the cleanup's
-			// label derivation matches the non-hidden-sort path exactly.
-			if i < len(p.Aliases) {
-				projAliases[i] = p.Aliases[i]
-			}
+		projVals[i] = resolved
+		// Reuse the original SELECT-list alias (""==unaliased) so the cleanup's
+		// label derivation matches the non-hidden-sort path exactly.
+		if i < len(p.Aliases) {
+			projAliases[i] = p.Aliases[i]
 		}
-		outputNames, outputErr := exactLogicalProjectionOutputNames(p, projVals)
-		if outputErr != nil {
-			t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
-				"projected-EXISTS cleanup has no exact logical output schema: %v", outputErr))
-			return nil
-		}
-		expr = t.blockOf(projVals, projAliases, outputNames, cleanupQ)
-		if expr == nil {
-			return nil
-		}
+	}
+	outputNames, outputErr := exactLogicalProjectionOutputNames(p, projVals)
+	if outputErr != nil {
+		t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
+			"projected-EXISTS cleanup has no exact logical output schema: %v", outputErr))
+		return nil
+	}
+	expr = t.blockOf(projVals, projAliases, outputNames, cleanupQ)
+	if expr == nil {
+		return nil
 	}
 	return expr
 }

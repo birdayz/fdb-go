@@ -106,120 +106,175 @@ func (t *cascadesTranslator) translateSort(s *logical.LogicalSort) expressions.R
 	if sortGB != nil {
 		sortGBNames = sortGB.OutputColumnNames()
 	}
-	// A sort NEVER sits over the grouped select's reshaping projection: both
-	// builders defer that projection PAST the sort (`postSortStripProj`), which
-	// is what keeps the aggregate's private [keys..., calls...] row addressable
-	// to ORDER BY at all. The pull-up-onto-projection-output arm that used to
-	// live here was therefore unreachable from the day it was written, and its
-	// two name-match loops resolved a sort key against the projection's output
-	// SPELLINGS — RFC-197's leaf-name-as-identity shape, in code no query could
-	// run. Removed rather than migrated: there is no ordinal to convert to when
-	// the domain it would index cannot exist.
-	//
-	// The layering that makes this so is pinned at every builder by the
-	// TestSortNeverSitsOverAProjection family (core/embedded) — all seven
-	// NewSort sites across the four contexts — and refused at this function's
-	// entry above, so a builder that starts emitting Sort-over-Project fails
-	// loudly at both ends rather than being silently reinterpreted here.
+	env := sortKeyEnv{
+		s:                s,
+		innerRef:         innerRef,
+		bake:             bake,
+		sortOwner:        sortOwner,
+		logicalAggregate: logicalAggregate,
+		inputCols:        inputCols,
+		sortGB:           sortGB,
+		sortGBNames:      sortGBNames,
+	}
 	sortKeys := make([]expressions.SortKey, len(s.Keys))
 	for i, k := range s.Keys {
-		nf := k.NullsFirst
-		v := k.Value
-		// A POSITIONAL key (`ORDER BY <n>`) IS an output ordinal by SQL
-		// definition: when the sort input is the SELECT-list projection, bake
-		// slot n-1 of its output directly — no text-rendering
-		// round-trip, which diverges for computed items whose canonical source
-		// text differs from the derived output spelling (`col1 + 10` vs
-		// `(COL1 + 10)`). A key whose ordinal was already resolved into
-		// the select list's typed item Value (upgradeSortKeyValues) keeps
-		// that Value — the input projection here can be a DERIVED source's
-		// layout, whose slots are not this select's ordinals.
-		exactAggregateOrdinal := k.HasAggregateOutputOrdinal
-		exactAggregateValue := exactAggregateOrdinal || k.AggregateOutputValueExact
-		if exactAggregateOrdinal {
-			if sortGB == nil || logicalAggregate == nil || k.AggregateOutputOrdinal < 0 || k.AggregateOutputOrdinal >= len(sortGBNames) {
-				t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedQuery,
-					"ORDER BY aggregate output ordinal is outside the native aggregate row"))
-				return nil
-			}
-			var resolveErr error
-			v, resolveErr = values.ResolveFieldOrdinals(sortOwner, []int{k.AggregateOutputOrdinal})
-			if resolveErr != nil {
-				t.setTranslateErr(resolveErr)
-				return nil
-			}
-		} else if k.AggregateOutputValueExact {
-			if sortGB == nil || logicalAggregate == nil || v == nil {
-				t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedQuery,
-					"exact ORDER BY aggregate Value has no native aggregate row"))
-				return nil
-			}
-			bound, bindErr := bindPostAggregateValue(v, logicalAggregate, sortOwner)
-			if bindErr != nil {
-				t.setTranslateErr(bindErr)
-				return nil
-			}
-			v = bound
-		}
-		if v == nil && k.Pos > 0 && k.Pos <= len(inputCols) {
-			var resolveErr error
-			v, resolveErr = values.ResolveFieldOrdinals(sortOwner, []int{k.Pos - 1})
-			if resolveErr != nil {
-				t.setTranslateErr(resolveErr)
-				return nil
-			}
-		} else if k.Pos > 0 {
-			// A positional key whose slot the input's output layout cannot
-			// serve (no derivable columns) must not silently fall back to the
-			// TEXT rendering — that text is the RIGHT union leg's spelling
-			// and misresolves. Loud, never a misread. RFC-180.
-			if _, isUnion := innerRef.Get().(*expressions.LogicalUnionExpression); isUnion {
-				t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
-					"positional ORDER BY %d is not derivable from the UNION output", k.Pos))
-				return nil
-			}
-		}
-		// minted is the lazy carrier THIS iteration created from the key's
-		// canonical text — the one value whose parse-tree segments the SortKey
-		// still carries. A key that arrived with a resolved Value, or that a
-		// rebase pass below rewrites, is not it, and pointer identity says so.
-		if v == nil {
-			t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
-				"ORDER BY key %q has no resolved Value or ordinal metadata", k.Expr))
+		sortKey, ok := t.translateSortKey(env, i, k)
+		if !ok {
 			return nil
 		}
-		if sortGB != nil && !exactAggregateValue {
-			t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedQuery,
-				"ORDER BY over GroupBy is missing exact aggregate-output metadata"))
-			return nil
-		}
-		if logicalDerivedProjectionInput(s.Input) {
-			var normalizeErr error
-			v, normalizeErr = translateDerivedSortKeyToPhysicalInput(v, sortOwner)
-			if normalizeErr != nil {
-				t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
-					"ORDER BY derived input key %d cannot adopt its physical output names: %v", i, normalizeErr))
-				return nil
-			}
-		}
-		if bake.seedQOV != nil {
-			v, bakeErr = bakeGatheredGroupValue(v, bake.windows, bake.elementSlots, bake.seedQOV)
-			if bakeErr != nil {
-				t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
-					"ORDER BY key could not bind to the gathered seed: %v", bakeErr))
-				return nil
-			}
-		}
-		// An ORDER BY key still holding the carrier minted above resolves from
-		// the PARSER's segments — the same conversion the projection channel
-		// got, on the channel that carried the segments first.
-		sortKeys[i] = expressions.SortKey{
-			Value:      v,
-			Reverse:    k.Dir == logical.SortDesc,
-			NullsFirst: &nf,
-		}
+		sortKeys[i] = sortKey
 	}
 	return t.exactSort(sortKeys, bake.quant)
+}
+
+// sortKeyEnv is the per-sort context every key of a translateSort shares.
+type sortKeyEnv struct {
+	s                *logical.LogicalSort
+	innerRef         *expressions.Reference
+	bake             gatheredSeedBake
+	sortOwner        values.QuantifiedObjectValue
+	logicalAggregate *logical.LogicalAggregate
+	inputCols        []string
+	sortGB           *expressions.GroupByExpression
+	sortGBNames      []string
+}
+
+// A sort NEVER sits over the grouped select's reshaping projection: both
+// builders defer that projection PAST the sort (`postSortStripProj`), which
+// is what keeps the aggregate's private [keys..., calls...] row addressable
+// to ORDER BY at all. The pull-up-onto-projection-output arm that used to
+// live here was therefore unreachable from the day it was written, and its
+// two name-match loops resolved a sort key against the projection's output
+// SPELLINGS — RFC-197's leaf-name-as-identity shape, in code no query could
+// run. Removed rather than migrated: there is no ordinal to convert to when
+// the domain it would index cannot exist.
+//
+// The layering that makes this so is pinned at every builder by the
+// TestSortNeverSitsOverAProjection family (core/embedded) — all seven
+// NewSort sites across the four contexts — and refused at this function's
+// entry above, so a builder that starts emitting Sort-over-Project fails
+// loudly at both ends rather than being silently reinterpreted here.
+//
+// translateSortKey resolves one ORDER BY key to its SortKey; ok is false when
+// a typed error was recorded.
+func (t *cascadesTranslator) translateSortKey(env sortKeyEnv, i int, k logical.SortKey) (expressions.SortKey, bool) {
+	nf := k.NullsFirst
+	v := k.Value
+	// A POSITIONAL key (`ORDER BY <n>`) IS an output ordinal by SQL
+	// definition: when the sort input is the SELECT-list projection, bake
+	// slot n-1 of its output directly — no text-rendering
+	// round-trip, which diverges for computed items whose canonical source
+	// text differs from the derived output spelling (`col1 + 10` vs
+	// `(COL1 + 10)`). A key whose ordinal was already resolved into
+	// the select list's typed item Value (upgradeSortKeyValues) keeps
+	// that Value — the input projection here can be a DERIVED source's
+	// layout, whose slots are not this select's ordinals.
+	exactAggregateValue := k.HasAggregateOutputOrdinal || k.AggregateOutputValueExact
+	v, ok := t.bindSortKeyAggregateOutput(env, k, v)
+	if !ok {
+		return expressions.SortKey{}, false
+	}
+	v, ok = t.resolveSortKeyPosition(env, k, v)
+	if !ok {
+		return expressions.SortKey{}, false
+	}
+	// minted is the lazy carrier THIS iteration created from the key's
+	// canonical text — the one value whose parse-tree segments the SortKey
+	// still carries. A key that arrived with a resolved Value, or that a
+	// rebase pass below rewrites, is not it, and pointer identity says so.
+	if v == nil {
+		t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
+			"ORDER BY key %q has no resolved Value or ordinal metadata", k.Expr))
+		return expressions.SortKey{}, false
+	}
+	if env.sortGB != nil && !exactAggregateValue {
+		t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedQuery,
+			"ORDER BY over GroupBy is missing exact aggregate-output metadata"))
+		return expressions.SortKey{}, false
+	}
+	if logicalDerivedProjectionInput(env.s.Input) {
+		var normalizeErr error
+		v, normalizeErr = translateDerivedSortKeyToPhysicalInput(v, env.sortOwner)
+		if normalizeErr != nil {
+			t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
+				"ORDER BY derived input key %d cannot adopt its physical output names: %v", i, normalizeErr))
+			return expressions.SortKey{}, false
+		}
+	}
+	if env.bake.seedQOV != nil {
+		var bakeErr error
+		v, bakeErr = bakeGatheredGroupValue(v, env.bake.windows, env.bake.elementSlots, env.bake.seedQOV)
+		if bakeErr != nil {
+			t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
+				"ORDER BY key could not bind to the gathered seed: %v", bakeErr))
+			return expressions.SortKey{}, false
+		}
+	}
+	// An ORDER BY key still holding the carrier minted above resolves from
+	// the PARSER's segments — the same conversion the projection channel
+	// got, on the channel that carried the segments first.
+	sortKey := expressions.SortKey{
+		Value:      v,
+		Reverse:    k.Dir == logical.SortDesc,
+		NullsFirst: &nf,
+	}
+	return sortKey, true
+}
+
+// bindSortKeyAggregateOutput binds a key carrying exact aggregate-output
+// metadata to the native aggregate row.
+func (t *cascadesTranslator) bindSortKeyAggregateOutput(env sortKeyEnv, k logical.SortKey, v values.Value) (values.Value, bool) {
+	exactAggregateOrdinal := k.HasAggregateOutputOrdinal
+	if exactAggregateOrdinal {
+		if env.sortGB == nil || env.logicalAggregate == nil || k.AggregateOutputOrdinal < 0 || k.AggregateOutputOrdinal >= len(env.sortGBNames) {
+			t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedQuery,
+				"ORDER BY aggregate output ordinal is outside the native aggregate row"))
+			return nil, false
+		}
+		var resolveErr error
+		v, resolveErr = values.ResolveFieldOrdinals(env.sortOwner, []int{k.AggregateOutputOrdinal})
+		if resolveErr != nil {
+			t.setTranslateErr(resolveErr)
+			return nil, false
+		}
+	} else if k.AggregateOutputValueExact {
+		if env.sortGB == nil || env.logicalAggregate == nil || v == nil {
+			t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedQuery,
+				"exact ORDER BY aggregate Value has no native aggregate row"))
+			return nil, false
+		}
+		bound, bindErr := bindPostAggregateValue(v, env.logicalAggregate, env.sortOwner)
+		if bindErr != nil {
+			t.setTranslateErr(bindErr)
+			return nil, false
+		}
+		v = bound
+	}
+	return v, true
+}
+
+// resolveSortKeyPosition resolves a positional key (ORDER BY <n>) against the
+// input's output layout.
+func (t *cascadesTranslator) resolveSortKeyPosition(env sortKeyEnv, k logical.SortKey, v values.Value) (values.Value, bool) {
+	if v == nil && k.Pos > 0 && k.Pos <= len(env.inputCols) {
+		var resolveErr error
+		v, resolveErr = values.ResolveFieldOrdinals(env.sortOwner, []int{k.Pos - 1})
+		if resolveErr != nil {
+			t.setTranslateErr(resolveErr)
+			return nil, false
+		}
+	} else if k.Pos > 0 {
+		// A positional key whose slot the input's output layout cannot
+		// serve (no derivable columns) must not silently fall back to the
+		// TEXT rendering — that text is the RIGHT union leg's spelling
+		// and misresolves. Loud, never a misread. RFC-180.
+		if _, isUnion := env.innerRef.Get().(*expressions.LogicalUnionExpression); isUnion {
+			t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
+				"positional ORDER BY %d is not derivable from the UNION output", k.Pos))
+			return nil, false
+		}
+	}
+	return v, true
 }
 
 func logicalAggregateUnder(op logical.LogicalOperator) *logical.LogicalAggregate {

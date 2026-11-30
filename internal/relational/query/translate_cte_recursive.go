@@ -129,6 +129,76 @@ func (t *cascadesTranslator) translateRecursiveCTE(c *logical.LogicalCTE) expres
 		}
 	}()
 
+	union, seedBranches, recursiveBranches := partitionRecursiveBranches(c)
+	if union == nil {
+		return nil
+	}
+
+	scanAlias := c.ScanBinding()
+	insertAlias := c.InsertBinding()
+
+	seedExpr := t.translateRecursiveSeedLeg(seedBranches)
+	if seedExpr == nil {
+		return nil
+	}
+
+	outCols, mainCols := t.recursiveCTEColumns(c, seedBranches[0])
+
+	seedType, ok := t.recursiveSeedRecordType(seedExpr, outCols)
+	if !ok {
+		return nil
+	}
+	commonRow, tempFields, ok := t.registerRecursiveCommonRow(c, seedType, recursiveBranches, outCols)
+	if !ok {
+		return nil
+	}
+
+	// Normalize the seed onto that exact row. This is a no-op for the common
+	// same-schema case, preserving its plan shape; a rename becomes an explicit
+	// ordinal projection.
+	if !seedType.Equals(commonRow) {
+		seedExpr = t.normalizeRecursiveLegToOutputRow(seedExpr, commonRow)
+		if seedExpr == nil {
+			delete(t.cteColumnsScope, c.CTEProducer)
+			return nil
+		}
+	}
+
+	seedInsert, ok := t.recursiveSeedInsert(c, seedExpr, insertAlias)
+	if !ok {
+		return nil
+	}
+
+	if !t.registerRecursiveTempScan(c, scanAlias, commonRow, tempFields) {
+		return nil
+	}
+	recursiveExpr := t.translateRecursiveTerm(c, recursiveBranches)
+	if recursiveExpr == nil {
+		return nil
+	}
+
+	recursiveExpr = t.fitRecursiveLegToCommonRow(recursiveExpr, recursiveBranches[0], outCols, commonRow)
+	if recursiveExpr == nil {
+		return nil
+	}
+
+	recursiveInsert, ok := t.recursiveLegInsert(recursiveExpr, insertAlias)
+	if !ok {
+		return nil
+	}
+
+	recUnion, ok := t.buildRecursiveUnion(c, union.Distinct, seedInsert, recursiveInsert, scanAlias, insertAlias)
+	if !ok {
+		return nil
+	}
+
+	return t.publishRecursiveCTE(c, recUnion, commonRow, mainCols)
+}
+
+// partitionRecursiveBranches splits the body's UNION into seed (no
+// self-reference) and recursive (references the CTE name) branches; a nil union
+// means the body is not a translatable recursive union.
+func partitionRecursiveBranches(c *logical.LogicalCTE) (union *logical.LogicalUnion, seedBranches, recursiveBranches []logical.LogicalOperator) {
 	// The recursive-CTE body ordinalizes where possible. An earlier blanket
 	// `t.inInnerCluster = true` forced every body join name-model; lifting it
 	// (surgically — this site only; inInnerCluster is a genuine enclosure flag
@@ -148,12 +218,11 @@ func (t *cascadesTranslator) translateRecursiveCTE(c *logical.LogicalCTE) expres
 	// The body must be a UNION ALL or UNION DISTINCT.
 	union, ok := c.Body().(*logical.LogicalUnion)
 	if !ok || len(union.Inputs) < 2 {
-		return nil
+		return nil, nil, nil
 	}
 
 	// Partition branches into seed (no self-reference) and recursive
 	// (references the CTE name).
-	var seedBranches, recursiveBranches []logical.LogicalOperator
 	for _, branch := range union.Inputs {
 		if logical.ReferencesCTE(branch, c.CTEProducer) {
 			recursiveBranches = append(recursiveBranches, branch)
@@ -162,12 +231,12 @@ func (t *cascadesTranslator) translateRecursiveCTE(c *logical.LogicalCTE) expres
 		}
 	}
 	if len(seedBranches) == 0 || len(recursiveBranches) == 0 {
-		return nil
+		return nil, nil, nil
 	}
+	return union, seedBranches, recursiveBranches
+}
 
-	scanAlias := c.ScanBinding()
-	insertAlias := c.InsertBinding()
-
+func (t *cascadesTranslator) translateRecursiveSeedLeg(seedBranches []logical.LogicalOperator) expressions.RelationalExpression {
 	// Translate the seed leg. Multiple seed branches become a union.
 	var seedExpr expressions.RelationalExpression
 	if len(seedBranches) == 1 {
@@ -175,10 +244,12 @@ func (t *cascadesTranslator) translateRecursiveCTE(c *logical.LogicalCTE) expres
 	} else {
 		seedExpr = t.translateUnion(&logical.LogicalUnion{Inputs: seedBranches, Distinct: false})
 	}
-	if seedExpr == nil {
-		return nil
-	}
+	return seedExpr
+}
 
+// recursiveCTEColumns derives the temporary table's output column names from the
+// seed, and the Main query's renamed column list (nil when there is no alias list).
+func (t *cascadesTranslator) recursiveCTEColumns(c *logical.LogicalCTE, seedBranch logical.LogicalOperator) (outCols, mainCols []string) {
 	// outCols: the column names of the temporary table the self-reference
 	// reads, defined by the seed's projection. An explicit column-alias list
 	// `WITH RECURSIVE d(a, b)` renames only what the Main query sees (mainCols);
@@ -200,7 +271,7 @@ func (t *cascadesTranslator) translateRecursiveCTE(c *logical.LogicalCTE) expres
 	// An alias list of the wrong arity is ignored here, so a width disagreement
 	// is reported against the seed's own labels rather than against a list
 	// that does not describe it.
-	seedOut := append([]string(nil), extractOutputProjectionNames(seedBranches[0])...)
+	seedOut := append([]string(nil), extractOutputProjectionNames(seedBranch)...)
 	// A projection-less seed (`SELECT * FROM t`) exposes no projection names,
 	// which silently DROPPED an explicit CTE column-alias list
 	// (`WITH RECURSIVE cte(a, b) AS (SELECT * FROM t UNION ALL …)`): the alias
@@ -233,39 +304,41 @@ func (t *cascadesTranslator) translateRecursiveCTE(c *logical.LogicalCTE) expres
 	// qualifier, so no consumer has to recover a label from a rendered key. Its
 	// own doc states the rule — "removed STRUCTURALLY, by not adding it, never
 	// by slicing at a dot".
-	if len(extractOuterProjectionColumns(seedBranches[0])) == 0 {
-		if labels, err := ExactLogicalOutputLabels(seedBranches[0], t.md, nil); err == nil && len(labels) > 0 {
+	if len(extractOuterProjectionColumns(seedBranch)) == 0 {
+		if labels, err := ExactLogicalOutputLabels(seedBranch, t.md, nil); err == nil && len(labels) > 0 {
 			seedOut = labels
 		}
 	}
-	outCols := seedOut
+	outCols = seedOut
 	// The union's quantifier names a repeated or unnamed seed column by its
 	// position (QuantifierColumnNames over the seed's SQL labels).
-	if labels, err := ExactLogicalOutputLabels(seedBranches[0], t.md, nil); err == nil && len(labels) == len(outCols) {
+	if labels, err := ExactLogicalOutputLabels(seedBranch, t.md, nil); err == nil && len(labels) == len(outCols) {
 		if names := QuantifierColumnNames(labels); !slices.Equal(names, labels) {
 			outCols = names
 		}
 	}
-	var mainCols []string
 	if len(c.ColumnAliases()) > 0 && len(c.ColumnAliases()) == len(outCols) {
 		mainCols = c.ColumnAliases() // normalized once, at the parse capture
 	}
+	return outCols, mainCols
+}
 
-	// Derive the exact positional row shared by every iteration BEFORE creating
-	// the self-reference scan: the seed's row, which every later iteration is
-	// fitted to slot by slot (`0 AS level` keeps level NOT NULL, and a NULL
-	// `level + 1` fails when written).
+// Derive the exact positional row shared by every iteration BEFORE creating
+// the self-reference scan: the seed's row, which every later iteration is
+// fitted to slot by slot (`0 AS level` keeps level NOT NULL, and a NULL
+// `level + 1` fails when written).
+func (t *cascadesTranslator) recursiveSeedRecordType(seedExpr expressions.RelationalExpression, outCols []string) (*values.RecordType, bool) {
 	seedResult := seedExpr.GetResultValue()
 	if seedResult == nil || seedResult.Type() == nil {
 		t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedQuery,
 			"recursive CTE seed has no exact result type"))
-		return nil
+		return nil, false
 	}
 	seedHandle, seedTypeErr := values.ExactTypeForValue(seedResult)
 	if seedTypeErr != nil {
 		t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
 			"recursive CTE seed has no exact result type: %v", seedTypeErr))
-		return nil
+		return nil, false
 	}
 	seedType, isSeedRecord := seedHandle.Type().(*values.RecordType)
 	seedWidth := 0
@@ -276,8 +349,17 @@ func (t *cascadesTranslator) translateRecursiveCTE(c *logical.LogicalCTE) expres
 		t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
 			"recursive CTE seed width %d disagrees with %d output columns",
 			seedWidth, len(outCols)))
-		return nil
+		return nil, false
 	}
+	return seedType, true
+}
+
+func (t *cascadesTranslator) registerRecursiveCommonRow(
+	c *logical.LogicalCTE,
+	seedType *values.RecordType,
+	recursiveBranches []logical.LogicalOperator,
+	outCols []string,
+) (commonRow *values.RecordType, tempFields []values.Field, ok bool) {
 	// A provisional column-only registration lets projection-less recursive
 	// terms derive self-reference slots without publishing an executable scan.
 	// It is immediately replaced by the common row below, before translation.
@@ -295,22 +377,14 @@ func (t *cascadesTranslator) translateRecursiveCTE(c *logical.LogicalCTE) expres
 		delete(t.cteColumnsScope, c.CTEProducer)
 		t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
 			"recursive CTE branches have no exact common result row: %v", commonErr))
-		return nil
+		return nil, nil, false
 	}
-	tempFields := append([]values.Field(nil), commonRow.Fields...)
+	tempFields = append([]values.Field(nil), commonRow.Fields...)
 	t.cteColumnsScope[c.CTEProducer] = tempFields
+	return commonRow, tempFields, true
+}
 
-	// Normalize the seed onto that exact row. This is a no-op for the common
-	// same-schema case, preserving its plan shape; a rename becomes an explicit
-	// ordinal projection.
-	if !seedType.Equals(commonRow) {
-		seedExpr = t.normalizeRecursiveLegToOutputRow(seedExpr, commonRow)
-		if seedExpr == nil {
-			delete(t.cteColumnsScope, c.CTEProducer)
-			return nil
-		}
-	}
-
+func (t *cascadesTranslator) recursiveSeedInsert(c *logical.LogicalCTE, seedExpr expressions.RelationalExpression, insertAlias values.CorrelationIdentifier) (*expressions.TempTableInsertExpression, bool) {
 	// Owning inserts (Java TempTableInsertExpression.ofCorrelated defaults
 	// isOwningTempTable=true for CTE legs): the owning insert cursor snapshots
 	// its table in its continuation, which lets the recursive union resume
@@ -322,9 +396,12 @@ func (t *cascadesTranslator) translateRecursiveCTE(c *logical.LogicalCTE) expres
 		delete(t.cteColumnsScope, c.CTEProducer)
 		t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
 			"recursive CTE seed insert has no exact flowed row: %v", err))
-		return nil
+		return nil, false
 	}
+	return seedInsert, true
+}
 
+func (t *cascadesTranslator) registerRecursiveTempScan(c *logical.LogicalCTE, scanAlias values.CorrelationIdentifier, commonRow *values.RecordType, tempFields []values.Field) bool {
 	// The self-reference temp table carries the COMMON CTE row. Thus a
 	// recursive join leg anchors on the same exact contract that both inserts
 	// publish (RFC-077 7.6).
@@ -333,10 +410,14 @@ func (t *cascadesTranslator) translateRecursiveCTE(c *logical.LogicalCTE) expres
 		delete(t.cteColumnsScope, c.CTEProducer)
 		t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
 			"recursive CTE temp scan has no exact row type: %v", err))
-		return nil
+		return false
 	}
 	t.cteExprScope[c.CTEProducer] = tempScan
 	t.cteColumnsScope[c.CTEProducer] = tempFields
+	return true
+}
+
+func (t *cascadesTranslator) translateRecursiveTerm(c *logical.LogicalCTE, recursiveBranches []logical.LogicalOperator) expressions.RelationalExpression {
 	var recursiveExpr expressions.RelationalExpression
 	if len(recursiveBranches) == 1 {
 		recursiveExpr = t.translateOp(recursiveBranches[0])
@@ -345,25 +426,25 @@ func (t *cascadesTranslator) translateRecursiveCTE(c *logical.LogicalCTE) expres
 	}
 	delete(t.cteExprScope, c.CTEProducer)
 	delete(t.cteColumnsScope, c.CTEProducer)
-	if recursiveExpr == nil {
-		return nil
-	}
+	return recursiveExpr
+}
 
-	// Normalize the recursive leg's output columns to the temporary table's
-	// schema (outCols), which the seed's names define. The recursive branch often uses
-	// qualified column references (e.g. SELECT b.id, b.parent) which produce
-	// datum keys like "B.ID"; without this normalization the outer query (and
-	// DFS recursion) can't find the expected columns, yielding NULL for every row.
-	//
-	// The temp table is keyed under outCols so it agrees with the recursive
-	// predicates, which read the seed's columns (the source-name reverse-map
-	// has been retired). recursiveRemapValues never persists a qualified key:
-	// each read is FieldValue{Field: <bare>, Child: QOV(<qualifier>)} — it reads
-	// the qualified datum key ("B.ID") while projectionColumnName returns the BARE
-	// field, so the qualified key (which would collide with the next recursion
-	// level's same-qualified join side and stall the recursion one level early) is
-	// never copied in.
-	recCols := extractOuterProjectionColumns(recursiveBranches[0])
+// Normalize the recursive leg's output columns to the temporary table's
+// schema (outCols), which the seed's names define. The recursive branch often uses
+// qualified column references (e.g. SELECT b.id, b.parent) which produce
+// datum keys like "B.ID"; without this normalization the outer query (and
+// DFS recursion) can't find the expected columns, yielding NULL for every row.
+//
+// The temp table is keyed under outCols so it agrees with the recursive
+// predicates, which read the seed's columns (the source-name reverse-map
+// has been retired). recursiveRemapValues never persists a qualified key:
+// each read is FieldValue{Field: <bare>, Child: QOV(<qualifier>)} — it reads
+// the qualified datum key ("B.ID") while projectionColumnName returns the BARE
+// field, so the qualified key (which would collide with the next recursion
+// level's same-qualified join side and stall the recursion one level early) is
+// never copied in.
+func (t *cascadesTranslator) fitRecursiveLegToCommonRow(recursiveExpr expressions.RelationalExpression, recursiveBranch logical.LogicalOperator, outCols []string, commonRow *values.RecordType) expressions.RelationalExpression {
+	recCols := extractOuterProjectionColumns(recursiveBranch)
 	if len(outCols) > 0 && len(recCols) > 0 && len(outCols) == len(recCols) {
 		recursiveExpr = t.normalizeRecursiveLegToOutputRow(recursiveExpr, commonRow)
 		if recursiveExpr == nil {
@@ -380,7 +461,10 @@ func (t *cascadesTranslator) translateRecursiveCTE(c *logical.LogicalCTE) expres
 			return nil
 		}
 	}
+	return recursiveExpr
+}
 
+func (t *cascadesTranslator) recursiveLegInsert(recursiveExpr expressions.RelationalExpression, insertAlias values.CorrelationIdentifier) (*expressions.TempTableInsertExpression, bool) {
 	// Wrap recursive leg in TempTableInsert.
 	recursiveRef := expressions.InitialOf(recursiveExpr)
 	recursiveInsert, err := expressions.NewTempTableInsertExpression(
@@ -389,9 +473,17 @@ func (t *cascadesTranslator) translateRecursiveCTE(c *logical.LogicalCTE) expres
 	if err != nil {
 		t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
 			"recursive CTE recursive insert has no exact flowed row: %v", err))
-		return nil
+		return nil, false
 	}
+	return recursiveInsert, true
+}
 
+func (t *cascadesTranslator) buildRecursiveUnion(
+	c *logical.LogicalCTE,
+	distinct bool,
+	seedInsert, recursiveInsert *expressions.TempTableInsertExpression,
+	scanAlias, insertAlias values.CorrelationIdentifier,
+) (*expressions.RecursiveUnionExpression, bool) {
 	// Build RecursiveUnionExpression.
 	seedInsertRef := expressions.InitialOf(seedInsert)
 	recursiveInsertRef := expressions.InitialOf(recursiveInsert)
@@ -408,7 +500,8 @@ func (t *cascadesTranslator) translateRecursiveCTE(c *logical.LogicalCTE) expres
 		strategy = expressions.TraversalPostorder
 	}
 	var recUnion *expressions.RecursiveUnionExpression
-	if union.Distinct {
+	var err error
+	if distinct {
 		recUnion, err = expressions.NewRecursiveUnionExpressionDistinct(
 			expressions.ForEachQuantifier(seedInsertRef),
 			expressions.ForEachQuantifier(recursiveInsertRef),
@@ -426,9 +519,14 @@ func (t *cascadesTranslator) translateRecursiveCTE(c *logical.LogicalCTE) expres
 	if err != nil {
 		t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
 			"recursive CTE branches have no exact common result row: %v", err))
-		return nil
+		return nil, false
 	}
+	return recUnion, true
+}
 
+// publishRecursiveCTE registers the finished union for the CTE name and
+// translates the Main query over it.
+func (t *cascadesTranslator) publishRecursiveCTE(c *logical.LogicalCTE, recUnion *expressions.RecursiveUnionExpression, commonRow *values.RecordType, mainCols []string) expressions.RelationalExpression {
 	// The column-alias list renames the finished union for the Main query, as
 	// translateCTE's renaming Project does for a non-recursive body.
 	var cteResult expressions.RelationalExpression = recUnion
