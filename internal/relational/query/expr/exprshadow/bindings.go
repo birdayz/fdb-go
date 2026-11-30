@@ -312,9 +312,9 @@ func checkCall(ctx antlr.ParserRuleContext, e ast.Expr, text string) {
 	if len(sites) == 0 && len(asts) == 0 {
 		return
 	}
-	start := ctx.GetStart()
-	stream := start.GetInputStream()
-	conv := expr.NewTokenOffsets(stream)
+	d := streamOf(ctx)
+	stream := d.stream
+	conv := d.offsets()
 	byOff := make(map[int]antlr.Token, len(terminals))
 	for _, t := range terminals {
 		byOff[conv.TokenOffset(t)] = t

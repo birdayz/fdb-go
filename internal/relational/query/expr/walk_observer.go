@@ -39,11 +39,12 @@ func (k WalkKind) String() string {
 }
 
 // WalkResult is what a walk returned: Predicate for WalkKindPredicate, Value
-// for the others, and the error.
+// for the others, and the error. Replay is set on the result Done receives.
 type WalkResult struct {
 	Value     values.Value
 	Predicate predicates.QueryPredicate
 	Err       error
+	Replay    *Replay
 }
 
 // WalkObserver sees every call of the exported entry points, for the
@@ -53,12 +54,22 @@ type WalkResult struct {
 // context is not reported. Walks of other Resolvers, such as a subquery
 // planner's, are reported when they finish.
 //
-// Done runs after the walk, on the walking goroutine, and must not change the
-// result. Fields that must run before the walk (a snapshot of the Resolver's
-// ordinal counter, a recorder around the subquery planner) are added here
-// next to Done by the PR that needs them.
+// Before, when set, runs before the walk and returns state that Done finds in
+// res.Replay.State. Done runs after the walk, on the walking goroutine, and
+// must not change the result; res.Replay lets it run the AST walker on the
+// input of the walk. A recorder around the subquery planner is added here by
+// the PR that walks subqueries.
 type WalkObserver struct {
-	Done func(kind WalkKind, ctx antlrgen.IExpressionContext, res WalkResult)
+	Before func(kind WalkKind, ctx antlrgen.IExpressionContext) any
+	Done   func(kind WalkKind, ctx antlrgen.IExpressionContext, res WalkResult)
+}
+
+func (o *WalkObserver) before(r *Resolver, kind WalkKind, ctx antlrgen.IExpressionContext) *Replay {
+	var state any
+	if o.Before != nil {
+		state = o.Before(kind, ctx)
+	}
+	return r.beginReplay(state)
 }
 
 var walkObserver atomic.Pointer[WalkObserver]
@@ -81,8 +92,10 @@ func (r *Resolver) observeValue(o *WalkObserver, kind WalkKind, ctx antlrgen.IEx
 	if ctx == nil {
 		return walk(ctx)
 	}
+	rp := o.before(r, kind, ctx)
 	v, err := walk(ctx)
-	o.Done(kind, ctx, WalkResult{Value: v, Err: err})
+	rp.Ordinal = r.nextOrdinal
+	o.Done(kind, ctx, WalkResult{Value: v, Err: err, Replay: rp})
 	return v, err
 }
 
@@ -91,7 +104,9 @@ func (r *Resolver) observePredicate(o *WalkObserver, ctx antlrgen.IExpressionCon
 	if ctx == nil {
 		return r.walkPredicateEntry(ctx)
 	}
+	rp := o.before(r, WalkKindPredicate, ctx)
 	p, err := r.walkPredicateEntry(ctx)
-	o.Done(WalkKindPredicate, ctx, WalkResult{Predicate: p, Err: err})
+	rp.Ordinal = r.nextOrdinal
+	o.Done(WalkKindPredicate, ctx, WalkResult{Predicate: p, Err: err, Replay: rp})
 	return p, err
 }

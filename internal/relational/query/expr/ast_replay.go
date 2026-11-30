@@ -1,0 +1,97 @@
+package expr
+
+import (
+	"slices"
+
+	"fdb.dev/internal/relational/ast"
+	"fdb.dev/internal/relational/query/semantic"
+)
+
+// Hit is one AST node the AST walker dispatched during a replay: its family and
+// the position it was walked in.
+type Hit struct {
+	Family string
+	Pos    string
+}
+
+// hit reports a dispatched node to the replay that traces the walk. A walk with
+// no trace, which is every production walk, pays a nil check.
+func (r *Resolver) hit(f astFamily, pos walkPos) {
+	if r.trace != nil {
+		r.trace(Hit{Family: string(f), Pos: pos.String()})
+	}
+}
+
+func (p walkPos) String() string {
+	switch p {
+	case posPredicate:
+		return "predicate"
+	case posProjection:
+		return "projection"
+	case posOperand:
+		return "operand"
+	}
+	return "unknown"
+}
+
+// Replay is what the differential harness needs to run the AST walker on the
+// input of one observed ANTLR walk: the state of the Resolver before it. The
+// replay runs on a fresh Resolver over the same analyzer and scope, with the
+// positional-parameter counter and the macro parameters the walk started from,
+// so the observed Resolver is never touched. The function catalog is not
+// carried: the observed Resolver builds it lazily, and reading it here would
+// race with that build when tests share one Resolver across parallel
+// subtests. The families that need a catalog take it race-free when they are
+// ported.
+type Replay struct {
+	// State is what WalkObserver.Before returned for the walk.
+	State any
+	// Ordinal is the Resolver's positional-parameter counter after the walk.
+	Ordinal int
+
+	analyzer      *semantic.Analyzer
+	scope         *semantic.Scope
+	ordinalBefore int
+	macroParams   []macroParam
+}
+
+// beginReplay snapshots r before a walk.
+func (r *Resolver) beginReplay(state any) *Replay {
+	return &Replay{
+		State: state, analyzer: r.analyzer, scope: r.scope,
+		ordinalBefore: r.nextOrdinal, macroParams: slices.Clone(r.macroParams),
+	}
+}
+
+// ReplayResult is an AST walk's WalkResult, the counter after it, and the nodes
+// it dispatched.
+type ReplayResult struct {
+	WalkResult
+	Ordinal int
+	Hits    []Hit
+}
+
+// Run walks e, the AST expression of the observed call, with the entry point
+// that kind names, on bindings b and the token table of its text. The walk of
+// a kind the AST walker has no entry point for fails with a *NotPortedError.
+func (p *Replay) Run(kind WalkKind, e ast.Expr, b *Bindings, tokens *ast.Tokens) ReplayResult {
+	r := &Resolver{
+		analyzer: p.analyzer, scope: p.scope,
+		nextOrdinal: p.ordinalBefore, macroParams: slices.Clone(p.macroParams),
+		bindings: b, tokens: tokens,
+	}
+	var out ReplayResult
+	r.trace = func(h Hit) { out.Hits = append(out.Hits, h) }
+	switch kind {
+	case WalkKindPredicate:
+		out.Predicate, out.Err = r.WalkPredicateAST(e)
+	case WalkKindExpression:
+		out.Value, out.Err = r.WalkExpressionAST(e)
+	case WalkKindProjection:
+		out.Value, out.Err = r.WalkExpressionForProjectionAST(e)
+	default:
+		out.Err = &NotPortedError{Family: "macro-body", Node: "WalkMacroBody"}
+	}
+	out.Ordinal = r.nextOrdinal
+	return out
+}

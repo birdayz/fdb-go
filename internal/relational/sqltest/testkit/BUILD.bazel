@@ -84,6 +84,7 @@ go_library(
         "//internal/relational/fleet",
         "//internal/relational/keyspace",
         "//internal/relational/metadata",
+        "//internal/relational/query/expr/exprshadow",
         "//internal/relational/relapi",
         "//internal/testinstruments/querycensus",
         "//pkg/fdbgo/fdb",

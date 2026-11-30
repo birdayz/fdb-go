@@ -14,9 +14,11 @@
 package exprshadow
 
 import (
+	"flag"
 	"fmt"
 	"os"
 	"sync"
+	"testing"
 
 	"github.com/antlr4-go/antlr/v4"
 
@@ -48,9 +50,56 @@ func Enabled() bool {
 // _test.go file.
 func Install() {
 	if Enabled() {
-		expr.SetWalkObserverForTesting(&expr.WalkObserver{Done: observe})
+		expr.SetWalkObserverForTesting(&expr.WalkObserver{Before: beforeWalk, Done: observe})
 		expr.SetBindingsObserverForTesting(&expr.BindingsObserver{Bound: bindingBound, Released: bindingReleased})
 	}
+}
+
+// Run is Wrap over m.Run, for a TestMain: os.Exit(exprshadow.Run(m, name, n)).
+func Run(m *testing.M, name string, minFamilyHits int) int {
+	return Wrap(name, minFamilyHits, m.Run)
+}
+
+// Wrap installs the harness (unless the knob is off), runs the test binary's
+// tests through run, and then reports: the tallies go to standard error and to
+// the artifact name, and a failed floor turns a passing exit code into 1. The
+// floors are FloorFailures and, when minFamilyHits is positive and the binary
+// runs all its tests, every ported family reached at least that often by each
+// entry kind that has compared calls.
+func Wrap(name string, minFamilyHits int, run func() int) int {
+	Install()
+	code := run()
+	if !Enabled() {
+		return code
+	}
+	rep := Snapshot()
+	fmt.Fprint(os.Stderr, rep.String())
+	if err := rep.WriteArtifact(name); err != nil {
+		fmt.Fprintf(os.Stderr, "exprshadow: write artifact: %v\n", err)
+		code = max(code, 1)
+	}
+	msg := rep.FloorFailures()
+	if minFamilyHits > 0 && !Filtered() {
+		if fam := rep.Shadow.FamilyFloorFailures(minFamilyHits); fam != "" {
+			msg += fam
+		}
+	}
+	if msg != "" {
+		fmt.Fprint(os.Stderr, msg)
+		code = max(code, 1)
+	}
+	return code
+}
+
+// Filtered reports whether the test binary runs a subset of its tests
+// (-test.run or -test.skip), over which a corpus floor is not meaningful.
+func Filtered() bool {
+	for _, name := range []string{"test.run", "test.skip"} {
+		if f := flag.Lookup(name); f != nil && f.Value.String() != "" {
+			return true
+		}
+	}
+	return false
 }
 
 // Uninstall removes the observer. The tallies are kept until Reset.
@@ -84,15 +133,16 @@ var (
 	examples = map[Outcome][]Example{}
 )
 
-// observe is the walker observer: pair the call and tally the outcome. The
-// result is not compared yet; the AST walker lands in a later PR.
-func observe(kind expr.WalkKind, ctx antlrgen.IExpressionContext, _ expr.WalkResult) {
+// observe is the walker observer: pair the call, tally the outcome, and for a
+// paired call compare the AST walker's result with the observed one (shadow.go).
+func observe(kind expr.WalkKind, ctx antlrgen.IExpressionContext, res expr.WalkResult) {
 	e, outcome := Pair(ctx)
 	key := cellKey{kind: kind, outcome: outcome}
 	if e != nil {
 		key.astKind = kindName(e)
-		if text, ok := TextOf(ctx); ok {
-			checkCall(ctx, e, text)
+		if d := streamOf(ctx); d != nil {
+			checkCall(ctx, e, d.text)
+			shadowCall(kind, e, d.text, d.tokensOf(), res)
 		}
 	}
 	var ex *Example
@@ -135,4 +185,6 @@ func Reset() {
 	clear(cells)
 	clear(examples)
 	resetBindings()
+	resetShadow()
+	resetStreams()
 }

@@ -53,7 +53,7 @@ func (r *Resolver) walkTextFunction(name string, typ predicates.ComparisonType, 
 	}
 	comparison := predicates.Comparison{Type: typ, Operand: args[1], TextStrictPrefix: true, TextTokenizerName: recordlayer.DefaultTextTokenizerName}
 	if typ == predicates.ComparisonTextContainsAllWithin {
-		distanceValue, _ := specialize(args[2])
+		distanceValue, _ := r.specialize(args[2])
 		distance, ok := values.EvaluateConstant(distanceValue)
 		if !ok {
 			return nil, api.NewErrorf(api.ErrCodeCannotConvertType, "%s distance must be an integer constant", name)
@@ -76,7 +76,7 @@ func (r *Resolver) walkTextFunction(name string, typ predicates.ComparisonType, 
 		}
 	}
 	if len(args) == arity+1 {
-		tokenizerValue, _ := specialize(args[arity])
+		tokenizerValue, _ := r.specialize(args[arity])
 		tokenizer, ok := values.EvaluateConstant(tokenizerValue)
 		if !ok {
 			return nil, api.NewErrorf(api.ErrCodeCannotConvertType, "%s tokenizer must be a constant STRING", name)

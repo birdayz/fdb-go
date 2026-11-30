@@ -13,6 +13,8 @@ go_library(
         "compare.go",
         "install.go",
         "report.go",
+        "shadow.go",
+        "streams.go",
     ],
     importpath = "fdb.dev/internal/relational/query/expr/exprshadow",
     visibility = ["//:__subpackages__"],
@@ -35,6 +37,7 @@ go_test(
         "bridge_test.go",
         "compare_test.go",
         "install_test.go",
+        "shadow_test.go",
     ],
     embed = [":exprshadow"],
     deps = [

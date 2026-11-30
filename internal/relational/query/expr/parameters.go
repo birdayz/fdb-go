@@ -80,15 +80,25 @@ func PinConstants(v values.Value) {
 	})
 }
 
+// specialize is the package-level specialize for a resolver without a bindings
+// table, and Bindings.Specialize for one with a table: the AST walker reads the
+// statement's table where the ANTLR walker reads the token-keyed global.
+func (r *Resolver) specialize(v values.Value) (values.Value, bool) {
+	if r.bindings != nil {
+		return r.bindings.Specialize(v)
+	}
+	return specialize(v)
+}
+
 // specializeCrossTypeComparands pins numeric cross-type comparands, which the
 // SARG coercions rewrite from their value; STRING-to-ENUM/UUID promotes at run time.
-func specializeCrossTypeComparands(left, right values.Value) (values.Value, values.Value) {
+func (r *Resolver) specializeCrossTypeComparands(left, right values.Value) (values.Value, values.Value) {
 	lt, rt := left.Type(), right.Type()
 	if lt == nil || rt == nil || lt.Code() == rt.Code() || sharesIntegerWireEncoding(lt.Code(), rt.Code()) ||
 		!isNumericTypeCode(lt.Code()) || !isNumericTypeCode(rt.Code()) {
 		return left, right
 	}
-	left, _ = specialize(left)
-	right, _ = specialize(right)
+	left, _ = r.specialize(left)
+	right, _ = r.specialize(right)
 	return left, right
 }

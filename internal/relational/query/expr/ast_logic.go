@@ -1,0 +1,165 @@
+package expr
+
+import (
+	"errors"
+	"fmt"
+
+	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
+	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
+	"fdb.dev/internal/relational/ast"
+)
+
+// walkPredicateAST is walkPredicate.
+func (r *Resolver) walkPredicateAST(e ast.Expr) (predicates.QueryPredicate, error) {
+	if e == nil {
+		return nil, fmt.Errorf("expr.WalkPredicate: nil context")
+	}
+	switch c := e.(type) {
+	case *ast.UnaryExpr:
+		r.hit(famLogic, posPredicate)
+		child, err := r.walkPredicateAST(c.Operand())
+		if err != nil {
+			return nil, err
+		}
+		return r.ResolveNot(child), nil
+	case *ast.BinaryExpr:
+		switch {
+		case isLogicOp(c.Op()):
+			return r.walkLogicalAST(c, posPredicate)
+		case isComparisonOp(c.Op()):
+			return r.walkBinaryComparisonAST(c, posPredicate)
+		}
+	case *ast.IsExpr, *ast.InExpr, *ast.LikeExpr, *ast.BetweenExpr:
+		return nil, notPorted(famPredicate, e)
+	case *ast.ExistsExpr:
+		return nil, notPorted(famSubquery, e)
+	case *ast.ParenExpr:
+		// A parenthesised predicate: try the predicate recursion first, and fall
+		// back to the value path when the inside is not predicate-shaped.
+		r.hit(famParen, posPredicate)
+		inner, err := r.walkPredicateAST(c.Inner())
+		if err == nil {
+			return inner, nil
+		}
+		if isNotPorted(err) {
+			return nil, err
+		}
+	}
+	v, err := r.walkAtomAST(e)
+	if err != nil {
+		return nil, err
+	}
+	return r.liftValueToPredicate(v)
+}
+
+func isNotPorted(err error) bool {
+	var np *NotPortedError
+	return errors.As(err, &np)
+}
+
+// walkNotValueAST is the NOT arm of walkExpressionInner.
+func (r *Resolver) walkNotValueAST(c *ast.UnaryExpr, pos walkPos) (values.Value, error) {
+	r.hit(famLogic, pos)
+	// NOT over a bare boolean value is a NotValue, so a value set reaches
+	// through it; the atom is walked once, as the predicate path would walk it.
+	if atom := bareValueAtomAST(c.Operand()); atom != nil {
+		v, err := r.walkAtomAST(atom)
+		if err != nil {
+			return nil, err
+		}
+		lifted, err := r.liftValueToPredicate(v)
+		if err != nil {
+			return nil, err
+		}
+		if _, isPredicate := v.(*predicateValue); !isPredicate {
+			return values.NewNotValue(v), nil
+		}
+		return &predicateValue{pred: r.ResolveNot(lifted)}, nil
+	}
+	child, err := r.walkPredicateAST(c.Operand())
+	if err != nil {
+		return nil, err
+	}
+	return &predicateValue{pred: r.ResolveNot(child)}, nil
+}
+
+// bareValueAtomAST is bareValueAtom: e when it is an atom that is a bare value,
+// and nil for a comparison, a parenthesised or record expression, and every
+// expression that is not an atom.
+func bareValueAtomAST(e ast.Expr) ast.Expr {
+	switch x := e.(type) {
+	case *ast.BinaryExpr:
+		if isLogicOp(x.Op()) || isComparisonOp(x.Op()) {
+			return nil
+		}
+		return e
+	case *ast.UnaryExpr, *ast.IsExpr, *ast.InExpr, *ast.LikeExpr, *ast.BetweenExpr, *ast.ExistsExpr,
+		*ast.ParenExpr, *ast.RecordConstructorExpr, *ast.KeywordExpr:
+		return nil
+	case nil:
+		return nil
+	}
+	return e
+}
+
+// walkLogicalAST is walkLogicalExpression: a left-associative chain is
+// flattened on the fly when the left side is already the same kind.
+func (r *Resolver) walkLogicalAST(b *ast.BinaryExpr, pos walkPos) (predicates.QueryPredicate, error) {
+	r.hit(famLogic, pos)
+	left, err := r.walkPredicateAST(b.Left())
+	if err != nil {
+		return nil, err
+	}
+	right, err := r.walkPredicateAST(b.Right())
+	if err != nil {
+		return nil, err
+	}
+	switch b.Op() {
+	case ast.OpAnd:
+		return r.ResolveAnd(flattenAnd(left, right)...), nil
+	case ast.OpOr:
+		return r.ResolveOr(flattenOr(left, right)...), nil
+	}
+	// a XOR b is (a OR b) AND NOT (a AND b), exact under Kleene 3VL.
+	or := r.ResolveOr(flattenOr(left, right)...)
+	and := r.ResolveAnd(flattenAnd(left, right)...)
+	return r.ResolveAnd(or, r.ResolveNot(and)), nil
+}
+
+// walkBinaryComparisonAST is walkBinaryComparison.
+func (r *Resolver) walkBinaryComparisonAST(b *ast.BinaryExpr, pos walkPos) (predicates.QueryPredicate, error) {
+	r.hit(famComparison, pos)
+	op := comparisonTypeOfAST(b.Op())
+	// The nullable-array mode (walkMode.allowNullArrayElements) belongs to the
+	// array constructor, which the AST walker does not walk yet.
+	mode := walkMode{pos: posOperand}
+	left, err := r.walkFunctionOperandAST(b.Left(), mode)
+	if err != nil {
+		return nil, err
+	}
+	right, err := r.walkFunctionOperandAST(b.Right(), mode)
+	if err != nil {
+		return nil, err
+	}
+	return r.ResolveComparison(op, left, right)
+}
+
+func comparisonTypeOfAST(op ast.BinaryOp) predicates.ComparisonType {
+	switch op {
+	case ast.OpNeq:
+		return predicates.ComparisonNotEquals
+	case ast.OpLt:
+		return predicates.ComparisonLessThan
+	case ast.OpLte:
+		return predicates.ComparisonLessThanOrEq
+	case ast.OpGt:
+		return predicates.ComparisonGreaterThan
+	case ast.OpGte:
+		return predicates.ComparisonGreaterThanEq
+	case ast.OpIsDistinctFrom:
+		return predicates.ComparisonIsDistinctFrom
+	case ast.OpIsNotDistinctFrom:
+		return predicates.ComparisonNotDistinctFrom
+	}
+	return predicates.ComparisonEquals
+}

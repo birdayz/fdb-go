@@ -25,5 +25,12 @@ func TestMain(m *testing.M) {
 		fmt.Fprint(os.Stderr, msg)
 		code = 1
 	}
+	// Every ported family is walked by the AST walker, in every entry kind these
+	// tests call, at least minFamilyHits times. A -test.run subset has no floor.
+	const minFamilyHits = 5
+	if msg := rep.Shadow.FamilyFloorFailures(minFamilyHits); msg != "" && !exprshadow.Filtered() {
+		fmt.Fprint(os.Stderr, msg)
+		code = 1
+	}
 	os.Exit(code)
 }

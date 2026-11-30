@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
+	"fdb.dev/internal/relational/ast"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/semantic"
 )
@@ -81,6 +82,13 @@ type Resolver struct {
 	subqueryPlanner SubqueryPlanner
 	// macroParams binds a macro body's parameter names while it is resolved.
 	macroParams []macroParam
+	// bindings and tokens are the statement's offset-keyed bindings and token
+	// table, which only the AST walker reads (SetBindings, SetTokens). With no
+	// table, pins go to the token-keyed globals as they do for the ANTLR walker.
+	bindings *Bindings
+	tokens   *ast.Tokens
+	// trace, when set, sees each AST node the AST walker dispatches.
+	trace func(Hit)
 }
 
 type macroParam struct {
@@ -101,6 +109,15 @@ func (r *Resolver) SetMacroParameters(names []semantic.Identifier, vals []values
 		r.macroParams = append(r.macroParams, macroParam{names[i], vals[i]})
 	}
 }
+
+// SetBindings makes the AST walker read the statement's bound parameters and
+// runtime constants from b by byte offset, and pin through b. The ANTLR walker
+// ignores it.
+func (r *Resolver) SetBindings(b *Bindings) { r.bindings = b }
+
+// SetTokens gives the AST walker the token table of the statement's text, from
+// which it reads the spelling of a literal that an error message quotes.
+func (r *Resolver) SetTokens(t *ast.Tokens) { r.tokens = t }
 
 // SetSubqueryPlanner installs a callback that builds logical plans for
 // EXISTS subqueries. Must be called before WalkPredicate if EXISTS

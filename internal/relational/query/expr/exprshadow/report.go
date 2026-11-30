@@ -27,13 +27,15 @@ type Report struct {
 	// Bindings is the binding replay: the token-keyed and the offset-keyed
 	// bindings compared (bindings.go).
 	Bindings BindingReport
+	// Shadow is the AST walker's comparison with the ANTLR walker (shadow.go).
+	Shadow ShadowReport
 }
 
 // Snapshot returns the tallies so far.
 func Snapshot() Report {
 	mu.Lock()
 	defer mu.Unlock()
-	r := Report{Examples: map[Outcome][]Example{}, Bindings: bindingSnapshot()}
+	r := Report{Examples: map[Outcome][]Example{}, Bindings: bindingSnapshot(), Shadow: shadowSnapshot()}
 	for k, n := range cells {
 		r.Cells = append(r.Cells, Cell{Kind: k.kind, Outcome: k.outcome, ASTKind: k.astKind, N: n})
 	}
@@ -114,12 +116,21 @@ func (r Report) Summary() string {
 	return b.String()
 }
 
+func (r Report) pairedByKind() map[expr.WalkKind]int {
+	out := map[expr.WalkKind]int{}
+	for _, k := range allKinds {
+		out[k] = r.CountKind(k, Paired)
+	}
+	return out
+}
+
 // String renders the Summary, the paired calls per entry kind and AST
 // expression kind, and the unpaired examples.
 func (r Report) String() string {
 	var b strings.Builder
 	b.WriteString(r.Summary())
 	b.WriteString(r.Bindings.String())
+	b.WriteString(r.Shadow.String(r.pairedByKind()))
 	b.WriteString("paired, per entry kind and AST expression kind:\n")
 	for _, c := range r.Cells {
 		if c.Outcome == Paired {
@@ -162,7 +173,8 @@ func (r Report) Dump(t testing.TB, name string) {
 // floor: every walker call pairs with an AST expression. So no call may have
 // NoSpanMatch (its text lowers but no expression has its span), NoAST (the AST
 // does not model its text), Fragment (no AST entry point takes its fragment) or
-// LowerFailed (ParseSQL fails on a full statement).
+// LowerFailed (ParseSQL fails on a full statement). It also fails on any
+// mismatch between the ANTLR walker and the AST walker.
 func (r Report) FloorFailures() string {
 	var msgs []string
 	if n := r.Count(NoSpanMatch); n != 0 {
@@ -178,6 +190,9 @@ func (r Report) FloorFailures() string {
 		msgs = append(msgs, fmt.Sprintf("%d walker calls are on a full statement that ParseSQL fails to lower (not as unsupported syntax)", n))
 	}
 	if msg := r.Bindings.floorFailure(); msg != "" {
+		msgs = append(msgs, msg)
+	}
+	if msg := r.Shadow.floorFailure(); msg != "" {
 		msgs = append(msgs, msg)
 	}
 	if len(msgs) == 0 {

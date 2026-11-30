@@ -74,6 +74,11 @@
 //     itself, its parse subpackage, the ANTLR parser wrapper and relapi (never
 //     query, embedded, catalog, ...); the ast package proper must not import
 //     the parser, the generated parser or ANTLR at all (empty baseline).
+//   - R12 (AST walker free of ANTLR): production files named ast_*.go in
+//     internal/relational/query/expr must not import the generated parser or
+//     ANTLR (empty baseline r12Allow). The rule is by file, as the package
+//     still holds the ANTLR walker; it widens to the whole package when that
+//     walker is deleted. Test files are exempt: they drive the ANTLR walker too.
 package archdeps
 
 import (
@@ -90,7 +95,7 @@ import (
 // Analyzer is the nogo entry point.
 var Analyzer = &analysis.Analyzer{
 	Name: "archdeps",
-	Doc:  "enforces layered architecture import boundaries (R1-R6, L0-L7)",
+	Doc:  "enforces layered architecture import boundaries (R1-R12, L0-L7)",
 	Run:  run,
 }
 
@@ -193,6 +198,14 @@ var (
 	// sqlASTForbiddenInASTPackage is what the pure ast package must never import.
 	sqlASTForbiddenInASTPackage = []string{
 		"fdb.dev/internal/relational/parser",
+		"github.com/antlr4-go/antlr",
+	}
+	// exprWalkerPackage is the expression walker's package; its production files
+	// named exprASTFilePrefix* are the AST walker (R12).
+	exprWalkerPackage = "fdb.dev/internal/relational/query/expr"
+	exprASTFilePrefix = "ast_"
+	r12ForbiddenRoots = []string{
+		"fdb.dev/internal/relational/parser/gen",
 		"github.com/antlr4-go/antlr",
 	}
 	// relationalHarnessRoots are test/conformance harness subtrees under
@@ -338,12 +351,13 @@ var (
 		"internal/fdbgo/client/tx_metrics.go":   {"go.opentelemetry.io/otel/trace": true},
 		"pkg/fdbgo/fdb/database_options.go":     {"go.opentelemetry.io/otel/trace": true},
 	}
-	l0Allow = map[string]map[string]bool{}
-	l3Allow = map[string]map[string]bool{}
-	l6Allow = map[string]map[string]bool{}
-	r7Allow = map[string]map[string]bool{}
-	r8Allow = map[string]map[string]bool{}
-	r9Allow = map[string]map[string]bool{}
+	l0Allow  = map[string]map[string]bool{}
+	l3Allow  = map[string]map[string]bool{}
+	l6Allow  = map[string]map[string]bool{}
+	r7Allow  = map[string]map[string]bool{}
+	r8Allow  = map[string]map[string]bool{}
+	r9Allow  = map[string]map[string]bool{}
+	r12Allow = map[string]map[string]bool{}
 )
 
 func run(pass *analysis.Pass) (any, error) {
@@ -402,6 +416,7 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 			checkEmbeddedBoundaries(pass, spec, pkgPath, filename, imp)
 			checkSQLASTIsolation(pass, spec, pkgPath, imp, isTest)
+			checkExprASTWalker(pass, spec, pkgPath, filename, imp, isTest)
 			if inL6 && !isTest && withinAny(imp, sqlDriverRoots) && !isFileImportAllowed(l6Allow, filename, imp) {
 				report(pass, spec, "archdeps (L6): relational core/api production package "+pkgPath+" must not import sqldriver package "+imp)
 			}
@@ -456,6 +471,20 @@ func checkSQLASTIsolation(pass *analysis.Pass, spec *ast.ImportSpec, pkgPath, im
 	}
 	if pkgPath == sqlASTPackage && withinAny(imp, sqlASTForbiddenInASTPackage) {
 		report(pass, spec, "archdeps (R10): the ast package must stay free of parser and ANTLR imports, found "+imp)
+	}
+}
+
+// isExprASTWalkerFile reports whether filename is a production file of the AST
+// walker: ast_*.go in the expr package itself (not a subpackage).
+func isExprASTWalkerFile(pkgPath, filename string, isTest bool) bool {
+	return !isTest && pkgPath == exprWalkerPackage && strings.HasPrefix(path.Base(filename), exprASTFilePrefix)
+}
+
+// checkExprASTWalker enforces R12: an AST walker file imports neither the
+// generated parser nor ANTLR.
+func checkExprASTWalker(pass *analysis.Pass, spec *ast.ImportSpec, pkgPath, filename, imp string, isTest bool) {
+	if isExprASTWalkerFile(pkgPath, filename, isTest) && withinAny(imp, r12ForbiddenRoots) && !isFileImportAllowed(r12Allow, filename, imp) {
+		report(pass, spec, "archdeps (R12): AST walker file "+filename+" must not import generated parser or ANTLR package "+imp)
 	}
 }
 

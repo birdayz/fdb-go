@@ -945,6 +945,64 @@ func TestRules(t *testing.T) {
 			want:     0,
 		},
 
+		// R12: AST walker files are free of the generated parser and ANTLR
+		{
+			name:     "R12 expr ast_ file importing generated parser fails",
+			pkgPath:  "fdb.dev/internal/relational/query/expr",
+			filename: "internal/relational/query/expr/ast_walk.go",
+			src:      srcImporting("expr", "fdb.dev/internal/relational/parser/gen"),
+			want:     1,
+		},
+		{
+			name:     "R12 expr ast_ file importing ANTLR fails",
+			pkgPath:  "fdb.dev/internal/relational/query/expr",
+			filename: "internal/relational/query/expr/ast_atoms.go",
+			src:      srcImporting("expr", "github.com/antlr4-go/antlr/v4"),
+			want:     1,
+		},
+		{
+			name:     "R12 expr ast_ file importing the ast and values passes",
+			pkgPath:  "fdb.dev/internal/relational/query/expr",
+			filename: "internal/relational/query/expr/ast_walk.go",
+			src:      srcImporting("expr", "fdb.dev/internal/relational/ast"),
+			want:     0,
+		},
+		{
+			name:     "R12 expr ast_ file importing the parser wrapper passes",
+			pkgPath:  "fdb.dev/internal/relational/query/expr",
+			filename: "internal/relational/query/expr/ast_walk.go",
+			src:      srcImporting("expr", "fdb.dev/internal/relational/parser"),
+			want:     0,
+		},
+		{
+			name:     "R12 expr legacy walker file importing generated parser passes",
+			pkgPath:  "fdb.dev/internal/relational/query/expr",
+			filename: "internal/relational/query/expr/walk.go",
+			src:      srcImporting("expr", "github.com/antlr4-go/antlr/v4"),
+			want:     0,
+		},
+		{
+			name:     "R12 expr file merely containing ast_ in its name passes",
+			pkgPath:  "fdb.dev/internal/relational/query/expr",
+			filename: "internal/relational/query/expr/walk_ast_helper.go",
+			src:      srcImporting("expr", "fdb.dev/internal/relational/parser/gen"),
+			want:     0,
+		},
+		{
+			name:     "R12 expr ast_ test file importing generated parser passes (test files exempt)",
+			pkgPath:  "fdb.dev/internal/relational/query/expr_test",
+			filename: "internal/relational/query/expr/ast_walk_test.go",
+			src:      srcImporting("expr_test", "fdb.dev/internal/relational/parser/gen"),
+			want:     0,
+		},
+		{
+			name:     "R12 exprshadow ast_ file importing generated parser passes (other package)",
+			pkgPath:  "fdb.dev/internal/relational/query/expr/exprshadow",
+			filename: "internal/relational/query/expr/exprshadow/ast_x.go",
+			src:      srcImporting("exprshadow", "fdb.dev/internal/relational/parser/gen"),
+			want:     0,
+		},
+
 		// External files skipped
 		{
 			name:     "external dependency file skipped",
