@@ -122,6 +122,67 @@ func (t *cascadesTranslator) translateUnnestExistsFilter(
 	join *logical.LogicalJoin,
 	u *logical.LogicalUnnest,
 ) expressions.RelationalExpression {
+	unnestExpr, gatheredHere := t.translateUnnestExistsLeg(f, join, u)
+	if unnestExpr == nil {
+		return nil
+	}
+
+	// Fold the NON-EXISTS WHERE predicates into the unnest SelectExpression,
+	// rewriting unnest-column references to what the inner Explode flows — the
+	// IDENTICAL merge translateFilter performs for a non-EXISTS unnest+WHERE. Only
+	// the non-EXISTS parts (splitNonExistsPredicates) are merged here; the EXISTS
+	// predicate stays out of the unnest select (it references the existential alias,
+	// which the unnest select does not bind) and is threaded by the existential
+	// select below.
+	nonExists := splitNonExistsPredicates(f.Predicate)
+	if len(nonExists) > 0 {
+		merged, ok := t.foldUnnestExistsNonExists(join, u, unnestExpr, nonExists, gatheredHere)
+		if !ok {
+			return nil
+		}
+		unnestExpr = merged
+	}
+	// Record hygiene (B2-B): a verdict-None gather writes a box-leg record no
+	// merge above read (nonExists was empty) — discard it so a shared-node
+	// double-reference can never bake over a stale record. A Bakeable merge
+	// already consumed (deleted) it above, so this is then a no-op.
+	if gatheredHere && t.unnestGatherBoxLegTypes != nil {
+		delete(t.unnestGatherBoxLegTypes, join)
+	}
+
+	innerRef := expressions.InitialOf(unnestExpr)
+	existsSubqueries, ok := t.rebaseUnnestExistsSubqueries(f, join, u, unnestExpr)
+	if !ok {
+		return nil
+	}
+
+	// The unnest ref now owns the WHERE-on-element; the existential select must
+	// thread ONLY the EXISTS predicate(s) — the ExistentialValuePredicate /
+	// NOT(ExistentialValuePredicate) marker that drives the residual semi-join
+	// filter (QOV IS NOT NULL / IS NULL) in the NLJ rule. The NON-EXISTS parts are
+	// already folded into the unnest ref above; re-applying them here (above the
+	// FlatMap) would push the element filter onto the outer scan where the unnest
+	// column does not exist. Carry ONLY the existential markers in the synthesized
+	// filter's Predicate. The existential's outer correlation is sourceAlias(join)
+	// = the unnest's AS/AT alias, which is what the unnest SelectExpression flows up.
+	existsPreds := extractExistsPredicates(f.Predicate)
+	existsOnly := &logical.LogicalFilter{
+		Input:            join,
+		Predicate:        andOf(existsPreds),
+		ExistsSubqueries: existsSubqueries,
+		ScalarSubqueries: f.ScalarSubqueries,
+	}
+	return t.buildExistentialSelect(existsOnly, innerRef, nil)
+}
+
+// translateUnnestExistsLeg lowers the unnest leg of translateUnnestExistsFilter
+// and reports whether the existential gather ran for it. The translator state
+// the lowering reads is saved and restored here.
+func (t *cascadesTranslator) translateUnnestExistsLeg(
+	f *logical.LogicalFilter,
+	join *logical.LogicalJoin,
+	u *logical.LogicalUnnest,
+) (expressions.RelationalExpression, bool) {
 	// Lower the unnest leg (validates the array field; records a faithful
 	// diagnostic + returns nil for an invalid unnest, e.g. AT-on-a-non-array).
 	// unnestUnderExistential is set so unnestExistsSeedSafe applies the single-alias
@@ -163,132 +224,188 @@ func (t *cascadesTranslator) translateUnnestExistsFilter(
 	t.unnestBoxLegConjunct = prevOuterConj
 	gatheredHere := t.unnestExistentialGatherOK
 	t.unnestExistentialGatherOK = prevGatherOK
-	if unnestExpr == nil {
-		return nil
-	}
+	return unnestExpr, gatheredHere
+}
 
-	// Fold the NON-EXISTS WHERE predicates into the unnest SelectExpression,
-	// rewriting unnest-column references to what the inner Explode flows — the
-	// IDENTICAL merge translateFilter performs for a non-EXISTS unnest+WHERE. Only
-	// the non-EXISTS parts (splitNonExistsPredicates) are merged here; the EXISTS
-	// predicate stays out of the unnest select (it references the existential alias,
-	// which the unnest select does not bind) and is threaded by the existential
-	// select below.
-	nonExists := splitNonExistsPredicates(f.Predicate)
-	if len(nonExists) > 0 {
-		sel, ok := unnestExpr.(*expressions.SelectExpression)
-		if !ok {
-			return nil
-		}
-		merged := append([]predicates.QueryPredicate{}, sel.GetPredicates()...)
-		// An ADMITTED Bakeable box conjunct bakes over the
-		// gather's RECORDED legTypes — the FUNCTIONAL twin of the non-EXISTS
-		// WHERE-merge arm's record handling in translateFilter, with EXISTS-context adaptations (the gatheredHere
-		// guard — EXISTS admission can hold while the gather was
-		// enclosure-skipped, which the WHERE path has no gate for — and the
-		// multi-`nonExists`-pred iteration appending to `merged`). The gather recorded its box-leg types;
-		// each conjunct bakes onto its buried window
-		// (ofOrdinal(QOV($BOX), leafOffset+idx)), consume-once (delete on read
-		// so a shared-node retranslation whose gather declined can never bake
-		// over a stale record), with the predicateRefsBuriedLeg loud assert
-		// behind it (the verdict guaranteed bakeability; a survivor would
-		// strand as a silent-NULL name read — loud internal error instead).
-		bj, isInnerCluster := join.Left.(*logical.LogicalJoin)
-		isInnerCluster = isInnerCluster && bj.Kind == logical.JoinInner
-		// Element-rewritten non-EXISTS conjuncts — the shared input BOTH gathered-bake
-		// arms fold; only the legTypes differ (box RECORDED vs INNER RE-DERIVED).
-		rewritten := make([]predicates.QueryPredicate, 0, len(nonExists))
-		for _, p := range nonExists {
-			rewritten = append(rewritten, rewriteUnnestPredicate(p, u))
-		}
-		// seedWindowed: the gather ACTUALLY ran and produced the positional ordinal seed
-		// (vs an ANCHORED name-model binary seed — the gather was prevEnclosure-skipped
-		// while EXISTS admission still held). The box arm gets this proof for free from
-		// its recorded map (written only when the gather ran); the INNER arm re-derives
-		// its windows, so it MUST check the seed directly — else it bakes the conjunct
-		// over an anchored seed and the leg ref strands unbound → 0 rows (review-caught:
-		// the enclosed-CTE-leg regression, this cluster used as a name-model CTE leg).
-		seedWindowed, _ := windowedOrdinalSeed(sel)
-		if isSpineLink(join.Left, u) {
-			// A spine link's select is the chained one, exactly as without the
-			// EXISTS beside these conjuncts.
-			for _, p := range rewritten {
-				baked, ok := t.chainedSpineConjunct(join, sel, p)
-				if !ok {
-					return nil
-				}
-				merged = append(merged, baked)
-			}
-		} else if recorded, hasRecord := t.unnestGatherBoxLegTypes[join]; hasRecord && gatheredHere {
-			delete(t.unnestGatherBoxLegTypes, join)
-			toMerge, drift := bakeGatedJoinPredicatesChecked(rewritten, recorded)
-			if drift {
-				t.setTranslateErr(api.NewErrorf(api.ErrCodeInternalError,
-					"box-leg conjunct reference survived the merge bake unbaked (verdict/bake drift)"))
-				return nil
-			}
-			merged = append(merged, toMerge...)
-		} else if isInnerCluster && gatheredHere && seedWindowed {
-			// E-1b: an ADMITTED INNER flat cluster (verdict None or a
-			// Bakeable leg conjunct) whose gather PRODUCED THE WINDOWED SEED bakes the
-			// conjunct IN-SELECT over the cluster's leg windows — RE-DERIVED on the spot
-			// via gatedJoinLegTypes (the WHERE path's channel), NOT the box's
-			// recorded/consume-once machinery: the flat cluster's top-level legs are
-			// re-derivable, so no record is needed. A conjunct on the ELEMENT rides
-			// rewriteUnnestPredicate (no leg ref, so the bake leaves it, its element
-			// already rewritten). The seedWindowed guard is load-bearing: without it an
-			// enclosure-skipped anchored seed bakes the conjunct over unbound legs.
-			legTypes := t.gatedJoinLegTypes(bj)
-			toMerge, drift := bakeGatedJoinPredicatesChecked(rewritten, legTypes)
-			// Safety net (CORRECT-or-name-model): the classifier guaranteed Bakeable, but
-			// bakeGatedJoinPredicatesChecked reports a should-bake leg ref that failed to
-			// positionally resolve (verdict/bake drift — FLAT or buried, the E-1b twin of
-			// E-1a's unnestExistsRefSurvivesUnbaked). Decline to the name-model binary
-			// path (correct today); the box loud-errors because it already consumed its
-			// record, but E-1b always has a name-model fallback, so decline-to-correct is
-			// the better disposition. (predicateRefsBuriedLeg alone was inert for a
-			// flat-leg survivor — review-caught.)
-			if drift {
-				return nil
-			}
-			merged = append(merged, toMerge...)
-		} else {
-			// Anchored name-model seed (not admitted / no record): the
-			// multi-source outer-leg rebase translateFilter applies — a
-			// non-EXISTS WHERE on an outer-leg column of a ≥2-prior-source
-			// unnest references QOV(A), which the inner Explode does not bind;
-			// rebase it to the qualified `A.c` key off the merged outer QOV.
-			// RFC-142. This is the correct and now ONLY domain of the
-			// name-keyed rebase.
-			mergedCorr := values.NamedCorrelationIdentifier(sourceBinding(join.Left))
-			outerLegs := unnestOuterLegAliases(join.Left, mergedCorr)
-			mergedType, _ := sel.GetResultValue().Type().(*values.RecordType)
-			for _, p := range nonExists {
-				rebased, ok := rebaseUnnestOuterLegPredicate(rewriteUnnestPredicate(p, u), outerLegs, mergedCorr, mergedType, values.UnnestLegMintSiteAnchoredNonExists)
-				if !ok {
-					return nil
-				}
-				merged = append(merged, rebased)
-			}
-		}
-		unnestExpr = t.exactSelectWithJoinType(
-			sel.GetResultValue(),
-			sel.GetQuantifiers(),
-			merged,
-			sel.GetSourceAliases(),
-			sel.GetJoinType(),
-		)
+// foldUnnestExistsNonExists merges the non-EXISTS WHERE conjuncts into the unnest
+// SelectExpression; ok is false when the composition declines.
+func (t *cascadesTranslator) foldUnnestExistsNonExists(
+	join *logical.LogicalJoin,
+	u *logical.LogicalUnnest,
+	unnestExpr expressions.RelationalExpression,
+	nonExists []predicates.QueryPredicate,
+	gatheredHere bool,
+) (expressions.RelationalExpression, bool) {
+	sel, ok := unnestExpr.(*expressions.SelectExpression)
+	if !ok {
+		return nil, false
 	}
-	// Record hygiene (B2-B): a verdict-None gather writes a box-leg record no
-	// merge above read (nonExists was empty) — discard it so a shared-node
-	// double-reference can never bake over a stale record. A Bakeable merge
-	// already consumed (deleted) it above, so this is then a no-op.
-	if gatheredHere && t.unnestGatherBoxLegTypes != nil {
+	merged := append([]predicates.QueryPredicate{}, sel.GetPredicates()...)
+	merged, ok = t.mergeUnnestExistsConjuncts(join, u, sel, merged, nonExists, gatheredHere)
+	if !ok {
+		return nil, false
+	}
+	return t.exactSelectWithJoinType(
+		sel.GetResultValue(),
+		sel.GetQuantifiers(),
+		merged,
+		sel.GetSourceAliases(),
+		sel.GetJoinType(),
+	), true
+}
+
+// mergeUnnestExistsConjuncts appends the baked or rebased non-EXISTS conjuncts to
+// merged, choosing the arm by how the unnest's gather ran.
+func (t *cascadesTranslator) mergeUnnestExistsConjuncts(
+	join *logical.LogicalJoin,
+	u *logical.LogicalUnnest,
+	sel *expressions.SelectExpression,
+	merged []predicates.QueryPredicate,
+	nonExists []predicates.QueryPredicate,
+	gatheredHere bool,
+) ([]predicates.QueryPredicate, bool) {
+	// An ADMITTED Bakeable box conjunct bakes over the
+	// gather's RECORDED legTypes — the FUNCTIONAL twin of the non-EXISTS
+	// WHERE-merge arm's record handling in translateFilter, with EXISTS-context adaptations (the gatheredHere
+	// guard — EXISTS admission can hold while the gather was
+	// enclosure-skipped, which the WHERE path has no gate for — and the
+	// multi-`nonExists`-pred iteration appending to `merged`). The gather recorded its box-leg types;
+	// each conjunct bakes onto its buried window
+	// (ofOrdinal(QOV($BOX), leafOffset+idx)), consume-once (delete on read
+	// so a shared-node retranslation whose gather declined can never bake
+	// over a stale record), with the predicateRefsBuriedLeg loud assert
+	// behind it (the verdict guaranteed bakeability; a survivor would
+	// strand as a silent-NULL name read — loud internal error instead).
+	bj, isInnerCluster := join.Left.(*logical.LogicalJoin)
+	isInnerCluster = isInnerCluster && bj.Kind == logical.JoinInner
+	// Element-rewritten non-EXISTS conjuncts — the shared input BOTH gathered-bake
+	// arms fold; only the legTypes differ (box RECORDED vs INNER RE-DERIVED).
+	rewritten := make([]predicates.QueryPredicate, 0, len(nonExists))
+	for _, p := range nonExists {
+		rewritten = append(rewritten, rewriteUnnestPredicate(p, u))
+	}
+	// seedWindowed: the gather ACTUALLY ran and produced the positional ordinal seed
+	// (vs an ANCHORED name-model binary seed — the gather was prevEnclosure-skipped
+	// while EXISTS admission still held). The box arm gets this proof for free from
+	// its recorded map (written only when the gather ran); the INNER arm re-derives
+	// its windows, so it MUST check the seed directly — else it bakes the conjunct
+	// over an anchored seed and the leg ref strands unbound → 0 rows (review-caught:
+	// the enclosed-CTE-leg regression, this cluster used as a name-model CTE leg).
+	seedWindowed, _ := windowedOrdinalSeed(sel)
+	if isSpineLink(join.Left, u) {
+		// A spine link's select is the chained one, exactly as without the
+		// EXISTS beside these conjuncts.
+		for _, p := range rewritten {
+			baked, ok := t.chainedSpineConjunct(join, sel, p)
+			if !ok {
+				return nil, false
+			}
+			merged = append(merged, baked)
+		}
+	} else if recorded, hasRecord := t.unnestGatherBoxLegTypes[join]; hasRecord && gatheredHere {
 		delete(t.unnestGatherBoxLegTypes, join)
+		toMerge, drift := bakeGatedJoinPredicatesChecked(rewritten, recorded)
+		if drift {
+			t.setTranslateErr(api.NewErrorf(api.ErrCodeInternalError,
+				"box-leg conjunct reference survived the merge bake unbaked (verdict/bake drift)"))
+			return nil, false
+		}
+		merged = append(merged, toMerge...)
+	} else if isInnerCluster && gatheredHere && seedWindowed {
+		// E-1b: an ADMITTED INNER flat cluster (verdict None or a
+		// Bakeable leg conjunct) whose gather PRODUCED THE WINDOWED SEED bakes the
+		// conjunct IN-SELECT over the cluster's leg windows — RE-DERIVED on the spot
+		// via gatedJoinLegTypes (the WHERE path's channel), NOT the box's
+		// recorded/consume-once machinery: the flat cluster's top-level legs are
+		// re-derivable, so no record is needed. A conjunct on the ELEMENT rides
+		// rewriteUnnestPredicate (no leg ref, so the bake leaves it, its element
+		// already rewritten). The seedWindowed guard is load-bearing: without it an
+		// enclosure-skipped anchored seed bakes the conjunct over unbound legs.
+		legTypes := t.gatedJoinLegTypes(bj)
+		toMerge, drift := bakeGatedJoinPredicatesChecked(rewritten, legTypes)
+		// Safety net (CORRECT-or-name-model): the classifier guaranteed Bakeable, but
+		// bakeGatedJoinPredicatesChecked reports a should-bake leg ref that failed to
+		// positionally resolve (verdict/bake drift — FLAT or buried, the E-1b twin of
+		// E-1a's unnestExistsRefSurvivesUnbaked). Decline to the name-model binary
+		// path (correct today); the box loud-errors because it already consumed its
+		// record, but E-1b always has a name-model fallback, so decline-to-correct is
+		// the better disposition. (predicateRefsBuriedLeg alone was inert for a
+		// flat-leg survivor — review-caught.)
+		if drift {
+			return nil, false
+		}
+		merged = append(merged, toMerge...)
+	} else {
+		// Anchored name-model seed (not admitted / no record): the
+		// multi-source outer-leg rebase translateFilter applies — a
+		// non-EXISTS WHERE on an outer-leg column of a ≥2-prior-source
+		// unnest references QOV(A), which the inner Explode does not bind;
+		// rebase it to the qualified `A.c` key off the merged outer QOV.
+		// RFC-142. This is the correct and now ONLY domain of the
+		// name-keyed rebase.
+		mergedCorr := values.NamedCorrelationIdentifier(sourceBinding(join.Left))
+		outerLegs := unnestOuterLegAliases(join.Left, mergedCorr)
+		mergedType, _ := sel.GetResultValue().Type().(*values.RecordType)
+		for _, p := range nonExists {
+			rebased, ok := rebaseUnnestOuterLegPredicate(rewriteUnnestPredicate(p, u), outerLegs, mergedCorr, mergedType, values.UnnestLegMintSiteAnchoredNonExists)
+			if !ok {
+				return nil, false
+			}
+			merged = append(merged, rebased)
+		}
 	}
+	return merged, true
+}
 
-	innerRef := expressions.InitialOf(unnestExpr)
+// unnestExistsRebase is the state the EXISTS correlation rebase of
+// translateUnnestExistsFilter shares across its predicate channels.
+type unnestExistsRebase struct {
+	join               *logical.LogicalJoin
+	unnestExpr         expressions.RelationalExpression
+	mergedCorr         values.CorrelationIdentifier
+	outerLegs          map[string]struct{}
+	seedWindowed       bool
+	ordMergedType      *values.RecordType
+	windowlessSeedType *values.RecordType
+	planTimeBake       bool
+	innerElementSlots  map[string]int
+	spineElements      func(predicates.QueryPredicate) (predicates.QueryPredicate, bool)
+}
 
+// rebaseUnnestExistsSubqueries rebases every EXISTS subquery's correlation onto
+// the unnest FlatMap's merged row; ok is false when the composition declines.
+func (t *cascadesTranslator) rebaseUnnestExistsSubqueries(
+	f *logical.LogicalFilter,
+	join *logical.LogicalJoin,
+	u *logical.LogicalUnnest,
+	unnestExpr expressions.RelationalExpression,
+) ([]logical.ExistsSubquery, bool) {
+	env := t.newUnnestExistsRebase(f, join, u, unnestExpr)
+	existsSubqueries := f.ExistsSubqueries
+	if len(env.outerLegs) > 0 && env.mergedCorr.Name() != "" {
+		existsSubqueries = make([]logical.ExistsSubquery, len(f.ExistsSubqueries))
+		for i, esq := range f.ExistsSubqueries {
+			rebasedEsq, ok := t.rebaseUnnestExistsBuried(env, esq)
+			if !ok {
+				return nil, false
+			}
+			rebasedEsq, ok = t.rebaseUnnestExistsJoinPredicate(env, rebasedEsq)
+			if !ok {
+				return nil, false
+			}
+			existsSubqueries[i] = rebasedEsq
+		}
+	}
+	return existsSubqueries, true
+}
+
+// newUnnestExistsRebase derives the seed layout facts the rebase channels route on.
+func (t *cascadesTranslator) newUnnestExistsRebase(
+	f *logical.LogicalFilter,
+	join *logical.LogicalJoin,
+	u *logical.LogicalUnnest,
+	unnestExpr expressions.RelationalExpression,
+) *unnestExistsRebase {
 	// P2a (silent-wrong): an EXISTS subquery whose residual
 	// correlation references the ORIGINAL OUTER TABLE (`EXISTS (SELECT 1 FROM U
 	// WHERE U.V > T1.ID)` — the residual `T1.ID`) — NOT the unnest element/ordinal.
@@ -359,6 +476,29 @@ func (t *cascadesTranslator) translateUnnestExistsFilter(
 	if planTimeBake {
 		innerElementSlots = unnestSeedElementSlots(unnestExpr)
 	}
+	spineElements := t.unnestExistsSpineElements(join, u, unnestExpr, mergedCorr)
+	return &unnestExistsRebase{
+		join:               join,
+		unnestExpr:         unnestExpr,
+		mergedCorr:         mergedCorr,
+		outerLegs:          outerLegs,
+		seedWindowed:       seedWindowed,
+		ordMergedType:      ordMergedType,
+		windowlessSeedType: windowlessSeedType,
+		planTimeBake:       planTimeBake,
+		innerElementSlots:  innerElementSlots,
+		spineElements:      spineElements,
+	}
+}
+
+// unnestExistsSpineElements returns the element re-root applied before any leg
+// rebase; the identity unless the unnest is a spine link.
+func (t *cascadesTranslator) unnestExistsSpineElements(
+	join *logical.LogicalJoin,
+	u *logical.LogicalUnnest,
+	unnestExpr expressions.RelationalExpression,
+	mergedCorr values.CorrelationIdentifier,
+) func(predicates.QueryPredicate) (predicates.QueryPredicate, bool) {
 	// Over a spine, the merged row holds every link's element in one
 	// whole-object slot: those refs re-root through the spine's layout before
 	// any leg rebase reads the row by column name.
@@ -371,176 +511,170 @@ func (t *cascadesTranslator) translateUnnestExistsFilter(
 			return t.rebaseSpineElementRefs(p, join, mergedCorr, spineType)
 		}
 	}
-	existsSubqueries := f.ExistsSubqueries
-	if len(outerLegs) > 0 && mergedCorr.Name() != "" {
-		existsSubqueries = make([]logical.ExistsSubquery, len(f.ExistsSubqueries))
-		for i, esq := range f.ExistsSubqueries {
-			// Rebase external reads inside the child WHERE, including mixed
-			// inner/outer predicates; FirstOrDefault must see the filtered input.
-			if lf, isLF := esq.Plan.(*logical.LogicalFilter); isLF &&
-				len(lf.ExistsSubqueries) == 0 && len(lf.ScalarSubqueries) == 0 && lf.Predicate != nil {
-				rebase := func(original predicates.QueryPredicate) (predicates.QueryPredicate, bool) {
-					original, ok := spineElements(original)
-					if !ok {
-						return nil, false
-					}
-					var rebased predicates.QueryPredicate
-					armCensus := values.Census()
-					if armCensus != nil {
-						armCensus.UnnestLegMintBranchReached(values.UnnestLegMintSiteBuriedNotWindowed)
-					}
-					if planTimeBake {
-						if armCensus != nil {
-							armCensus.UnnestLegMintArm(values.UnnestLegMintSiteBuriedNotWindowed, values.UnnestLegMintArmPlanTimeBake)
-						}
-						// E-1a: a BURIED outer-only predicate over the INNER cluster (or a
-						// multi-esq peel box) may reference a leg OR the ELEMENT (`… WHERE
-						// X = 7` — an outer-only conjunct with no inner-table ref that
-						// buildCorrelatedExists keeps here, review-caught). Bake BOTH
-						// channels + the safety net.
-						baked, ok := t.bakeInnerExistsPredicateOrdinal(original, join.Left, innerElementSlots, ordMergedType, outerLegs, mergedCorr)
-						if !ok {
-							return nil, false
-						}
-						rebased = baked
-					} else if seedWindowed {
-						if armCensus != nil {
-							armCensus.UnnestLegMintArm(values.UnnestLegMintSiteBuriedNotWindowed, values.UnnestLegMintArmOrdinalTwin)
-						}
-						baked, ok := rebaseUnnestOuterLegPredicateOrdinal(original, t.ordinalLegType(join.Left), ordMergedType, outerLegs, mergedCorr)
-						if !ok {
-							// CORRECT-or-LOUD: an outer ref the seed's outer leg type
-							// cannot map is never a valid correlation — decline the
-							// whole composition rather than ship a half-baked tree.
-							return nil, false
-						}
-						// The buried conjunct may ALSO reference the unnest ELEMENT
-						// (`EXISTS (… WHERE MA.C = X)` — outer-only relative to the
-						// EXISTS inner, mixing a leg ref and the element). Below the
-						// FOD only the merged outer row is bound, so the element ref
-						// must bake to its seed slot exactly like the leg refs —
-						// unbaked it read an unbound correlation, the comparison
-						// went NULL, and EXISTS silently dropped every row (R5m/R5n).
-						baked = bakeUnnestElementRefOrdinal(baked, unnestSeedElementSlots(unnestExpr), mergedCorr, ordMergedType)
-						if unnestExistsRefSurvivesUnbaked(baked, outerLegs, mergedCorr) {
-							// The safety net (the E-1a floor): a surviving outer/element
-							// ref would mis-resolve silently — decline instead.
-							return nil, false
-						}
-						rebased = baked
-					} else if windowlessSeedType != nil {
-						if armCensus != nil {
-							armCensus.UnnestLegMintArm(values.UnnestLegMintSiteBuriedNotWindowed, values.UnnestLegMintArmOrdinalTwin)
-						}
-						baked, ok := t.bakeWindowlessSeedLegRefs(original, join.Left, windowlessSeedType, outerLegs, mergedCorr)
-						if !ok {
-							return nil, false
-						}
-						rebased = baked
-					} else {
-						if armCensus != nil {
-							armCensus.UnnestLegMintArm(values.UnnestLegMintSiteBuriedNotWindowed, values.UnnestLegMintArmName)
-						}
-						var ok bool
-						rebased, ok = rebaseUnnestOuterLegPredicate(original, outerLegs, mergedCorr, ordMergedType, values.UnnestLegMintSiteBuriedNotWindowed)
-						if !ok {
-							return nil, false
-						}
-					}
-					return rebased, true
-				}
-				rebased, ok := rebase(lf.Predicate)
-				if !ok {
-					return nil
-				}
-				esq, ok = rebaseExistsInputPredicates(esq, rebase)
-				if !ok {
-					return nil
-				}
-				esq.Plan = &logical.LogicalFilter{
-					Input:                      lf.Input,
-					Predicate:                  rebased,
-					PredicateText:              lf.PredicateText,
-					ExistsSubqueries:           lf.ExistsSubqueries,
-					ScalarSubqueries:           lf.ScalarSubqueries,
-					CorrelatedScalarSubqueries: lf.CorrelatedScalarSubqueries,
-				}
-			}
-			// The JoinPredicate channel: name-model rebase for an anchored seed;
-			// leg-relative for a windowed BOX ordinal seed (the executor's below-FOD
-			// hoist rebases it positionally — RULE-level, unlike the buried refs).
-			// For a windowed INNER flat CLUSTER (E-1a) the hoist CANNOT recover the
-			// windows — the cluster physicalizes to a NestedLoopJoin whose result
-			// value drops the windowed layout (the box keeps it via a FlatMap) — so
-			// the translator BAKES the leg ref alias-aware over the seed's windows
-			// here, exactly as the buried refs above (ordinalSlotInLegWindow resolves
-			// each dup-named leg's own slot).
-			var spineOK bool
-			if esq.JoinPredicate, spineOK = spineElements(esq.JoinPredicate); !spineOK {
-				return nil
-			}
-			jpCensus := values.Census()
-			if jpCensus != nil {
-				jpCensus.UnnestLegMintBranchReached(values.UnnestLegMintSiteJoinPredNotWindowed)
-			}
-			if windowlessSeedType != nil {
-				if jpCensus != nil {
-					jpCensus.UnnestLegMintArm(values.UnnestLegMintSiteJoinPredNotWindowed, values.UnnestLegMintArmOrdinalTwin)
-				}
-				baked, ok := t.bakeWindowlessSeedLegRefs(esq.JoinPredicate, join.Left, windowlessSeedType, outerLegs, mergedCorr)
-				if !ok {
-					return nil
-				}
-				esq.JoinPredicate = baked
-			} else if !seedWindowed {
-				if jpCensus != nil {
-					jpCensus.UnnestLegMintArm(values.UnnestLegMintSiteJoinPredNotWindowed, values.UnnestLegMintArmName)
-				}
-				var ok bool
-				esq.JoinPredicate, ok = rebaseUnnestOuterLegPredicate(esq.JoinPredicate, outerLegs, mergedCorr, ordMergedType, values.UnnestLegMintSiteJoinPredNotWindowed)
-				if !ok {
-					return nil
-				}
-			} else if planTimeBake {
-				if jpCensus != nil {
-					jpCensus.UnnestLegMintArm(values.UnnestLegMintSiteJoinPredNotWindowed, values.UnnestLegMintArmPlanTimeBake)
-				}
-				// Bake the existential correlation's LEG refs (alias-aware, dup-named
-				// disambiguation) AND the ELEMENT ref (`EEV.VK = X` — the merged
-				// corr's own slot, only merged-corr/bare refs, NOT an inner-table
-				// QOV with the same col name) onto the merged QOV, with the safety
-				// net. Correct-or-loud decline → name-model binary path.
-				baked, ok := t.bakeInnerExistsPredicateOrdinal(esq.JoinPredicate, join.Left, innerElementSlots, ordMergedType, outerLegs, mergedCorr)
-				if !ok {
-					return nil
-				}
-				esq.JoinPredicate = baked
-			} else if jpCensus != nil {
-				// The windowed, non-plan-time-bake fall-through: this channel rebases
-				// NOTHING and leaves the refs leg-relative for the executor's below-FOD
-				// hoist. Recorded so the branch's arms PARTITION — without it a zero on
-				// the name arm cannot be told from a branch nothing reaches.
-				jpCensus.UnnestLegMintArm(values.UnnestLegMintSiteJoinPredNotWindowed, values.UnnestLegMintArmLegRelative)
-			}
-			existsSubqueries[i] = esq
+	return spineElements
+}
+
+// rebaseUnnestExistsBuried rebases the external reads inside one EXISTS
+// subquery's child WHERE; ok is false when the composition declines.
+func (t *cascadesTranslator) rebaseUnnestExistsBuried(env *unnestExistsRebase, esq logical.ExistsSubquery) (logical.ExistsSubquery, bool) {
+	// Rebase external reads inside the child WHERE, including mixed
+	// inner/outer predicates; FirstOrDefault must see the filtered input.
+	if lf, isLF := esq.Plan.(*logical.LogicalFilter); isLF &&
+		len(lf.ExistsSubqueries) == 0 && len(lf.ScalarSubqueries) == 0 && lf.Predicate != nil {
+		rebase := func(original predicates.QueryPredicate) (predicates.QueryPredicate, bool) {
+			return t.rebaseUnnestExistsBuriedPredicate(env, original)
+		}
+		rebased, ok := rebase(lf.Predicate)
+		if !ok {
+			return esq, false
+		}
+		esq, ok = rebaseExistsInputPredicates(esq, rebase)
+		if !ok {
+			return esq, false
+		}
+		esq.Plan = &logical.LogicalFilter{
+			Input:                      lf.Input,
+			Predicate:                  rebased,
+			PredicateText:              lf.PredicateText,
+			ExistsSubqueries:           lf.ExistsSubqueries,
+			ScalarSubqueries:           lf.ScalarSubqueries,
+			CorrelatedScalarSubqueries: lf.CorrelatedScalarSubqueries,
 		}
 	}
+	return esq, true
+}
 
-	// The unnest ref now owns the WHERE-on-element; the existential select must
-	// thread ONLY the EXISTS predicate(s) — the ExistentialValuePredicate /
-	// NOT(ExistentialValuePredicate) marker that drives the residual semi-join
-	// filter (QOV IS NOT NULL / IS NULL) in the NLJ rule. The NON-EXISTS parts are
-	// already folded into the unnest ref above; re-applying them here (above the
-	// FlatMap) would push the element filter onto the outer scan where the unnest
-	// column does not exist. Carry ONLY the existential markers in the synthesized
-	// filter's Predicate. The existential's outer correlation is sourceAlias(join)
-	// = the unnest's AS/AT alias, which is what the unnest SelectExpression flows up.
-	existsPreds := extractExistsPredicates(f.Predicate)
-	existsOnly := &logical.LogicalFilter{
-		Input:            join,
-		Predicate:        andOf(existsPreds),
-		ExistsSubqueries: existsSubqueries,
-		ScalarSubqueries: f.ScalarSubqueries,
+// rebaseUnnestExistsBuriedPredicate rebases one predicate inside an EXISTS child
+// WHERE, routed by how the unnest seed carries its leg layout.
+func (t *cascadesTranslator) rebaseUnnestExistsBuriedPredicate(env *unnestExistsRebase, original predicates.QueryPredicate) (predicates.QueryPredicate, bool) {
+	original, ok := env.spineElements(original)
+	if !ok {
+		return nil, false
 	}
-	return t.buildExistentialSelect(existsOnly, innerRef, nil)
+	var rebased predicates.QueryPredicate
+	armCensus := values.Census()
+	if armCensus != nil {
+		armCensus.UnnestLegMintBranchReached(values.UnnestLegMintSiteBuriedNotWindowed)
+	}
+	if env.planTimeBake {
+		if armCensus != nil {
+			armCensus.UnnestLegMintArm(values.UnnestLegMintSiteBuriedNotWindowed, values.UnnestLegMintArmPlanTimeBake)
+		}
+		// E-1a: a BURIED outer-only predicate over the INNER cluster (or a
+		// multi-esq peel box) may reference a leg OR the ELEMENT (`… WHERE
+		// X = 7` — an outer-only conjunct with no inner-table ref that
+		// buildCorrelatedExists keeps here, review-caught). Bake BOTH
+		// channels + the safety net.
+		baked, ok := t.bakeInnerExistsPredicateOrdinal(original, env.join.Left, env.innerElementSlots, env.ordMergedType, env.outerLegs, env.mergedCorr)
+		if !ok {
+			return nil, false
+		}
+		rebased = baked
+	} else if env.seedWindowed {
+		if armCensus != nil {
+			armCensus.UnnestLegMintArm(values.UnnestLegMintSiteBuriedNotWindowed, values.UnnestLegMintArmOrdinalTwin)
+		}
+		baked, ok := rebaseUnnestOuterLegPredicateOrdinal(original, t.ordinalLegType(env.join.Left), env.ordMergedType, env.outerLegs, env.mergedCorr)
+		if !ok {
+			// CORRECT-or-LOUD: an outer ref the seed's outer leg type
+			// cannot map is never a valid correlation — decline the
+			// whole composition rather than ship a half-baked tree.
+			return nil, false
+		}
+		// The buried conjunct may ALSO reference the unnest ELEMENT
+		// (`EXISTS (… WHERE MA.C = X)` — outer-only relative to the
+		// EXISTS inner, mixing a leg ref and the element). Below the
+		// FOD only the merged outer row is bound, so the element ref
+		// must bake to its seed slot exactly like the leg refs —
+		// unbaked it read an unbound correlation, the comparison
+		// went NULL, and EXISTS silently dropped every row (R5m/R5n).
+		baked = bakeUnnestElementRefOrdinal(baked, unnestSeedElementSlots(env.unnestExpr), env.mergedCorr, env.ordMergedType)
+		if unnestExistsRefSurvivesUnbaked(baked, env.outerLegs, env.mergedCorr) {
+			// The safety net (the E-1a floor): a surviving outer/element
+			// ref would mis-resolve silently — decline instead.
+			return nil, false
+		}
+		rebased = baked
+	} else if env.windowlessSeedType != nil {
+		if armCensus != nil {
+			armCensus.UnnestLegMintArm(values.UnnestLegMintSiteBuriedNotWindowed, values.UnnestLegMintArmOrdinalTwin)
+		}
+		baked, ok := t.bakeWindowlessSeedLegRefs(original, env.join.Left, env.windowlessSeedType, env.outerLegs, env.mergedCorr)
+		if !ok {
+			return nil, false
+		}
+		rebased = baked
+	} else {
+		if armCensus != nil {
+			armCensus.UnnestLegMintArm(values.UnnestLegMintSiteBuriedNotWindowed, values.UnnestLegMintArmName)
+		}
+		var ok bool
+		rebased, ok = rebaseUnnestOuterLegPredicate(original, env.outerLegs, env.mergedCorr, env.ordMergedType, values.UnnestLegMintSiteBuriedNotWindowed)
+		if !ok {
+			return nil, false
+		}
+	}
+	return rebased, true
+}
+
+// rebaseUnnestExistsJoinPredicate rebases one EXISTS subquery's JoinPredicate
+// channel; ok is false when the composition declines.
+func (t *cascadesTranslator) rebaseUnnestExistsJoinPredicate(env *unnestExistsRebase, esq logical.ExistsSubquery) (logical.ExistsSubquery, bool) {
+	// The JoinPredicate channel: name-model rebase for an anchored seed;
+	// leg-relative for a windowed BOX ordinal seed (the executor's below-FOD
+	// hoist rebases it positionally — RULE-level, unlike the buried refs).
+	// For a windowed INNER flat CLUSTER (E-1a) the hoist CANNOT recover the
+	// windows — the cluster physicalizes to a NestedLoopJoin whose result
+	// value drops the windowed layout (the box keeps it via a FlatMap) — so
+	// the translator BAKES the leg ref alias-aware over the seed's windows
+	// here, exactly as the buried refs above (ordinalSlotInLegWindow resolves
+	// each dup-named leg's own slot).
+	var spineOK bool
+	if esq.JoinPredicate, spineOK = env.spineElements(esq.JoinPredicate); !spineOK {
+		return esq, false
+	}
+	jpCensus := values.Census()
+	if jpCensus != nil {
+		jpCensus.UnnestLegMintBranchReached(values.UnnestLegMintSiteJoinPredNotWindowed)
+	}
+	if env.windowlessSeedType != nil {
+		if jpCensus != nil {
+			jpCensus.UnnestLegMintArm(values.UnnestLegMintSiteJoinPredNotWindowed, values.UnnestLegMintArmOrdinalTwin)
+		}
+		baked, ok := t.bakeWindowlessSeedLegRefs(esq.JoinPredicate, env.join.Left, env.windowlessSeedType, env.outerLegs, env.mergedCorr)
+		if !ok {
+			return esq, false
+		}
+		esq.JoinPredicate = baked
+	} else if !env.seedWindowed {
+		if jpCensus != nil {
+			jpCensus.UnnestLegMintArm(values.UnnestLegMintSiteJoinPredNotWindowed, values.UnnestLegMintArmName)
+		}
+		var ok bool
+		esq.JoinPredicate, ok = rebaseUnnestOuterLegPredicate(esq.JoinPredicate, env.outerLegs, env.mergedCorr, env.ordMergedType, values.UnnestLegMintSiteJoinPredNotWindowed)
+		if !ok {
+			return esq, false
+		}
+	} else if env.planTimeBake {
+		if jpCensus != nil {
+			jpCensus.UnnestLegMintArm(values.UnnestLegMintSiteJoinPredNotWindowed, values.UnnestLegMintArmPlanTimeBake)
+		}
+		// Bake the existential correlation's LEG refs (alias-aware, dup-named
+		// disambiguation) AND the ELEMENT ref (`EEV.VK = X` — the merged
+		// corr's own slot, only merged-corr/bare refs, NOT an inner-table
+		// QOV with the same col name) onto the merged QOV, with the safety
+		// net. Correct-or-loud decline → name-model binary path.
+		baked, ok := t.bakeInnerExistsPredicateOrdinal(esq.JoinPredicate, env.join.Left, env.innerElementSlots, env.ordMergedType, env.outerLegs, env.mergedCorr)
+		if !ok {
+			return esq, false
+		}
+		esq.JoinPredicate = baked
+	} else if jpCensus != nil {
+		// The windowed, non-plan-time-bake fall-through: this channel rebases
+		// NOTHING and leaves the refs leg-relative for the executor's below-FOD
+		// hoist. Recorded so the branch's arms PARTITION — without it a zero on
+		// the name arm cannot be told from a branch nothing reaches.
+		jpCensus.UnnestLegMintArm(values.UnnestLegMintSiteJoinPredNotWindowed, values.UnnestLegMintArmLegRelative)
+	}
+	return esq, true
 }

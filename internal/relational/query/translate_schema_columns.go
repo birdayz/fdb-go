@@ -43,151 +43,19 @@ func (t *cascadesTranslator) legColumns(op logical.LogicalOperator) []values.Fie
 	case *logical.LogicalSingleton:
 		return []values.Field{}
 	case *logical.LogicalInlineValues:
-		exact, err := exactLogicalResultTypeFor(o, t.md, t.forDDL)
-		if err != nil {
-			return nil
-		}
-		row, ok := exact.(*values.RecordType)
-		if !ok {
-			return nil
-		}
-		return append([]values.Field(nil), row.Fields...)
+		return t.legInlineValuesColumns(o)
 	case *logical.LogicalScan:
-		producer := logical.ResolveScan(o, t.cteScope)
-		if producer == nil {
-			return t.tableColumns(o.Table)
-		}
-		if cols, ok := t.cteColumnsScope[producer]; ok {
-			return cols
-		}
-		if row, ok := t.recursiveProducerRows[producer]; ok {
-			return row.Fields
-		}
-		var cols []values.Field
-		t.inCTEDefiningScope(producer, func() {
-			body := producer.Body()
-			if producer.Recursive() {
-				if typ, err := LogicalResultTypeAfterUnionPromotionWithCTEs(o, t.md, nil); err == nil {
-					if row, ok := typ.(*values.RecordType); ok {
-						cols = row.Fields
-					}
-				}
-				return
-			}
-			if starCols, star := t.derivedBodyStarOrdinalLeg(body); star {
-				cols = starCols
-			} else {
-				cols = t.derivedOutputColumns(body)
-			}
-			if aliases := producer.ColumnAliases(); len(aliases) > 0 && len(aliases) == len(cols) {
-				cols = append([]values.Field(nil), cols...)
-				for i, alias := range aliases {
-					cols[i].Name = alias
-				}
-			}
-		})
-		return cols
+		return t.legScanColumns(o)
 	case *logical.LogicalFilter:
 		return t.legColumns(o.Input)
 	case *logical.LogicalLimit:
 		return t.legColumns(o.Input)
 	case *logical.LogicalJoin:
-		left, right := o.Left, o.Right
-		if o.Kind == logical.JoinRight {
-			left, right = right, left
-		}
-		leftCols := t.legColumns(left)
-		rightCols := t.legColumns(right)
-		if leftCols == nil || rightCols == nil {
-			return nil
-		}
-		leftAlias := sourceAlias(left)
-		rightAlias := sourceAlias(right)
-		if leftAlias == "" || rightAlias == "" {
-			return nil
-		}
-		// A join leg exposes ONLY its already-qualified (DOTTED) columns to a parent
-		// — the SOURCE-ACCURATE per-table forms (O.ID, C.PRICE, …): a bare column
-		// qualifies as UPPER(ALIAS).UPPER(COL); an already-dotted column (a nested
-		// join leg's exposed name) propagates VERBATIM with no re-qualification —
-		// the retired anchored-RC producer's exact dotted naming rule
-		// (NewAnchoredJoinRecord), kept as a direct derivation. Bare names must NOT
-		// propagate: a parent re-qualifies a propagated bare under
-		// sourceAlias(join)=right-leg, and a name from the right leg then collides
-		// with its verbatim dotted key (NewRecordConstructorValue would suffix it
-		// "_2" — a spurious key the opaque merge never produces). A buried column is
-		// referenced via its dotted form after PartitionSelectRule rebasing, never
-		// bare. (RFC-077 7.6 — the unique-bare
-		// concern is pinned by TestFDB_NestedJoinUnqualifiedProjection.)
-		var fields []values.Field
-		for _, leg := range []struct {
-			alias string
-			cols  []values.Field
-		}{{leftAlias, leftCols}, {rightAlias, rightCols}} {
-			prefix := unicode15.ToUpperString(leg.alias) + "."
-			for _, c := range leg.cols {
-				name := unicode15.ToUpperString(c.Name)
-				if !strings.Contains(c.Name, ".") {
-					name = prefix + name
-				}
-				// Phase D: the rename is name-only — the child leg's
-				// FLOWED type rides through (typed at the scan base from
-				// the proto descriptors).
-				fields = append(fields, values.Field{Name: name, FieldType: c.FieldType, Ordinal: len(fields)})
-			}
-		}
-		return fields
+		return t.legJoinColumns(o)
 	case *logical.LogicalProject:
-		if len(o.Projections) == 0 {
-			return []values.Field{}
-		}
-		// A machinery projection can be positional: aggregate/output-strip
-		// projections deliberately leave ProjectedValues nil and state their
-		// source slots through AggregateOutputOrdinals or InputOrdinals.  Those
-		// nil values do not mean that the output type is unknown.  Ask the same
-		// exact whole-object authority used by derivedOutputColumns before
-		// falling back to an individual projected Value.  Correlated-scalar
-		// seeds consume this path after materialising a grouped/global aggregate;
-		// laundering its one exact slot to UNKNOWN makes the ordinal seed decline
-		// even though the projection has a complete positional contract.
-		var exactFields []values.Field
-		if exactType, err := exactLogicalResultTypeFor(o, t.md, t.forDDL); err == nil {
-			if recordType, ok := exactType.(*values.RecordType); ok && len(recordType.Fields) == len(o.Projections) {
-				exactFields = recordType.Fields
-			}
-		}
-		fields := make([]values.Field, len(o.Projections))
-		for i := range o.Projections {
-			name := o.Projections[i]
-			if i < len(o.Aliases) && o.Aliases[i] != "" {
-				name = o.Aliases[i]
-			}
-			// Phase D: an exact positional output or resolved projection carries
-			// its own type; only a genuinely unresolved projection stays Unknown.
-			ft := values.Type(values.UnknownType)
-			if len(exactFields) == len(o.Projections) {
-				ft = exactFields[i].FieldType
-			} else if i < len(o.ProjectedValues) && o.ProjectedValues[i] != nil {
-				if vt := o.ProjectedValues[i].Type(); vt != nil {
-					ft = vt
-				}
-			}
-			fields[i] = values.Field{Name: name, FieldType: ft, Ordinal: i}
-		}
-		return fields
+		return t.legProjectColumns(o)
 	case *logical.LogicalUnnest:
-		// A lateral unnest leg exposes its AS-bound element column (and, with
-		// ordinality, the AT-bound ordinal). The element/ordinal types are
-		// best-effort (UnknownType) — only the NAMES are load-bearing for
-		// name-based resolution by a parent join's anchored RC. RFC-142.
-		var cols []values.Field
-		if o.Alias != "" {
-			cols = append(cols, values.Field{Name: unicode15.ToUpperString(o.Alias), FieldType: values.UnknownType, Ordinal: len(cols)})
-		}
-		if o.AtAlias != "" {
-			cols = append(cols, values.Field{Name: unicode15.ToUpperString(o.AtAlias), FieldType: values.NotNullInt, Ordinal: len(cols)})
-		}
-		return cols
+		return legUnnestColumns(o)
 	case *logical.LogicalSort:
 		// Row-shape-preserving: the sort's output columns are its inner's.
 		return t.legColumns(o.Input)
@@ -202,49 +70,7 @@ func (t *cascadesTranslator) legColumns(op logical.LogicalOperator) []values.Fie
 		// extractOutputColumns / the former column derivation.
 		return t.aggregateOutputColumns(o)
 	case *logical.LogicalCTE:
-		// A CTE-wrapped derived table used as a JOIN LEG (e.g. FROM a,
-		// (SELECT …) b): translateCTE registers the body under the CTE name and
-		// translates Main (a pass-through Scan of the name), so the leg's output
-		// columns ARE the body's output columns — renamed by ColumnAliases when
-		// present (WITH b(x,y) AS …), exactly as translateCTE wraps the body in a
-		// renaming Project. A recursive CTE leg is not column-derivable here → nil
-		// (the leg cannot anchor; the opaque-merge fallback was retired).
-		if o.Recursive() {
-			return nil
-		}
-		if len(o.ColumnAliases()) > 0 {
-			// A column-alias list RENAMES the body's output; it does not erase
-			// what those columns ARE. Carry the body's own field types under the
-			// new names when the widths agree — an UnknownType here makes the
-			// leg inexact, which is enough for the ordinalization gate to
-			// decline the whole join.
-			fields := make([]values.Field, len(o.ColumnAliases()))
-			for i, name := range o.ColumnAliases() {
-				fields[i] = values.Field{Name: name, FieldType: values.UnknownType, Ordinal: i}
-			}
-			bodyFields := t.derivedOutputColumns(o.Body())
-			if len(bodyFields) == 0 {
-				if starCols, star := t.derivedBodyStarOrdinalLeg(o.Body()); star {
-					bodyFields = starCols
-				}
-			}
-			if len(bodyFields) == len(fields) {
-				for i := range fields {
-					if bodyFields[i].FieldType != nil {
-						fields[i].FieldType = bodyFields[i].FieldType
-					}
-				}
-			}
-			return fields
-		}
-		// A star-admitted unnest body (the derived-table twin `FROM (SELECT *
-		// FROM t, t.arr AS x) AS s`) normalizes to the bare projection of its
-		// boundary labels when the registered body translates (translateScan);
-		// its leg schema is those labels.
-		if starCols, star := t.derivedBodyStarOrdinalLeg(o.Body()); star {
-			return starCols
-		}
-		return t.derivedOutputColumns(o.Body())
+		return t.legCTEColumns(o)
 	default:
 		// Subquery / Explode / DML and other non-row-producing shapes are not
 		// column-derivable here → nil. A join seed with a non-derivable leg is
@@ -266,68 +92,7 @@ func (t *cascadesTranslator) derivedOutputColumns(op logical.LogicalOperator) []
 	case *logical.LogicalSingleton:
 		return []values.Field{}
 	case *logical.LogicalProject:
-		if len(o.Projections) == 0 {
-			return []values.Field{}
-		}
-		// Prefer the projection's exact whole-object authority. In particular,
-		// machinery projections may carry InputOrdinals with intentionally nil
-		// ProjectedValues; deriving their fields from the input row keeps a
-		// derived/CTE unnest collection executable instead of laundering it back
-		// to UNKNOWN at this boundary.
-		var exactFields []values.Field
-		if exactType, err := exactLogicalResultTypeFor(o, t.md, t.forDDL); err == nil {
-			if recordType, ok := exactType.(*values.RecordType); ok && len(recordType.Fields) == len(o.Projections) {
-				exactFields = recordType.Fields
-			}
-		}
-		fields := make([]values.Field, len(o.Projections))
-		for i := range o.Projections {
-			name := o.Projections[i]
-			if len(exactFields) == len(o.Projections) {
-				// The exact type's names ARE the runtime row: the record
-				// constructor's name for every slot, qualified datum key and
-				// name-addressability suffix included. The rules below derive
-				// a name only for a projection the exact derivation could not
-				// type.
-				name = exactFields[i].Name
-			} else if i < len(o.Aliases) && o.Aliases[i] != "" {
-				name = o.Aliases[i]
-			} else if dot := strings.LastIndexByte(name, '.'); dot >= 0 {
-				// A qualified-but-unaliased passthrough (`SELECT t.arr FROM t`)
-				// flows under the BARE column name — the resolver emits the
-				// verbatim OUTPUT attribute (col.Id.Name(), qualifier-free), so
-				// the runtime slot is keyed bare. This is the legacy name-only
-				// fallback; a typed or ordinal projection uses exactFields above,
-				// preserving its actual runtime field names.
-				name = name[dot+1:]
-			}
-			fieldType := values.Type(values.UnknownType)
-			if len(exactFields) == len(o.Projections) {
-				fieldType = exactFields[i].FieldType
-			} else if i < len(o.ProjectedValues) && o.ProjectedValues[i] != nil && o.ProjectedValues[i].Type() != nil {
-				// A partially built name-only projection may not yet have a complete
-				// result type. Preserve exact per-slot authority where it exists;
-				// unresolved slots remain UNKNOWN and are rejected at executable
-				// ingress rather than guessed.
-				fieldType = o.ProjectedValues[i].Type()
-			}
-			fields[i] = values.Field{Name: name, FieldType: fieldType, Ordinal: i}
-		}
-		// The runtime row this layout describes is the projection's own
-		// RecordConstructorValue, whose repeated names carry the
-		// name-addressability suffix (values.DedupFieldNames). A layout stated
-		// verbatim — [G G] for `SELECT g, SUM(v) AS g` — is a different ordinal
-		// domain from the row the executor binds ([G G_2]); the seed's baked
-		// read of slot 1 then declined the ordinal and fell back to a by-name
-		// read, which answered the FIRST G. Same rule, same names, one domain.
-		names := make([]string, len(fields))
-		for i := range fields {
-			names[i] = fields[i].Name
-		}
-		for i, name := range values.DedupFieldNames(names) {
-			fields[i].Name = name
-		}
-		return fields
+		return t.derivedProjectColumns(o)
 	case *logical.LogicalAggregate:
 		return t.aggregateOutputColumns(o)
 	case *logical.LogicalDistinct:
@@ -347,41 +112,316 @@ func (t *cascadesTranslator) derivedOutputColumns(op logical.LogicalOperator) []
 	case *logical.LogicalJoin:
 		return t.legColumns(o)
 	case *logical.LogicalCTE:
-		// A derived-table / CTE reference used as a FROM source flows its
-		// BODY's output columns, renamed by an explicit column-alias list
-		// (`… AS d(a, b)`). An unnest over such an outer bakes its collection
-		// against this layout.
-		cols := t.derivedOutputColumns(o.Body())
-		if len(o.ColumnAliases()) == len(cols) {
-			// Copy before renaming. legColumns hands back SHARED slices on two
-			// arms — a pre-translated CTE's schema comes straight out of
-			// cteColumnsScope, and a nested CTE body returns whatever its own
-			// derivation returned — so renaming in place rewrites the schema the
-			// translator will hand to the NEXT reader of that CTE. The rename is
-			// this reference's alias list, not the definition's.
-			//
-			// ordinal_seed.go's legColumns caller already defends against the same
-			// aliasing ("Copy-on-wrap: legColumns may hand back shared slices");
-			// this is the arm that did not.
-			renamed := make([]values.Field, len(cols))
-			copy(renamed, cols)
-			for i := range renamed {
-				// Verbatim, and this is the SAME rule cteBoundRowType applies
-				// to the same alias list. Two sites doing one job must not
-				// spell it two ways: a fold here republished the CTE's columns
-				// under names the row it wraps does not carry.
-				renamed[i].Name = o.ColumnAliases()[i]
-			}
-			return renamed
-		}
-		// No alias list, so nothing is rewritten and the callee's slice is handed
-		// straight back — which is the whole reason the arm above copies. Every
-		// caller of derivedOutputColumns treats the result as READ-ONLY; a writer
-		// added here must copy first, because legColumns' pre-translated-CTE arm
-		// returns cteColumnsScope's own slice.
-		return cols
+		return t.derivedCTEColumns(o)
 	}
 	return nil
+}
+
+// legInlineValuesColumns derives the columns of an inline VALUES leg.
+func (t *cascadesTranslator) legInlineValuesColumns(o *logical.LogicalInlineValues) []values.Field {
+	exact, err := exactLogicalResultTypeFor(o, t.md, t.forDDL)
+	if err != nil {
+		return nil
+	}
+	row, ok := exact.(*values.RecordType)
+	if !ok {
+		return nil
+	}
+	return append([]values.Field(nil), row.Fields...)
+}
+
+// legScanColumns derives the columns of a scan leg: a table, or the CTE it resolves to.
+func (t *cascadesTranslator) legScanColumns(o *logical.LogicalScan) []values.Field {
+	producer := logical.ResolveScan(o, t.cteScope)
+	if producer == nil {
+		return t.tableColumns(o.Table)
+	}
+	if cols, ok := t.cteColumnsScope[producer]; ok {
+		return cols
+	}
+	if row, ok := t.recursiveProducerRows[producer]; ok {
+		return row.Fields
+	}
+	var cols []values.Field
+	t.inCTEDefiningScope(producer, func() {
+		body := producer.Body()
+		if producer.Recursive() {
+			if typ, err := LogicalResultTypeAfterUnionPromotionWithCTEs(o, t.md, nil); err == nil {
+				if row, ok := typ.(*values.RecordType); ok {
+					cols = row.Fields
+				}
+			}
+			return
+		}
+		if starCols, star := t.derivedBodyStarOrdinalLeg(body); star {
+			cols = starCols
+		} else {
+			cols = t.derivedOutputColumns(body)
+		}
+		if aliases := producer.ColumnAliases(); len(aliases) > 0 && len(aliases) == len(cols) {
+			cols = append([]values.Field(nil), cols...)
+			for i, alias := range aliases {
+				cols[i].Name = alias
+			}
+		}
+	})
+	return cols
+}
+
+// legJoinColumns derives the qualified columns of a join leg over its two legs.
+func (t *cascadesTranslator) legJoinColumns(o *logical.LogicalJoin) []values.Field {
+	left, right := o.Left, o.Right
+	if o.Kind == logical.JoinRight {
+		left, right = right, left
+	}
+	leftCols := t.legColumns(left)
+	rightCols := t.legColumns(right)
+	if leftCols == nil || rightCols == nil {
+		return nil
+	}
+	leftAlias := sourceAlias(left)
+	rightAlias := sourceAlias(right)
+	if leftAlias == "" || rightAlias == "" {
+		return nil
+	}
+	// A join leg exposes ONLY its already-qualified (DOTTED) columns to a parent
+	// — the SOURCE-ACCURATE per-table forms (O.ID, C.PRICE, …): a bare column
+	// qualifies as UPPER(ALIAS).UPPER(COL); an already-dotted column (a nested
+	// join leg's exposed name) propagates VERBATIM with no re-qualification —
+	// the retired anchored-RC producer's exact dotted naming rule
+	// (NewAnchoredJoinRecord), kept as a direct derivation. Bare names must NOT
+	// propagate: a parent re-qualifies a propagated bare under
+	// sourceAlias(join)=right-leg, and a name from the right leg then collides
+	// with its verbatim dotted key (NewRecordConstructorValue would suffix it
+	// "_2" — a spurious key the opaque merge never produces). A buried column is
+	// referenced via its dotted form after PartitionSelectRule rebasing, never
+	// bare. (RFC-077 7.6 — the unique-bare
+	// concern is pinned by TestFDB_NestedJoinUnqualifiedProjection.)
+	var fields []values.Field
+	for _, leg := range []struct {
+		alias string
+		cols  []values.Field
+	}{{leftAlias, leftCols}, {rightAlias, rightCols}} {
+		prefix := unicode15.ToUpperString(leg.alias) + "."
+		for _, c := range leg.cols {
+			name := unicode15.ToUpperString(c.Name)
+			if !strings.Contains(c.Name, ".") {
+				name = prefix + name
+			}
+			// Phase D: the rename is name-only — the child leg's
+			// FLOWED type rides through (typed at the scan base from
+			// the proto descriptors).
+			fields = append(fields, values.Field{Name: name, FieldType: c.FieldType, Ordinal: len(fields)})
+		}
+	}
+	return fields
+}
+
+// legProjectColumns derives the columns of a projection leg.
+func (t *cascadesTranslator) legProjectColumns(o *logical.LogicalProject) []values.Field {
+	if len(o.Projections) == 0 {
+		return []values.Field{}
+	}
+	// A machinery projection can be positional: aggregate/output-strip
+	// projections deliberately leave ProjectedValues nil and state their
+	// source slots through AggregateOutputOrdinals or InputOrdinals.  Those
+	// nil values do not mean that the output type is unknown.  Ask the same
+	// exact whole-object authority used by derivedOutputColumns before
+	// falling back to an individual projected Value.  Correlated-scalar
+	// seeds consume this path after materialising a grouped/global aggregate;
+	// laundering its one exact slot to UNKNOWN makes the ordinal seed decline
+	// even though the projection has a complete positional contract.
+	var exactFields []values.Field
+	if exactType, err := exactLogicalResultTypeFor(o, t.md, t.forDDL); err == nil {
+		if recordType, ok := exactType.(*values.RecordType); ok && len(recordType.Fields) == len(o.Projections) {
+			exactFields = recordType.Fields
+		}
+	}
+	fields := make([]values.Field, len(o.Projections))
+	for i := range o.Projections {
+		name := o.Projections[i]
+		if i < len(o.Aliases) && o.Aliases[i] != "" {
+			name = o.Aliases[i]
+		}
+		// Phase D: an exact positional output or resolved projection carries
+		// its own type; only a genuinely unresolved projection stays Unknown.
+		ft := values.Type(values.UnknownType)
+		if len(exactFields) == len(o.Projections) {
+			ft = exactFields[i].FieldType
+		} else if i < len(o.ProjectedValues) && o.ProjectedValues[i] != nil {
+			if vt := o.ProjectedValues[i].Type(); vt != nil {
+				ft = vt
+			}
+		}
+		fields[i] = values.Field{Name: name, FieldType: ft, Ordinal: i}
+	}
+	return fields
+}
+
+// legUnnestColumns derives the columns of a lateral unnest leg.
+func legUnnestColumns(o *logical.LogicalUnnest) []values.Field {
+	// A lateral unnest leg exposes its AS-bound element column (and, with
+	// ordinality, the AT-bound ordinal). The element/ordinal types are
+	// best-effort (UnknownType) — only the NAMES are load-bearing for
+	// name-based resolution by a parent join's anchored RC. RFC-142.
+	var cols []values.Field
+	if o.Alias != "" {
+		cols = append(cols, values.Field{Name: unicode15.ToUpperString(o.Alias), FieldType: values.UnknownType, Ordinal: len(cols)})
+	}
+	if o.AtAlias != "" {
+		cols = append(cols, values.Field{Name: unicode15.ToUpperString(o.AtAlias), FieldType: values.NotNullInt, Ordinal: len(cols)})
+	}
+	return cols
+}
+
+// legCTEColumns derives the columns of a CTE-wrapped derived table leg.
+func (t *cascadesTranslator) legCTEColumns(o *logical.LogicalCTE) []values.Field {
+	// A CTE-wrapped derived table used as a JOIN LEG (e.g. FROM a,
+	// (SELECT …) b): translateCTE registers the body under the CTE name and
+	// translates Main (a pass-through Scan of the name), so the leg's output
+	// columns ARE the body's output columns — renamed by ColumnAliases when
+	// present (WITH b(x,y) AS …), exactly as translateCTE wraps the body in a
+	// renaming Project. A recursive CTE leg is not column-derivable here → nil
+	// (the leg cannot anchor; the opaque-merge fallback was retired).
+	if o.Recursive() {
+		return nil
+	}
+	if len(o.ColumnAliases()) > 0 {
+		// A column-alias list RENAMES the body's output; it does not erase
+		// what those columns ARE. Carry the body's own field types under the
+		// new names when the widths agree — an UnknownType here makes the
+		// leg inexact, which is enough for the ordinalization gate to
+		// decline the whole join.
+		fields := make([]values.Field, len(o.ColumnAliases()))
+		for i, name := range o.ColumnAliases() {
+			fields[i] = values.Field{Name: name, FieldType: values.UnknownType, Ordinal: i}
+		}
+		bodyFields := t.derivedOutputColumns(o.Body())
+		if len(bodyFields) == 0 {
+			if starCols, star := t.derivedBodyStarOrdinalLeg(o.Body()); star {
+				bodyFields = starCols
+			}
+		}
+		if len(bodyFields) == len(fields) {
+			for i := range fields {
+				if bodyFields[i].FieldType != nil {
+					fields[i].FieldType = bodyFields[i].FieldType
+				}
+			}
+		}
+		return fields
+	}
+	// A star-admitted unnest body (the derived-table twin `FROM (SELECT *
+	// FROM t, t.arr AS x) AS s`) normalizes to the bare projection of its
+	// boundary labels when the registered body translates (translateScan);
+	// its leg schema is those labels.
+	if starCols, star := t.derivedBodyStarOrdinalLeg(o.Body()); star {
+		return starCols
+	}
+	return t.derivedOutputColumns(o.Body())
+}
+
+// derivedProjectColumns derives the output columns of a projection body.
+func (t *cascadesTranslator) derivedProjectColumns(o *logical.LogicalProject) []values.Field {
+	if len(o.Projections) == 0 {
+		return []values.Field{}
+	}
+	// Prefer the projection's exact whole-object authority. In particular,
+	// machinery projections may carry InputOrdinals with intentionally nil
+	// ProjectedValues; deriving their fields from the input row keeps a
+	// derived/CTE unnest collection executable instead of laundering it back
+	// to UNKNOWN at this boundary.
+	var exactFields []values.Field
+	if exactType, err := exactLogicalResultTypeFor(o, t.md, t.forDDL); err == nil {
+		if recordType, ok := exactType.(*values.RecordType); ok && len(recordType.Fields) == len(o.Projections) {
+			exactFields = recordType.Fields
+		}
+	}
+	fields := make([]values.Field, len(o.Projections))
+	for i := range o.Projections {
+		name := o.Projections[i]
+		if len(exactFields) == len(o.Projections) {
+			// The exact type's names ARE the runtime row: the record
+			// constructor's name for every slot, qualified datum key and
+			// name-addressability suffix included. The rules below derive
+			// a name only for a projection the exact derivation could not
+			// type.
+			name = exactFields[i].Name
+		} else if i < len(o.Aliases) && o.Aliases[i] != "" {
+			name = o.Aliases[i]
+		} else if dot := strings.LastIndexByte(name, '.'); dot >= 0 {
+			// A qualified-but-unaliased passthrough (`SELECT t.arr FROM t`)
+			// flows under the BARE column name — the resolver emits the
+			// verbatim OUTPUT attribute (col.Id.Name(), qualifier-free), so
+			// the runtime slot is keyed bare. This is the legacy name-only
+			// fallback; a typed or ordinal projection uses exactFields above,
+			// preserving its actual runtime field names.
+			name = name[dot+1:]
+		}
+		fieldType := values.Type(values.UnknownType)
+		if len(exactFields) == len(o.Projections) {
+			fieldType = exactFields[i].FieldType
+		} else if i < len(o.ProjectedValues) && o.ProjectedValues[i] != nil && o.ProjectedValues[i].Type() != nil {
+			// A partially built name-only projection may not yet have a complete
+			// result type. Preserve exact per-slot authority where it exists;
+			// unresolved slots remain UNKNOWN and are rejected at executable
+			// ingress rather than guessed.
+			fieldType = o.ProjectedValues[i].Type()
+		}
+		fields[i] = values.Field{Name: name, FieldType: fieldType, Ordinal: i}
+	}
+	// The runtime row this layout describes is the projection's own
+	// RecordConstructorValue, whose repeated names carry the
+	// name-addressability suffix (values.DedupFieldNames). A layout stated
+	// verbatim — [G G] for `SELECT g, SUM(v) AS g` — is a different ordinal
+	// domain from the row the executor binds ([G G_2]); the seed's baked
+	// read of slot 1 then declined the ordinal and fell back to a by-name
+	// read, which answered the FIRST G. Same rule, same names, one domain.
+	names := make([]string, len(fields))
+	for i := range fields {
+		names[i] = fields[i].Name
+	}
+	for i, name := range values.DedupFieldNames(names) {
+		fields[i].Name = name
+	}
+	return fields
+}
+
+// derivedCTEColumns derives the output columns of a CTE reference.
+func (t *cascadesTranslator) derivedCTEColumns(o *logical.LogicalCTE) []values.Field {
+	// A derived-table / CTE reference used as a FROM source flows its
+	// BODY's output columns, renamed by an explicit column-alias list
+	// (`… AS d(a, b)`). An unnest over such an outer bakes its collection
+	// against this layout.
+	cols := t.derivedOutputColumns(o.Body())
+	if len(o.ColumnAliases()) == len(cols) {
+		// Copy before renaming. legColumns hands back SHARED slices on two
+		// arms — a pre-translated CTE's schema comes straight out of
+		// cteColumnsScope, and a nested CTE body returns whatever its own
+		// derivation returned — so renaming in place rewrites the schema the
+		// translator will hand to the NEXT reader of that CTE. The rename is
+		// this reference's alias list, not the definition's.
+		//
+		// ordinal_seed.go's legColumns caller already defends against the same
+		// aliasing ("Copy-on-wrap: legColumns may hand back shared slices");
+		// this is the arm that did not.
+		renamed := make([]values.Field, len(cols))
+		copy(renamed, cols)
+		for i := range renamed {
+			// Verbatim, and this is the SAME rule cteBoundRowType applies
+			// to the same alias list. Two sites doing one job must not
+			// spell it two ways: a fold here republished the CTE's columns
+			// under names the row it wraps does not carry.
+			renamed[i].Name = o.ColumnAliases()[i]
+		}
+		return renamed
+	}
+	// No alias list, so nothing is rewritten and the callee's slice is handed
+	// straight back — which is the whole reason the arm above copies. Every
+	// caller of derivedOutputColumns treats the result as READ-ONLY; a writer
+	// added here must copy first, because legColumns' pre-translated-CTE arm
+	// returns cteColumnsScope's own slice.
+	return cols
 }
 
 // unionOutputColumns returns a UNION's output column schema for anchoring it as a
