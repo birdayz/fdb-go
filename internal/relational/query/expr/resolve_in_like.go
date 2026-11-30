@@ -85,112 +85,12 @@ func (r *Resolver) resolveInList(left values.Value, rhs []values.Value, literal 
 	if left == nil {
 		return nil, fmt.Errorf("expr.ResolveIn: LHS is nil")
 	}
-	// InOpValue.InFn accepts records, unlike RelOpValue: fields must be
-	// primitive and have identical positional type codes (no field promotion).
-	if probe, ok := left.Type().(*values.RecordType); ok {
-		for _, item := range rhs {
-			if item == nil {
-				continue
-			}
-			element, ok := item.Type().(*values.RecordType)
-			if !ok || len(probe.Fields) != len(element.Fields) {
-				return nil, api.NewError(api.ErrCodeDatatypeMismatch, "The operands of a comparison operator are not compatible.")
-			}
-			for i, field := range probe.Fields {
-				other := element.Fields[i].FieldType
-				if field.FieldType == nil || other == nil || !field.FieldType.Code().IsPrimitive() || field.FieldType.Code() != other.Code() {
-					return nil, api.NewError(api.ErrCodeDatatypeMismatch, "The operands of a comparison operator are not compatible.")
-				}
-			}
-		}
-	} else {
-		if !comparisonOperandSupported(left.Type()) {
-			return nil, api.NewError(api.ErrCodeUnsupportedQuery, "a comparison operand of complex type (record) is not supported")
-		}
-		for _, item := range rhs {
-			if item != nil && !comparisonOperandSupported(item.Type()) {
-				return nil, api.NewError(api.ErrCodeDatatypeMismatch, "The operands of a comparison operator are not compatible.")
-			}
-		}
+	if err := checkInListOperandTypes(left, rhs); err != nil {
+		return nil, err
 	}
-	// Same cross-type index-SARG fix as widenConstAgainstDoubleColumn, for IN: when
-	// the LHS is a DOUBLE column, widen integer list elements to float64 so each
-	// IN sub-probe packs the right tuple type (else `d IN (5,7)` over a DOUBLE
-	// index misses everything — int and double tuple elements don't interleave).
-	widenIntToDouble := left.Type() != nil && left.Type().Code() == values.TypeCodeDouble
-	// Sibling fix for a FLOAT (32-bit) indexed column: narrow each element to
-	// float32 IF exactly representable (same exactness rule as
-	// narrowConstAgainstFloatColumn — a float32 index entry can never
-	// byte-match a differently-type-coded comparand, so a non-exact element
-	// is left as its original numeric type: the sub-probe naturally matches
-	// nothing, which is correct since no float32 value could equal it anyway).
-	narrowToFloat32 := left.Type() != nil && left.Type().Code() == values.TypeCodeFloat
-	// Same SARG-type fix for a UUID column: parse each STRING element to the
-	// neutral [16]byte the value layer carries UUIDs as, so `uuid_col IN
-	// ('<u1>','<u2>')` packs a tuple.UUID per sub-probe (the InJoin binds each
-	// element and the executor's scan packer converts [16]byte→tuple.UUID) and
-	// the residual path compares [16]byte==[16]byte. Mirrors the equality
-	// PromoteValue arm in promoteStringComparandToUuid.
-	parseStringToUUID := left.Type() != nil && values.IsUuid(left.Type())
-	// Java's constant-array type unification (SemanticAnalyzer.
-	// resolveArrayTypeFromElementTypes): all non-NULL elements must have ONE
-	// type, else DATATYPE_MISMATCH — checked on the RAW literal types, before
-	// any LHS-driven normalization, exactly where Java checks. Without this,
-	// a mixed list (`id IN (1, 'two', 3)`) kept the string verbatim and the
-	// point-probe silently matched nothing — silent wrong rows where Java
-	// rejects at plan time.
-	inElemClass := func(lit any) string {
-		switch lit.(type) {
-		case int64, int32, int:
-			return "LONG"
-		case float64, float32:
-			return "DOUBLE"
-		case string:
-			return "STRING"
-		case bool:
-			return "BOOLEAN"
-		case []byte:
-			return "BYTES"
-		}
-		return fmt.Sprintf("%T", lit)
-	}
-	// Java's order (ExpressionVisitor.visitInList, then the IN function):
-	//
-	//  1. A list of literal tokens is an array literal, whose elements must
-	//     have one identical type (Literals.finishArrayLiteral): `(1, 2.5)`
-	//     and `(1, 3000000000)` are 42804 "Elements of array literal are not
-	//     of identical type!".
-	//  2. Any other list is __internal_array, whose elements promote to a
-	//     common type; one that cannot is 22000 (INCOMPATIBLE_TYPE).
-	//  3. The IN function promotes the probe to the element type; a probe
-	//     that cannot is 22000 too (`s IN (1, 2)` over a STRING `s`),
-	//     unlike `=`, which is 42804.
-	//
-	// Unknown-typed sides keep the runtime path. Measured against the JVM
-	// (conformance InComparandSourceJavaProbe).
-	if !values.IsRecord(left.Type()) {
-		var elem values.Type
-		for _, v := range rhs {
-			if v == nil || v.Type() == nil || v.Type().Code() == values.TypeCodeUnknown {
-				continue
-			}
-			et := v.Type()
-			switch {
-			case elem == nil:
-				elem = et
-			case literal:
-				if et.Code() != elem.Code() {
-					return nil, api.NewError(api.ErrCodeDatatypeMismatch, "Elements of array literal are not of identical type!")
-				}
-			default:
-				if elem = values.MaximumType(elem, et); elem == nil {
-					return nil, api.NewError(api.ErrCodeCannotConvertType, inListPromotionMessage)
-				}
-			}
-		}
-		if lt := left.Type(); elem != nil && lt != nil && lt.Code() != values.TypeCodeUnknown && values.MaximumType(lt, elem) == nil {
-			return nil, api.NewError(api.ErrCodeCannotConvertType, inListPromotionMessage)
-		}
+	co := inListCoercionsFor(left)
+	if err := checkInListElementTypes(left, rhs, literal); err != nil {
+		return nil, err
 	}
 	// A NON-CONSTANT element — a column, or arithmetic over one — makes this a
 	// RUNTIME list rather than a plan-time one, and Java takes exactly that
@@ -232,6 +132,145 @@ func (r *Resolver) resolveInList(left values.Value, rhs []values.Value, literal 
 			Operand: values.NewArrayConstructorValue(values.WithNullability(inListItemType(items), false), items),
 		}), nil
 	}
+	return foldConstantInList(left, rhs, literal, co)
+}
+
+// checkInListOperandTypes gates the probe and the list items by type.
+func checkInListOperandTypes(left values.Value, rhs []values.Value) error {
+	// InOpValue.InFn accepts records, unlike RelOpValue: fields must be
+	// primitive and have identical positional type codes (no field promotion).
+	if probe, ok := left.Type().(*values.RecordType); ok {
+		for _, item := range rhs {
+			if item == nil {
+				continue
+			}
+			element, ok := item.Type().(*values.RecordType)
+			if !ok || len(probe.Fields) != len(element.Fields) {
+				return api.NewError(api.ErrCodeDatatypeMismatch, "The operands of a comparison operator are not compatible.")
+			}
+			for i, field := range probe.Fields {
+				other := element.Fields[i].FieldType
+				if field.FieldType == nil || other == nil || !field.FieldType.Code().IsPrimitive() || field.FieldType.Code() != other.Code() {
+					return api.NewError(api.ErrCodeDatatypeMismatch, "The operands of a comparison operator are not compatible.")
+				}
+			}
+		}
+	} else {
+		if !comparisonOperandSupported(left.Type()) {
+			return api.NewError(api.ErrCodeUnsupportedQuery, "a comparison operand of complex type (record) is not supported")
+		}
+		for _, item := range rhs {
+			if item != nil && !comparisonOperandSupported(item.Type()) {
+				return api.NewError(api.ErrCodeDatatypeMismatch, "The operands of a comparison operator are not compatible.")
+			}
+		}
+	}
+	return nil
+}
+
+// inListCoercions are the index-SARG coercions chosen by the probe's type,
+// before temporal promotion can change the probe.
+type inListCoercions struct {
+	widenIntToDouble  bool
+	narrowToFloat32   bool
+	parseStringToUUID bool
+}
+
+// inListCoercionsFor picks the coercions for a probe.
+func inListCoercionsFor(left values.Value) inListCoercions {
+	// Same cross-type index-SARG fix as widenConstAgainstDoubleColumn, for IN: when
+	// the LHS is a DOUBLE column, widen integer list elements to float64 so each
+	// IN sub-probe packs the right tuple type (else `d IN (5,7)` over a DOUBLE
+	// index misses everything — int and double tuple elements don't interleave).
+	widenIntToDouble := left.Type() != nil && left.Type().Code() == values.TypeCodeDouble
+	// Sibling fix for a FLOAT (32-bit) indexed column: narrow each element to
+	// float32 IF exactly representable (same exactness rule as
+	// narrowConstAgainstFloatColumn — a float32 index entry can never
+	// byte-match a differently-type-coded comparand, so a non-exact element
+	// is left as its original numeric type: the sub-probe naturally matches
+	// nothing, which is correct since no float32 value could equal it anyway).
+	narrowToFloat32 := left.Type() != nil && left.Type().Code() == values.TypeCodeFloat
+	// Same SARG-type fix for a UUID column: parse each STRING element to the
+	// neutral [16]byte the value layer carries UUIDs as, so `uuid_col IN
+	// ('<u1>','<u2>')` packs a tuple.UUID per sub-probe (the InJoin binds each
+	// element and the executor's scan packer converts [16]byte→tuple.UUID) and
+	// the residual path compares [16]byte==[16]byte. Mirrors the equality
+	// PromoteValue arm in promoteStringComparandToUuid.
+	parseStringToUUID := left.Type() != nil && values.IsUuid(left.Type())
+	return inListCoercions{widenIntToDouble: widenIntToDouble, narrowToFloat32: narrowToFloat32, parseStringToUUID: parseStringToUUID}
+}
+
+// checkInListElementTypes applies Java's list-element type rules to the raw
+// item types.
+func checkInListElementTypes(left values.Value, rhs []values.Value, literal bool) error {
+	// Java's constant-array type unification (SemanticAnalyzer.
+	// resolveArrayTypeFromElementTypes): all non-NULL elements must have ONE
+	// type, else DATATYPE_MISMATCH — checked on the RAW literal types, before
+	// any LHS-driven normalization, exactly where Java checks. Without this,
+	// a mixed list (`id IN (1, 'two', 3)`) kept the string verbatim and the
+	// point-probe silently matched nothing — silent wrong rows where Java
+	// rejects at plan time.
+	// Java's order (ExpressionVisitor.visitInList, then the IN function):
+	//
+	//  1. A list of literal tokens is an array literal, whose elements must
+	//     have one identical type (Literals.finishArrayLiteral): `(1, 2.5)`
+	//     and `(1, 3000000000)` are 42804 "Elements of array literal are not
+	//     of identical type!".
+	//  2. Any other list is __internal_array, whose elements promote to a
+	//     common type; one that cannot is 22000 (INCOMPATIBLE_TYPE).
+	//  3. The IN function promotes the probe to the element type; a probe
+	//     that cannot is 22000 too (`s IN (1, 2)` over a STRING `s`),
+	//     unlike `=`, which is 42804.
+	//
+	// Unknown-typed sides keep the runtime path. Measured against the JVM
+	// (conformance InComparandSourceJavaProbe).
+	if !values.IsRecord(left.Type()) {
+		var elem values.Type
+		for _, v := range rhs {
+			if v == nil || v.Type() == nil || v.Type().Code() == values.TypeCodeUnknown {
+				continue
+			}
+			et := v.Type()
+			switch {
+			case elem == nil:
+				elem = et
+			case literal:
+				if et.Code() != elem.Code() {
+					return api.NewError(api.ErrCodeDatatypeMismatch, "Elements of array literal are not of identical type!")
+				}
+			default:
+				if elem = values.MaximumType(elem, et); elem == nil {
+					return api.NewError(api.ErrCodeCannotConvertType, inListPromotionMessage)
+				}
+			}
+		}
+		if lt := left.Type(); elem != nil && lt != nil && lt.Code() != values.TypeCodeUnknown && values.MaximumType(lt, elem) == nil {
+			return api.NewError(api.ErrCodeCannotConvertType, inListPromotionMessage)
+		}
+	}
+	return nil
+}
+
+// inElemClass names the constant-array class of a literal.
+func inElemClass(lit any) string {
+	switch lit.(type) {
+	case int64, int32, int:
+		return "LONG"
+	case float64, float32:
+		return "DOUBLE"
+	case string:
+		return "STRING"
+	case bool:
+		return "BOOLEAN"
+	case []byte:
+		return "BYTES"
+	}
+	return fmt.Sprintf("%T", lit)
+}
+
+// foldConstantInList folds an all-constant list into one literal operand,
+// applying the probe's index-SARG coercions.
+func foldConstantInList(left values.Value, rhs []values.Value, literal bool, co inListCoercions) (predicates.QueryPredicate, error) {
 	seenClass := ""
 	list := make([]any, 0, len(rhs))
 	for i, v := range rhs {
@@ -249,7 +288,7 @@ func (r *Resolver) resolveInList(left values.Value, rhs []values.Value, literal 
 				return nil, api.NewError(api.ErrCodeDatatypeMismatch, "could not determine type of constant array")
 			}
 		}
-		if widenIntToDouble {
+		if co.widenIntToDouble {
 			switch n := lit.(type) {
 			case int64:
 				lit = float64(n)
@@ -259,14 +298,14 @@ func (r *Resolver) resolveInList(left values.Value, rhs []values.Value, literal 
 				lit = float64(n)
 			}
 		}
-		if narrowToFloat32 {
+		if co.narrowToFloat32 {
 			if f, ok := constAsFloat64(lit); ok && !math.IsNaN(f) {
 				if f32 := float32(f); float64(f32) == f {
 					lit = f32
 				}
 			}
 		}
-		if parseStringToUUID {
+		if co.parseStringToUUID {
 			if s, sok := lit.(string); sok {
 				u, ok := values.ParseJavaUUID(s)
 				if !ok {

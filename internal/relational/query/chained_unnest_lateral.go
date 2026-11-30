@@ -111,6 +111,39 @@ func (t *cascadesTranslator) rotateBuriedChainedSpine(j *logical.LogicalJoin) (*
 	// chainedSpineWalk (never a plain trailing leg); this asserts it rather than rely on
 	// that. A lateral leg reading a link element through its values (`…, (SELECT … t …)
 	// AS d`) is not an unnest; lateralTrailingLegs keeps it above the links instead.
+	if trailingLegReadsSpineAlias(linksTopDown, bottomUnnest, links, trailingRev) {
+		return nil, false
+	}
+	trailingRev, lateral := lateralTrailingLegs(trailingRev, linksTopDown, bottomUnnest != nil)
+	if len(trailingRev) == 0 {
+		return nil, false // only lateral legs: translateLateralLegsOverSpine joins them
+	}
+	// Rebuild: bottom ⋈ trailing legs (FROM order) as the new spine bottom,
+	// then the links re-stacked bottom-most first — a first-item bottom as the
+	// first of them.
+	rotated := rebuildRotatedSpine(bottom, bottomUnnest, trailingRev, linksTopDown)
+	// Admission probe: rotate only when the rotated spine ORDINALIZES
+	// (chainedSpineWalk is side-effect-free). A declined rotated form (a poison
+	// trailing leg, an inadmissible bottom) keeps the original tree — its
+	// name-model translation answers correct rows today, while the rotated
+	// residual is an unverified shape.
+	if _, admitted, _ := t.chainedSpineWalk(rotated.Left); !admitted {
+		return nil, false
+	}
+	for _, leg := range lateral {
+		rotated = &logical.LogicalJoin{Left: rotated, Right: leg, Kind: logical.JoinInner}
+	}
+	return rotated, true
+}
+
+// trailingLegReadsSpineAlias reports whether a trailing leg unnests off a
+// spine link's element/AT alias.
+func trailingLegReadsSpineAlias(
+	linksTopDown []*logical.LogicalJoin,
+	bottomUnnest *logical.LogicalUnnest,
+	links int,
+	trailingRev []logical.LogicalOperator,
+) bool {
 	spineAliases := make(map[string]struct{}, 2*links)
 	spineUnnests := make([]*logical.LogicalUnnest, 0, links)
 	for _, lk := range linksTopDown {
@@ -131,16 +164,20 @@ func (t *cascadesTranslator) rotateBuriedChainedSpine(j *logical.LogicalJoin) (*
 	}
 	for _, leg := range trailingRev {
 		if subtreeUnnestsOffAlias(leg, spineAliases) {
-			return nil, false
+			return true
 		}
 	}
-	trailingRev, lateral := lateralTrailingLegs(trailingRev, linksTopDown, bottomUnnest != nil)
-	if len(trailingRev) == 0 {
-		return nil, false // only lateral legs: translateLateralLegsOverSpine joins them
-	}
-	// Rebuild: bottom ⋈ trailing legs (FROM order) as the new spine bottom,
-	// then the links re-stacked bottom-most first — a first-item bottom as the
-	// first of them.
+	return false
+}
+
+// rebuildRotatedSpine rebuilds bottom ⋈ trailing legs (FROM order) as the new
+// spine bottom, then re-stacks the links bottom-most first.
+func rebuildRotatedSpine(
+	bottom logical.LogicalOperator,
+	bottomUnnest *logical.LogicalUnnest,
+	trailingRev []logical.LogicalOperator,
+	linksTopDown []*logical.LogicalJoin,
+) *logical.LogicalJoin {
 	var newOp logical.LogicalOperator
 	if bottomUnnest != nil {
 		newOp = trailingRev[len(trailingRev)-1]
@@ -157,19 +194,7 @@ func (t *cascadesTranslator) rotateBuriedChainedSpine(j *logical.LogicalJoin) (*
 	for i := len(linksTopDown) - 1; i >= 0; i-- {
 		newOp = &logical.LogicalJoin{Left: newOp, Right: linksTopDown[i].Right, Kind: logical.JoinInner}
 	}
-	rotated := newOp.(*logical.LogicalJoin)
-	// Admission probe: rotate only when the rotated spine ORDINALIZES
-	// (chainedSpineWalk is side-effect-free). A declined rotated form (a poison
-	// trailing leg, an inadmissible bottom) keeps the original tree — its
-	// name-model translation answers correct rows today, while the rotated
-	// residual is an unverified shape.
-	if _, admitted, _ := t.chainedSpineWalk(rotated.Left); !admitted {
-		return nil, false
-	}
-	for _, leg := range lateral {
-		rotated = &logical.LogicalJoin{Left: rotated, Right: leg, Kind: logical.JoinInner}
-	}
-	return rotated, true
+	return newOp.(*logical.LogicalJoin)
 }
 
 // lateralTrailingLegs splits a buried spine's trailing legs (reverse FROM
@@ -347,32 +372,9 @@ func (t *cascadesTranslator) translateLateralLegsOverSpine(
 	j *logical.LogicalJoin,
 	where predicates.QueryPredicate,
 ) (expr expressions.RelationalExpression, applies bool) {
-	// Peel the legs above the tip: FROM items reading the spine, and unnests
-	// of their array columns.
-	var legs []logical.LogicalOperator
-	unnestLeg := false
-	var firstItem *logical.LogicalUnnest
-	cur := j
-	for {
-		if cur.Kind != logical.JoinInner || cur.OnPredicate != nil || cur.OnText != "" {
-			return nil, false
-		}
-		if u, isUnnest := cur.Right.(*logical.LogicalUnnest); isUnnest {
-			if !ownedByALegAboveTheTip(cur.Left, u) {
-				break
-			}
-			unnestLeg = true
-		}
-		legs = append([]logical.LogicalOperator{cur.Right}, legs...)
-		next, isJoin := cur.Left.(*logical.LogicalJoin)
-		if !isJoin {
-			firstItem = standaloneUnnestLeg(cur.Left)
-			if firstItem == nil {
-				return nil, false
-			}
-			break
-		}
-		cur = next
+	legs, unnestLeg, firstItem, cur, ok := peelLateralLegs(j)
+	if !ok {
+		return nil, false
 	}
 	u := firstItem
 	var prefix logical.LogicalOperator
@@ -392,6 +394,143 @@ func (t *cascadesTranslator) translateLateralLegsOverSpine(
 	}
 	innerCorr := unnestSourceCorrelation(u)
 	read := make(map[values.CorrelationIdentifier]struct{}, len(legs)+2)
+	collection, seed, ok := t.lateralSpineSeed(read, cur, firstItem, u, unnestLeg, outerCorr, innerCorr, array)
+	if !ok {
+		return nil, false
+	}
+	seedRC, isRC := seed.(*values.RecordConstructorValue)
+	if !isRC {
+		return nil, false
+	}
+	if !lateralLegsReadSpine(legs, read) {
+		return nil, false
+	}
+
+	b := &lateralLegsBuild{}
+	if !t.lateralLegQuantifiers(b, prefix, outerAlias, outerCorr, innerCorr, collection, u) {
+		return nil, true
+	}
+	b.fields = append([]values.RecordConstructorField(nil), seedRC.Fields...)
+
+	rb := &lateralLegRebaser{t: t, spine: cur.Left, prefix: prefix, outerCorr: outerCorr, rebased: true}
+	if prefix != nil {
+		rb.ordType = t.ordinalLegType(prefix)
+		rb.outerLegs = unnestOuterLegAliases(prefix, outerCorr)
+	}
+	for _, leg := range legs {
+		if lu, isUnnest := leg.(*logical.LogicalUnnest); isUnnest {
+			if !t.lateralUnnestLeg(b, lu) {
+				return nil, true
+			}
+			continue
+		}
+		if !t.lateralPlainLeg(b, leg, rb) {
+			return nil, true
+		}
+	}
+	return t.lateralLegsSelect(b, cur, u, prefix, where), true
+}
+
+// lateralFail records an unsupported-query translate error unless one is
+// already set; the lateral-legs translation then applies with a nil result.
+func (t *cascadesTranslator) lateralFail(format string, args ...any) bool {
+	if t.translateErr == nil {
+		t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery, format, args...))
+	}
+	return false
+}
+
+// lateralLegsBuild accumulates the quantifiers, aliases and merged-row fields
+// of translateLateralLegsOverSpine.
+type lateralLegsBuild struct {
+	quants     []expressions.Quantifier
+	aliases    []string
+	fields     []values.RecordConstructorField
+	unnestLegs []*logical.LogicalUnnest
+}
+
+// lateralLegRebaser re-roots a lateral leg's reads of the spine on the tip's
+// outer merged row; rebased turns false once a read cannot be placed.
+type lateralLegRebaser struct {
+	t         *cascadesTranslator
+	spine     logical.LogicalOperator
+	prefix    logical.LogicalOperator
+	outerCorr values.CorrelationIdentifier
+	ordType   *values.RecordType
+	outerLegs map[string]struct{}
+	rebased   bool
+}
+
+func (r *lateralLegRebaser) rebase(node values.Value) values.Value {
+	if !r.rebased || r.prefix == nil {
+		return node
+	}
+	if fv, isFV := values.AsFieldValue(node); isFV {
+		if _, rooted := values.AsQuantifiedObjectValue(fv.ChildValue()); !rooted {
+			return node
+		}
+	} else if _, isQOV := values.AsQuantifiedObjectValue(node); !isQOV {
+		return node
+	}
+	var p predicates.QueryPredicate = predicates.NewValuePredicate(node)
+	p, ok := r.t.rebaseSpineElementRefs(p, r.spine, r.outerCorr, r.ordType)
+	if ok {
+		p, ok = rebaseUnnestOuterLegPredicateOrdinal(p, r.ordType, r.ordType, r.outerLegs, r.outerCorr)
+	}
+	vp, isVP := p.(*predicates.ValuePredicate)
+	if !ok || !isVP {
+		r.rebased = false
+		return node
+	}
+	return vp.Value
+}
+
+// peelLateralLegs peels the legs above the tip: FROM items reading the spine,
+// and unnests of their array columns. cur is the tip's join (or the join over a
+// standalone first item).
+func peelLateralLegs(j *logical.LogicalJoin) (
+	legs []logical.LogicalOperator,
+	unnestLeg bool,
+	firstItem *logical.LogicalUnnest,
+	cur *logical.LogicalJoin,
+	ok bool,
+) {
+	cur = j
+	for {
+		if cur.Kind != logical.JoinInner || cur.OnPredicate != nil || cur.OnText != "" {
+			return nil, false, nil, nil, false
+		}
+		if u, isUnnest := cur.Right.(*logical.LogicalUnnest); isUnnest {
+			if !ownedByALegAboveTheTip(cur.Left, u) {
+				break
+			}
+			unnestLeg = true
+		}
+		legs = append([]logical.LogicalOperator{cur.Right}, legs...)
+		next, isJoin := cur.Left.(*logical.LogicalJoin)
+		if !isJoin {
+			firstItem = standaloneUnnestLeg(cur.Left)
+			if firstItem == nil {
+				return nil, false, nil, nil, false
+			}
+			break
+		}
+		cur = next
+	}
+	return legs, unnestLeg, firstItem, cur, true
+}
+
+// lateralSpineSeed builds the tip's collection and merged-row seed, filling
+// read with the correlations the lateral legs may read; ok is false when no
+// spine shape serves them.
+func (t *cascadesTranslator) lateralSpineSeed(
+	read map[values.CorrelationIdentifier]struct{},
+	cur *logical.LogicalJoin,
+	firstItem, u *logical.LogicalUnnest,
+	unnestLeg bool,
+	outerCorr, innerCorr values.CorrelationIdentifier,
+	array *values.ArrayType,
+) (values.Value, values.Value, bool) {
 	var collection, seed values.Value
 	switch {
 	case firstItem != nil:
@@ -400,17 +539,17 @@ func (t *cascadesTranslator) translateLateralLegsOverSpine(
 		read[innerCorr] = struct{}{}
 		fields, _, ok := unnestSeedInnerFields(innerCorr, u, array.ElementType)
 		if !ok {
-			return nil, false
+			return nil, nil, false
 		}
 		collection = u.CorrelatedCollection
 		seed = values.NewRawRecordConstructorValue(fields...)
 	case isSpineLink(cur.Left, u):
 		if _, admitted, _ := t.chainedSpineWalk(cur); !admitted {
-			return nil, false
+			return nil, nil, false
 		}
 		links, ok := t.spineElementLinks(cur)
 		if !ok {
-			return nil, false
+			return nil, nil, false
 		}
 		for _, l := range links {
 			read[l.corr] = struct{}{}
@@ -418,7 +557,7 @@ func (t *cascadesTranslator) translateLateralLegsOverSpine(
 		var gated bool
 		collection, seed, gated = t.chainedUnnestOrdinalGate(cur, u, outerCorr, innerCorr, array.ElementType)
 		if !gated {
-			return nil, false
+			return nil, nil, false
 		}
 	case unnestLeg && boundUnnestSingleSource(cur.Left, u):
 		// A single link: legs without an unnest of their own take the
@@ -427,162 +566,154 @@ func (t *cascadesTranslator) translateLateralLegsOverSpine(
 		seed = t.unnestOrdinalSeed(cur.Left, outerCorr, innerCorr, u, array.ElementType)
 		collection = t.unnestSeedCollection(cur.Left, outerCorr, u)
 		if collection == nil {
-			return nil, false
+			return nil, nil, false
 		}
 	default:
-		return nil, false
+		return nil, nil, false
 	}
-	seedRC, isRC := seed.(*values.RecordConstructorValue)
-	if !isRC {
-		return nil, false
-	}
+	return collection, seed, true
+}
+
+// lateralLegsReadSpine reports whether every lateral leg reads the spine (or an
+// earlier lateral leg), growing read with each leg's own binding.
+func lateralLegsReadSpine(legs []logical.LogicalOperator, read map[values.CorrelationIdentifier]struct{}) bool {
 	for _, leg := range legs {
 		if lu, isUnnest := leg.(*logical.LogicalUnnest); isUnnest {
 			read[unnestSourceCorrelation(lu)] = struct{}{}
 			continue
 		}
 		if reads, enumerated := logicalReads(leg, read); !enumerated || !reads || legBinding(leg) != sourceBinding(leg) {
-			return nil, false
+			return false
 		}
 		read[values.NamedCorrelationIdentifier(sourceBinding(leg))] = struct{}{}
 	}
-	fail := func(format string, args ...any) (expressions.RelationalExpression, bool) {
-		if t.translateErr == nil {
-			t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery, format, args...))
-		}
-		return nil, true
-	}
+	return true
+}
 
-	var quants []expressions.Quantifier
-	var aliases []string
+// lateralLegQuantifiers adds the spine prefix's and the tip element's
+// quantifiers to b; false carries a translate error.
+func (t *cascadesTranslator) lateralLegQuantifiers(
+	b *lateralLegsBuild,
+	prefix logical.LogicalOperator,
+	outerAlias string,
+	outerCorr, innerCorr values.CorrelationIdentifier,
+	collection values.Value,
+	u *logical.LogicalUnnest,
+) bool {
 	if prefix != nil {
 		saved := t.inInnerCluster
 		t.inInnerCluster = false
 		outerRef := t.translateRef(prefix)
 		t.inInnerCluster = saved
 		if outerRef == nil {
-			return fail("lateral leg over a chained unnest: the spine below its last link did not translate")
+			return t.lateralFail("lateral leg over a chained unnest: the spine below its last link did not translate")
 		}
-		quants = append(quants, expressions.NamedForEachQuantifier(outerCorr, outerRef))
-		aliases = append(aliases, outerAlias)
+		b.quants = append(b.quants, expressions.NamedForEachQuantifier(outerCorr, outerRef))
+		b.aliases = append(b.aliases, outerAlias)
 	}
 	explode, err := unnestExplode(collection, u)
 	if err != nil {
 		t.setTranslateErr(err)
-		return nil, true
+		return false
 	}
-	quants = append(quants, expressions.NamedForEachQuantifier(innerCorr, expressions.InitialOf(explode)))
-	aliases = append(aliases, innerCorr.Name())
-	fields := append([]values.RecordConstructorField(nil), seedRC.Fields...)
+	b.quants = append(b.quants, expressions.NamedForEachQuantifier(innerCorr, expressions.InitialOf(explode)))
+	b.aliases = append(b.aliases, innerCorr.Name())
+	return true
+}
 
-	var ordType *values.RecordType
-	var outerLegs map[string]struct{}
-	if prefix != nil {
-		ordType = t.ordinalLegType(prefix)
-		outerLegs = unnestOuterLegAliases(prefix, outerCorr)
+// lateralUnnestLeg adds an unnest of a leg's array column: one more Explode
+// quantifier, its collection read off that leg's quantifier. false carries a
+// translate error.
+func (t *cascadesTranslator) lateralUnnestLeg(b *lateralLegsBuild, lu *logical.LogicalUnnest) bool {
+	_, _, legArray := boundUnnestCollection(lu)
+	if legArray == nil || lu.CorrelatedCollection == nil {
+		return t.lateralFail("unnest %s over a lateral leg has no exact collection", sourceAlias(lu))
 	}
-	rebased := true
-	rebase := func(node values.Value) values.Value {
-		if !rebased || prefix == nil {
-			return node
-		}
-		if fv, isFV := values.AsFieldValue(node); isFV {
-			if _, rooted := values.AsQuantifiedObjectValue(fv.ChildValue()); !rooted {
-				return node
-			}
-		} else if _, isQOV := values.AsQuantifiedObjectValue(node); !isQOV {
-			return node
-		}
-		var p predicates.QueryPredicate = predicates.NewValuePredicate(node)
-		p, ok := t.rebaseSpineElementRefs(p, cur.Left, outerCorr, ordType)
-		if ok {
-			p, ok = rebaseUnnestOuterLegPredicateOrdinal(p, ordType, ordType, outerLegs, outerCorr)
-		}
-		vp, isVP := p.(*predicates.ValuePredicate)
-		if !ok || !isVP {
-			rebased = false
-			return node
-		}
-		return vp.Value
-	}
-	var unnestLegs []*logical.LogicalUnnest
-	for _, leg := range legs {
-		if lu, isUnnest := leg.(*logical.LogicalUnnest); isUnnest {
-			// An unnest of a leg's array column: one more Explode quantifier,
-			// its collection read off that leg's quantifier.
-			_, _, legArray := boundUnnestCollection(lu)
-			if legArray == nil || lu.CorrelatedCollection == nil {
-				return fail("unnest %s over a lateral leg has no exact collection", sourceAlias(lu))
-			}
-			legExplode, err := unnestExplode(lu.CorrelatedCollection, lu)
-			if err != nil {
-				t.setTranslateErr(err)
-				return nil, true
-			}
-			legCorr := unnestSourceCorrelation(lu)
-			legFields, _, ok := unnestSeedInnerFields(legCorr, lu, legArray.ElementType)
-			if !ok {
-				return fail("unnest %s over a lateral leg binds no column", sourceAlias(lu))
-			}
-			fields = append(fields, legFields...)
-			quants = append(quants, expressions.NamedForEachQuantifier(legCorr, expressions.InitialOf(legExplode)))
-			aliases = append(aliases, legCorr.Name())
-			unnestLegs = append(unnestLegs, lu)
-			continue
-		}
-		rebuilt, enumerated := rebuildInnerWithValues(leg, rebase)
-		if !enumerated || !rebased {
-			return fail("lateral leg %s over a chained unnest reads the spine where its merged row cannot place it", sourceAlias(leg))
-		}
-		ref := t.translateRef(rebuilt)
-		if ref == nil {
-			return nil, true
-		}
-		legCorr := values.NamedCorrelationIdentifier(legBinding(rebuilt))
-		legType := t.ordinalLegType(rebuilt)
-		if legType == nil {
-			return fail("lateral leg %s over a chained unnest has no positional row", sourceAlias(leg))
-		}
-		legQOV, err := values.NewQuantifiedObjectValue(legCorr, legType)
-		if err != nil {
-			t.setTranslateErr(err)
-			return nil, true
-		}
-		for i := range legType.Fields {
-			resolved, err := values.ResolveOrdinalSeedField(legQOV, i)
-			if err != nil {
-				t.setTranslateErr(err)
-				return nil, true
-			}
-			fv, _ := values.AsFieldValue(resolved)
-			fields = append(fields, values.RecordConstructorField{Name: fv.DisplayName(), Value: resolved})
-		}
-		quants = append(quants, expressions.NamedForEachQuantifier(legCorr, ref))
-		aliases = append(aliases, sourceAlias(leg))
-	}
-	sel, err := expressions.NewSelectExpressionWithJoinType(
-		values.NewRawRecordConstructorValue(fields...), quants, nil, aliases, expressions.JoinInner)
+	legExplode, err := unnestExplode(lu.CorrelatedCollection, lu)
 	if err != nil {
 		t.setTranslateErr(err)
-		return nil, true
+		return false
+	}
+	legCorr := unnestSourceCorrelation(lu)
+	legFields, _, ok := unnestSeedInnerFields(legCorr, lu, legArray.ElementType)
+	if !ok {
+		return t.lateralFail("unnest %s over a lateral leg binds no column", sourceAlias(lu))
+	}
+	b.fields = append(b.fields, legFields...)
+	b.quants = append(b.quants, expressions.NamedForEachQuantifier(legCorr, expressions.InitialOf(legExplode)))
+	b.aliases = append(b.aliases, legCorr.Name())
+	b.unnestLegs = append(b.unnestLegs, lu)
+	return true
+}
+
+// lateralPlainLeg adds a non-unnest leg re-rooted on the tip's merged row; false
+// carries a translate error, or none when its translation already failed.
+func (t *cascadesTranslator) lateralPlainLeg(b *lateralLegsBuild, leg logical.LogicalOperator, rb *lateralLegRebaser) bool {
+	rebuilt, enumerated := rebuildInnerWithValues(leg, rb.rebase)
+	if !enumerated || !rb.rebased {
+		return t.lateralFail("lateral leg %s over a chained unnest reads the spine where its merged row cannot place it", sourceAlias(leg))
+	}
+	ref := t.translateRef(rebuilt)
+	if ref == nil {
+		return false
+	}
+	legCorr := values.NamedCorrelationIdentifier(legBinding(rebuilt))
+	legType := t.ordinalLegType(rebuilt)
+	if legType == nil {
+		return t.lateralFail("lateral leg %s over a chained unnest has no positional row", sourceAlias(leg))
+	}
+	legQOV, err := values.NewQuantifiedObjectValue(legCorr, legType)
+	if err != nil {
+		t.setTranslateErr(err)
+		return false
+	}
+	for i := range legType.Fields {
+		resolved, err := values.ResolveOrdinalSeedField(legQOV, i)
+		if err != nil {
+			t.setTranslateErr(err)
+			return false
+		}
+		fv, _ := values.AsFieldValue(resolved)
+		b.fields = append(b.fields, values.RecordConstructorField{Name: fv.DisplayName(), Value: resolved})
+	}
+	b.quants = append(b.quants, expressions.NamedForEachQuantifier(legCorr, ref))
+	b.aliases = append(b.aliases, sourceAlias(leg))
+	return true
+}
+
+// lateralLegsSelect builds the tip's select over the accumulated quantifiers
+// and bakes where onto it; nil carries a translate error.
+func (t *cascadesTranslator) lateralLegsSelect(
+	b *lateralLegsBuild,
+	cur *logical.LogicalJoin,
+	u *logical.LogicalUnnest,
+	prefix logical.LogicalOperator,
+	where predicates.QueryPredicate,
+) expressions.RelationalExpression {
+	sel, err := expressions.NewSelectExpressionWithJoinType(
+		values.NewRawRecordConstructorValue(b.fields...), b.quants, nil, b.aliases, expressions.JoinInner)
+	if err != nil {
+		t.setTranslateErr(err)
+		return nil
 	}
 	if where == nil {
-		return sel, true
+		return sel
 	}
 	var preds []predicates.QueryPredicate
 	for _, conjunct := range predicates.FlattenConjunction([]predicates.QueryPredicate{where}) {
 		conjunct = rewriteUnnestPredicate(conjunct, u)
-		for _, lu := range unnestLegs {
+		for _, lu := range b.unnestLegs {
 			conjunct = rewriteUnnestPredicate(conjunct, lu)
 		}
 		if prefix != nil {
 			baked, ok := t.chainedSpineConjunct(cur, sel, conjunct)
 			if !ok {
-				return fail("a WHERE over a chained unnest and its lateral legs reads the spine where its merged row cannot place it")
+				t.lateralFail("a WHERE over a chained unnest and its lateral legs reads the spine where its merged row cannot place it")
+				return nil
 			}
 			conjunct = baked
 		}
 		preds = append(preds, conjunct)
 	}
-	return t.exactSelectWithJoinType(sel.GetResultValue(), quants, preds, aliases, expressions.JoinInner), true
+	return t.exactSelectWithJoinType(sel.GetResultValue(), b.quants, preds, b.aliases, expressions.JoinInner)
 }

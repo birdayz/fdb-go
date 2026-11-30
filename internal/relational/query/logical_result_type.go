@@ -116,114 +116,9 @@ func deriveLogicalResultType(op logical.LogicalOperator, md *recordlayer.RecordM
 	case *logical.LogicalDistinct:
 		return deriveLogicalResultType(typed.Input, md, env, unionType)
 	case *logical.LogicalProject:
-		if len(typed.Projections) != len(typed.ProjectedValues) {
-			return nil, fmt.Errorf("projection result has %d labels but %d resolved values", len(typed.Projections), len(typed.ProjectedValues))
-		}
-		var aggregateInput *values.RecordType
-		var positionalInput *values.RecordType
-		if typed.AggregateOutputOrdinals != nil || typed.InputOrdinals != nil {
-			ordinals := typed.AggregateOutputOrdinals
-			if typed.InputOrdinals != nil {
-				if typed.AggregateOutputOrdinals != nil {
-					return nil, fmt.Errorf("projection cannot carry aggregate and input ordinal contracts together")
-				}
-				ordinals = typed.InputOrdinals
-			}
-			if len(ordinals) != len(typed.Projections) {
-				return nil, fmt.Errorf("post-aggregate projection has an incomplete output-slot layout")
-			}
-			inputType, inputErr := deriveLogicalResultType(typed.Input, md, env, unionType)
-			if inputErr != nil {
-				return nil, inputErr
-			}
-			var ok bool
-			positionalInput, ok = inputType.(*values.RecordType)
-			if !ok {
-				return nil, fmt.Errorf("positional projection input is not a record")
-			}
-			if typed.AggregateOutputOrdinals != nil {
-				aggregateInput = positionalInput
-			}
-		}
-		// An ungrouped query's COUNT is COALESCE(count, 0), as the translator
-		// builds it (adjustCountOnEmpty).
-		var ungrouped *logical.LogicalAggregate
-		if aggregateInput != nil && !env.forDDL {
-			if agg := logicalAggregateUnder(typed.Input); agg != nil && len(agg.GroupKeys) == 0 {
-				ungrouped = agg
-			}
-		}
-		fields := make([]values.Field, len(typed.ProjectedValues))
-		for i, projected := range typed.ProjectedValues {
-			var fieldType values.Type
-			if projected != nil {
-				if ungrouped != nil {
-					projected = adjustCountOnEmpty(projected)
-				}
-				fieldType = projected.Type()
-			} else if aggregateInput != nil {
-				ordinal := typed.AggregateOutputOrdinals[i]
-				if ordinal < 0 || ordinal >= len(aggregateInput.Fields) {
-					return nil, fmt.Errorf("projection result slot %d has no resolved computed value", i)
-				}
-				fieldType = aggregateInput.Fields[ordinal].FieldType
-				if ungrouped != nil && ordinal < len(ungrouped.Calls) && unicode15.EqualFold(ungrouped.Calls[ordinal].Func, "COUNT") {
-					fieldType = countOnEmpty(&values.ConstantValue{Typ: fieldType}).Type()
-				}
-			} else if positionalInput != nil {
-				ordinal := typed.InputOrdinals[i]
-				if ordinal < 0 || ordinal >= len(positionalInput.Fields) {
-					return nil, fmt.Errorf("projection input slot %d is outside its exact input row", ordinal)
-				}
-				fieldType = positionalInput.Fields[ordinal].FieldType
-			}
-			if fieldType == nil {
-				return nil, fmt.Errorf("projection result slot %d has no resolved typed value", i)
-			}
-			name := projectionSlotSQLName(typed, i)
-			if projected != nil {
-				name = exactLogicalProjectionSlotName(typed, i, projected)
-			}
-			fields[i] = values.Field{Name: name, Ordinal: i, FieldType: fieldType}
-		}
-		// The row the projection FLOWS is its record constructor's, which names a
-		// repeated output by the name-addressability suffix (values.DedupFieldNames:
-		// G, G_2). Stating the names verbatim here made this type — the scope's
-		// flowed layout and every consumer of the exact row — disagree with the
-		// plan about one row: `WITH u AS (SELECT g, SUM(v) AS g, COUNT(*) AS n …)
-		// SELECT u.n … GROUP BY u.n` was refused at execution as `edge lookup:
-		// read as RECORD(G,G,N), declared RECORD(G,G_2,N)`.
-		names := make([]string, len(fields))
-		for i := range fields {
-			names[i] = fields[i].Name
-		}
-		for i, name := range values.DedupFieldNames(names) {
-			fields[i].Name = name
-		}
-		return &values.RecordType{Fields: fields}, nil
+		return deriveProjectResultType(typed, md, env, unionType)
 	case *logical.LogicalAggregate:
-		fields := make([]values.Field, 0, len(typed.GroupKeys)+len(typed.Calls))
-		for i, key := range typed.GroupKeys {
-			if key.Value == nil || key.Value.Type() == nil {
-				return nil, fmt.Errorf("aggregate group key %d has no exact value", i)
-			}
-			// VERBATIM: this is the aggregate's exact result TYPE, the same
-			// authority aggregateOutputColumns publishes, and a fold here would
-			// put two spellings of one row in two places.
-			fields = append(fields, values.Field{
-				Name: key.Display, Ordinal: len(fields), FieldType: key.Value.Type(),
-			})
-		}
-		for i, call := range typed.Calls {
-			fieldType, typeErr := exactLogicalAggregateCallType(typed, i)
-			if typeErr != nil {
-				return nil, typeErr
-			}
-			fields = append(fields, values.Field{
-				Name: call.CanonicalName(), Ordinal: len(fields), FieldType: fieldType,
-			})
-		}
-		return &values.RecordType{Fields: fields}, nil
+		return deriveAggregateResultType(typed)
 	case *logical.LogicalScan:
 		if producer := logical.ResolveScan(typed, env.registry); producer != nil {
 			return deriveCTEProducerType(producer, md, env, unionType)
@@ -235,18 +130,7 @@ func deriveLogicalResultType(op logical.LogicalOperator, md *recordlayer.RecordM
 		}
 		return typed.ResultType(), nil
 	case *logical.LogicalUnnest:
-		if typed.CorrelatedCollection == nil {
-			return nil, fmt.Errorf("unnest %q has no correlated collection", strings.Join(typed.Segments, "."))
-		}
-		array, ok := typed.CorrelatedCollection.Type().(*values.ArrayType)
-		if !ok || array.ElementType == nil {
-			return nil, fmt.Errorf("unnest %q has no exact correlated array element type", strings.Join(typed.Segments, "."))
-		}
-		if typed.AtAlias == "" {
-			return array.ElementType, nil
-		}
-		names := logical.UnnestOrdinalityNames(typed.Alias, typed.AtAlias)
-		return values.ExplodeOrdinalityResultTypeNamed(array.ElementType, names[0], names[1]), nil
+		return deriveUnnestResultType(typed)
 	case *logical.LogicalJoin:
 		left, err := deriveLogicalResultType(typed.Left, md, env, unionType)
 		if err != nil {
@@ -290,6 +174,139 @@ func deriveLogicalResultType(op logical.LogicalOperator, md *recordlayer.RecordM
 		return UpdateResultType(old, &values.RecordType{Fields: target.(*values.RecordType).Fields}), nil
 	}
 	return nil, fmt.Errorf("no exact logical result type for %T", op)
+}
+
+// deriveProjectResultType types a projection: its resolved values, or the
+// positional slots of the input/aggregate row it reads.
+func deriveProjectResultType(typed *logical.LogicalProject, md *recordlayer.RecordMetaData, env cteRows, unionType logicalUnionTypeDeriver) (values.Type, error) {
+	if len(typed.Projections) != len(typed.ProjectedValues) {
+		return nil, fmt.Errorf("projection result has %d labels but %d resolved values", len(typed.Projections), len(typed.ProjectedValues))
+	}
+	var aggregateInput *values.RecordType
+	var positionalInput *values.RecordType
+	if typed.AggregateOutputOrdinals != nil || typed.InputOrdinals != nil {
+		ordinals := typed.AggregateOutputOrdinals
+		if typed.InputOrdinals != nil {
+			if typed.AggregateOutputOrdinals != nil {
+				return nil, fmt.Errorf("projection cannot carry aggregate and input ordinal contracts together")
+			}
+			ordinals = typed.InputOrdinals
+		}
+		if len(ordinals) != len(typed.Projections) {
+			return nil, fmt.Errorf("post-aggregate projection has an incomplete output-slot layout")
+		}
+		inputType, inputErr := deriveLogicalResultType(typed.Input, md, env, unionType)
+		if inputErr != nil {
+			return nil, inputErr
+		}
+		var ok bool
+		positionalInput, ok = inputType.(*values.RecordType)
+		if !ok {
+			return nil, fmt.Errorf("positional projection input is not a record")
+		}
+		if typed.AggregateOutputOrdinals != nil {
+			aggregateInput = positionalInput
+		}
+	}
+	// An ungrouped query's COUNT is COALESCE(count, 0), as the translator
+	// builds it (adjustCountOnEmpty).
+	var ungrouped *logical.LogicalAggregate
+	if aggregateInput != nil && !env.forDDL {
+		if agg := logicalAggregateUnder(typed.Input); agg != nil && len(agg.GroupKeys) == 0 {
+			ungrouped = agg
+		}
+	}
+	fields := make([]values.Field, len(typed.ProjectedValues))
+	for i, projected := range typed.ProjectedValues {
+		var fieldType values.Type
+		if projected != nil {
+			if ungrouped != nil {
+				projected = adjustCountOnEmpty(projected)
+			}
+			fieldType = projected.Type()
+		} else if aggregateInput != nil {
+			ordinal := typed.AggregateOutputOrdinals[i]
+			if ordinal < 0 || ordinal >= len(aggregateInput.Fields) {
+				return nil, fmt.Errorf("projection result slot %d has no resolved computed value", i)
+			}
+			fieldType = aggregateInput.Fields[ordinal].FieldType
+			if ungrouped != nil && ordinal < len(ungrouped.Calls) && unicode15.EqualFold(ungrouped.Calls[ordinal].Func, "COUNT") {
+				fieldType = countOnEmpty(&values.ConstantValue{Typ: fieldType}).Type()
+			}
+		} else if positionalInput != nil {
+			ordinal := typed.InputOrdinals[i]
+			if ordinal < 0 || ordinal >= len(positionalInput.Fields) {
+				return nil, fmt.Errorf("projection input slot %d is outside its exact input row", ordinal)
+			}
+			fieldType = positionalInput.Fields[ordinal].FieldType
+		}
+		if fieldType == nil {
+			return nil, fmt.Errorf("projection result slot %d has no resolved typed value", i)
+		}
+		name := projectionSlotSQLName(typed, i)
+		if projected != nil {
+			name = exactLogicalProjectionSlotName(typed, i, projected)
+		}
+		fields[i] = values.Field{Name: name, Ordinal: i, FieldType: fieldType}
+	}
+	// The row the projection FLOWS is its record constructor's, which names a
+	// repeated output by the name-addressability suffix (values.DedupFieldNames:
+	// G, G_2). Stating the names verbatim here made this type — the scope's
+	// flowed layout and every consumer of the exact row — disagree with the
+	// plan about one row: `WITH u AS (SELECT g, SUM(v) AS g, COUNT(*) AS n …)
+	// SELECT u.n … GROUP BY u.n` was refused at execution as `edge lookup:
+	// read as RECORD(G,G,N), declared RECORD(G,G_2,N)`.
+	names := make([]string, len(fields))
+	for i := range fields {
+		names[i] = fields[i].Name
+	}
+	for i, name := range values.DedupFieldNames(names) {
+		fields[i].Name = name
+	}
+	return &values.RecordType{Fields: fields}, nil
+}
+
+// deriveAggregateResultType types an aggregate: its group keys then calls.
+func deriveAggregateResultType(typed *logical.LogicalAggregate) (values.Type, error) {
+	fields := make([]values.Field, 0, len(typed.GroupKeys)+len(typed.Calls))
+	for i, key := range typed.GroupKeys {
+		if key.Value == nil || key.Value.Type() == nil {
+			return nil, fmt.Errorf("aggregate group key %d has no exact value", i)
+		}
+		// VERBATIM: this is the aggregate's exact result TYPE, the same
+		// authority aggregateOutputColumns publishes, and a fold here would
+		// put two spellings of one row in two places.
+		fields = append(fields, values.Field{
+			Name: key.Display, Ordinal: len(fields), FieldType: key.Value.Type(),
+		})
+	}
+	for i, call := range typed.Calls {
+		fieldType, typeErr := exactLogicalAggregateCallType(typed, i)
+		if typeErr != nil {
+			return nil, typeErr
+		}
+		fields = append(fields, values.Field{
+			Name: call.CanonicalName(), Ordinal: len(fields), FieldType: fieldType,
+		})
+	}
+	return &values.RecordType{Fields: fields}, nil
+}
+
+// deriveUnnestResultType types an unnest: its element, or the element/ordinal
+// pair when it carries an AT alias.
+func deriveUnnestResultType(typed *logical.LogicalUnnest) (values.Type, error) {
+	if typed.CorrelatedCollection == nil {
+		return nil, fmt.Errorf("unnest %q has no correlated collection", strings.Join(typed.Segments, "."))
+	}
+	array, ok := typed.CorrelatedCollection.Type().(*values.ArrayType)
+	if !ok || array.ElementType == nil {
+		return nil, fmt.Errorf("unnest %q has no exact correlated array element type", strings.Join(typed.Segments, "."))
+	}
+	if typed.AtAlias == "" {
+		return array.ElementType, nil
+	}
+	names := logical.UnnestOrdinalityNames(typed.Alias, typed.AtAlias)
+	return values.ExplodeOrdinalityResultTypeNamed(array.ElementType, names[0], names[1]), nil
 }
 
 // cteBoundRowType applies a CTE's column list to the row its body flows,

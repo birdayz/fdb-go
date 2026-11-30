@@ -294,7 +294,8 @@ func rebuildInnerInScope(op logical.LogicalOperator, rewrite func(values.Value) 
 	if len(producerCopies) > 0 {
 		copies = producerCopies[0]
 	}
-	fn := func(v values.Value) values.Value {
+	r := &innerRebuilder{rewrite: rewrite, scope: scope, copies: copies}
+	r.fn = func(v values.Value) values.Value {
 		for correlation := range values.GetCorrelatedToOfValue(v) {
 			if scope.contains(unicode15.ToUpperString(correlation.Name())) {
 				return v
@@ -304,200 +305,261 @@ func rebuildInnerInScope(op logical.LogicalOperator, rewrite func(values.Value) 
 	}
 	switch o := op.(type) {
 	case *logical.LogicalScan:
-		producer := o.Source.Producer()
-		if producer == nil {
-			return o, true
-		}
-		if producer.Recursive() {
-			return nil, false
-		}
-		copy, found := copies[producer]
-		if !found {
-			// The definition predates this entire consumer FROM frame, not
-			// just the first scan's alias. Sibling consumers cannot mask its
-			// free references before the shared snapshot is cached.
-			var enclosing *innerBindingScope
-			if scope != nil {
-				enclosing = scope.parent
-			}
-			bodyScope := &innerBindingScope{parent: enclosing, local: innerLexicalBindings(producer.Body())}
-			body, ok := rebuildInnerInScope(producer.Body(), rewrite, bodyScope, copies)
-			if !ok {
-				return nil, false
-			}
-			copy = producer.WithBody(body)
-			copies[producer] = copy
-		}
-		cp := *o
-		cp.Source = logical.CTEScanSource(copy)
-		return &cp, true
+		return r.scan(o)
 	case *logical.LogicalCTE:
-		if o.Recursive() {
-			return nil, false
-		}
-		mainBindings := innerLexicalBindings(o.Main)
-		exported := o.Binding
-		if exported == "" {
-			exported = o.Name()
-		}
-		mainBindings[unicode15.ToUpperString(exported)] = struct{}{}
-		// The definition cannot see its own newly exported binding or Main's
-		// FROM locals. Other enclosing bindings remain visible, including an
-		// older same-named export in an enclosing lexical frame.
-		enclosing := scope.withoutCurrent(mainBindings)
-		bodyScope := &innerBindingScope{parent: enclosing, local: innerLexicalBindings(o.Body())}
-		body, ok := rebuildInnerInScope(o.Body(), rewrite, bodyScope, copies)
-		if !ok {
-			return nil, false
-		}
-		copies[o.CTEProducer] = o.CTEProducer.WithBody(body)
-		mainScope := &innerBindingScope{parent: enclosing, local: mainBindings}
-		main, ok := rebuildInnerInScope(o.Main, rewrite, mainScope, copies)
-		if !ok {
-			return nil, false
-		}
-		cp := *o
-		cp.CTEProducer, cp.Main = copies[o.CTEProducer], main
-		return &cp, true
+		return r.cte(o)
 	case *logical.LogicalJoin:
-		l, ok := rebuildInnerInScope(o.Left, rewrite, scope, copies)
-		if !ok {
-			return nil, false
-		}
-		r, ok := rebuildInnerInScope(o.Right, rewrite, scope, copies)
-		if !ok {
-			return nil, false
-		}
-		cp := *o
-		cp.Left, cp.Right = l, r
-		if qp, isQP := o.OnPredicate.(predicates.QueryPredicate); isQP && qp != nil {
-			cp.OnPredicate = predicates.ReplaceValues(qp, fn)
-		}
-		return &cp, true
+		return r.join(o)
 	case *logical.LogicalFilter:
-		if len(o.ExistsSubqueries) > 0 || len(o.ScalarSubqueries) > 0 ||
-			len(o.CorrelatedScalarSubqueries) > 0 {
-			return nil, false
-		}
-		in, ok := rebuildInnerInScope(o.Input, rewrite, scope, copies)
-		if !ok {
-			return nil, false
-		}
-		cp := *o
-		cp.Input = in
-		if o.Predicate != nil {
-			cp.Predicate = predicates.ReplaceValues(o.Predicate, fn)
-		}
-		return &cp, true
+		return r.filter(o)
 	case *logical.LogicalProject:
-		if len(o.ScalarSubqueries) > 0 || len(o.CorrelatedScalarSubqueries) > 0 {
-			return nil, false
-		}
-		in, ok := rebuildInnerInScope(o.Input, rewrite, scope, copies)
-		if !ok {
-			return nil, false
-		}
-		cp := *o
-		cp.Input = in
-		if len(o.ProjectedValues) > 0 {
-			pv := make([]values.Value, len(o.ProjectedValues))
-			for i, v := range o.ProjectedValues {
-				if v != nil {
-					pv[i] = values.Replace(v, fn)
-				}
-			}
-			cp.ProjectedValues = pv
-		}
-		return &cp, true
+		return r.project(o)
 	case *logical.LogicalAggregate:
-		if len(o.HavingExistsSubqueries) > 0 || len(o.HavingScalarSubqueries) > 0 {
-			return nil, false
-		}
-		in, ok := rebuildInnerInScope(o.Input, rewrite, scope, copies)
-		if !ok {
-			return nil, false
-		}
-		cp := *o
-		cp.Input = in
-		// Aggregate-LOCAL carriers (group keys, aggregate operands, HAVING)
-		// evaluate against the aggregate's INNER INPUT row, which never carries
-		// the level-2 outer binding — a baked outer ref here is unresolvable at
-		// runtime (review finding: `SUM(o.amount + e.ref)` died with a loud
-		// baked-ref-on-name-context error). The values are still WALKED so the
-		// decline guard's collector sees outer refs, but any REWRITE marks the
-		// chain un-rebuildable: the ordinal path declines and the shape keeps
-		// its working name-model fallback (rightmost refs) or declines loud
-		// (non-rightmost).
-		changed := false
-		guard := func(v values.Value) values.Value {
-			out := fn(v)
-			if out != v {
-				changed = true
-			}
-			return out
-		}
-		if len(o.GroupKeys) > 0 {
-			gk := make([]logical.GroupKey, len(o.GroupKeys))
-			copy(gk, o.GroupKeys)
-			for i := range gk {
-				if gk[i].Value != nil {
-					gk[i].Value = values.Replace(gk[i].Value, guard)
-				}
-			}
-			cp.GroupKeys = gk
-		}
-		if len(o.AggregateOperands) > 0 {
-			ao := make([]values.Value, len(o.AggregateOperands))
-			for i, v := range o.AggregateOperands {
-				if v != nil {
-					ao[i] = values.Replace(v, guard)
-				}
-			}
-			cp.AggregateOperands = ao
-		}
-		if o.HavingPredicate != nil {
-			cp.HavingPredicate = predicates.ReplaceValues(o.HavingPredicate, guard)
-		}
-		if changed {
-			return nil, false
-		}
-		return &cp, true
+		return r.aggregate(o)
 	case *logical.LogicalSort:
-		in, ok := rebuildInnerInScope(o.Input, rewrite, scope, copies)
-		if !ok {
-			return nil, false
-		}
-		cp := *o
-		cp.Input = in
-		keys := make([]logical.SortKey, len(o.Keys))
-		copy(keys, o.Keys)
-		for i := range keys {
-			if keys[i].Value != nil {
-				keys[i].Value = values.Replace(keys[i].Value, fn)
-			}
-		}
-		cp.Keys = keys
-		return &cp, true
+		return r.sort(o)
 	case *logical.LogicalLimit:
-		in, ok := rebuildInnerInScope(o.Input, rewrite, scope, copies)
-		if !ok {
-			return nil, false
-		}
-		cp := *o
-		cp.Input = in
-		if o.LimitValue != nil {
-			cp.LimitValue = values.Replace(o.LimitValue, fn)
-		}
-		return &cp, true
+		return r.limit(o)
 	case *logical.LogicalDistinct:
-		in, ok := rebuildInnerInScope(o.Input, rewrite, scope, copies)
-		if !ok {
-			return nil, false
-		}
-		cp := *o
-		cp.Input = in
-		return &cp, true
+		return r.distinct(o)
 	default:
 		return nil, false
 	}
+}
+
+// innerRebuilder carries the shared state of one rebuildInnerInScope level:
+// rewrite is the caller's value rewrite, fn the scope-guarded form of it, and
+// copies the CTE producer snapshots shared across the whole rebuild.
+type innerRebuilder struct {
+	rewrite func(values.Value) values.Value
+	fn      func(values.Value) values.Value
+	scope   *innerBindingScope
+	copies  map[*logical.CTEProducer]*logical.CTEProducer
+}
+
+// rebuild recurses into a child at the same scope.
+func (r *innerRebuilder) rebuild(op logical.LogicalOperator) (logical.LogicalOperator, bool) {
+	return rebuildInnerInScope(op, r.rewrite, r.scope, r.copies)
+}
+
+// scan copies a CTE consumer scan onto its rebuilt producer body.
+func (r *innerRebuilder) scan(o *logical.LogicalScan) (logical.LogicalOperator, bool) {
+	producer := o.Source.Producer()
+	if producer == nil {
+		return o, true
+	}
+	if producer.Recursive() {
+		return nil, false
+	}
+	copy, found := r.copies[producer]
+	if !found {
+		// The definition predates this entire consumer FROM frame, not
+		// just the first scan's alias. Sibling consumers cannot mask its
+		// free references before the shared snapshot is cached.
+		var enclosing *innerBindingScope
+		if r.scope != nil {
+			enclosing = r.scope.parent
+		}
+		bodyScope := &innerBindingScope{parent: enclosing, local: innerLexicalBindings(producer.Body())}
+		body, ok := rebuildInnerInScope(producer.Body(), r.rewrite, bodyScope, r.copies)
+		if !ok {
+			return nil, false
+		}
+		copy = producer.WithBody(body)
+		r.copies[producer] = copy
+	}
+	cp := *o
+	cp.Source = logical.CTEScanSource(copy)
+	return &cp, true
+}
+
+// cte rebuilds a CTE definition and its main under their own binding scopes.
+func (r *innerRebuilder) cte(o *logical.LogicalCTE) (logical.LogicalOperator, bool) {
+	if o.Recursive() {
+		return nil, false
+	}
+	mainBindings := innerLexicalBindings(o.Main)
+	exported := o.Binding
+	if exported == "" {
+		exported = o.Name()
+	}
+	mainBindings[unicode15.ToUpperString(exported)] = struct{}{}
+	// The definition cannot see its own newly exported binding or Main's
+	// FROM locals. Other enclosing bindings remain visible, including an
+	// older same-named export in an enclosing lexical frame.
+	enclosing := r.scope.withoutCurrent(mainBindings)
+	bodyScope := &innerBindingScope{parent: enclosing, local: innerLexicalBindings(o.Body())}
+	body, ok := rebuildInnerInScope(o.Body(), r.rewrite, bodyScope, r.copies)
+	if !ok {
+		return nil, false
+	}
+	r.copies[o.CTEProducer] = o.CTEProducer.WithBody(body)
+	mainScope := &innerBindingScope{parent: enclosing, local: mainBindings}
+	main, ok := rebuildInnerInScope(o.Main, r.rewrite, mainScope, r.copies)
+	if !ok {
+		return nil, false
+	}
+	cp := *o
+	cp.CTEProducer, cp.Main = r.copies[o.CTEProducer], main
+	return &cp, true
+}
+
+// join rebuilds both children and the ON predicate.
+func (r *innerRebuilder) join(o *logical.LogicalJoin) (logical.LogicalOperator, bool) {
+	l, ok := r.rebuild(o.Left)
+	if !ok {
+		return nil, false
+	}
+	rt, ok := r.rebuild(o.Right)
+	if !ok {
+		return nil, false
+	}
+	cp := *o
+	cp.Left, cp.Right = l, rt
+	if qp, isQP := o.OnPredicate.(predicates.QueryPredicate); isQP && qp != nil {
+		cp.OnPredicate = predicates.ReplaceValues(qp, r.fn)
+	}
+	return &cp, true
+}
+
+// filter rebuilds the input and the predicate.
+func (r *innerRebuilder) filter(o *logical.LogicalFilter) (logical.LogicalOperator, bool) {
+	if len(o.ExistsSubqueries) > 0 || len(o.ScalarSubqueries) > 0 ||
+		len(o.CorrelatedScalarSubqueries) > 0 {
+		return nil, false
+	}
+	in, ok := r.rebuild(o.Input)
+	if !ok {
+		return nil, false
+	}
+	cp := *o
+	cp.Input = in
+	if o.Predicate != nil {
+		cp.Predicate = predicates.ReplaceValues(o.Predicate, r.fn)
+	}
+	return &cp, true
+}
+
+// project rebuilds the input and the projected values.
+func (r *innerRebuilder) project(o *logical.LogicalProject) (logical.LogicalOperator, bool) {
+	if len(o.ScalarSubqueries) > 0 || len(o.CorrelatedScalarSubqueries) > 0 {
+		return nil, false
+	}
+	in, ok := r.rebuild(o.Input)
+	if !ok {
+		return nil, false
+	}
+	cp := *o
+	cp.Input = in
+	if len(o.ProjectedValues) > 0 {
+		pv := make([]values.Value, len(o.ProjectedValues))
+		for i, v := range o.ProjectedValues {
+			if v != nil {
+				pv[i] = values.Replace(v, r.fn)
+			}
+		}
+		cp.ProjectedValues = pv
+	}
+	return &cp, true
+}
+
+// aggregate rebuilds the input; any rewrite of an aggregate-local carrier
+// declines.
+func (r *innerRebuilder) aggregate(o *logical.LogicalAggregate) (logical.LogicalOperator, bool) {
+	if len(o.HavingExistsSubqueries) > 0 || len(o.HavingScalarSubqueries) > 0 {
+		return nil, false
+	}
+	in, ok := r.rebuild(o.Input)
+	if !ok {
+		return nil, false
+	}
+	cp := *o
+	cp.Input = in
+	// Aggregate-LOCAL carriers (group keys, aggregate operands, HAVING)
+	// evaluate against the aggregate's INNER INPUT row, which never carries
+	// the level-2 outer binding — a baked outer ref here is unresolvable at
+	// runtime (review finding: `SUM(o.amount + e.ref)` died with a loud
+	// baked-ref-on-name-context error). The values are still WALKED so the
+	// decline guard's collector sees outer refs, but any REWRITE marks the
+	// chain un-rebuildable: the ordinal path declines and the shape keeps
+	// its working name-model fallback (rightmost refs) or declines loud
+	// (non-rightmost).
+	changed := false
+	guard := func(v values.Value) values.Value {
+		out := r.fn(v)
+		if out != v {
+			changed = true
+		}
+		return out
+	}
+	if len(o.GroupKeys) > 0 {
+		gk := make([]logical.GroupKey, len(o.GroupKeys))
+		copy(gk, o.GroupKeys)
+		for i := range gk {
+			if gk[i].Value != nil {
+				gk[i].Value = values.Replace(gk[i].Value, guard)
+			}
+		}
+		cp.GroupKeys = gk
+	}
+	if len(o.AggregateOperands) > 0 {
+		ao := make([]values.Value, len(o.AggregateOperands))
+		for i, v := range o.AggregateOperands {
+			if v != nil {
+				ao[i] = values.Replace(v, guard)
+			}
+		}
+		cp.AggregateOperands = ao
+	}
+	if o.HavingPredicate != nil {
+		cp.HavingPredicate = predicates.ReplaceValues(o.HavingPredicate, guard)
+	}
+	if changed {
+		return nil, false
+	}
+	return &cp, true
+}
+
+// sort rebuilds the input and the sort keys.
+func (r *innerRebuilder) sort(o *logical.LogicalSort) (logical.LogicalOperator, bool) {
+	in, ok := r.rebuild(o.Input)
+	if !ok {
+		return nil, false
+	}
+	cp := *o
+	cp.Input = in
+	keys := make([]logical.SortKey, len(o.Keys))
+	copy(keys, o.Keys)
+	for i := range keys {
+		if keys[i].Value != nil {
+			keys[i].Value = values.Replace(keys[i].Value, r.fn)
+		}
+	}
+	cp.Keys = keys
+	return &cp, true
+}
+
+// limit rebuilds the input and the limit value.
+func (r *innerRebuilder) limit(o *logical.LogicalLimit) (logical.LogicalOperator, bool) {
+	in, ok := r.rebuild(o.Input)
+	if !ok {
+		return nil, false
+	}
+	cp := *o
+	cp.Input = in
+	if o.LimitValue != nil {
+		cp.LimitValue = values.Replace(o.LimitValue, r.fn)
+	}
+	return &cp, true
+}
+
+// distinct rebuilds the input.
+func (r *innerRebuilder) distinct(o *logical.LogicalDistinct) (logical.LogicalOperator, bool) {
+	in, ok := r.rebuild(o.Input)
+	if !ok {
+		return nil, false
+	}
+	cp := *o
+	cp.Input = in
+	return &cp, true
 }

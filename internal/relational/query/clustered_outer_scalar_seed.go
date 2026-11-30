@@ -441,38 +441,9 @@ func (t *cascadesTranslator) buildClusteredOuterOrdinalScalar(p *logical.Logical
 	}
 	outerQ := expressions.NamedForEachQuantifier(pu.outerCorr, outerRef)
 
-	// Inner: identical limit-peel + strict-single treatment to the name-model
-	// path (translateProjectWithCorrelatedScalar), over the BAKED copy.
-	innerPlan := bakedInner
-	var innerLimit *logical.LogicalLimit
-	if lim, isLim := innerPlan.(*logical.LogicalLimit); isLim {
-		innerLimit = lim
-		innerPlan = lim.Input
-	}
-	innerRef := t.translateRef(innerPlan)
-	if innerRef == nil {
+	innerQ, innerCorr, ok := t.clusteredOuterInnerQuantifier(csq, bakedInner)
+	if !ok {
 		return nil
-	}
-	if innerLimit != nil {
-		limitQ := t.namedQuantifier(sourceAlias(innerPlan), innerRef)
-		limitExpr, err := newLimitExprFromLogical(innerLimit, limitQ)
-		if err != nil {
-			t.setTranslateErr(err)
-			return nil
-		}
-		innerRef = expressions.InitialOf(limitExpr)
-	}
-	// The inner quantifier carries a FRESH unique id (shape 2 decouples it from
-	// the SQL alias): the seed's typed 1-field inner leg keyed by the SQL
-	// alias would collide with a JOIN-inner's own typed QOV(InnerAlias) at
-	// widenLegTypesFromPlan. The RC field label retains the scalar output title,
-	// while the projection reads its known ordinal.
-	innerCorr := values.UniqueCorrelationIdentifier()
-	var innerQ expressions.Quantifier
-	if csq.StrictSingle {
-		innerQ = expressions.NamedForEachStrictSingleQuantifier(innerCorr, innerRef)
-	} else {
-		innerQ = expressions.NamedForEachQuantifier(innerCorr, innerRef)
 	}
 
 	innerResultType, err := exactLogicalResultTypeFor(bakedInner, t.md, t.forDDL)
@@ -513,12 +484,67 @@ func (t *cascadesTranslator) buildClusteredOuterOrdinalScalar(p *logical.Logical
 		return nil
 	}
 
+	return t.clusteredOuterProjection(p, csq, pu, projQ, seedQOV, len(seedType.Fields))
+}
+
+// clusteredOuterInnerQuantifier translates the baked inner subtree into the
+// seed's inner quantifier; ok=false declines.
+func (t *cascadesTranslator) clusteredOuterInnerQuantifier(
+	csq logical.CorrelatedScalarSubquery,
+	bakedInner logical.LogicalOperator,
+) (expressions.Quantifier, values.CorrelationIdentifier, bool) {
+	// Inner: identical limit-peel + strict-single treatment to the name-model
+	// path (translateProjectWithCorrelatedScalar), over the BAKED copy.
+	innerPlan := bakedInner
+	var innerLimit *logical.LogicalLimit
+	if lim, isLim := innerPlan.(*logical.LogicalLimit); isLim {
+		innerLimit = lim
+		innerPlan = lim.Input
+	}
+	innerRef := t.translateRef(innerPlan)
+	if innerRef == nil {
+		return expressions.Quantifier{}, values.CorrelationIdentifier{}, false
+	}
+	if innerLimit != nil {
+		limitQ := t.namedQuantifier(sourceAlias(innerPlan), innerRef)
+		limitExpr, err := newLimitExprFromLogical(innerLimit, limitQ)
+		if err != nil {
+			t.setTranslateErr(err)
+			return expressions.Quantifier{}, values.CorrelationIdentifier{}, false
+		}
+		innerRef = expressions.InitialOf(limitExpr)
+	}
+	// The inner quantifier carries a FRESH unique id (shape 2 decouples it from
+	// the SQL alias): the seed's typed 1-field inner leg keyed by the SQL
+	// alias would collide with a JOIN-inner's own typed QOV(InnerAlias) at
+	// widenLegTypesFromPlan. The RC field label retains the scalar output title,
+	// while the projection reads its known ordinal.
+	innerCorr := values.UniqueCorrelationIdentifier()
+	var innerQ expressions.Quantifier
+	if csq.StrictSingle {
+		innerQ = expressions.NamedForEachStrictSingleQuantifier(innerCorr, innerRef)
+	} else {
+		innerQ = expressions.NamedForEachQuantifier(innerCorr, innerRef)
+	}
+	return innerQ, innerCorr, true
+}
+
+// clusteredOuterProjection projects the outer's values over the seed row, the
+// scalar subquery refs reading the seed's last slot.
+func (t *cascadesTranslator) clusteredOuterProjection(
+	p *logical.LogicalProject,
+	csq logical.CorrelatedScalarSubquery,
+	pu *clusterPullUp,
+	projQ expressions.Quantifier,
+	seedQOV values.QuantifiedObjectValue,
+	seedWidth int,
+) expressions.RelationalExpression {
 	projected := make([]values.Value, len(p.Projections))
 	for i := range p.Projections {
 		if i >= len(p.ProjectedValues) || p.ProjectedValues[i] == nil {
 			return nil
 		}
-		replaced, replaceErr := replaceScalarSubqueryRef(p.ProjectedValues[i], csq, seedQOV, len(seedType.Fields)-1)
+		replaced, replaceErr := replaceScalarSubqueryRef(p.ProjectedValues[i], csq, seedQOV, seedWidth-1)
 		if replaceErr != nil {
 			return nil
 		}

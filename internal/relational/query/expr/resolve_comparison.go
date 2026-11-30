@@ -137,6 +137,23 @@ func (r *Resolver) ResolveComparison(op predicates.ComparisonType, left, right v
 	// results where Java errors, including the empty-table shape where
 	// no row was ever evaluated. UNKNOWN-typed operands (bound
 	// parameters, internal untyped expressions) keep the runtime path.
+	left, right, early, err := gateTypedComparands(op, left, right)
+	if err != nil {
+		return nil, err
+	}
+	if early != nil {
+		return early, nil
+	}
+	return predicates.NewComparisonPredicate(left, predicates.Comparison{
+		Type: op, Operand: right,
+	}), nil
+}
+
+// gateTypedComparands applies the plan-time promotion gate to operands whose
+// types are both known: it rejects incompatible pairs, injects the enum,
+// temporal and ARRAY promotions, and returns early the predicate of a
+// NULL/NONE equality pair.
+func gateTypedComparands(op predicates.ComparisonType, left, right values.Value) (values.Value, values.Value, predicates.QueryPredicate, error) {
 	if lt, rt := left.Type(), right.Type(); lt != nil && rt != nil &&
 		lt.Code() != values.TypeCodeUnknown && rt.Code() != values.TypeCodeUnknown {
 		// NULL and NONE have no common promotion type. Java nevertheless
@@ -146,12 +163,12 @@ func (r *Resolver) ResolveComparison(op predicates.ComparisonType, left, right v
 			switch op {
 			case predicates.ComparisonEquals, predicates.ComparisonNotEquals,
 				predicates.ComparisonIsDistinctFrom, predicates.ComparisonNotDistinctFrom:
-				return predicates.NewComparisonPredicate(left, predicates.Comparison{Type: op, Operand: right}), nil
+				return left, right, predicates.NewComparisonPredicate(left, predicates.Comparison{Type: op, Operand: right}), nil
 			}
 		}
 		maximum := values.MaximumType(lt, rt)
 		if maximum == nil {
-			return nil, api.NewErrorf(api.ErrCodeDatatypeMismatch,
+			return nil, nil, nil, api.NewErrorf(api.ErrCodeDatatypeMismatch,
 				"The operands of a comparison operator are not compatible.")
 		}
 		// Java RelOpValue.promoteOperands injects the common enum type.
@@ -187,7 +204,7 @@ func (r *Resolver) ResolveComparison(op predicates.ComparisonType, left, right v
 		// `>= lo AND <= hi` — which is why it is caught here rather than at
 		// each surface spelling.
 		if isOrderingComparison(op) && (lt.Code() == values.TypeCodeBoolean || rt.Code() == values.TypeCodeBoolean) {
-			return nil, api.NewErrorf(api.ErrCodeDatatypeMismatch,
+			return nil, nil, nil, api.NewErrorf(api.ErrCodeDatatypeMismatch,
 				"The operands of a comparison operator are not compatible.")
 		}
 		// ARRAY comparison rules (Java RelOpValue.encapsulate,
@@ -212,7 +229,7 @@ func (r *Resolver) ResolveComparison(op predicates.ComparisonType, left, right v
 			// ARRAY all have a defined maximum.
 			maxT := values.MaximumType(lt, rt)
 			if maxT == nil {
-				return nil, api.NewErrorf(api.ErrCodeDatatypeMismatch,
+				return nil, nil, nil, api.NewErrorf(api.ErrCodeDatatypeMismatch,
 					"The operands of a comparison operator are not compatible.")
 			}
 			if isNullOrNone(lt) {
@@ -225,14 +242,12 @@ func (r *Resolver) ResolveComparison(op predicates.ComparisonType, left, right v
 			}
 			if lt.Code() != values.TypeCodeArray || rt.Code() != values.TypeCodeArray ||
 				!values.WithNullability(lt, false).Equals(values.WithNullability(rt, false)) {
-				return nil, api.NewErrorf(api.ErrCodeDatatypeMismatch,
+				return nil, nil, nil, api.NewErrorf(api.ErrCodeDatatypeMismatch,
 					"The operands of a comparison operator are not compatible.")
 			}
 		}
 	}
-	return predicates.NewComparisonPredicate(left, predicates.Comparison{
-		Type: op, Operand: right,
-	}), nil
+	return left, right, nil, nil
 }
 
 // mirrorOp flips an ordered comparison to the other operand's point of

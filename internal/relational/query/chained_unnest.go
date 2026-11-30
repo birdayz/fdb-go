@@ -396,65 +396,16 @@ func (t *cascadesTranslator) chainedSpineWalk(op logical.LogicalOperator) (links
 	//     wrong rows). FULL stays on the clusterArity==1 arm above
 	//     (pureSpine=false, box-leg-conjunct arm active + the FULL-box
 	//     reject below).
-	bottomInnerBox := false
-	bottomOuterBox := false
-	if _, bareUnnest := cur.(*logical.LogicalUnnest); bareUnnest && standaloneUnnestLeg(cur) == nil {
-		// Only a bound standalone unnest is a spine bottom. A block's first
-		// FROM item over an enclosing query's array (`EXISTS (SELECT t FROM
-		// q.bs AS b, b.tags AS t)`) is Java's first ForEach quantifier, the
-		// links above read its element, and its Explode's flowed element or
-		// element/ordinal pair is composed directly by the seeds'
-		// standalone arms (unnestOrdinalSeed, unnestBakedRootCollection) and
-		// typed by ordinalLegColumns'. Anything else is no leg row at all.
+	bottomInnerBox, bottomOuterBox, ok := t.chainedSpineBottomAdmission(cur)
+	if !ok {
 		return nil, false, false
-	}
-	if t.clusterArity(cur) != 1 {
-		bj, isJoin := cur.(*logical.LogicalJoin)
-		if !isJoin || !t.gatesAsFreshCluster(bj) {
-			return nil, false, false
-		}
-		switch bj.Kind {
-		case logical.JoinInner:
-			bottomInnerBox = true
-		case logical.JoinLeft, logical.JoinRight:
-			if t.unnestBoxLegConjunct == boxConjUnbakeable {
-				return nil, false, false
-			}
-			bottomOuterBox = true
-		default:
-			return nil, false, false
-		}
 	}
 	links = make([]chainedSpineLink, 0, len(rev))
 	for i := len(rev) - 1; i >= 0; i-- {
 		links = append(links, rev[i])
 	}
-	// A standalone first-item bottom binds an element exactly as a link does,
-	// so a link above the first may own it too (`c.bs AS b, c.bs AS b2, …`).
-	// A single-source bottom's own row owns a SIBLING link the same way (`w,
-	// w.arr AS v, w.arr AS v2`): its collection roots at the bottom's window.
-	bottomUnnest := standaloneUnnestLeg(cur)
-	for i := 1; i < len(links); i++ {
-		owner, _, _ := boundUnnestCollection(links[i].un)
-		matches := 0
-		if owner != nil && bottomUnnest != nil && bottomUnnest.Alias != "" &&
-			owner.Correlation() == unnestSourceCorrelation(bottomUnnest) {
-			matches++
-		}
-		if owner != nil && bottomUnnest == nil && ownedByBottomSource(cur, links[i].un) {
-			matches++
-		}
-		if owner != nil && enclosingOwnedLink(links[i].join.Left, links[i].un) {
-			matches++
-		}
-		for k := range i {
-			if owner != nil && links[k].un.Alias != "" && owner.Correlation() == unnestSourceCorrelation(links[k].un) {
-				matches++
-			}
-		}
-		if matches != 1 {
-			return nil, false, false
-		}
+	if !chainedSpineOwnersAdmitted(cur, links) {
+		return nil, false, false
 	}
 	// pureSpine reports whether the chained rebase authority handles EVERY
 	// reachable outer ref POSITIONALLY — true for a single-source bottom, for
@@ -479,4 +430,72 @@ func (t *cascadesTranslator) chainedSpineWalk(op logical.LogicalOperator) (links
 type chainedSpineLink struct {
 	join *logical.LogicalJoin
 	un   *logical.LogicalUnnest
+}
+
+// chainedSpineBottomAdmission is ADMISSION LAW 1 of chainedSpineWalk: whether
+// the bottom under the deepest link composes an ordinal row, and which gated
+// box kind (INNER, or LEFT/RIGHT OUTER) it is, if any.
+func (t *cascadesTranslator) chainedSpineBottomAdmission(cur logical.LogicalOperator) (bottomInnerBox, bottomOuterBox, admitted bool) {
+	if _, bareUnnest := cur.(*logical.LogicalUnnest); bareUnnest && standaloneUnnestLeg(cur) == nil {
+		// Only a bound standalone unnest is a spine bottom. A block's first
+		// FROM item over an enclosing query's array (`EXISTS (SELECT t FROM
+		// q.bs AS b, b.tags AS t)`) is Java's first ForEach quantifier, the
+		// links above read its element, and its Explode's flowed element or
+		// element/ordinal pair is composed directly by the seeds'
+		// standalone arms (unnestOrdinalSeed, unnestBakedRootCollection) and
+		// typed by ordinalLegColumns'. Anything else is no leg row at all.
+		return false, false, false
+	}
+	if t.clusterArity(cur) != 1 {
+		bj, isJoin := cur.(*logical.LogicalJoin)
+		if !isJoin || !t.gatesAsFreshCluster(bj) {
+			return false, false, false
+		}
+		switch bj.Kind {
+		case logical.JoinInner:
+			bottomInnerBox = true
+		case logical.JoinLeft, logical.JoinRight:
+			if t.unnestBoxLegConjunct == boxConjUnbakeable {
+				return false, false, false
+			}
+			bottomOuterBox = true
+		default:
+			return false, false, false
+		}
+	}
+	return bottomInnerBox, bottomOuterBox, true
+}
+
+// chainedSpineOwnersAdmitted is ADMISSION LAW 2 of chainedSpineWalk: every link
+// above the first has exactly one owner among the bottom, an enclosing row and
+// the links below it.
+func chainedSpineOwnersAdmitted(cur logical.LogicalOperator, links []chainedSpineLink) bool {
+	// A standalone first-item bottom binds an element exactly as a link does,
+	// so a link above the first may own it too (`c.bs AS b, c.bs AS b2, …`).
+	// A single-source bottom's own row owns a SIBLING link the same way (`w,
+	// w.arr AS v, w.arr AS v2`): its collection roots at the bottom's window.
+	bottomUnnest := standaloneUnnestLeg(cur)
+	for i := 1; i < len(links); i++ {
+		owner, _, _ := boundUnnestCollection(links[i].un)
+		matches := 0
+		if owner != nil && bottomUnnest != nil && bottomUnnest.Alias != "" &&
+			owner.Correlation() == unnestSourceCorrelation(bottomUnnest) {
+			matches++
+		}
+		if owner != nil && bottomUnnest == nil && ownedByBottomSource(cur, links[i].un) {
+			matches++
+		}
+		if owner != nil && enclosingOwnedLink(links[i].join.Left, links[i].un) {
+			matches++
+		}
+		for k := range i {
+			if owner != nil && links[k].un.Alias != "" && owner.Correlation() == unnestSourceCorrelation(links[k].un) {
+				matches++
+			}
+		}
+		if matches != 1 {
+			return false
+		}
+	}
+	return true
 }
