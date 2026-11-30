@@ -47,7 +47,7 @@ func TestBridgeSpansAreBytesNotCodePoints(t *testing.T) {
 	}
 	root := parseRoot(t, sql)
 	b := BridgeFor(sql)
-	if b.Stmt == nil {
+	if b.Root == nil {
 		t.Fatalf("no AST: %v", b.Err)
 	}
 	nonASCII, n := 0, 0
@@ -99,11 +99,11 @@ func TestBridgePairsOutermostExpression(t *testing.T) {
 	t.Parallel()
 	const sql = "SELECT ((a + 1)) FROM t"
 	b := BridgeFor(sql)
-	if b.Stmt == nil {
+	if b.Root == nil {
 		t.Fatal(b.Err)
 	}
 	var paren *ast.ParenExpr
-	ast.Inspect(b.Stmt, func(n ast.Node) bool {
+	ast.Inspect(b.Root, func(n ast.Node) bool {
 		if p, ok := n.(*ast.ParenExpr); ok && paren == nil {
 			paren = p
 		}
@@ -158,14 +158,14 @@ func TestBridgeOutcomesWithoutAST(t *testing.T) {
 		sql  string
 		want Outcome
 	}{
-		{"a + 1", Fragment},
-		{"id = 1 AND active", Fragment},
+		{"a + 1 )", Fragment},
+		{"id = 1 AND", Fragment},
 		{"SELECT WEIGHT_STRING('a') FROM t", NoAST},
 		{"SELECT a FROM t", Paired},
 	} {
 		b := BridgeFor(tc.sql)
-		if b.Outcome != tc.want || (b.Stmt == nil) == (tc.want == Paired) {
-			t.Errorf("%q: outcome %v (stmt %v), want %v", tc.sql, b.Outcome, b.Stmt != nil, tc.want)
+		if b.Outcome != tc.want || (b.Root == nil) == (tc.want == Paired) {
+			t.Errorf("%q: outcome %v (root %v), want %v", tc.sql, b.Outcome, b.Root != nil, tc.want)
 		}
 		if BridgeFor(tc.sql) != b {
 			t.Errorf("%q: not cached by text", tc.sql)

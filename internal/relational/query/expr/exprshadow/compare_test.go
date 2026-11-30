@@ -125,6 +125,42 @@ func TestCompareErrors(t *testing.T) {
 	}
 }
 
+// A typed nil held by an interface is not nil to ==, and rendering or comparing
+// it would dereference nil: it must compare as the nil it stands for.
+func TestCompareTreatsTypedNilAsNil(t *testing.T) {
+	t.Parallel()
+	var nilPred *predicates.ComparisonPredicate
+	var nilValue *values.ConstantValue
+	var nilErr *api.Error
+	a := eq(lit(1), 1)
+
+	if err := ComparePredicates("q", "ON", nilPred, nil); err != nil {
+		t.Errorf("typed-nil predicate vs nil: %v", err)
+	}
+	if err := ComparePredicates("q", "ON", nil, nilPred); err != nil {
+		t.Errorf("nil vs typed-nil predicate: %v", err)
+	}
+	if m := wantMismatch(t, ComparePredicates("q", "ON", nilPred, a), "q", "ON"); m.Legacy != "<nil>" {
+		t.Errorf("typed-nil predicate rendered %q", m.Legacy)
+	}
+	if err := CompareValues("q", "GROUP BY", []values.Value{nilValue, lit(1)}, []values.Value{nil, lit(1)}); err != nil {
+		t.Errorf("typed-nil value vs nil: %v", err)
+	}
+	legacy := []values.Value{nilValue}
+	if m := wantMismatch(t, CompareValues("q", "GROUP BY", legacy, []values.Value{lit(1)}), "q", "GROUP BY"); m.Legacy != "[<nil>]" {
+		t.Errorf("typed-nil value rendered %q", m.Legacy)
+	}
+	if legacy[0] == nil {
+		t.Error("CompareValues rewrote the caller's slice")
+	}
+	if err := CompareErrors("q", "ON", nilErr, nil); err != nil {
+		t.Errorf("typed-nil error vs nil: %v", err)
+	}
+	if m := wantMismatch(t, CompareErrors("q", "ON", nilErr, errors.New("boom")), "q", "ON"); m.Legacy != "<no error>" {
+		t.Errorf("typed-nil error rendered %q", m.Legacy)
+	}
+}
+
 // UnsupportedExpressionShapeError.Shape names the ANTLR context type, so it
 // is not part of what the AST walker must reproduce: the chain of error types
 // decides.

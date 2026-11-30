@@ -59,8 +59,8 @@ func TestMain(m *testing.M) {
 
 // reportExprShadow prints the pairing tallies of every walker call this
 // package's tests made, keeps them as a test artifact, and reports whether the
-// pairing floor failed: no call on text that lowers to an AST may lack an AST
-// expression at its span. The floor holds over any -test.run population.
+// pairing floor failed: every call must pair with an AST expression. The
+// floor holds over any -test.run population.
 func reportExprShadow(w io.Writer) bool {
 	rep := exprshadow.Snapshot()
 	fmt.Fprint(w, rep.String())

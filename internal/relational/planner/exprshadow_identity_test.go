@@ -76,7 +76,7 @@ func checkIdentityStatement(rep *identityReport, sql string) {
 		return
 	}
 	br := exprshadow.BridgeFor(text)
-	if br.Stmt == nil {
+	if br.Root == nil {
 		rep.skipped["no AST ("+br.Outcome.String()+")"]++
 		return
 	}

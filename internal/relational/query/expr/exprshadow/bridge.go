@@ -11,6 +11,7 @@ import (
 
 	"fdb.dev/internal/relational/ast"
 	"fdb.dev/internal/relational/ast/parse"
+	antlrgen "fdb.dev/internal/relational/parser/gen"
 )
 
 // Outcome is how one walker call fared against the AST.
@@ -22,13 +23,17 @@ const (
 	// NoAST: the call's text parses with ANTLR but the AST rejects it with a
 	// *parse.UnsupportedSyntaxError, so there is nothing to pair with.
 	NoAST
-	// Fragment: the call's text is not a statement (an expression or query
-	// fragment that ParseSQL cannot take). PR1 adds ParseExpression and
-	// ParseQuery entry points and turns these into pairs.
+	// Fragment: the call's context belongs to a fragment parse (its tree root
+	// is not a statement root), and its text is taken by none of ParseExpression
+	// and ParseQuery.
 	Fragment
 	// NoSpanMatch: the text lowers to an AST, but no AST expression spans the
 	// context. This is the defect the pairing floor forbids.
 	NoSpanMatch
+	// LowerFailed: the call's context belongs to a full statement the ANTLR
+	// parser accepted, but ParseSQL fails on its text with an error that is not
+	// UnsupportedSyntaxError. It is a failure of the AST, not a fragment.
+	LowerFailed
 )
 
 func (o Outcome) String() string {
@@ -41,6 +46,8 @@ func (o Outcome) String() string {
 		return "unpaired-fragment"
 	case NoSpanMatch:
 		return "unpaired-no-span-match"
+	case LowerFailed:
+		return "unpaired-statement-not-lowered"
 	default:
 		return "unknown"
 	}
@@ -51,18 +58,23 @@ func (o Outcome) String() string {
 type cpSpan struct{ start, end int }
 
 // Bridge relates the ANTLR contexts of one exact SQL text to the AST that
-// ParseSQL lowers that text to. It is keyed by text, not by the statement a
-// caller holds, so a context of any parse of the text pairs: rewritten and
-// synthesized texts need no help from the planner. It is immutable.
+// the AST lowers that text to: a statement, else an expression fragment, else
+// a query fragment. It is keyed by text, not by the statement a caller holds,
+// so a context of any parse of the text pairs: rewritten and synthesized texts
+// need no help from the planner. It is immutable.
 type Bridge struct {
 	// Text is the exact text the contexts were parsed from.
 	Text string
-	// Stmt is the AST of Text, or nil when Outcome says why there is none.
-	Stmt ast.Statement
-	// Outcome is NoAST or Fragment when Stmt is nil, and Paired otherwise.
+	// Root is the AST of Text (an ast.Statement, ast.Expr or ast.QueryExpr),
+	// or nil when Outcome says why there is none.
+	Root ast.Node
+	// Outcome is NoAST or Fragment when Root is nil, and Paired otherwise.
 	Outcome Outcome
-	// Err is the ParseSQL error when Stmt is nil.
+	// Err is the error of the entry point that decided the outcome when Root
+	// is nil: the last one tried for Fragment and LowerFailed.
 	Err error
+	// StmtErr is ParseSQL's error when Root is nil.
+	StmtErr error
 
 	// exprs holds, per span, the OUTERMOST AST expression there: Inspect
 	// visits parents first, so the first expression seen for a span wins.
@@ -79,8 +91,8 @@ var (
 	bridgeCache = map[string]*Bridge{}
 )
 
-// BridgeFor returns the Bridge of text, parsing it with parse.ParseSQL on
-// first use and caching the result (errors included) by text.
+// BridgeFor returns the Bridge of text, parsing it on first use and caching
+// the result (errors included) by text.
 func BridgeFor(text string) *Bridge {
 	bridgeMu.Lock()
 	b, ok := bridgeCache[text]
@@ -98,21 +110,44 @@ func BridgeFor(text string) *Bridge {
 	return b
 }
 
-func newBridge(text string) *Bridge {
-	stmt, err := parse.ParseSQL(text)
+// entries are the AST entry points newBridge tries, in order. Only a plain
+// parse error moves on to the next: an UnsupportedSyntaxError means the text
+// is the right kind and the AST lacks the construct.
+var entries = []func(string) (ast.Node, error){
+	func(s string) (ast.Node, error) { return liftNode(parse.ParseSQL(s)) },
+	func(s string) (ast.Node, error) { return liftNode(parse.ParseExpression(s)) },
+	func(s string) (ast.Node, error) { return liftNode(parse.ParseQuery(s)) },
+}
+
+func liftNode[T ast.Node](n T, err error) (ast.Node, error) {
 	if err != nil {
+		return nil, err
+	}
+	return n, nil
+}
+
+func newBridge(text string) *Bridge {
+	var err, stmtErr error
+	for i, entry := range entries {
+		var root ast.Node
+		root, err = entry(text)
+		if err == nil {
+			b := &Bridge{
+				Text: text, Root: root, Outcome: Paired,
+				exprs: map[cpSpan]ast.Expr{}, queries: map[cpSpan]*ast.SelectQuery{},
+			}
+			b.index()
+			return b
+		}
+		if i == 0 {
+			stmtErr = err
+		}
 		var unsupported *parse.UnsupportedSyntaxError
 		if errors.As(err, &unsupported) {
-			return &Bridge{Text: text, Outcome: NoAST, Err: err}
+			return &Bridge{Text: text, Outcome: NoAST, Err: err, StmtErr: stmtErr}
 		}
-		return &Bridge{Text: text, Outcome: Fragment, Err: err}
 	}
-	b := &Bridge{
-		Text: text, Stmt: stmt, Outcome: Paired,
-		exprs: map[cpSpan]ast.Expr{}, queries: map[cpSpan]*ast.SelectQuery{},
-	}
-	b.index()
-	return b
+	return &Bridge{Text: text, Outcome: Fragment, Err: err, StmtErr: stmtErr}
 }
 
 // indexed is an AST node whose byte span is waiting for its code point span.
@@ -129,7 +164,7 @@ type indexed struct {
 func (b *Bridge) index() {
 	var nodes []indexed
 	var offsets []int
-	ast.Inspect(b.Stmt, func(n ast.Node) bool {
+	ast.Inspect(b.Root, func(n ast.Node) bool {
 		sp := n.Pos()
 		if sp.IsZero() {
 			return true
@@ -227,13 +262,31 @@ func Pair(ctx antlr.ParserRuleContext) (ast.Expr, Outcome) {
 		return nil, NoSpanMatch
 	}
 	b := BridgeFor(text)
-	if b.Stmt == nil {
+	if b.Root == nil {
+		if b.Outcome == Fragment && isStatement(ctx) {
+			return nil, LowerFailed
+		}
 		return nil, b.Outcome
 	}
 	if e, ok := b.Expr(ctx); ok {
 		return e, Paired
 	}
 	return nil, NoSpanMatch
+}
+
+// isStatement reports whether ctx belongs to a full-statement parse: the root
+// of its tree is a RootContext, which no fragment parse produces.
+func isStatement(ctx antlr.ParserRuleContext) bool {
+	var top antlr.Tree = ctx
+	for {
+		parent := top.GetParent()
+		if parent == nil {
+			break
+		}
+		top = parent
+	}
+	_, ok := top.(antlrgen.IRootContext)
+	return ok
 }
 
 // kindName is the AST type name of e, such as "BinaryExpr".

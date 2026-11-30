@@ -29,15 +29,26 @@ import (
 // silently disable the check.
 const envKnob = "FDB_EXPR_SHADOW"
 
-// Install makes the harness observe walker calls in this process. It is
-// idempotent. Call it from TestMain or an init in a _test.go file.
-func Install() {
+// Enabled reports whether the knob lets Install observe walks: it is on unless
+// FDB_EXPR_SHADOW is "off". Tests that assert on the tallies skip when it is
+// off, since nothing is observed. Any value other than on, off or unset panics.
+func Enabled() bool {
 	switch v := os.Getenv(envKnob); v {
 	case "", "on":
-		expr.SetWalkObserverForTesting(&expr.WalkObserver{Done: observe})
+		return true
 	case "off":
+		return false
 	default:
 		panic(fmt.Sprintf("%s=%q: want on or off", envKnob, v))
+	}
+}
+
+// Install makes the harness observe walker calls in this process, unless the
+// knob is off. It is idempotent. Call it from TestMain or an init in a
+// _test.go file.
+func Install() {
+	if Enabled() {
+		expr.SetWalkObserverForTesting(&expr.WalkObserver{Done: observe})
 	}
 }
 
@@ -59,6 +70,8 @@ type Example struct {
 	Outcome Outcome
 	// Context is the text of the ANTLR context; SQL is the text it was parsed from.
 	Context, SQL string
+	// Err is why the AST has no node for the text, when it has none.
+	Err string
 }
 
 var (
@@ -78,7 +91,7 @@ func observe(kind expr.WalkKind, ctx antlrgen.IExpressionContext, _ expr.WalkRes
 	var ex *Example
 	if outcome != Paired {
 		sql, _ := TextOf(ctx)
-		ex = &Example{Kind: kind, Outcome: outcome, Context: ctxText(ctx), SQL: sql}
+		ex = &Example{Kind: kind, Outcome: outcome, Context: ctxText(ctx), SQL: sql, Err: bridgeErr(sql, outcome)}
 	}
 	mu.Lock()
 	defer mu.Unlock()
@@ -86,6 +99,19 @@ func observe(kind expr.WalkKind, ctx antlrgen.IExpressionContext, _ expr.WalkRes
 	if ex != nil && len(examples[outcome]) < maxExamples {
 		examples[outcome] = append(examples[outcome], *ex)
 	}
+}
+
+// bridgeErr is the AST entry point error behind an unpaired outcome.
+func bridgeErr(sql string, outcome Outcome) string {
+	b := BridgeFor(sql)
+	err := b.Err
+	if outcome == LowerFailed {
+		err = b.StmtErr
+	}
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 func ctxText(ctx antlr.ParserRuleContext) string {

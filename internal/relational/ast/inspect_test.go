@@ -14,15 +14,31 @@ import (
 	"fdb.dev/internal/relational/ast"
 )
 
-// recvTypeName is the type name of a method receiver, without the pointer.
+// recvTypeName is the type of a method receiver or of a type-switch case as
+// written: "T" or "*T". The pointer is kept, so a node whose methods are on *T
+// but whose switch case names T (or the reverse) is not taken for covered.
 func recvTypeName(e goast.Expr) string {
+	star := ""
 	if s, ok := e.(*goast.StarExpr); ok {
-		e = s.X
+		e, star = s.X, "*"
 	}
 	if id, ok := e.(*goast.Ident); ok {
-		return id.Name
+		return star + id.Name
 	}
 	return ""
+}
+
+func TestRecvTypeNameKeepsThePointer(t *testing.T) {
+	t.Parallel()
+	for src, want := range map[string]string{"T": "T", "*T": "*T", "pkg.T": "", "[]T": ""} {
+		e, err := parser.ParseExpr(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := recvTypeName(e); got != want {
+			t.Errorf("recvTypeName(%s) = %q, want %q", src, got, want)
+		}
+	}
 }
 
 // nodeTypesInSource returns every type of the package that has both Pos and

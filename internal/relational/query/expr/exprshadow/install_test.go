@@ -1,6 +1,7 @@
 package exprshadow
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -109,7 +110,9 @@ func TestInstallTalliesUnpairedCalls(t *testing.T) {
 	withHarness(t)
 	r := newResolver(t)
 
-	frag, err := parser.ParseExpression("id = 1")
+	// The legacy fragment parser ignores input after the expression; the AST
+	// entry points refuse it, so the text has no AST.
+	frag, err := parser.ParseExpression("id = 1 )")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +133,39 @@ func TestInstallTalliesUnpairedCalls(t *testing.T) {
 	if rep.Count(NoSpanMatch) != 0 || rep.Count(Paired) != 0 {
 		t.Errorf("unexpected pairs:\n%s", rep)
 	}
-	rep.RequireFloors(t) // fragments and no-AST are reported, not failures
+	floor := rep.FloorFailures()
+	if !strings.Contains(floor, "no AST entry point") || !strings.Contains(floor, "rejects as unsupported syntax") {
+		t.Errorf("the floor accepted fragment and no-AST calls:\n%s", floor)
+	}
+}
+
+// A fragment of either kind pairs through its own AST entry point.
+func TestInstallPairsFragments(t *testing.T) {
+	withHarness(t)
+	r := newResolver(t)
+	expression, err := parser.ParseExpression("id = 1 AND active")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.WalkPredicate(expression); err != nil {
+		t.Fatal(err)
+	}
+	query, err := parser.ParseView("SELECT id + 1 FROM users WHERE id = 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctxs := exprContexts(query)
+	if len(ctxs) < 2 {
+		t.Fatalf("%d expression contexts in the query fragment", len(ctxs))
+	}
+	if _, err := r.WalkExpression(ctxs[0]); err != nil {
+		t.Fatal(err)
+	}
+	rep := Snapshot()
+	if rep.Total() != 2 || rep.Count(Paired) != 2 {
+		t.Errorf("total %d, paired %d, want 2 and 2\n%s", rep.Total(), rep.Count(Paired), rep)
+	}
+	rep.RequireFloors(t)
 }
 
 // A context whose text lowers to an AST but whose span no AST expression
@@ -163,6 +198,51 @@ func TestInstallTalliesNoSpanMatch(t *testing.T) {
 	if !strings.Contains(rep.FloorFailures(), "no AST expression at their span") {
 		t.Error("the floor accepted an unpaired call on lowerable text")
 	}
+}
+
+// A full statement the ANTLR parser accepts but ParseSQL fails to lower is its
+// own failure category, not a fragment.
+func TestInstallTalliesStatementThatFailsToLower(t *testing.T) {
+	withHarness(t)
+	const sql = "SELECT id FROM users WHERE id = 1"
+	bridgeMu.Lock()
+	bridgeCache[sql] = &Bridge{Text: sql, Outcome: Fragment, Err: errors.New("expression: boom"), StmtErr: errors.New("statement: boom")}
+	bridgeMu.Unlock()
+	t.Cleanup(func() {
+		bridgeMu.Lock()
+		delete(bridgeCache, sql)
+		bridgeMu.Unlock()
+	})
+
+	if _, err := newResolver(t).WalkPredicate(whereExpr(t, sql)); err != nil {
+		t.Fatal(err)
+	}
+	rep := Snapshot()
+	if rep.Count(LowerFailed) != 1 || rep.Count(Fragment) != 0 {
+		t.Fatalf("lower-failed %d, fragment %d, want 1 and 0\n%s", rep.Count(LowerFailed), rep.Count(Fragment), rep)
+	}
+	if ex := rep.Examples[LowerFailed]; len(ex) != 1 || ex[0].Err != "statement: boom" {
+		t.Errorf("examples = %+v", ex)
+	}
+	if !strings.Contains(rep.FloorFailures(), "fails to lower") {
+		t.Error("the floor accepted a statement that does not lower")
+	}
+}
+
+func TestEnabledKnob(t *testing.T) {
+	for env, want := range map[string]bool{"": true, "on": true, "off": false} {
+		t.Setenv(envKnob, env)
+		if got := Enabled(); got != want {
+			t.Errorf("%s=%q: Enabled = %v, want %v", envKnob, env, got, want)
+		}
+	}
+	t.Setenv(envKnob, "OFF")
+	defer func() {
+		if recover() == nil {
+			t.Error("a misspelled knob did not panic")
+		}
+	}()
+	Enabled()
 }
 
 func TestInstallIgnoresNilContextAndUninstall(t *testing.T) {

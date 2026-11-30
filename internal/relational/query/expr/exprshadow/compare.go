@@ -3,6 +3,7 @@ package exprshadow
 import (
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
@@ -34,6 +35,7 @@ func (e *ShadowMismatchError) Error() string {
 // equality or the order-insensitive predicates.PredicateEquals. Otherwise it
 // returns a *ShadowMismatchError for clause of sql.
 func ComparePredicates(sql, clause string, legacy, got predicates.QueryPredicate) error {
+	legacy, got = nilIfTypedNil(legacy), nilIfTypedNil(got)
 	if predicates.StructurallyEqual(legacy, got) {
 		return nil
 	}
@@ -44,6 +46,7 @@ func ComparePredicates(sql, clause string, legacy, got predicates.QueryPredicate
 // values.ValuesStructurallyEqual holds element by element (a nil entry equals
 // only a nil entry). Otherwise it returns a *ShadowMismatchError.
 func CompareValues(sql, clause string, legacy, got []values.Value) error {
+	legacy, got = nilEntries(legacy), nilEntries(got)
 	if len(legacy) == len(got) {
 		equal := true
 		for i := range legacy {
@@ -74,6 +77,42 @@ func CompareErrors(sql, clause string, legacy, got error) error {
 	return &ShadowMismatchError{SQL: sql, Clause: clause, Legacy: l, AST: g}
 }
 
+// isTypedNil reports whether x is a nil pointer, map, function or channel held
+// by a non-nil interface, which compares unequal to nil and panics when used.
+func isTypedNil(x any) bool {
+	v := reflect.ValueOf(x)
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Func, reflect.Chan, reflect.Interface:
+		return v.IsNil()
+	default:
+		return false
+	}
+}
+
+// nilIfTypedNil returns the nil interface for a typed nil and x otherwise.
+func nilIfTypedNil[T any](x T) T {
+	if isTypedNil(x) {
+		var zero T
+		return zero
+	}
+	return x
+}
+
+// nilEntries is vs with every typed-nil entry replaced by a nil one; vs itself
+// is not modified.
+func nilEntries(vs []values.Value) []values.Value {
+	out := vs
+	for i, v := range vs {
+		if isTypedNil(v) {
+			if &out[0] == &vs[0] {
+				out = append([]values.Value(nil), vs...)
+			}
+			out[i] = nil
+		}
+	}
+	return out
+}
+
 func renderPredicate(p predicates.QueryPredicate) string {
 	if p == nil {
 		return "<nil>"
@@ -94,7 +133,7 @@ func renderValues(vs []values.Value) string {
 }
 
 func errorKey(err error) string {
-	if err == nil {
+	if err == nil || isTypedNil(err) {
 		return "<no error>"
 	}
 	var re *api.Error
