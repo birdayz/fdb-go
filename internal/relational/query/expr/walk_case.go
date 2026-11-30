@@ -76,7 +76,7 @@ func (r *Resolver) walkCaseConsequent(ctx antlrgen.IExpressionContext) (values.V
 // it back into a scalar (see walkFunctionOperand's note, and Java's
 // SemanticAnalyzer.resolveScalarFunction flattenSingleItemRecords).
 func (r *Resolver) flattenedExpression(ctx antlrgen.IExpressionContext) (values.Value, error) {
-	v, err := r.WalkExpression(ctx)
+	v, err := r.walkExpressionEntry(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -305,7 +305,7 @@ func (r *Resolver) walkSimpleCaseFunctionCall(ctx *antlrgen.CaseExpressionFuncti
 // rejects that one too, and that permissive divergence is the same open owner
 // decision as the parenthesized condition, not something this change settles.
 func (r *Resolver) walkCaseCondition(ctx antlrgen.IExpressionContext) (values.Value, error) {
-	pred, predErr := r.WalkPredicate(ctx)
+	pred, predErr := r.walkPredicateEntry(ctx)
 	if predErr == nil {
 		return &predicateValue{pred: pred}, nil
 	}
@@ -313,7 +313,7 @@ func (r *Resolver) walkCaseCondition(ctx antlrgen.IExpressionContext) (values.Va
 	if errors.As(predErr, &apiErr) && apiErr.Code == api.ErrCodeDatatypeMismatch {
 		return nil, predErr
 	}
-	v, err := r.WalkExpression(ctx)
+	v, err := r.walkExpressionEntry(ctx)
 	if err != nil {
 		return nil, predErr
 	}

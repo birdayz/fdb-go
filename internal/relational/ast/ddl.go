@@ -367,6 +367,12 @@ type TableFuncColumn struct {
 // Pos returns the source span of c.
 func (c TableFuncColumn) Pos() Span { return c.span }
 
+func (c TableFuncColumn) formatTo(b *strings.Builder) {
+	b.WriteString(c.name.String())
+	b.WriteByte(' ')
+	c.typ.formatTo(b)
+}
+
 // FuncReturnType represents the RETURNS clause of a SQL function.
 type FuncReturnType struct {
 	dataType  *ColumnType

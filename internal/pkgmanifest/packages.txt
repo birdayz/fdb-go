@@ -136,6 +136,7 @@ internal	internal/relational/planner
 internal	internal/relational/query
 internal	internal/relational/query/ddl
 internal	internal/relational/query/expr
+test	internal/relational/query/expr/exprshadow
 internal	internal/relational/query/logical
 internal	internal/relational/query/semantic
 internal	internal/relational/query/semantic/rlcatalog

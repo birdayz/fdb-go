@@ -49,10 +49,17 @@ func init() {
 // persist nor match Java's bytes; lowerMacroBody resolves the tree that way
 // when the macro is called. Any other body is the ordinary projection walk.
 func (r *Resolver) WalkMacroBody(e antlrgen.IExpressionContext) (values.Value, error) {
+	if o := walkObserver.Load(); o != nil {
+		return r.observeValue(o, WalkKindMacroBody, e, r.walkMacroBodyEntry)
+	}
+	return r.walkMacroBodyEntry(e)
+}
+
+func (r *Resolver) walkMacroBodyEntry(e antlrgen.IExpressionContext) (values.Value, error) {
 	if isMacroBooleanShape(e) {
 		return r.macroValue(e)
 	}
-	return r.WalkExpressionForProjection(e)
+	return r.walkProjectionEntry(e)
 }
 
 // isMacroBooleanShape is an expression WalkMacroBody builds itself.
@@ -131,7 +138,7 @@ func (r *Resolver) macroValue(e antlrgen.IExpressionContext) (values.Value, erro
 		}
 		return r.macroPredicate(operand, c.Predicate())
 	}
-	return r.WalkExpressionForProjection(e)
+	return r.walkProjectionEntry(e)
 }
 
 // macroOperand is an argument of a built-in: resolveFunction flattens a

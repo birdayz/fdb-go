@@ -288,6 +288,13 @@ type CaseWhen struct {
 // Pos returns the source span of w.
 func (w CaseWhen) Pos() Span { return w.span }
 
+func (w CaseWhen) formatTo(b *strings.Builder) {
+	b.WriteString("WHEN ")
+	w.cond.formatTo(b)
+	b.WriteString(" THEN ")
+	w.then.formatTo(b)
+}
+
 // CaseExpr represents CASE [subject] WHEN ... THEN ... [ELSE ...] END.
 type CaseExpr struct {
 	subject  Expr
@@ -343,6 +350,8 @@ type WindowSpec struct {
 
 // Pos returns the source span of w.
 func (w WindowSpec) Pos() Span { return w.span }
+
+func (w WindowSpec) formatTo(b *strings.Builder) { formatWindowSpec(b, &w) }
 
 // FuncCallKind records which functionCall grammar alternative produced a
 // FuncCallExpr, so a binder never has to guess from the name: a user-defined

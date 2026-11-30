@@ -1,0 +1,104 @@
+// Package exprshadow is the differential harness for the ANTLR to AST port of
+// the expression walker (query/expr). Linked into a test binary and Install-ed,
+// it observes every outermost call of the four exported walker entry points,
+// finds the AST expression the call's ANTLR context corresponds to, and tallies
+// the outcome. Later PRs add the AST walker and compare its result with the
+// legacy one using the comparators here.
+//
+// Pairing is keyed by the exact SQL text the context was parsed from (read from
+// its input stream), not by a statement root, so contexts of rewritten or
+// synthesized texts pair like any other.
+//
+// The package is testonly: no production binary can link it, and the observer
+// hook it uses panics outside a test binary.
+package exprshadow
+
+import (
+	"fmt"
+	"os"
+	"sync"
+
+	"github.com/antlr4-go/antlr/v4"
+
+	antlrgen "fdb.dev/internal/relational/parser/gen"
+	"fdb.dev/internal/relational/query/expr"
+)
+
+// envKnob selects the harness for a test binary: "on" (also unset) installs
+// it, "off" makes Install a no-op. Any other value panics, so a typo cannot
+// silently disable the check.
+const envKnob = "FDB_EXPR_SHADOW"
+
+// Install makes the harness observe walker calls in this process. It is
+// idempotent. Call it from TestMain or an init in a _test.go file.
+func Install() {
+	switch v := os.Getenv(envKnob); v {
+	case "", "on":
+		expr.SetWalkObserverForTesting(&expr.WalkObserver{Done: observe})
+	case "off":
+	default:
+		panic(fmt.Sprintf("%s=%q: want on or off", envKnob, v))
+	}
+}
+
+// Uninstall removes the observer. The tallies are kept until Reset.
+func Uninstall() { expr.SetWalkObserverForTesting(nil) }
+
+// maxExamples bounds the unpaired examples kept per outcome for reports.
+const maxExamples = 20
+
+type cellKey struct {
+	kind    expr.WalkKind
+	outcome Outcome
+	astKind string // the AST expression kind when paired, else empty
+}
+
+// Example is one unpaired walker call, kept so a floor failure names it.
+type Example struct {
+	Kind    expr.WalkKind
+	Outcome Outcome
+	// Context is the text of the ANTLR context; SQL is the text it was parsed from.
+	Context, SQL string
+}
+
+var (
+	mu       sync.Mutex
+	cells    = map[cellKey]int{}
+	examples = map[Outcome][]Example{}
+)
+
+// observe is the walker observer: pair the call and tally the outcome. The
+// result is not compared yet; the AST walker lands in a later PR.
+func observe(kind expr.WalkKind, ctx antlrgen.IExpressionContext, _ expr.WalkResult) {
+	e, outcome := Pair(ctx)
+	key := cellKey{kind: kind, outcome: outcome}
+	if e != nil {
+		key.astKind = kindName(e)
+	}
+	var ex *Example
+	if outcome != Paired {
+		sql, _ := TextOf(ctx)
+		ex = &Example{Kind: kind, Outcome: outcome, Context: ctxText(ctx), SQL: sql}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	cells[key]++
+	if ex != nil && len(examples[outcome]) < maxExamples {
+		examples[outcome] = append(examples[outcome], *ex)
+	}
+}
+
+func ctxText(ctx antlr.ParserRuleContext) string {
+	if ctx == nil {
+		return ""
+	}
+	return ctx.GetText()
+}
+
+// Reset clears the tallies.
+func Reset() {
+	mu.Lock()
+	defer mu.Unlock()
+	clear(cells)
+	clear(examples)
+}

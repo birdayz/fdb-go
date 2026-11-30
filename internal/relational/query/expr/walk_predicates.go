@@ -31,6 +31,13 @@ import (
 // Other shapes (BETWEEN, IN, LIKE, IS NULL via grammar's Predicate
 // node; NOT; XOR) return UnsupportedExpressionShapeError.
 func (r *Resolver) WalkPredicate(ctx antlrgen.IExpressionContext) (predicates.QueryPredicate, error) {
+	if o := walkObserver.Load(); o != nil {
+		return r.observePredicate(o, ctx)
+	}
+	return r.walkPredicateEntry(ctx)
+}
+
+func (r *Resolver) walkPredicateEntry(ctx antlrgen.IExpressionContext) (predicates.QueryPredicate, error) {
 	pred, err := r.walkPredicate(ctx)
 	if err != nil || ctx == nil {
 		return pred, err
@@ -75,7 +82,7 @@ func (r *Resolver) walkPredicate(ctx antlrgen.IExpressionContext) (predicates.Qu
 	case *antlrgen.LogicalExpressionContext:
 		return r.walkLogicalExpression(c)
 	case *antlrgen.NotExpressionContext:
-		child, err := r.WalkPredicate(c.Expression())
+		child, err := r.walkPredicateEntry(c.Expression())
 		if err != nil {
 			return nil, err
 		}
@@ -222,7 +229,7 @@ func (r *Resolver) unwrapParenPredicate(rc antlrgen.IRecordConstructorContext) (
 	if ewon.Uid() != nil {
 		return nil, &UnsupportedExpressionShapeError{Shape: "RecordConstructor with named field"}
 	}
-	return r.WalkPredicate(ewon.Expression())
+	return r.walkPredicateEntry(ewon.Expression())
 }
 
 // walkLogicalExpression builds a cascades And/Or predicate from a
@@ -244,11 +251,11 @@ func (r *Resolver) walkLogicalExpression(le *antlrgen.LogicalExpressionContext) 
 			Shape: fmt.Sprintf("LogicalExpression with %d children; expected 2", len(exprs)),
 		}
 	}
-	left, err := r.WalkPredicate(exprs[0])
+	left, err := r.walkPredicateEntry(exprs[0])
 	if err != nil {
 		return nil, err
 	}
-	right, err := r.WalkPredicate(exprs[1])
+	right, err := r.walkPredicateEntry(exprs[1])
 	if err != nil {
 		return nil, err
 	}

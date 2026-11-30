@@ -173,7 +173,7 @@ func (r *Resolver) walkSpecificFunction(sf antlrgen.ISpecificFunctionContext) (v
 	if exprCtx == nil {
 		return nil, &UnsupportedExpressionShapeError{Shape: "CAST without Expression"}
 	}
-	inner, err := r.WalkExpression(exprCtx)
+	inner, err := r.walkExpressionEntry(exprCtx)
 	if err != nil {
 		return nil, err
 	}

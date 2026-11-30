@@ -331,7 +331,7 @@ func (r *Resolver) walkNonAggregateWindowedFunction(fc *antlrgen.NonAggregateFun
 				unsupportedSort = true
 				part.Descending, part.NullsLast = occ.DESC() != nil, occ.LAST() != nil
 			}
-			av, err := r.WalkExpression(obec.Expression())
+			av, err := r.walkExpressionEntry(obec.Expression())
 			if err != nil {
 				return nil, err
 			}
