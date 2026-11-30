@@ -493,13 +493,13 @@ jobs:
       - name: Build the libfdb_c backend (-tags libfdbc)
         run: |
           GO_BIN="${{ steps.go-sdk.outputs.go-bin }}"
-          "$GO_BIN" build -tags libfdbc ./internal/fdbclient/...
+          "$GO_BIN" build -tags libfdbc ./internal/fdbclient/... ./tests/libfdbcdiff/...
 
       - name: Cross-client differential + libfdbc unit tests (-tags libfdbc, cgo + Docker)
         run: |
           GO_BIN="${{ steps.go-sdk.outputs.go-bin }}"
           "$GO_BIN" test -tags libfdbc -count=1 -timeout 30m -v \
-            ./internal/fdbclient/...
+            ./internal/fdbclient/... ./tests/libfdbcdiff/...
 
   race:
     name: Race detector (SQL layer + client + cascades)
