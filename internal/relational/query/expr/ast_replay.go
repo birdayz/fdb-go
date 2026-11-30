@@ -38,11 +38,11 @@ func (p walkPos) String() string {
 // input of one observed ANTLR walk: the state of the Resolver before it. The
 // replay runs on a fresh Resolver over the same analyzer and scope, with the
 // positional-parameter counter and the macro parameters the walk started from,
-// so the observed Resolver is never touched. The function catalog is not
-// carried: the observed Resolver builds it lazily, and reading it here would
-// race with that build when tests share one Resolver across parallel
-// subtests. The families that need a catalog take it race-free when they are
-// ported.
+// so the observed Resolver is never touched. The function catalog is the one
+// the constructor supplied (an immutable field): the observed Resolver builds
+// funcCat lazily, and reading it here would race with that build when tests
+// share one Resolver across parallel subtests. When none was supplied the
+// replay builds the defaults on demand, as the observed Resolver does.
 type Replay struct {
 	// State is what WalkObserver.Before returned for the walk.
 	State any
@@ -53,6 +53,7 @@ type Replay struct {
 	scope         *semantic.Scope
 	ordinalBefore int
 	macroParams   []macroParam
+	funcCat       *semantic.FunctionCatalog
 }
 
 // beginReplay snapshots r before a walk.
@@ -60,6 +61,7 @@ func (r *Resolver) beginReplay(state any) *Replay {
 	return &Replay{
 		State: state, analyzer: r.analyzer, scope: r.scope,
 		ordinalBefore: r.nextOrdinal, macroParams: slices.Clone(r.macroParams),
+		funcCat: r.suppliedFuncCat,
 	}
 }
 
@@ -78,7 +80,7 @@ func (p *Replay) Run(kind WalkKind, e ast.Expr, b *Bindings, tokens *ast.Tokens)
 	r := &Resolver{
 		analyzer: p.analyzer, scope: p.scope,
 		nextOrdinal: p.ordinalBefore, macroParams: slices.Clone(p.macroParams),
-		bindings: b, tokens: tokens,
+		bindings: b, tokens: tokens, funcCat: p.funcCat, suppliedFuncCat: p.funcCat,
 	}
 	var out ReplayResult
 	r.trace = func(h Hit) { out.Hits = append(out.Hits, h) }

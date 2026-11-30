@@ -68,6 +68,10 @@ type Resolver struct {
 	scope       *semantic.Scope
 	funcCat     *semantic.FunctionCatalog
 	funcCatOnce sync.Once
+	// suppliedFuncCat is the catalog the constructor was given, nil when the
+	// defaults are built on demand. It is written only by the constructor, so
+	// reading it never races with the lazy build of funcCat.
+	suppliedFuncCat *semantic.FunctionCatalog
 	// nextOrdinal counts positional `?` placeholders in the order they
 	// appear within a single statement walk. Statement-scoped via the
 	// Resolver lifetime — one Resolver per statement, so resetting
@@ -146,7 +150,7 @@ func NewWithFunctionCatalog(analyzer *semantic.Analyzer, scope *semantic.Scope, 
 	if scope == nil {
 		panic("expr.New: scope is nil")
 	}
-	return &Resolver{analyzer: analyzer, scope: scope, funcCat: fc}
+	return &Resolver{analyzer: analyzer, scope: scope, funcCat: fc, suppliedFuncCat: fc}
 }
 
 // functionCatalog returns the resolver's FunctionCatalog, lazily

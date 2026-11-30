@@ -35,8 +35,8 @@ func (r *Resolver) WalkExpressionForProjectionAST(e ast.Expr) (values.Value, err
 // astFamily groups the AST expression kinds by the PR that ports them.
 type astFamily string
 
-// The families of the AST expression kinds. The first six are walked; every
-// other family fails with a *NotPortedError that names it.
+// The families of the AST expression kinds. The families up to famAggregate are
+// walked; every other family fails with a *NotPortedError that names it.
 const (
 	famLiteral    astFamily = "literal"
 	famParam      astFamily = "param"
@@ -51,14 +51,29 @@ const (
 	famSubscript  astFamily = "subscript"
 	famRecord     astFamily = "record"
 	famFunction   astFamily = "function"
+	famCast       astFamily = "cast"
+	famAggregate  astFamily = "aggregate"
 	famCase       astFamily = "case"
 	famSubquery   astFamily = "exists-subquery"
 	famKeyword    astFamily = "keyword"
+
+	// The calls a later PR ports, each with its own family so that the harness
+	// tallies them apart: user-defined calls (which include named arguments, the
+	// SQL-function argument, macros, CARDINALITY and the text search functions,
+	// all spelled as a bare-name call), window functions and the vector
+	// distance functions.
+	famUserFunction   astFamily = "user-function"
+	famWindow         astFamily = "window"
+	famVectorDistance astFamily = "vector-distance"
 )
 
 // PortedFamilies names the families the AST walker walks.
 func PortedFamilies() []string {
-	return []string{string(famLiteral), string(famParam), string(famColumn), string(famParen), string(famLogic), string(famComparison)}
+	return []string{
+		string(famLiteral), string(famParam), string(famColumn), string(famParen), string(famLogic), string(famComparison),
+		string(famPredicate), string(famArithmetic), string(famArray), string(famSubscript), string(famRecord),
+		string(famFunction), string(famCast), string(famAggregate),
+	}
 }
 
 // NotPortedError reports a node kind the AST walker does not walk yet. The
@@ -105,8 +120,11 @@ func exprFamily(e ast.Expr) astFamily {
 		return famSubquery
 	case *ast.CaseExpr:
 		return famCase
-	case *ast.CastExpr, *ast.FuncCallExpr, *ast.PositionExpr, *ast.SubstrExpr, *ast.TrimExpr,
-		*ast.ExtractExpr, *ast.ValuesFuncExpr:
+	case *ast.CastExpr:
+		return famCast
+	case *ast.FuncCallExpr:
+		return funcCallFamily(x)
+	case *ast.PositionExpr, *ast.SubstrExpr, *ast.TrimExpr, *ast.ExtractExpr, *ast.ValuesFuncExpr:
 		return famFunction
 	case *ast.RecordConstructorExpr:
 		return famRecord
@@ -118,6 +136,24 @@ func exprFamily(e ast.Expr) astFamily {
 		return famKeyword
 	}
 	return ""
+}
+
+// funcCallFamily classifies a call by the grammar alternative it was written as
+// and, for a built-in, its name.
+func funcCallFamily(f *ast.FuncCallExpr) astFamily {
+	switch f.Kind() {
+	case ast.FuncAggregate:
+		return famAggregate
+	case ast.FuncUserDefined:
+		return famUserFunction
+	case ast.FuncWindow:
+		return famWindow
+	case ast.FuncBuiltin:
+		if _, distance := distanceOperatorForFunc(f.Name().Name); distance {
+			return famVectorDistance
+		}
+	}
+	return famFunction
 }
 
 func isLogicOp(op ast.BinaryOp) bool {
@@ -160,7 +196,11 @@ func (r *Resolver) walkExpressionInnerAST(e ast.Expr, pos walkPos) (values.Value
 	case *ast.UnaryExpr:
 		return r.walkNotValueAST(c, pos)
 	case *ast.IsExpr, *ast.InExpr, *ast.LikeExpr, *ast.BetweenExpr:
-		return nil, notPorted(famPredicate, e)
+		pred, err := r.walkGrammarPredicateAST(c, pos)
+		if err != nil {
+			return nil, err
+		}
+		return &predicateValue{pred: pred}, nil
 	case *ast.ExistsExpr:
 		return nil, notPorted(famSubquery, e)
 	}
@@ -236,7 +276,15 @@ func (r *Resolver) walkAtomInnerAST(atom ast.Expr, mode walkMode) (values.Value,
 			// below the atom level: no atom of the ANTLR grammar.
 			return nil, unsupportedShape(a)
 		}
-		return nil, notPorted(famArithmetic, a)
+		return r.walkBinaryAtomAST(a, pos)
+	case *ast.CastExpr, *ast.FuncCallExpr, *ast.PositionExpr, *ast.SubstrExpr, *ast.TrimExpr, *ast.ExtractExpr, *ast.ValuesFuncExpr:
+		return r.walkFunctionCallAST(a, pos)
+	case *ast.ArrayConstructorExpr:
+		return r.walkArrayConstructorAST(a, mode)
+	case *ast.SubscriptExpr:
+		return r.walkSubscriptAST(a, pos)
+	case *ast.RecordConstructorExpr:
+		return r.walkRecordConstructorAST(a, pos)
 	case *ast.UnaryExpr, *ast.IsExpr, *ast.InExpr, *ast.LikeExpr, *ast.BetweenExpr, *ast.ExistsExpr, *ast.KeywordExpr:
 		return nil, unsupportedShape(a)
 	}

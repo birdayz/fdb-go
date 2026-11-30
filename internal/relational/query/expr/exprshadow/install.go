@@ -60,6 +60,12 @@ func Run(m *testing.M, name string, minFamilyHits int) int {
 	return Wrap(name, minFamilyHits, m.Run)
 }
 
+// WrapExcept is Wrap with the family floor's exempt cells not required
+// (FamilyFloorFailuresExcept).
+func WrapExcept(name string, minFamilyHits int, exempt []FloorExemption, run func() int) int {
+	return wrap(name, minFamilyHits, exempt, run)
+}
+
 // Wrap installs the harness (unless the knob is off), runs the test binary's
 // tests through run, and then reports: the tallies go to standard error and to
 // the artifact name, and a failed floor turns a passing exit code into 1. The
@@ -67,6 +73,10 @@ func Run(m *testing.M, name string, minFamilyHits int) int {
 // runs all its tests, every ported family reached at least that often by each
 // entry kind that has compared calls.
 func Wrap(name string, minFamilyHits int, run func() int) int {
+	return wrap(name, minFamilyHits, nil, run)
+}
+
+func wrap(name string, minFamilyHits int, exempt []FloorExemption, run func() int) int {
 	Install()
 	code := run()
 	if !Enabled() {
@@ -80,7 +90,7 @@ func Wrap(name string, minFamilyHits int, run func() int) int {
 	}
 	msg := rep.FloorFailures()
 	if minFamilyHits > 0 && !Filtered() {
-		if fam := rep.Shadow.FamilyFloorFailures(minFamilyHits); fam != "" {
+		if fam := rep.Shadow.FamilyFloorFailuresExcept(minFamilyHits, exempt); fam != "" {
 			msg += fam
 		}
 	}
