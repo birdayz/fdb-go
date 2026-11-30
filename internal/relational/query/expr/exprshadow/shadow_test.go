@@ -147,6 +147,31 @@ func TestShadowReportsAMismatch(t *testing.T) {
 	}
 }
 
+// A panic in the AST walk, injected through the real observer path, leaves the
+// call paired but not compared, so the skipped floor fails even when the
+// caller recovers the panic (as the planner's guards do).
+func TestSkippedFloorCatchesAPanickingASTWalk(t *testing.T) {
+	withHarness(t)
+	replayHookForTest = func() { panic("injected") }
+	t.Cleanup(func() { replayHookForTest = nil })
+	r := newResolver(t)
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("the injected panic did not reach the caller")
+			}
+		}()
+		_, _ = r.WalkPredicate(whereExpr(t, "SELECT id FROM users WHERE id = 1"))
+	}()
+	rep := Snapshot()
+	if rep.CountKind(expr.WalkKindPredicate, Paired) != 1 || rep.Shadow.Compared[expr.WalkKindPredicate] != 0 || rep.Skipped() != 1 {
+		t.Fatalf("paired %d compared %d skipped %d, want 1, 0, 1:\n%s", rep.CountKind(expr.WalkKindPredicate, Paired), rep.Shadow.Compared[expr.WalkKindPredicate], rep.Skipped(), rep)
+	}
+	if msg := rep.FloorFailures(); !strings.Contains(msg, "skipped 1, want 0") {
+		t.Errorf("the floors do not fail on a panicked AST walk: %q", msg)
+	}
+}
+
 func TestShadowComparesEveryArm(t *testing.T) {
 	st := &shadowState{table: expr.NewBindings(nil, nil, nil), pinned: nil}
 	fork := st.table.Fork(nil)

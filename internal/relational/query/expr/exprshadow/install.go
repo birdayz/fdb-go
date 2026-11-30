@@ -158,15 +158,17 @@ var (
 
 // observe is the walker observer: pair the call, tally the outcome, and for a
 // paired call compare the AST walker's result with the observed one (shadow.go).
+//
+// The call is tallied before the AST walk runs, so a call whose AST walk or
+// comparison panics stays counted as paired but never as compared: the
+// skipped floor (paired calls that were not compared) then fails, even when
+// the caller's guard recovers the panic and the walk vanishes from every
+// other tally.
 func observe(kind expr.WalkKind, ctx antlrgen.IExpressionContext, res expr.WalkResult) {
 	e, outcome := Pair(ctx)
 	key := cellKey{kind: kind, outcome: outcome}
 	if e != nil {
 		key.astKind = kindName(e)
-		if d := streamOf(ctx); d != nil {
-			checkCall(ctx, e, d.text)
-			shadowCall(kind, e, d.text, d.tokensOf(), d.offsets(), res)
-		}
 	}
 	var ex *Example
 	if outcome != Paired {
@@ -174,10 +176,16 @@ func observe(kind expr.WalkKind, ctx antlrgen.IExpressionContext, res expr.WalkR
 		ex = &Example{Kind: kind, Outcome: outcome, Context: ctxText(ctx), SQL: sql, Err: bridgeErr(sql, outcome)}
 	}
 	mu.Lock()
-	defer mu.Unlock()
 	cells[key]++
 	if ex != nil && len(examples[outcome]) < maxExamples {
 		examples[outcome] = append(examples[outcome], *ex)
+	}
+	mu.Unlock()
+	if e != nil {
+		if d := streamOf(ctx); d != nil {
+			checkCall(ctx, e, d.text)
+			shadowCall(kind, e, d.text, d.tokensOf(), d.offsets(), res)
+		}
 	}
 }
 

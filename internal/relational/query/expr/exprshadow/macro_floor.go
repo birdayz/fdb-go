@@ -70,7 +70,9 @@ func (r Report) Skipped() int {
 
 // skippedFloorFailure fails when a paired call was not compared: the AST walker
 // walks every node kind, so every paired call is compared, and a call that
-// was not (a panic in the harness, a missing replay) shows up here.
+// was not shows up here. A call is tallied as paired before its AST walk runs
+// (observe), so a panic in the AST walk or the comparison, which the
+// planner's guards may recover, leaves it paired but not compared.
 func (r Report) skippedFloorFailure() string {
 	var msgs []string
 	for _, k := range allKinds {

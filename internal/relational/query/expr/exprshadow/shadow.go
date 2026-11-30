@@ -50,6 +50,10 @@ const (
 	shadowSubqueries = "subquery planner calls differ"
 )
 
+// replayHookForTest, when set, runs just before the AST walk of every
+// compared call; a test sets it to inject a panic through the real path.
+var replayHookForTest func()
+
 // shadowState is what the harness records before a walk.
 type shadowState struct {
 	table  *expr.Bindings
@@ -113,6 +117,9 @@ func shadowCall(kind expr.WalkKind, e ast.Expr, text string, tokens *ast.Tokens,
 	var fork *expr.Bindings
 	if st != nil && st.table != nil {
 		fork = st.table.Fork(st.pinned)
+	}
+	if replayHookForTest != nil {
+		replayHookForTest()
 	}
 	out := res.Replay.Run(kind, e, fork, tokens, offsets)
 	found := compareWalk(kind, text, res, out, st, fork)

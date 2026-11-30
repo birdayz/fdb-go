@@ -77,7 +77,7 @@ func reportExprShadow(w io.Writer) bool {
 	// reached, in the shapes below. The others (XOR, and IN over a column, a
 	// parameter or a subquery) are not written by any test here, and the expr
 	// package's tests walk them.
-	if msg := plannerMacroFloor.Failures(rep.Shadow); msg != "" && !exprshadow.Filtered() {
+	if msg := plannerMacroFloor.Failures(rep.Shadow); msg != "" && exprshadow.Enabled() && !exprshadow.Filtered() {
 		fmt.Fprint(w, msg)
 		return true
 	}

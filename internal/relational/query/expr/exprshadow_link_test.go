@@ -35,7 +35,7 @@ func TestMain(m *testing.M) {
 	}
 	// Every shape of a macro body is walked at least once, and as often by the
 	// macro body tests as they have snippets of it.
-	if msg := rep.Shadow.MacroShapeFloorFailures(1, expr.MacroShapes()); msg != "" && !exprshadow.Filtered() {
+	if msg := rep.Shadow.MacroShapeFloorFailures(1, expr.MacroShapes()); msg != "" && exprshadow.Enabled() && !exprshadow.Filtered() {
 		fmt.Fprint(os.Stderr, msg)
 		code = 1
 	}
