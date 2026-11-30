@@ -46,11 +46,12 @@ type WalkResult struct {
 	Err       error
 }
 
-// WalkObserver sees every outermost walk through the exported entry points,
-// for the differential harness in exprshadow. A walk reached from inside
-// another walk of the same Resolver (the walker re-enters its own entry
-// points) is not reported, nor is a walk of a nil context. Walks of other
-// Resolvers, such as a subquery planner's, are reported when they finish.
+// WalkObserver sees every call of the exported entry points, for the
+// differential harness in exprshadow. The walker recurses through the
+// unexported walk*Entry functions, never the exported ones, so only calls from
+// outside the walk are reported, with no per-Resolver state; a walk of a nil
+// context is not reported. Walks of other Resolvers, such as a subquery
+// planner's, are reported when they finish.
 //
 // Done runs after the walk, on the walking goroutine, and must not change the
 // result. Fields that must run before the walk (a snapshot of the Resolver's
@@ -73,16 +74,13 @@ func SetWalkObserverForTesting(o *WalkObserver) {
 	walkObserver.Store(o)
 }
 
-// observeValue runs walk and reports it to o unless this Resolver is already
-// inside an observed walk.
+// observeValue runs walk and reports it to o.
 func (r *Resolver) observeValue(o *WalkObserver, kind WalkKind, ctx antlrgen.IExpressionContext,
 	walk func(antlrgen.IExpressionContext) (values.Value, error),
 ) (values.Value, error) {
-	if r.observing || ctx == nil {
+	if ctx == nil {
 		return walk(ctx)
 	}
-	r.observing = true
-	defer func() { r.observing = false }()
 	v, err := walk(ctx)
 	o.Done(kind, ctx, WalkResult{Value: v, Err: err})
 	return v, err
@@ -90,11 +88,9 @@ func (r *Resolver) observeValue(o *WalkObserver, kind WalkKind, ctx antlrgen.IEx
 
 // observePredicate is observeValue for WalkPredicate.
 func (r *Resolver) observePredicate(o *WalkObserver, ctx antlrgen.IExpressionContext) (predicates.QueryPredicate, error) {
-	if r.observing || ctx == nil {
+	if ctx == nil {
 		return r.walkPredicateEntry(ctx)
 	}
-	r.observing = true
-	defer func() { r.observing = false }()
 	p, err := r.walkPredicateEntry(ctx)
 	o.Done(WalkKindPredicate, ctx, WalkResult{Predicate: p, Err: err})
 	return p, err

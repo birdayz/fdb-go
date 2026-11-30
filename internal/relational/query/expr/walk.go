@@ -206,7 +206,7 @@ func (r *Resolver) walkExpressionInner(ctx antlrgen.IExpressionContext, pos walk
 			}
 			return &predicateValue{pred: r.ResolveNot(lifted)}, nil
 		}
-		child, err := r.WalkPredicate(c.Expression())
+		child, err := r.walkPredicateEntry(c.Expression())
 		if err != nil {
 			return nil, err
 		}

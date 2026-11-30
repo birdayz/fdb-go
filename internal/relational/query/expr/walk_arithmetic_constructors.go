@@ -162,7 +162,7 @@ func (r *Resolver) walkArrayConstructor(ac antlrgen.IArrayConstructorContext, al
 	children := make([]values.Value, 0, len(elems))
 	var elemType values.Type
 	for _, e := range elems {
-		v, err := r.WalkExpression(e)
+		v, err := r.walkExpressionEntry(e)
 		if err != nil {
 			return nil, err
 		}

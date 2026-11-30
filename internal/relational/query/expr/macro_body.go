@@ -59,7 +59,7 @@ func (r *Resolver) walkMacroBodyEntry(e antlrgen.IExpressionContext) (values.Val
 	if isMacroBooleanShape(e) {
 		return r.macroValue(e)
 	}
-	return r.WalkExpressionForProjection(e)
+	return r.walkProjectionEntry(e)
 }
 
 // isMacroBooleanShape is an expression WalkMacroBody builds itself.
@@ -138,7 +138,7 @@ func (r *Resolver) macroValue(e antlrgen.IExpressionContext) (values.Value, erro
 		}
 		return r.macroPredicate(operand, c.Predicate())
 	}
-	return r.WalkExpressionForProjection(e)
+	return r.walkProjectionEntry(e)
 }
 
 // macroOperand is an argument of a built-in: resolveFunction flattens a
