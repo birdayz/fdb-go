@@ -42,8 +42,8 @@ func orderByOutputAliasBinding(rawExpr antlrgen.IExpressionContext, sq *selectQu
 // labels. Named sources qualify inherited attributes; unnamed sources do not.
 // Grouped pull-up clears qualifiers from its visible output expressions.
 func orderByOutputAliasNames(sq *selectQuery, resolver *expr.Resolver) []string {
-	if sq.postSortSQLNames != nil {
-		return sq.postSortSQLNames
+	if len(sq.postSortStrip) > 0 {
+		return postSortStripSQLNames(sq.postSortStrip)
 	}
 	if sq.countStar || len(sq.aggCols) > 0 {
 		var names []string
@@ -194,15 +194,15 @@ func sortKeyOutputIndex(sq *selectQuery, proj *logical.LogicalProject) map[strin
 	// diverge, e.g. a computed column named `(COL1 + 10)` vs the source text
 	// `col1 + 10`. First-match on duplicate renderings — the duplicates are the
 	// same expression, so the sort order is identical either way.
-	colToIdx := make(map[string]int, len(sq.projCols))
-	for i, c := range sq.projCols {
-		key := unicode15.ToUpperString(c.name)
+	colToIdx := make(map[string]int, len(sq.projItems))
+	for i, item := range sq.projItems {
+		key := unicode15.ToUpperString(item.col.name)
 		if _, dup := colToIdx[key]; !dup {
 			colToIdx[key] = i
 		}
 	}
 	// GROUPED-select correspondence (Java LogicalOperator.generateSelect): for
-	// an aggregate query the SELECT list lives in aggCols, not projCols, so the
+	// an aggregate query the SELECT list lives in aggCols, not projItems, so the
 	// maps above are empty — but the reshaping POST-AGGREGATE projection carries
 	// the items' rendered texts, aliases, and resolved output Values. Map them
 	// to their output slots so a computed ORDER BY key (`ORDER BY a + b` over
@@ -283,7 +283,7 @@ func bindSortKeyOutputText(sort *logical.LogicalSort, proj *logical.LogicalProje
 		// A successfully resolved output slot is the SQL binding
 		// authority. Its Expr is retained only for diagnostics; feeding that text
 		// through the alias/column maps below can select another slot when a
-		// computed SELECT item is omitted from sq.projCols (for example SELECT
+		// computed SELECT item is omitted from sq.projItems (for example SELECT
 		// score+0 AS id, id AS y ... ORDER BY 2). Never let a later text match
 		// overwrite the exact projected Value copied by ordinal above.
 		if outputBound[i] || sort.Keys[i].Pos > 0 {

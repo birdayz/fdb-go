@@ -309,7 +309,7 @@ func harvestAggregates(expr antlrgen.IExpressionContext) []aggSelectCol {
 		// is the complete boundary and cannot be out-enumerated by a new subquery
 		// atom. Without it the nested aggregate leaks into the OUTER query's
 		// aggregate set — mis-promoting the outer slot (dropping it from
-		// projCols) or wrongly classifying the outer query as an aggregate
+		// projItems) or wrongly classifying the outer query as an aggregate
 		// (spurious 42803 on its non-grouped columns). Guarding *QueryContext
 		// (not only the body) also truncates a subquery's own `ctes?` — a WITH
 		// aggregate belongs to the CTE, not the enclosing SELECT. A real outer

@@ -19,7 +19,7 @@ import (
 // values and attaches the planner's subqueries.
 func (v *PlanVisitor) upgradeProjectionAndSortValues(op logical.LogicalOperator, sq *selectQuery, resolver *expr.Resolver, existsPlanner *existsSubqueryPlanner, queryCTEScopes map[string]semantic.ScopeSource) (logical.LogicalOperator, error) {
 	// (12) Upgrade projection values.
-	if len(sq.projExprs) > 0 || len(sq.postAggExprs) > 0 {
+	if len(sq.projItems) > 0 || len(sq.postAggExprs) > 0 {
 		if err := upgradeProjectionValues(op, sq, v.md, v.templateName, queryCTEScopes, existsPlanner); err != nil {
 			return nil, err
 		}

@@ -55,12 +55,12 @@ func buildLogicalPlanForSelectWithCTECatalog_postBuildUnfolded(op logical.Logica
 	}
 
 	// Resolve projection columns through the scope. Only plain column
-	// references (projExprs[i] == nil) are resolved — computed
-	// expressions / literals have non-nil projExprs entries and go
+	// references (projItems[i].expr == nil) are resolved — computed
+	// expressions / literals have non-nil expr entries and go
 	// through the expression walker instead. Skip aggregate queries
 	// (aggCols / countStar) — their projection names are aggregate
 	// output labels, not column references.
-	if resolver := aggregateClauseResolver(resolver, sq, md); resolver != nil && sq.projCols != nil && len(sq.aggCols) == 0 && !sq.countStar {
+	if resolver := aggregateClauseResolver(resolver, sq, md); resolver != nil && sq.projItems != nil && len(sq.aggCols) == 0 && !sq.countStar {
 		if err := resolveProjectionColumns(resolver, op, sq); err != nil {
 			return nil, err
 		}
@@ -90,7 +90,7 @@ func buildLogicalPlanForSelectWithCTECatalog_postBuildUnfolded(op logical.Logica
 	// WHERE walks can build inner plans for EXISTS and scalar subqueries.
 	existsPlanner := newPostBuildExistsPlanner(sq, md, templateName, resolver, queryCTEScopes, cteScopes, cteOnScopes, cteProducers)
 
-	if len(sq.projExprs) > 0 || len(sq.postAggExprs) > 0 {
+	if len(sq.projItems) > 0 || len(sq.postAggExprs) > 0 {
 		if err := upgradeProjectionValues(op, sq, md, templateName, queryCTEScopes, existsPlanner); err != nil {
 			return nil, err
 		}

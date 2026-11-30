@@ -157,8 +157,8 @@ func (v *PlanVisitor) classifySimpleTable(simpleTable *antlrgen.SimpleTableConte
 	v.moveCorrelatedGroupColumns(cls, fs, simpleTable, expandStar)
 
 	// Validate unsupported functions before building the plan.
-	for _, expr := range cls.projExprs {
-		if fn := findUnsupportedFunctionInParseTree(expr); fn != "" {
+	for _, item := range cls.projItems {
+		if fn := findUnsupportedFunctionInParseTree(item.expr); fn != "" {
 			return nil, nil, "", api.NewError(api.ErrCodeUnsupportedQuery,
 				"Unsupported operator "+fn)
 		}
@@ -217,23 +217,19 @@ func (v *PlanVisitor) visitSimpleTableClauses(op logical.LogicalOperator, simple
 	}
 
 	// Positional consumers share the classifier's expanded visible slots.
-	selectCols, selectAliases := cls.selectCols, cls.selectAliases
+	selectSlots := namedSelectSlots(cls.selectSlots)
 
 	// Step 4: ORDER BY → wrap with sort directly from ANTLR. Reads
 	// simpleTable.OrderByClause() and resolves positional references
 	// against the SELECT column list.
 	hasAggregate := cls.countStar || len(cls.aggCols) > 0
-	op = v.visitOrderBy(op, simpleTable, selectCols, selectAliases, cls.aggCols, stripPrefix, groupKeyRefDisplays(cls.groupBy), cls.groupByAliases, cls.postSortStripProj, cls.postSortSQLNames, cls.postSortAggregateOutputOrdinals)
+	op = v.visitOrderBy(op, simpleTable, selectSlots, cls.aggCols, stripPrefix, groupKeyRefDisplays(cls.groupBy), cls.groupByAliases, cls.postSortStrip)
 
 	// Post-sort strip projection: when hasSortOnly is true in the
 	// aggregate path, the visible-only projection is deferred past
 	// Sort so sort-key columns remain accessible.
-	if len(cls.postSortStripProj) > 0 {
-		proj := logical.NewProject(op, cls.postSortStripProj, cls.postSortStripAliases)
-		proj.AggregateOutputOrdinals = append([]int(nil), cls.postSortAggregateOutputOrdinals...)
-		proj.IsComputed = append([]bool(nil), cls.postSortIsComputed...)
-		proj.SQLNames = append([]string(nil), cls.postSortSQLNames...)
-		op = proj
+	if len(cls.postSortStrip) > 0 {
+		op = newPostSortStripProject(op, cls.postSortStrip)
 	}
 
 	// Step 5: Projection (non-aggregate) + DISTINCT → directly from
@@ -263,7 +259,7 @@ func (v *PlanVisitor) visitSimpleTableClauses(op logical.LogicalOperator, simple
 func (v *PlanVisitor) expandStarsAndRebuild(op logical.LogicalOperator, sq *selectQuery, simpleTable *antlrgen.SimpleTableContext, queryCTEScopes map[string]semantic.ScopeSource) (logical.LogicalOperator, bool, error) {
 	// (1) Expand qualified stars (a.*) in the projection list.
 	needRebuild := false
-	if sq.projQualifier != "" && sq.projCols == nil {
+	if sq.projQualifier != "" && sq.projItems == nil {
 		normalizeSoleQualifiedStar(sq)
 		needRebuild = true
 	}

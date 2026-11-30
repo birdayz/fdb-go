@@ -5,8 +5,6 @@ package planner
 import (
 	"database/sql/driver"
 	"testing"
-
-	antlrgen "fdb.dev/internal/relational/parser/gen"
 )
 
 // ----- isSimpleIdentifier ---------------------------------------------------
@@ -207,9 +205,7 @@ func TestProjectSystemRows_ProjectSingleColumn(t *testing.T) {
 	}
 	sq := &selectQuery{
 		selectClassification: selectClassification{
-			projCols:    []projCol{{name: "TABLE_NAME", bare: "TABLE_NAME"}},
-			projExprs:   []antlrgen.IExpressionContext{nil},
-			projAliases: []string{""},
+			projItems: []projItem{columnItem(projCol{name: "TABLE_NAME", bare: "TABLE_NAME"}, "")},
 		},
 		tableName: "TABLES",
 		limit:     -1,
@@ -238,9 +234,7 @@ func TestProjectSystemRows_ProjectWithAlias(t *testing.T) {
 	}
 	sq := &selectQuery{
 		selectClassification: selectClassification{
-			projCols:    []projCol{{name: "TABLE_NAME", bare: "TABLE_NAME"}},
-			projExprs:   []antlrgen.IExpressionContext{nil},
-			projAliases: []string{"tbl"},
+			projItems: []projItem{columnItem(projCol{name: "TABLE_NAME", bare: "TABLE_NAME"}, "tbl")},
 		},
 		tableName: "TABLES",
 		limit:     -1,
@@ -263,9 +257,7 @@ func TestProjectSystemRows_ColumnNotFound(t *testing.T) {
 	}
 	sq := &selectQuery{
 		selectClassification: selectClassification{
-			projCols:    []projCol{{name: "NONEXISTENT", bare: "NONEXISTENT"}},
-			projExprs:   []antlrgen.IExpressionContext{nil},
-			projAliases: []string{""},
+			projItems: []projItem{columnItem(projCol{name: "NONEXISTENT", bare: "NONEXISTENT"}, "")},
 		},
 		tableName: "TABLES",
 	}
@@ -283,9 +275,7 @@ func TestProjectSystemRows_CaseInsensitiveMatch(t *testing.T) {
 	}
 	sq := &selectQuery{
 		selectClassification: selectClassification{
-			projCols:    []projCol{{name: "table_name", bare: "table_name"}},
-			projExprs:   []antlrgen.IExpressionContext{nil},
-			projAliases: []string{""},
+			projItems: []projItem{columnItem(projCol{name: "table_name", bare: "table_name"}, "")},
 		},
 		tableName: "TABLES",
 		limit:     -1,
@@ -467,10 +457,8 @@ func TestProjectSystemRows_ProjectionThenOrderBy(t *testing.T) {
 	}
 	sq := &selectQuery{
 		selectClassification: selectClassification{
-			projCols:    []projCol{{name: "NAME", bare: "NAME"}},
-			projExprs:   []antlrgen.IExpressionContext{nil},
-			projAliases: []string{""},
-			orderBy:     []orderByClause{{colName: "NAME", ascending: true}},
+			projItems: []projItem{columnItem(projCol{name: "NAME", bare: "NAME"}, "")},
+			orderBy:   []orderByClause{{colName: "NAME", ascending: true}},
 		},
 		tableName: "T",
 		limit:     -1,

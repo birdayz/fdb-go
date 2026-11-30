@@ -117,11 +117,11 @@ func validateGroupByProjection(sq *selectQuery, md *recordlayer.RecordMetaData, 
 		return c.validateAggColsGrouping(sq, isOuter, outerSegs)
 	}
 
-	for i, col := range sq.projCols {
-		if i < len(sq.projExprs) && sq.projExprs[i] != nil {
+	for _, item := range sq.projItems {
+		if item.expr != nil {
 			continue
 		}
-		if err := c.checkColumn(col.name); err != nil {
+		if err := c.checkColumn(item.col.name); err != nil {
 			return err
 		}
 	}

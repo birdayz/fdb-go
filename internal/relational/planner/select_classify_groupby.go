@@ -46,7 +46,7 @@ func (st *selectClassifier) parseOrderByItem(obExpr antlrgen.IOrderByExpressionC
 	// 1-indexed position into the SELECT list. Resolve to the
 	// matching output column's name so the downstream colIdx
 	// lookup in the sort path works uniformly.
-	posName, pos, isPos, posErr := resolveSelectListPosition("ORDER BY", obExpr.Expression(), st.selectCols, st.selectAliases, nil, false)
+	posName, pos, isPos, posErr := resolveSelectListPosition("ORDER BY", obExpr.Expression(), namedSelectSlots(st.slots), nil, false)
 	if posErr != nil {
 		return posErr
 	}
@@ -111,7 +111,7 @@ func (st *selectClassifier) parseGroupByItem(item antlrgen.IGroupByItemContext, 
 		}
 		seenAliases[aliasKey] = true
 	}
-	posName, position, isPos, posErr := resolveSelectListPosition("GROUP BY", item.Expression(), st.selectCols, st.selectAliases, nil, false)
+	posName, position, isPos, posErr := resolveSelectListPosition("GROUP BY", item.Expression(), namedSelectSlots(st.slots), nil, false)
 	if posErr != nil {
 		return posErr
 	}
@@ -176,18 +176,18 @@ func (st *selectClassifier) appendGroupByKey(item antlrgen.IGroupByItemContext) 
 		// non-trivial expression, redirect to the underlying
 		// expression so per-row evaluation derives the group key.
 		// Uses the snapshot taken right after the SELECT loop —
-		// reclassification may have cleared projAliases.
+		// reclassification may have cleared projItems.
 		redirected := false
-		for i, alias := range st.selectAliasesSnapshot {
-			if alias != colName {
+		for _, snap := range st.selectItemsSnapshot {
+			if snap.alias != colName {
 				continue
 			}
-			if i >= len(st.selectExprsSnapshot) || st.selectExprsSnapshot[i] == nil {
+			if snap.expr == nil {
 				break
 			}
 			cls.groupBy = append(cls.groupBy, groupKeyRef{
-				display: canonicalTextOf(st.selectExprsSnapshot[i]),
-				expr:    st.selectExprsSnapshot[i],
+				display: canonicalTextOf(snap.expr),
+				expr:    snap.expr,
 			})
 			redirected = true
 			break
@@ -234,9 +234,9 @@ func (st *selectClassifier) appendGroupByKey(item antlrgen.IGroupByItemContext) 
 // ever here.
 func (st *selectClassifier) expandWholeStarForGroupBy() error {
 	cls := st.cls
-	if len(cls.groupBy) > 0 && len(st.projCols) == 0 && !st.countStar && len(cls.aggCols) == 0 {
-		// projCols == nil + projQualifier == "" → SELECT *
-		// projCols == nil + projQualifier != "" → SELECT qualifier.*
+	if len(cls.groupBy) > 0 && len(st.projItems) == 0 && !st.countStar && len(cls.aggCols) == 0 {
+		// projItems == nil + projQualifier == "" → SELECT *
+		// projItems == nil + projQualifier != "" → SELECT qualifier.*
 		var expanded []projCol
 		var ok bool
 		if st.expandStar != nil {
@@ -261,15 +261,9 @@ func (st *selectClassifier) expandWholeStarForGroupBy() error {
 		for i := range expanded {
 			expanded[i].selectOrdinal = i + 1
 		}
-		st.projCols = expanded
-		st.projAliases = make([]string, len(expanded))
-		st.projExprs = make([]antlrgen.IExpressionContext, len(expanded))
-		st.projStarQualifiers = make([]string, len(expanded))
+		st.projItems = columnItems(expanded, nil)
 		st.projQualifier = ""
-		cls.projCols = st.projCols
-		cls.projAliases = st.projAliases
-		cls.projExprs = st.projExprs
-		cls.projStarQualifiers = st.projStarQualifiers
+		cls.projItems = st.projItems
 		cls.projQualifier = ""
 	}
 	return nil
@@ -281,23 +275,19 @@ func (st *selectClassifier) expandWholeStarForGroupBy() error {
 // expressions on the group-by columns. Pre-fix the aggregate path
 // only fired when len(aggCols) > 0, so GROUP BY was silently ignored
 // here and every source row was emitted (no dedup). Now we
-// reclassify projCols into aggCols entries (groupCol for bare
+// reclassify projItems into aggCols entries (groupCol for bare
 // columns, outExpr for expressions) so the aggregate pipeline
 // activates and emits one row per distinct group.
 func (st *selectClassifier) groupByWithoutAggregates() error {
 	cls := st.cls
-	if len(cls.groupBy) > 0 && len(cls.aggCols) == 0 && len(st.projCols) > 0 {
+	if len(cls.groupBy) > 0 && len(cls.aggCols) == 0 && len(st.projItems) > 0 {
 		// A star beside other items (`SELECT a.*, b.* … GROUP BY …`) is
 		// expanded in place against the scope, as the whole-list star above
 		// is, and each expanded column is then validated like any other
 		// (Java's expandStar before the grouping check): an outer source's
 		// columns are fixed per group, a column of a grouped source that is
 		// not a key is 42803.
-		hasStar := false
-		for _, col := range st.projCols {
-			hasStar = hasStar || col.star
-		}
-		if hasStar {
+		if hasStarItem(st.projItems) {
 			if err := st.expandMixedStarsForGroupBy(); err != nil {
 				return err
 			}
@@ -306,78 +296,57 @@ func (st *selectClassifier) groupByWithoutAggregates() error {
 		// undefined columns surface as 42703 first (Java's order). The
 		// proto path's group-eval already handles unrecognized column
 		// names; we don't reject at parse time without schema access.
-		extra := make([]aggSelectCol, len(st.projCols))
-		for i, c := range st.projCols {
-			out := st.projAliases[i]
+		extra := make([]aggSelectCol, len(st.projItems))
+		for i, item := range st.projItems {
+			c := item.col
+			out := item.alias
 			if out == "" {
 				out = c.name
 			}
-			var slotExpr antlrgen.IExpressionContext
-			if i < len(st.projExprs) {
-				slotExpr = st.projExprs[i]
-			}
+			slotExpr := item.expr
 			switch {
 			case slotExpr != nil:
 				// Constant or column-referencing expression — both route
 				// to outExpr and are evaluated post-aggregation against
 				// the rowMap (which carries group-by column values).
-				extra[i] = aggSelectCol{outName: out, selectOrdinal: c.selectOrdinal, outExpr: slotExpr, outputAliased: st.projAliases[i] != "", visible: true}
+				extra[i] = aggSelectCol{outName: out, selectOrdinal: c.selectOrdinal, outExpr: slotExpr, outputAliased: item.alias != "", visible: true}
 			default:
-				extra[i] = aggSelectCol{outName: out, selectOrdinal: c.selectOrdinal, groupCol: c.name, groupColValue: c.bound, outputInheritedName: colBareOrName(c), groupColBare: colBareOrName(c), groupColQualifier: c.qualifier, groupColQualified: c.qualified, groupColSegs: c.segs, outputAliased: st.projAliases[i] != "", visible: true}
+				extra[i] = aggSelectCol{outName: out, selectOrdinal: c.selectOrdinal, groupCol: c.name, groupColValue: c.bound, outputInheritedName: colBareOrName(c), groupColBare: colBareOrName(c), groupColQualifier: c.qualifier, groupColQualified: c.qualified, groupColSegs: c.segs, outputAliased: item.alias != "", visible: true}
 			}
 		}
 		cls.aggCols = extra
-		st.projCols = nil
-		st.projAliases = nil
-		st.projExprs = nil
-		st.projStarQualifiers = nil
-		cls.projCols = nil
-		cls.projAliases = nil
-		cls.projExprs = nil
-		cls.projStarQualifiers = nil
+		st.projItems = nil
+		cls.projItems = nil
 	}
 	return nil
 }
 
 func (st *selectClassifier) expandMixedStarsForGroupBy() error {
 	cls := st.cls
-	var cols []projCol
-	var aliases []string
-	var exprs []antlrgen.IExpressionContext
-	var quals []string
-	for i, col := range st.projCols {
-		if !col.star {
-			cols = append(cols, col)
-			aliases = append(aliases, sliceAt(st.projAliases, i))
-			var e antlrgen.IExpressionContext
-			if i < len(st.projExprs) {
-				e = st.projExprs[i]
-			}
-			exprs = append(exprs, e)
-			quals = append(quals, sliceAt(st.projStarQualifiers, i))
+	var items []projItem
+	for _, item := range st.projItems {
+		if !item.isStar() {
+			items = append(items, item)
 			continue
 		}
 		var expanded []projCol
 		ok := false
 		if st.expandStar != nil {
-			expanded, ok = st.expandStar(sliceAt(st.projStarQualifiers, i))
+			expanded, ok = st.expandStar(item.starQualifier)
 		}
 		if !ok {
 			return api.NewErrorf(api.ErrCodeGroupingError,
-				"DBG expand %q nil=%v SELECT qualifier.* expands to columns not in GROUP BY", sliceAt(st.projStarQualifiers, i), st.expandStar == nil)
+				"DBG expand %q nil=%v SELECT qualifier.* expands to columns not in GROUP BY", item.starQualifier, st.expandStar == nil)
 		}
 		for _, e := range expanded {
-			cols = append(cols, e)
-			aliases = append(aliases, "")
-			exprs = append(exprs, nil)
-			quals = append(quals, "")
+			items = append(items, columnItem(e, ""))
 		}
 	}
-	for i := range cols {
-		cols[i].selectOrdinal = i + 1
+	for i := range items {
+		items[i].col.selectOrdinal = i + 1
 	}
-	st.projCols, st.projAliases, st.projExprs, st.projStarQualifiers = cols, aliases, exprs, quals
-	cls.projCols, cls.projAliases, cls.projExprs, cls.projStarQualifiers = cols, aliases, exprs, quals
+	st.projItems = items
+	cls.projItems = items
 	return nil
 }
 

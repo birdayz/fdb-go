@@ -13,7 +13,7 @@ import (
 // This is a layering invariant of the logical builders, and it is load-bearing
 // twice over. It is why the aggregate's private `[keys..., calls...]` row stays
 // addressable to ORDER BY (buildSelectShell defers the reshaping projection past
-// the sort — `postSortStripProj`), and it is what makes a whole family of
+// the sort — `postSortStrip`), and it is what makes a whole family of
 // "sort key over a projection output" handling in the translator unreachable:
 // cascadesTranslator.translateSort once carried an `s.Input.(*logical.LogicalProject)`
 // arm that resolved sort keys against the projection's output field NAMES. That
@@ -97,7 +97,7 @@ func TestGroupedSelectPutsItsProjectionAboveTheSort(t *testing.T) {
 			})
 			if !sawProjectOverSort {
 				t.Fatalf("no Project directly over a Sort for %q — the deferred reshaping "+
-					"projection (postSortStripProj) is what keeps the aggregate's private "+
+					"projection (postSortStrip) is what keeps the aggregate's private "+
 					"[keys..., calls...] row addressable to ORDER BY\n%s", sql, op.Explain(""))
 			}
 		})

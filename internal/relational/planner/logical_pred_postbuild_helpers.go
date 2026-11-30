@@ -29,15 +29,15 @@ func expandStarsAndRebuild(op logical.LogicalOperator, sq *selectQuery, md *reco
 	// Matches Java's SemanticAnalyzer.expandStar.
 	//
 	// Two shapes:
-	//  1. projQualifier != "" && projCols == nil — `SELECT a.*` alone.
-	//     The parser sets projQualifier but leaves projCols nil (which
+	//  1. projQualifier != "" && projItems == nil — `SELECT a.*` alone.
+	//     The parser sets projQualifier but leaves projItems nil (which
 	//     buildLogicalPlanForSelect treats as SELECT *, emitting no
 	//     LogicalProject). For JOINs this is wrong — it must project
-	//     only the qualifier's columns. Expand into explicit projCols.
-	//  2. projStarQualifiers slots — `SELECT a.*, b.label` mixed.
+	//     only the qualifier's columns. Expand into explicit projItems.
+	//  2. star items with a qualifier — `SELECT a.*, b.label` mixed.
 	//     Handled by expandProjectionStars (rewrites star slots in-place).
 	needRebuild := false
-	if sq.projQualifier != "" && sq.projCols == nil {
+	if sq.projQualifier != "" && sq.projItems == nil {
 		normalizeSoleQualifiedStar(sq)
 		needRebuild = true
 	}
@@ -65,7 +65,8 @@ func expandStarsAndRebuild(op logical.LogicalOperator, sq *selectQuery, md *reco
 // resolveProjectionColumns resolves the plain projection columns through the scope.
 func resolveProjectionColumns(resolver *expr.Resolver, op logical.LogicalOperator, sq *selectQuery) error {
 	proj := findProjection(op)
-	for i, col := range sq.projCols {
+	for i, item := range sq.projItems {
+		col := item.col
 		if col.bound != nil {
 			if proj == nil || i >= len(proj.Projections) {
 				return api.NewError(api.ErrCodeInternalError, "star attribute has no logical projection slot")
@@ -77,7 +78,7 @@ func resolveProjectionColumns(resolver *expr.Resolver, op logical.LogicalOperato
 			continue
 		}
 
-		if i < len(sq.projExprs) && sq.projExprs[i] != nil {
+		if item.expr != nil {
 			if proj != nil {
 				if err := bindProjectionExprValue(resolver, proj, sq, i); err != nil {
 					return err
@@ -119,7 +120,7 @@ func resolveProjectionColumns(resolver *expr.Resolver, op logical.LogicalOperato
 
 // bindProjectionExprValue resolves one computed projection expression into its slot.
 func bindProjectionExprValue(resolver *expr.Resolver, proj *logical.LogicalProject, sq *selectQuery, i int) error {
-	v, walkErr := resolver.WalkExpression(sq.projExprs[i])
+	v, walkErr := resolver.WalkExpression(sq.projItems[i].expr)
 	if walkErr != nil {
 		var corrErr *CorrelatedExistsError
 		if errors.As(walkErr, &corrErr) {
@@ -213,7 +214,7 @@ func bindQualifiedProjectionColumn(resolver *expr.Resolver, proj *logical.Logica
 				// the display-keyed carve-out this arm once
 				// deferred to is retired).
 				proj.ProjectedValues[i] = bv
-				if bareLeafDuplicated(sq.projCols, sq.projAliases, i) {
+				if bareLeafDuplicated(sq.projItems, i) {
 					mintQualifiedDatumKey(proj, i, col)
 				}
 			} else {
@@ -378,7 +379,8 @@ func validateAggregateGroupColRereads(resolver *expr.Resolver, sq *selectQuery, 
 // rejections in projection expressions.
 func validateProjectionExprWalks(resolver *expr.Resolver, sq *selectQuery, md *recordlayer.RecordMetaData) error {
 	for _, resolver := range selectListResolvers(resolver, sq, md) {
-		for _, e := range sq.projExprs {
+		for _, item := range sq.projItems {
+			e := item.expr
 			if e == nil {
 				continue
 			}

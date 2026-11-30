@@ -148,7 +148,7 @@ type selectQuery struct {
 	bindings       *bindingAllocator
 	// selectClassification holds all SELECT-list, GROUP BY, HAVING,
 	// ORDER BY, and aggregate classification fields. Embedded so that
-	// sq.projCols, sq.aggCols, etc. continue to work as before.
+	// sq.projItems, sq.aggCols, etc. continue to work as before.
 	selectClassification
 
 	// enclosingScope is the lexical row environment of this query block.
@@ -319,7 +319,6 @@ func extractFromQueryTerm(body *antlrgen.QueryTermDefaultContext) (*selectQuery,
 // by any rebase that rewrites the name to internal text — the group-key
 // rule). RFC-180 F-3: consumers never re-parse the name.
 type projCol struct {
-	star bool // typed SELECT star slot; qualifier is carried separately
 	// sqlUnqualified preserves the source expression's SQL-name qualification
 	// independently of the bound value's runtime correlation.
 	sqlUnqualified bool
@@ -366,18 +365,16 @@ func projColRef(col projCol, rendered string) logical.ColumnRef {
 // limit/offset fields.
 //
 // Embedded by selectQuery so the classification fields are promoted —
-// code that reads sq.projCols, sq.aggCols, etc. works unchanged.
+// code that reads sq.projItems, sq.aggCols, etc. works unchanged.
 // PlanVisitor constructs a selectQuery directly from a
 // selectClassification + fromSource without any bridge method.
 type selectClassification struct {
-	selectSlots               []selectOutputSlot // identity and typed syntax of every expanded visible position
-	selectCols, selectAliases []string           // expanded visible slots, retained across aggregate reclassification
-	projCols                  []projCol          // nil = SELECT * or SELECT <qualifier>.*; ignored when countStar or aggCols non-empty
-	projAliases               []string           // parallel to projCols; empty string = no alias (use column name)
-	// projExprs holds computed projection expressions parallel to projCols.
-	// Non-nil entry overrides the plain column lookup for that position.
-	projExprs          []antlrgen.IExpressionContext
-	projStarQualifiers []string
+	selectSlots []selectOutputSlot // identity and typed syntax of every expanded visible position, retained across aggregate reclassification
+	// projItems is the explicit SELECT list, one item per output position.
+	// nil = SELECT * or SELECT <qualifier>.* (and a list reclassified into
+	// aggCols); an empty non-nil slice is an explicit zero-column list. Ignored
+	// when countStar or aggCols non-empty.
+	projItems []projItem
 	// projQualifier is set when SELECT list is exactly `<qualifier>.*`.
 	// Projection restricts to columns from the source whose alias (or
 	// table name when no alias) equals projQualifier. Empty = SELECT *
@@ -418,18 +415,11 @@ type selectClassification struct {
 	// postAggExprs is populated by the visitor's visitSelectGroupBy when
 	// post-aggregation computed projections are emitted.
 	postAggExprs []antlrgen.IExpressionContext
-	// postSortStripProj / postSortStripAliases are populated by the
-	// visitor's visitSelectGroupBy when non-visible aggregate columns
-	// need stripping after the Sort operator.
-	postSortStripProj    []string
-	postSortStripAliases []string
-	// postSortAggregateOutputOrdinals / postSortIsComputed stay parallel to
-	// postSortStripProj for the aggregate-output Project deliberately emitted
-	// after ORDER BY. Direct slots address the aggregate's native output ABI;
-	// negative slots are computed from postAggExprs.
-	postSortAggregateOutputOrdinals []int
-	postSortIsComputed              []bool
-	postSortSQLNames                []string
+	// postSortStrip is populated by the visitor's visitSelectGroupBy when
+	// non-visible aggregate columns need stripping after the Sort operator:
+	// one slot per column of the aggregate-output Project deliberately emitted
+	// after ORDER BY.
+	postSortStrip []postSortStripSlot
 	// postAggSlotCols is the aggregate output column each slot of the
 	// post-aggregate projection was minted from, in slot order
 	// (buildPostAggregateProjection skips hidden accumulators), for
@@ -597,11 +587,4 @@ func extractFromSimpleTableWithStar(simpleTable *antlrgen.SimpleTableContext, ex
 		return nil, limitErr
 	}
 	return sq, nil
-}
-
-func sliceAt(xs []string, i int) string {
-	if i < len(xs) {
-		return xs[i]
-	}
-	return ""
 }

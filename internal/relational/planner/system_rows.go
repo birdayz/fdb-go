@@ -23,7 +23,7 @@ import (
 // returned by DDL statements that have no row output but still
 // need a non-nil driver.Rows.
 //
-// projectSystemRows applies a SELECT's projCols + ORDER BY +
+// projectSystemRows applies a SELECT's projItems + ORDER BY +
 // LIMIT / OFFSET to the output of an INFORMATION_SCHEMA / SHOW
 // handler. System-table handlers always emit every column with
 // canonical names; projectSystemRows narrows them to what the
@@ -182,15 +182,16 @@ func projectSystemRows(in driver.Rows, sq *selectQuery) (driver.Rows, error) {
 		return in, nil
 	}
 	rows := sr
-	if sq.projCols != nil {
+	if sq.projItems != nil {
 		idxByCol := make(map[string]int, len(rows.cols))
 		for i, c := range rows.cols {
 			idxByCol[unicode15.ToUpperString(c)] = i
 		}
-		projIdx := make([]int, len(sq.projCols))
-		projNames := make([]string, len(sq.projCols))
-		for i, col := range sq.projCols {
-			if i < len(sq.projExprs) && sq.projExprs[i] != nil {
+		projIdx := make([]int, len(sq.projItems))
+		projNames := make([]string, len(sq.projItems))
+		for i, item := range sq.projItems {
+			col := item.col
+			if item.expr != nil {
 				return nil, api.NewErrorf(api.ErrCodeUnsupportedOperation,
 					"computed expressions in INFORMATION_SCHEMA SELECT are not supported (%s)", col.name)
 			}
@@ -201,8 +202,8 @@ func projectSystemRows(in driver.Rows, sq *selectQuery) (driver.Rows, error) {
 			}
 			projIdx[i] = idx
 			name := col.name
-			if i < len(sq.projAliases) && sq.projAliases[i] != "" {
-				name = sq.projAliases[i]
+			if item.alias != "" {
+				name = item.alias
 			}
 			projNames[i] = name
 		}

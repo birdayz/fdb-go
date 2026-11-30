@@ -13,7 +13,7 @@ import (
 	"fdb.dev/internal/relational/relapi"
 )
 
-// classifySelectList classifies every SELECT element into projCols / aggCols,
+// classifySelectList classifies every SELECT element into projItems / aggCols,
 // promotes aggregate-wrapping expressions, snapshots the alias arrays and
 // demotes plain columns that sit beside aggregates.
 func (st *selectClassifier) classifySelectList() error {
@@ -23,10 +23,8 @@ func (st *selectClassifier) classifySelectList() error {
 		}
 	}
 	st.promoteWrappedAggregates()
-	// Snapshot the original SELECT-list alias/expr arrays before any
-	// reclassification clears them.
-	st.selectAliasesSnapshot = append([]string(nil), st.projAliases...)
-	st.selectExprsSnapshot = append([]antlrgen.IExpressionContext(nil), st.projExprs...)
+	// Snapshot the original SELECT list before any reclassification clears it.
+	st.selectItemsSnapshot = append([]projItem(nil), st.projItems...)
 	return st.demoteProjColsToGroupRefs()
 }
 
@@ -36,25 +34,19 @@ func (st *selectClassifier) classifySlot(slot selectOutputSlot, selectIdx int) e
 	if slot.column != nil {
 		col := *slot.column
 		col.selectOrdinal = selectOrdinal
-		st.projCols = append(st.projCols, col)
-		st.projAliases = append(st.projAliases, slot.alias)
-		st.projExprs = append(st.projExprs, nil)
-		st.projStarQualifiers = append(st.projStarQualifiers, "")
+		st.projItems = append(st.projItems, columnItem(col, slot.alias))
 		return nil
 	}
 	switch e := slot.element.(type) {
 	case *antlrgen.SelectStarElementContext:
 		if len(st.slots) > 1 {
-			st.projCols = append(st.projCols, projCol{star: true, selectOrdinal: selectOrdinal})
-			st.projAliases = append(st.projAliases, "")
-			st.projExprs = append(st.projExprs, nil)
-			st.projStarQualifiers = append(st.projStarQualifiers, "")
+			st.projItems = append(st.projItems, starItem(projCol{selectOrdinal: selectOrdinal}, ""))
 		}
 		// A sole SELECT * preserves the complete visible source row.
 	case *antlrgen.SelectQualifierStarElementContext:
 		// SELECT <qualifier>.* either alone or mixed with named
-		// columns. Alone: use the legacy projQualifier / nil-projCols
-		// path. Mixed: record as a star slot in projCols to be
+		// columns. Alone: use the legacy projQualifier / nil-projItems
+		// path. Mixed: record as a star item in projItems to be
 		// expanded at execution time against the FROM sources.
 		if e.Uid() == nil {
 			return api.NewError(api.ErrCodeUnsupportedOperation,
@@ -64,10 +56,7 @@ func (st *selectClassifier) classifySlot(slot selectOutputSlot, selectIdx int) e
 		if len(st.slots) == 1 {
 			st.projQualifier = qual
 		} else {
-			st.projCols = append(st.projCols, projCol{star: true, selectOrdinal: selectOrdinal}) // sentinel; actual names resolved at execution
-			st.projAliases = append(st.projAliases, "")
-			st.projExprs = append(st.projExprs, nil)
-			st.projStarQualifiers = append(st.projStarQualifiers, qual)
+			st.projItems = append(st.projItems, starItem(projCol{selectOrdinal: selectOrdinal}, qual)) // sentinel; actual names resolved at execution
 		}
 	case *antlrgen.SelectExpressionElementContext:
 		return st.classifySelectExpression(e, selectOrdinal)
@@ -123,7 +112,7 @@ func (st *selectClassifier) classifySelectExpression(e *antlrgen.SelectExpressio
 }
 
 // classifyNonAggregateSelectElement routes a non-aggregate SELECT expression
-// either into aggCols (mixed aggregate query) or into the parallel proj* slices.
+// either into aggCols (mixed aggregate query) or into projItems.
 func (st *selectClassifier) classifyNonAggregateSelectElement(e *antlrgen.SelectExpressionElementContext, selectOrdinal int, colName, alias string, expr antlrgen.IExpressionContext) {
 	if len(st.aggCols) > 0 {
 		// Mixed aggregate query. Three classifications for
@@ -191,56 +180,36 @@ func (st *selectClassifier) classifyNonAggregateSelectElement(e *antlrgen.Select
 			// Plain column reference: parse-tree segments.
 			pc.bare, pc.qualifier, pc.qualified, pc.segs = splitColumnRef(e.Expression())
 		}
-		st.projCols = append(st.projCols, pc)
-		st.projAliases = append(st.projAliases, alias)
-		st.projExprs = append(st.projExprs, expr) // nil when it's a plain column
-		st.projStarQualifiers = append(st.projStarQualifiers, "")
+		st.projItems = append(st.projItems, newProjItem(pc, alias, expr)) // computed only when expr is non-nil
 	}
 }
 
 // SELECT-list expressions that wrap aggregate function calls (e.g.
 // `SUM(a) + SUM(b)`, `COALESCE(SUM(v), 0)`, `CASE WHEN COUNT(*)>0
 // THEN 'yes' ELSE 'no' END`) don't match extractAggFunc at the
-// top level, so they land in projExprs with projCols[i] holding
+// top level, so they land in projItems as computed items holding
 // the expression text. Promote each such slot to an aggSelectCol
 // with an outExpr (evaluated post-aggregation against the rowMap),
 // harvest the referenced aggregates as non-visible accumulators, and
-// drop the slot from projCols. Has to happen before the plain-col
+// drop the item from projItems. Has to happen before the plain-col
 // reclassification below so those slots aren't treated as
 // group-by references.
 func (st *selectClassifier) promoteWrappedAggregates() {
-	if len(st.projCols) > 0 {
-		var newProjCols []projCol
-		var newProjAliases []string
-		var newProjExprs []antlrgen.IExpressionContext
-		var newStarQualifiers []string
+	if len(st.projItems) > 0 {
+		var newItems []projItem
 		var promoted []aggSelectCol
 		existing := make(map[string]struct{}, len(st.aggCols))
 		for _, ac := range st.aggCols {
 			existing[ac.outName] = struct{}{}
 		}
-		for i, col := range st.projCols {
-			if i >= len(st.projExprs) || st.projExprs[i] == nil {
-				newProjCols = append(newProjCols, col)
-				newProjAliases = append(newProjAliases, st.projAliases[i])
-				newProjExprs = append(newProjExprs, st.projExprs[i])
-				if i < len(st.projStarQualifiers) {
-					newStarQualifiers = append(newStarQualifiers, st.projStarQualifiers[i])
-				} else {
-					newStarQualifiers = append(newStarQualifiers, "")
-				}
+		for _, item := range st.projItems {
+			if item.expr == nil {
+				newItems = append(newItems, item)
 				continue
 			}
-			harvested := harvestAggregates(st.projExprs[i])
+			harvested := harvestAggregates(item.expr)
 			if len(harvested) == 0 {
-				newProjCols = append(newProjCols, col)
-				newProjAliases = append(newProjAliases, st.projAliases[i])
-				newProjExprs = append(newProjExprs, st.projExprs[i])
-				if i < len(st.projStarQualifiers) {
-					newStarQualifiers = append(newStarQualifiers, st.projStarQualifiers[i])
-				} else {
-					newStarQualifiers = append(newStarQualifiers, "")
-				}
+				newItems = append(newItems, item)
 				continue
 			}
 			for _, h := range harvested {
@@ -251,23 +220,20 @@ func (st *selectClassifier) promoteWrappedAggregates() {
 				// h.visible stays false — inner aggregate not in user's SELECT list.
 				promoted = append(promoted, h)
 			}
-			outName := st.projAliases[i]
+			outName := item.alias
 			if outName == "" {
-				outName = col.name
+				outName = item.col.name
 			}
 			promoted = append(promoted, aggSelectCol{
 				outName:       outName,
-				selectOrdinal: col.selectOrdinal,
-				outExpr:       st.projExprs[i],
-				outputAliased: st.projAliases[i] != "",
+				selectOrdinal: item.col.selectOrdinal,
+				outExpr:       item.expr,
+				outputAliased: item.alias != "",
 				visible:       true,
 			})
 		}
 		if len(promoted) > 0 {
-			st.projCols = newProjCols
-			st.projAliases = newProjAliases
-			st.projExprs = newProjExprs
-			st.projStarQualifiers = newStarQualifiers
+			st.projItems = newItems
 			st.aggCols = append(st.aggCols, promoted...)
 		}
 	}
@@ -275,7 +241,7 @@ func (st *selectClassifier) promoteWrappedAggregates() {
 
 func (st *selectClassifier) demoteProjColsToGroupRefs() error {
 	// If we found aggregate functions mixed with plain columns, the plain cols
-	// that were added to projCols before the first aggregate need to be re-
+	// that were added to projItems before the first aggregate need to be re-
 	// classified. Bare columns become group-by references; expressions with
 	// no column refs (literal constants like `SELECT 1, SUM(v)`) become
 	// outExpr slots so they're emitted once per group without requiring
@@ -284,26 +250,24 @@ func (st *selectClassifier) demoteProjColsToGroupRefs() error {
 	// yet at this point, so we can't redirect groupCol to match a GROUP
 	// BY expression here — that lookup happens in the HAVING-harvest
 	// reclassification later when sq.groupBy is populated.
-	if len(st.aggCols) > 0 && len(st.projCols) > 0 {
-		for _, col := range st.projCols {
-			if col.star {
+	if len(st.aggCols) > 0 && len(st.projItems) > 0 {
+		for _, item := range st.projItems {
+			if item.isStar() {
 				return api.NewError(api.ErrCodeUnsupportedOperation,
 					"cannot mix qualifier.* with aggregate functions in SELECT list")
 			}
 		}
-		extra := make([]aggSelectCol, len(st.projCols))
-		for i, c := range st.projCols {
-			out := st.projAliases[i]
+		extra := make([]aggSelectCol, len(st.projItems))
+		for i, item := range st.projItems {
+			c := item.col
+			out := item.alias
 			if out == "" {
 				out = c.name
 			}
-			var slotExpr antlrgen.IExpressionContext
-			if i < len(st.projExprs) {
-				slotExpr = st.projExprs[i]
-			}
+			slotExpr := item.expr
 			switch {
 			case slotExpr != nil && !exprReferencesColumn(slotExpr):
-				extra[i] = aggSelectCol{outName: out, selectOrdinal: c.selectOrdinal, outExpr: slotExpr, outputAliased: st.projAliases[i] != "", visible: true}
+				extra[i] = aggSelectCol{outName: out, selectOrdinal: c.selectOrdinal, outExpr: slotExpr, outputAliased: item.alias != "", visible: true}
 			case slotExpr != nil:
 				// Expression on group-by columns (no aggregates, no
 				// constants-only). Java permits this when all referenced
@@ -311,16 +275,13 @@ func (st *selectClassifier) demoteProjColsToGroupRefs() error {
 				// post-aggregation against the rowMap holding group-by
 				// values. Symmetric with the in-SELECT-loop case at the
 				// mixed-agg classification site above.
-				extra[i] = aggSelectCol{outName: out, selectOrdinal: c.selectOrdinal, outExpr: slotExpr, outputAliased: st.projAliases[i] != "", visible: true}
+				extra[i] = aggSelectCol{outName: out, selectOrdinal: c.selectOrdinal, outExpr: slotExpr, outputAliased: item.alias != "", visible: true}
 			default:
-				extra[i] = aggSelectCol{outName: out, selectOrdinal: c.selectOrdinal, groupCol: c.name, groupColValue: c.bound, outputInheritedName: colBareOrName(c), groupColBare: colBareOrName(c), groupColQualifier: c.qualifier, groupColQualified: c.qualified, groupColSegs: c.segs, outputAliased: st.projAliases[i] != "", visible: true}
+				extra[i] = aggSelectCol{outName: out, selectOrdinal: c.selectOrdinal, groupCol: c.name, groupColValue: c.bound, outputInheritedName: colBareOrName(c), groupColBare: colBareOrName(c), groupColQualifier: c.qualifier, groupColQualified: c.qualified, groupColSegs: c.segs, outputAliased: item.alias != "", visible: true}
 			}
 		}
 		st.aggCols = append(extra, st.aggCols...)
-		st.projCols = nil
-		st.projAliases = nil
-		st.projExprs = nil
-		st.projStarQualifiers = nil
+		st.projItems = nil
 	}
 	return nil
 }

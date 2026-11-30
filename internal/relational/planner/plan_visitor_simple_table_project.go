@@ -18,10 +18,10 @@ import (
 
 // (2) Resolve projection columns through the scope.
 func (v *PlanVisitor) resolveProjectionColumns(op logical.LogicalOperator, sq *selectQuery, resolver *expr.Resolver) error {
-	if resolver := aggregateClauseResolver(resolver, sq, v.md); resolver != nil && sq.projCols != nil && len(sq.aggCols) == 0 && !sq.countStar {
+	if resolver := aggregateClauseResolver(resolver, sq, v.md); resolver != nil && sq.projItems != nil && len(sq.aggCols) == 0 && !sq.countStar {
 		proj := findProjection(op)
-		for i, col := range sq.projCols {
-			if err := resolveProjectionColumn(resolver, sq, proj, i, col); err != nil {
+		for i, item := range sq.projItems {
+			if err := resolveProjectionColumn(resolver, sq, proj, i, item.col); err != nil {
 				return err
 			}
 		}
@@ -43,7 +43,7 @@ func resolveProjectionColumn(resolver *expr.Resolver, sq *selectQuery, proj *log
 		return nil
 	}
 
-	if i < len(sq.projExprs) && sq.projExprs[i] != nil {
+	if i < len(sq.projItems) && sq.projItems[i].expr != nil {
 		return bindProjectionExpression(resolver, sq, proj, i)
 	}
 	if col.bare != "" {
@@ -77,7 +77,7 @@ func resolveProjectionColumn(resolver *expr.Resolver, sq *selectQuery, proj *log
 // channel.
 func bindProjectionExpression(resolver *expr.Resolver, sq *selectQuery, proj *logical.LogicalProject, i int) error {
 	if proj != nil {
-		wv, walkErr := resolver.WalkExpression(sq.projExprs[i])
+		wv, walkErr := resolver.WalkExpression(sq.projItems[i].expr)
 		if walkErr != nil {
 			var corrErr *CorrelatedExistsError
 			if errors.As(walkErr, &corrErr) {
@@ -211,7 +211,7 @@ func bindSimpleTableQualifiedColumn(resolver *expr.Resolver, sq *selectQuery, pr
 				// key (alias-pinned) so the two same-named columns
 				// do not collapse; a unique leaf keys bare.
 				proj.ProjectedValues[i] = bv
-				if bareLeafDuplicated(sq.projCols, sq.projAliases, i) {
+				if bareLeafDuplicated(sq.projItems, i) {
 					mintQualifiedDatumKey(proj, i, col)
 				}
 			} else {

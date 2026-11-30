@@ -23,20 +23,20 @@ import (
 // `SELECT t1.id AS id, t2.id` → the second stays T2.ID, colliding with the
 // alias), the name model's disambiguation rule that keeps two same-named leg
 // columns from collapsing in the datum map. A UNIQUE leaf keys bare.
-func bareLeafDuplicated(projCols []projCol, projAliases []string, i int) bool {
-	if i >= len(projCols) {
+func bareLeafDuplicated(items []projItem, i int) bool {
+	if i >= len(items) {
 		return false
 	}
 	// Structured bare segments — a delimited identifier containing a literal
 	// dot is one leaf, never a last-dot split of the rendering.
-	leaf := colBareOrName(projCols[i])
-	for j, c := range projCols {
+	leaf := colBareOrName(items[i].col)
+	for j, item := range items {
 		if j == i {
 			continue
 		}
-		other := colBareOrName(c)
-		if j < len(projAliases) && projAliases[j] != "" {
-			other = projAliases[j]
+		other := colBareOrName(item.col)
+		if item.alias != "" {
+			other = item.alias
 		}
 		if unicode15.EqualFold(other, leaf) {
 			return true

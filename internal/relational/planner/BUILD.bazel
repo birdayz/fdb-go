@@ -77,7 +77,9 @@ go_library(
         "plan_visitor_simple_table_where.go",
         "planner_error.go",
         "planner_options.go",
+        "post_sort_strip.go",
         "primary_key_translation.go",
+        "proj_item.go",
         "query_bindings.go",
         "query_hash.go",
         "relational_plan_cache.go",
@@ -618,6 +620,8 @@ go_test(
         "vector_plan_test.go",
         "version_index_covering_test.go",
         "qualifier_recovery_census_main_test.go",
+        "post_sort_strip.go",
+        "proj_item.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [

@@ -4,7 +4,7 @@ package query
 // Project.
 //
 // Every logical builder defers the SELECT-list projection PAST the sort
-// (`postSortStripProj`), which is what keeps an aggregate's private
+// (`postSortStrip`), which is what keeps an aggregate's private
 // [keys..., calls...] row addressable to ORDER BY at all. The arm in
 // translateSort that once resolved sort keys against a projection's OUTPUT
 // SPELLINGS was removed as unreachable dead code (RFC-197 item 4), and nothing

@@ -243,7 +243,7 @@ func TestBuildLogicalPlan_SelectColsOrder(t *testing.T) {
 	if op == nil {
 		t.Fatal("expected non-nil LogicalOperator")
 	}
-	// Project at top (projCols set), then Sort, then Scan.
+	// Project at top (projItems set), then Sort, then Scan.
 	want := "Project(ID, NAME)\n  Sort(ID DESC)\n    Scan(T)"
 	if got := op.Explain(""); got != want {
 		t.Fatalf("got %q, want %q", got, want)
@@ -901,9 +901,7 @@ func TestSortKeySegments_AliasRebaseClearsStaleSegments(t *testing.T) {
 	t.Parallel()
 	sq := parseSelect(t, `SELECT id AS v FROM t ORDER BY v`)
 	// Force the deferred-strip shape the builder rebases under.
-	sq.postSortStripProj = []string{"ID"}
-	sq.postSortStripAliases = []string{"V"}
-	sq.postSortSQLNames = []string{"V"}
+	sq.postSortStrip = []postSortStripSlot{{projection: "ID", alias: "V", aggregateOutputOrdinal: invalidAggregateOutputOrdinal, sqlName: "V"}}
 	op := buildSelectShell(logical.NewScan("t", ""), sq, "")
 	sort, ok := op.(*logical.LogicalSort)
 	if !ok {
