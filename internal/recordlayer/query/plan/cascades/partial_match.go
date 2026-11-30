@@ -221,23 +221,7 @@ func (p *PartialMatchImpl) compensate(
 	// matched ForEach quantifiers' child partial matches. Each child nests
 	// UNDER this level's pull-up and compensates against the same
 	// candidate-wide prefix map.
-	var childCompensations []Compensation
-	for _, q := range quantifiers {
-		if q.Kind() != expressions.QuantifierForEach {
-			continue
-		}
-		childPM := mi.GetChildPartialMatchMaybe(q.GetAlias())
-		if childPM == nil {
-			continue
-		}
-		if childPMI, ok := childPM.(*PartialMatchImpl); ok {
-			bam := mi.GetBindingAliasMap()
-			childAlias := bam.GetTarget(q.GetAlias())
-			childComp := childPMI.compensate(boundPrefixMap, pullUp, childAlias)
-			childCompensations = append(childCompensations, childComp)
-		}
-	}
-	childCompensation := UnionCompensations(childCompensations)
+	childCompensation := compensateChildQuantifiers(mi, quantifiers, boundPrefixMap, pullUp)
 	if childCompensation.IsImpossible() || !childCompensation.CanBeDeferred() {
 		return ImpossibleCompensation
 	}
@@ -245,97 +229,40 @@ func (p *PartialMatchImpl) compensate(
 	// Phase 2: Predicate compensation — iterate over query predicates,
 	// look up their mappings in the predicate map, and compute per-
 	// predicate compensation functions.
-	predicateMap := mi.GetPredicateMap()
 	unmatchedQs := p.GetUnmatchedQuantifiers()
 	unmatchedAliases := make(map[values.CorrelationIdentifier]struct{}, len(unmatchedQs))
 	for _, q := range unmatchedQs {
 		unmatchedAliases[q.GetAlias()] = struct{}{}
 	}
 
-	isAnyCompensationFunctionImpossible := false
-	isAnyCompensationFunctionNeeded := false
+	predicateCompensationMap, isAnyCompensationFunctionNeeded, isAnyCompensationFunctionImpossible := p.compensateQueryPredicates(
+		mi.GetPredicateMap(), unmatchedAliases, boundPrefixMap, pullUp,
+	)
 
-	var predCompKeys []predicates.QueryPredicate
-	var predCompVals []PredicateCompensationFunc
+	return p.compensateResultAndAssemble(
+		mi,
+		quantifiers,
+		rootOfMatchPullUp,
+		childCompensation,
+		unmatchedQs,
+		unmatchedAliases,
+		predicateCompensationMap,
+		isAnyCompensationFunctionNeeded,
+		isAnyCompensationFunctionImpossible,
+	)
+}
 
-	// Predicate compensation applies to any query expression that carries
-	// predicates — a SelectExpression OR a LogicalFilterExpression. Java
-	// has only SelectExpression (filters ARE Selects); Go's matching path
-	// (matchSingleSourceAgainstSelect) already treats both uniformly, so
-	// compensation must too. Gating on *SelectExpression alone silently
-	// dropped residual filters on a bare LogicalFilter query (wrong rows).
-	if pp, ok := p.queryExpression.(interface {
-		GetPredicates() []predicates.QueryPredicate
-	}); ok {
-		compensatePredicate := func(
-			pred predicates.QueryPredicate,
-			mappings []*PredicateMapping,
-		) {
-			// If the predicate references an unmatched quantifier,
-			// compensation is impossible.
-			for alias := range predicates.GetCorrelatedToOfPredicate(pred) {
-				if _, unmatched := unmatchedAliases[alias]; unmatched {
-					isAnyCompensationFunctionImpossible = true
-				}
-			}
-
-			// Several mappings can compensate the same predicate. If any of
-			// them says "not needed" the predicate needs no compensation at
-			// all (that mapping is a tautological placeholder). Otherwise take
-			// a POSSIBLE alternative in preference to an impossible one:
-			// keeping the first-seen function while reporting "possible"
-			// because some later mapping was possible hands the applier a
-			// function that cannot be applied. Falls back to the first
-			// function when every alternative is impossible, so the
-			// impossibility still propagates.
-			var compensationFunction PredicateCompensationFunc
-			isCompensationFunctionNeeded := true
-			isCompensationFunctionImpossible := true
-
-			for _, mapping := range mappings {
-				predComp := mapping.GetPredicateCompensation()
-				compFn := predComp(p, boundPrefixMap, pullUp)
-				if !compFn.IsNeeded() {
-					isCompensationFunctionNeeded = false
-					break
-				}
-				if compFn.IsImpossible() {
-					if compensationFunction == nil {
-						compensationFunction = compFn
-					}
-					continue
-				}
-				if isCompensationFunctionImpossible {
-					// First possible alternative — it wins over any impossible
-					// one recorded so far.
-					compensationFunction = compFn
-					isCompensationFunctionImpossible = false
-				}
-			}
-
-			if isCompensationFunctionNeeded && compensationFunction != nil {
-				isAnyCompensationFunctionNeeded = true
-				if isCompensationFunctionImpossible {
-					isAnyCompensationFunctionImpossible = true
-				}
-				predCompKeys = append(predCompKeys, pred)
-				predCompVals = append(predCompVals, compensationFunction)
-			}
-		}
-
-		// The predicate list is the conjunction — the Filter and Select
-		// constructors lift every top-level AND (Java's
-		// SelectExpression.partitionPredicates) — so each conjunct is mapped
-		// and looked up by its own identity.
-		for _, conjunct := range pp.GetPredicates() {
-			if mappings := predicateMap.Get(conjunct); len(mappings) > 0 {
-				compensatePredicate(conjunct, mappings)
-			}
-		}
-	}
-
-	predicateCompensationMap := NewPredicateCompensationMap(predCompKeys, predCompVals)
-
+func (p *PartialMatchImpl) compensateResultAndAssemble(
+	mi *RegularMatchInfo,
+	quantifiers []expressions.Quantifier,
+	rootOfMatchPullUp *PullUp,
+	childCompensation Compensation,
+	unmatchedQs []expressions.Quantifier,
+	unmatchedAliases map[values.CorrelationIdentifier]struct{},
+	predicateCompensationMap *PredicateCompensationMap,
+	isAnyCompensationFunctionNeeded bool,
+	isAnyCompensationFunctionImpossible bool,
+) Compensation {
 	// Phase 3: Result compensation, against the ROOT of this match's nesting
 	// (nil when this level continues an enclosing match, which means the
 	// enclosing level owns the result and nothing is owed here).
@@ -403,6 +330,132 @@ func (p *PartialMatchImpl) compensate(
 		cr.GroupByMappings,
 		requiresPrimaryKeyDistinct,
 	)
+}
+
+func compensateChildQuantifiers(
+	mi *RegularMatchInfo,
+	quantifiers []expressions.Quantifier,
+	boundPrefixMap map[values.CorrelationIdentifier]*predicates.ComparisonRange,
+	pullUp *PullUp,
+) Compensation {
+	var childCompensations []Compensation
+	for _, q := range quantifiers {
+		if q.Kind() != expressions.QuantifierForEach {
+			continue
+		}
+		childPM := mi.GetChildPartialMatchMaybe(q.GetAlias())
+		if childPM == nil {
+			continue
+		}
+		if childPMI, ok := childPM.(*PartialMatchImpl); ok {
+			bam := mi.GetBindingAliasMap()
+			childAlias := bam.GetTarget(q.GetAlias())
+			childComp := childPMI.compensate(boundPrefixMap, pullUp, childAlias)
+			childCompensations = append(childCompensations, childComp)
+		}
+	}
+	return UnionCompensations(childCompensations)
+}
+
+func (p *PartialMatchImpl) compensateQueryPredicates(
+	predicateMap *PredicateMultiMap,
+	unmatchedAliases map[values.CorrelationIdentifier]struct{},
+	boundPrefixMap map[values.CorrelationIdentifier]*predicates.ComparisonRange,
+	pullUp *PullUp,
+) (*PredicateCompensationMap, bool, bool) {
+	isAnyCompensationFunctionImpossible := false
+	isAnyCompensationFunctionNeeded := false
+
+	var predCompKeys []predicates.QueryPredicate
+	var predCompVals []PredicateCompensationFunc
+
+	// Predicate compensation applies to any query expression that carries
+	// predicates — a SelectExpression OR a LogicalFilterExpression. Java
+	// has only SelectExpression (filters ARE Selects); Go's matching path
+	// (matchSingleSourceAgainstSelect) already treats both uniformly, so
+	// compensation must too. Gating on *SelectExpression alone silently
+	// dropped residual filters on a bare LogicalFilter query (wrong rows).
+	if pp, ok := p.queryExpression.(interface {
+		GetPredicates() []predicates.QueryPredicate
+	}); ok {
+		// The predicate list is the conjunction — the Filter and Select
+		// constructors lift every top-level AND (Java's
+		// SelectExpression.partitionPredicates) — so each conjunct is mapped
+		// and looked up by its own identity.
+		for _, conjunct := range pp.GetPredicates() {
+			if mappings := predicateMap.Get(conjunct); len(mappings) > 0 {
+				compFn, needed, unmatchedRef, fnImpossible := p.compensateSinglePredicate(
+					conjunct, mappings, unmatchedAliases, boundPrefixMap, pullUp,
+				)
+				if unmatchedRef {
+					isAnyCompensationFunctionImpossible = true
+				}
+				if needed && compFn != nil {
+					isAnyCompensationFunctionNeeded = true
+					if fnImpossible {
+						isAnyCompensationFunctionImpossible = true
+					}
+					predCompKeys = append(predCompKeys, conjunct)
+					predCompVals = append(predCompVals, compFn)
+				}
+			}
+		}
+	}
+
+	return NewPredicateCompensationMap(predCompKeys, predCompVals), isAnyCompensationFunctionNeeded, isAnyCompensationFunctionImpossible
+}
+
+func (p *PartialMatchImpl) compensateSinglePredicate(
+	pred predicates.QueryPredicate,
+	mappings []*PredicateMapping,
+	unmatchedAliases map[values.CorrelationIdentifier]struct{},
+	boundPrefixMap map[values.CorrelationIdentifier]*predicates.ComparisonRange,
+	pullUp *PullUp,
+) (PredicateCompensationFunc, bool, bool, bool) {
+	unmatchedRef := false
+	// If the predicate references an unmatched quantifier,
+	// compensation is impossible.
+	for alias := range predicates.GetCorrelatedToOfPredicate(pred) {
+		if _, unmatched := unmatchedAliases[alias]; unmatched {
+			unmatchedRef = true
+		}
+	}
+
+	// Several mappings can compensate the same predicate. If any of
+	// them says "not needed" the predicate needs no compensation at
+	// all (that mapping is a tautological placeholder). Otherwise take
+	// a POSSIBLE alternative in preference to an impossible one:
+	// keeping the first-seen function while reporting "possible"
+	// because some later mapping was possible hands the applier a
+	// function that cannot be applied. Falls back to the first
+	// function when every alternative is impossible, so the
+	// impossibility still propagates.
+	var compensationFunction PredicateCompensationFunc
+	isCompensationFunctionNeeded := true
+	isCompensationFunctionImpossible := true
+
+	for _, mapping := range mappings {
+		predComp := mapping.GetPredicateCompensation()
+		compFn := predComp(p, boundPrefixMap, pullUp)
+		if !compFn.IsNeeded() {
+			isCompensationFunctionNeeded = false
+			break
+		}
+		if compFn.IsImpossible() {
+			if compensationFunction == nil {
+				compensationFunction = compFn
+			}
+			continue
+		}
+		if isCompensationFunctionImpossible {
+			// First possible alternative — it wins over any impossible
+			// one recorded so far.
+			compensationFunction = compFn
+			isCompensationFunctionImpossible = false
+		}
+	}
+
+	return compensationFunction, isCompensationFunctionNeeded, unmatchedRef, isCompensationFunctionImpossible
 }
 
 // GetMatchedQuantifiers returns the query expression's quantifiers

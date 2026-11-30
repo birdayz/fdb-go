@@ -202,263 +202,292 @@ func admitMemoRegistry(expression expressions.RelationalExpression) error {
 	if expression == nil {
 		return memoAdmissionError(values.MemoUnsupportedExpression, "memo.member", "expression is nil")
 	}
+	if known, err := admitMemoExpressionRegistry(expression); known {
+		return err
+	}
+	if known, err := admitMemoPlanRegistryFirst(expression); known {
+		return err
+	}
+	if known, err := admitMemoPlanRegistrySecond(expression); known {
+		return err
+	}
+	return memoAdmissionError(values.MemoUnsupportedExpression, "memo.member", "expression concrete type is outside the repository manifest")
+}
+
+func admitMemoExpressionRegistry(expression expressions.RelationalExpression) (bool, error) {
 	switch typed := expression.(type) {
 	case *expressions.DeleteExpression:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *expressions.ExplodeExpression:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *expressions.FullUnorderedScanExpression:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *expressions.GroupByExpression:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *expressions.InsertExpression:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *expressions.LogicalDistinctExpression:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *expressions.LogicalFilterExpression:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *expressions.LogicalIntersectionExpression:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *expressions.LogicalLimitExpression:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *expressions.LogicalSortExpression:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *expressions.LogicalTypeFilterExpression:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *expressions.LogicalUnionExpression:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *expressions.LogicalUniqueExpression:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *expressions.LogicalValuesExpression:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *expressions.MatchableSortExpression:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *expressions.RecursiveUnionExpression:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *expressions.SelectExpression:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *expressions.TableFunctionExpression:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *expressions.TempTableInsertExpression:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *expressions.TempTableScanExpression:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *expressions.UpdateExpression:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *scanPlanExpression:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
+	default:
+		return false, nil
+	}
+	return true, nil
+}
+
+func admitMemoPlanRegistryFirst(expression expressions.RelationalExpression) (bool, error) {
+	switch typed := expression.(type) {
 	case *plans.RecordQueryAggregateIndexPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryComparatorPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryCoveringIndexPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryDefaultOnEmptyPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryDeletePlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryDistinctPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryExplodePlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryFetchFromPartialRecordPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryFilterPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryFirstOrDefaultPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryFlatMapPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryInJoinPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryInMemorySortPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryInUnionPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryIndexPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryInsertPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryIntersectionPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryLimitPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
+	default:
+		return false, nil
+	}
+	return true, nil
+}
+
+func admitMemoPlanRegistrySecond(expression expressions.RelationalExpression) (bool, error) {
+	switch typed := expression.(type) {
 	case *plans.RecordQueryLoadByKeysPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryMapPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryMergeSortUnionPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryMultiIntersectionOnValuesPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryNestedLoopJoinPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryPredicatesFilterPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryRecursiveDfsJoinPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryRecursiveLevelUnionPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryScanPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryScoreForRankPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQuerySelectorPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryStreamingAggregationPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryTableFunctionPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryTempTableInsertPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryTempTableScanPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryTextIndexPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryTypeFilterPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryUnionPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryUnorderedPrimaryKeyDistinctPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryUnorderedUnionPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryUpdatePlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryValuesPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	case *plans.RecordQueryVectorIndexPlan:
 		if typed == nil {
-			return unsupportedTypedNilExpression()
+			return true, unsupportedTypedNilExpression()
 		}
 	default:
-		return memoAdmissionError(values.MemoUnsupportedExpression, "memo.member", "expression concrete type is outside the repository manifest")
+		return false, nil
 	}
-	return nil
+	return true, nil
 }
 
 // admitMemoExpression is the registry check followed by the exact result-type

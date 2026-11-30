@@ -38,6 +38,45 @@ func (r *PartitionSelectRule) positionalMergeCase(
 	lowerBuilder *GraphExpansionBuilder,
 	upperPredicates []predicates.QueryPredicate,
 ) *expressions.SelectExpression {
+	lowerSelectExpr, mergedFields := buildPositionalMergeLowerSelect(
+		call, sel, resultValue, aliasToQ, live, lowerBuilder,
+	)
+	if lowerSelectExpr == nil {
+		return nil
+	}
+
+	// Per-plan deterministic merge alias (NextMergeAlias, RFC-077 7.5:
+	// stable plan hash; alias-aware
+	// interning collapses same-shape merges across bipartitions).
+	var mergeAlias values.CorrelationIdentifier
+	if call.memo != nil {
+		mergeAlias = call.memo.NextMergeAlias()
+	} else {
+		mergeAlias = values.UniqueCorrelationIdentifier()
+	}
+	newLowerQ := expressions.NamedForEachQuantifier(
+		mergeAlias,
+		call.MemoizeExpression(lowerSelectExpr),
+	)
+
+	m, ok := buildPositionalMergeTranslationMap(call, mergeAlias, mergedFields, live)
+	if !ok {
+		return nil
+	}
+
+	return buildPositionalMergeUpperSelect(
+		call, resultValue, aliasToQ, allAliases, upperAliases, newLowerQ, upperPredicates, m,
+	)
+}
+
+func buildPositionalMergeLowerSelect(
+	call *ExpressionRuleCall,
+	sel *expressions.SelectExpression,
+	resultValue values.Value,
+	aliasToQ map[values.CorrelationIdentifier]expressions.Quantifier,
+	live []values.CorrelationIdentifier,
+	lowerBuilder *GraphExpansionBuilder,
+) (*expressions.SelectExpression, []values.Field) {
 	// A null-on-empty leg may collapse into the lower with or without its
 	// partner: it extends per combination of the other legs either way, and
 	// Java's PartitionSelectRule does not distinguish it.
@@ -61,7 +100,7 @@ func (r *PartitionSelectRule) positionalMergeCase(
 			// observation is what turns "this never happens" from an assumption into
 			// something a corpus run can read.
 			recordMergeSlotTypeDisagreement(err)
-			return nil
+			return nil, nil
 		}
 		scavenged := false
 		if _, typed := fov.Type().(*values.RecordType); !typed {
@@ -69,7 +108,7 @@ func (r *PartitionSelectRule) positionalMergeCase(
 				fov, err = values.NewQuantifiedObjectValue(a, rt)
 				if err != nil {
 					call.Fail(err)
-					return nil
+					return nil, nil
 				}
 				scavenged = true
 			}
@@ -88,7 +127,7 @@ func (r *PartitionSelectRule) positionalMergeCase(
 			fov, err = values.NewQuantifiedObjectValue(a, values.WithNullability(fov.Type(), true))
 			if err != nil {
 				call.Fail(err)
-				return nil
+				return nil, nil
 			}
 		}
 		if h := values.Census(); h != nil {
@@ -116,23 +155,17 @@ func (r *PartitionSelectRule) positionalMergeCase(
 	lowerSelectExpr, err := lowerBuilder.Build().Seal().BuildSelectWithResultValue(lowerRC)
 	if err != nil {
 		call.Fail(err)
-		return nil
+		return nil, nil
 	}
+	return lowerSelectExpr, mergedFields
+}
 
-	// Per-plan deterministic merge alias (NextMergeAlias, RFC-077 7.5:
-	// stable plan hash; alias-aware
-	// interning collapses same-shape merges across bipartitions).
-	var mergeAlias values.CorrelationIdentifier
-	if call.memo != nil {
-		mergeAlias = call.memo.NextMergeAlias()
-	} else {
-		mergeAlias = values.UniqueCorrelationIdentifier()
-	}
-	newLowerQ := expressions.NamedForEachQuantifier(
-		mergeAlias,
-		call.MemoizeExpression(lowerSelectExpr),
-	)
-
+func buildPositionalMergeTranslationMap(
+	call *ExpressionRuleCall,
+	mergeAlias values.CorrelationIdentifier,
+	mergedFields []values.Field,
+	live []values.CorrelationIdentifier,
+) (values.TranslationMap, bool) {
 	// The rebase map: every reference to a collapsed leg becomes a PLAIN
 	// ofOrdinalNumber over the merge quantifier (PartitionSelectRule.java:302
 	// — composition with enclosing references is the rebuild's job).
@@ -140,14 +173,14 @@ func (r *PartitionSelectRule) positionalMergeCase(
 	upperQOV, err := values.NewQuantifiedObjectValue(mergeAlias, mergedType)
 	if err != nil {
 		call.Fail(err)
-		return nil
+		return nil, false
 	}
 	upperSlots := make([]values.Value, len(live))
 	for i := range live {
 		upperSlots[i], err = values.ResolveFieldOrdinals(upperQOV, []int{i})
 		if err != nil {
 			call.Fail(err)
-			return nil
+			return nil, false
 		}
 	}
 	b := values.NewTranslationMapBuilder()
@@ -157,8 +190,19 @@ func (r *PartitionSelectRule) positionalMergeCase(
 			return upperSlots[idx]
 		})
 	}
-	m := b.Build()
+	return b.Build(), true
+}
 
+func buildPositionalMergeUpperSelect(
+	call *ExpressionRuleCall,
+	resultValue values.Value,
+	aliasToQ map[values.CorrelationIdentifier]expressions.Quantifier,
+	allAliases []values.CorrelationIdentifier,
+	upperAliases map[values.CorrelationIdentifier]struct{},
+	newLowerQ expressions.Quantifier,
+	upperPredicates []predicates.QueryPredicate,
+	m values.TranslationMap,
+) *expressions.SelectExpression {
 	upperBuilder := NewGraphExpansionBuilder()
 	upperBuilder.AddQuantifier(newLowerQ)
 	for _, a := range allAliases {

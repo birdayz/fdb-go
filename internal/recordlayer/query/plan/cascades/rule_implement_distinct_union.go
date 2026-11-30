@@ -287,55 +287,9 @@ func (r *ImplementDistinctUnionRule) yieldFromMergedOrdering(
 		}
 		yielded[key] = struct{}{}
 
-		tieBrokenLess := lessWithHashTieBreak(call.CostModel())
-		var childPlans []plans.RecordQueryPlan
-		var newQuantifiers []expressions.Quantifier
-		commonRecordType := ""
-		haveCommonRecordType := false
-		ok := true
-		for _, partitions := range legPartitions {
-			var candidates []expressions.RelationalExpression
-			for _, partition := range partitions {
-				for _, pe := range partition.GetExpressions() {
-					if memberSatisfiesOrdering(pe, legReq) {
-						candidates = append(candidates, pe)
-					}
-				}
-			}
-			sort.SliceStable(candidates, func(i, j int) bool {
-				return tieBrokenLess(candidates[i], candidates[j])
-			})
-			// Every candidate that can feed the merge stays, each with its
-			// spine pinned, as Java's leg ranges over its whole partition: the
-			// leg's own optimization chooses, and a rule over the merge (the
-			// push through a fetch) sees every alternative of the leg.
-			var legRef *expressions.Reference
-			var childPlan plans.RecordQueryPlan
-			recordType := ""
-			for _, candidate := range candidates {
-				pinned, candidatePlan, candidateType := pinDistinctUnionLeg(
-					candidate, legReq, call.CostModel(), comparisonKeyValues, commonPrimaryKey)
-				if pinned == nil {
-					continue
-				}
-				if legRef == nil {
-					legRef = expressions.FinalOf(pinned)
-					childPlan, recordType = candidatePlan, candidateType
-					continue
-				}
-				if candidateType == recordType && candidatePlan.GetResultType().Equals(childPlan.GetResultType()) {
-					legRef.InsertFinal(pinned)
-				}
-			}
-			if legRef == nil || haveCommonRecordType && recordType != commonRecordType {
-				ok = false
-				break
-			}
-			commonRecordType = recordType
-			haveCommonRecordType = true
-			childPlans = append(childPlans, childPlan)
-			newQuantifiers = append(newQuantifiers, expressions.NewPhysicalQuantifier(legRef))
-		}
+		childPlans, newQuantifiers, ok := buildDistinctUnionLegQuantifiers(
+			call, legPartitions, legReq, comparisonKeyValues, commonPrimaryKey,
+		)
 		if !ok {
 			continue
 		}
@@ -369,6 +323,63 @@ func (r *ImplementDistinctUnionRule) yieldFromMergedOrdering(
 		}
 		call.YieldFinalExpression(mergePlan)
 	}
+}
+
+func buildDistinctUnionLegQuantifiers(
+	call *ImplementationRuleCall,
+	legPartitions [][]*PlanPartition,
+	legReq *properties.RequestedOrdering,
+	comparisonKeyValues []values.Value,
+	commonPrimaryKey []values.Value,
+) ([]plans.RecordQueryPlan, []expressions.Quantifier, bool) {
+	tieBrokenLess := lessWithHashTieBreak(call.CostModel())
+	var childPlans []plans.RecordQueryPlan
+	var newQuantifiers []expressions.Quantifier
+	commonRecordType := ""
+	haveCommonRecordType := false
+	for _, partitions := range legPartitions {
+		var candidates []expressions.RelationalExpression
+		for _, partition := range partitions {
+			for _, pe := range partition.GetExpressions() {
+				if memberSatisfiesOrdering(pe, legReq) {
+					candidates = append(candidates, pe)
+				}
+			}
+		}
+		sort.SliceStable(candidates, func(i, j int) bool {
+			return tieBrokenLess(candidates[i], candidates[j])
+		})
+		// Every candidate that can feed the merge stays, each with its
+		// spine pinned, as Java's leg ranges over its whole partition: the
+		// leg's own optimization chooses, and a rule over the merge (the
+		// push through a fetch) sees every alternative of the leg.
+		var legRef *expressions.Reference
+		var childPlan plans.RecordQueryPlan
+		recordType := ""
+		for _, candidate := range candidates {
+			pinned, candidatePlan, candidateType := pinDistinctUnionLeg(
+				candidate, legReq, call.CostModel(), comparisonKeyValues, commonPrimaryKey)
+			if pinned == nil {
+				continue
+			}
+			if legRef == nil {
+				legRef = expressions.FinalOf(pinned)
+				childPlan, recordType = candidatePlan, candidateType
+				continue
+			}
+			if candidateType == recordType && candidatePlan.GetResultType().Equals(childPlan.GetResultType()) {
+				legRef.InsertFinal(pinned)
+			}
+		}
+		if legRef == nil || haveCommonRecordType && recordType != commonRecordType {
+			return nil, nil, false
+		}
+		commonRecordType = recordType
+		haveCommonRecordType = true
+		childPlans = append(childPlans, childPlan)
+		newQuantifiers = append(newQuantifiers, expressions.NewPhysicalQuantifier(legRef))
+	}
+	return childPlans, newQuantifiers, true
 }
 
 // pinDistinctUnionLeg pins member's ordered spine for legReq and proves the
