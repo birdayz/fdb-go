@@ -130,146 +130,187 @@ func runWith(corpusDir, censusPath string, opts options, mangle func([]byte) []b
 	}
 	sort.Strings(paths)
 
-	// Candidate derivation is expensive and one seed serves many scenarios, so
-	// it is done once per (generator, seed) — the same sharing
-	// TestFactoryDeterminism relies on to prove the per-seed derivation is
-	// stable across the candidates under it. Keyed by the generator too: the
-	// flat and nested families share the seed NUMBER space, and each header
-	// names the generator that must reproduce it (factory.CandidatesForGenerator).
-	type genSeed struct {
-		gen  string
-		seed uint64
-	}
-	candCache := map[genSeed][]factory.Candidate{}
-	candidatesFor := func(gen string, seed uint64) ([]factory.Candidate, bool) {
-		k := genSeed{gen, seed}
-		if c, ok := candCache[k]; ok {
-			return c, true
-		}
-		c, ok := factory.CandidatesForGenerator(gen, seed)
-		if !ok {
-			return nil, false
-		}
-		candCache[k] = c
-		return c, true
-	}
-
-	var all []*factorycorpus.Scenario
-	var changedScenarios, rederivedSetups int
-	// pending holds pass one's computed replacements. Nothing is written until
-	// every file has cleared, so an abort leaves the tree untouched.
-	type rewrite struct {
-		path string
-		data []byte
-	}
-	var pending []rewrite
-	// seenKey guards the invariant the dedup key exists to enforce: one
-	// committed scenario per (feature vector, plan shape) point. A plan flip can
-	// COLLAPSE two formerly distinct points onto one, and a corpus holding two
-	// files at one point is a silently redundant pin, so it is named rather than
-	// written out.
-	seenKey := map[string]string{}
-	var collisions []string
-
+	st := newReblessState()
 	for _, path := range paths {
-		f, err := factorycorpus.Load(path)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "INFRA: load %s: %v\n", path, err)
-			return exitInfra
+		if code := st.processFile(path, opts, mangle); code != exitOK {
+			return code
 		}
-		fileChanged := false
-		for _, sc := range f.Scenarios {
-			h := &sc.Header
-			cands, known := candidatesFor(h.Generator, h.Seed)
-			if !known {
-				fmt.Fprintf(os.Stderr, "DRIFT: %s/%s: generator %q is not one this build has (%q, %q). A "+
-					"generator version bump needs a re-blessed batch through the oracle pipeline, not a "+
-					"header rewrite\n", path, h.Name, h.Generator, factory.GeneratorVersion, factory.NestedGeneratorVersion)
-				return exitDrift
-			}
-			var cand *factory.Candidate
-			for i, c := range cands {
-				if c.QueryIndex == h.QueryIndex && c.ProjIndex == h.Projection {
-					cand = &cands[i]
-					break
-				}
-			}
-			if cand == nil {
-				fmt.Fprintf(os.Stderr, "DRIFT: %s/%s: seed %d no longer yields a candidate at "+
-					"query %d / projection %d — the reproduction recipe is dead\n",
-					path, h.Name, h.Seed, h.QueryIndex, h.Projection)
-				return exitDrift
-			}
-			if opts.rederiveSetup && len(sc.Doc.Setup) == 1 && sc.Doc.Setup[0] != cand.Case.InsertSQL() {
-				sc.Doc.Setup[0] = cand.Case.InsertSQL()
-				rederivedSetups++
-				fileChanged = true
-			}
-			if msg := verifyRecipe(path, h, cand, sc); msg != "" {
-				fmt.Fprintln(os.Stderr, "DRIFT: "+msg)
-				return exitDrift
-			}
-
-			queries := cand.TLPQueries()
-			plan, err := embedded.PlanPhysicalForTest(cand.Case.SQL(queries[1], cand.Projection), cand.Case.DDL(), nil)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "DRIFT: %s/%s: the committed query no longer plans: %v\n",
-					path, h.Name, err)
-				return exitDrift
-			}
-			shape := factorycorpus.ShapeDigest(explaindiff.ShapeOf(plan))
-			key := factorycorpus.DedupKeyOf(cand.FeatureVector, shape)
-			if shape != h.PlanShape || key != h.DedupKey {
-				changedScenarios++
-				fileChanged = true
-				h.PlanShape = shape
-				h.DedupKey = key
-			}
-			if prev, dup := seenKey[key]; dup {
-				collisions = append(collisions, fmt.Sprintf(
-					"dedup key %s is now held by BOTH %s and %s", key, prev, h.Name))
-			}
-			seenKey[key] = h.Name
-			all = append(all, sc)
-		}
-		if !fileChanged {
-			continue
-		}
-		data, err := factorycorpus.MarshalFamily(f.Scenarios)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "INFRA: marshal %s: %v\n", path, err)
-			return exitInfra
-		}
-		if mangle != nil {
-			data = mangle(data)
-		}
-		// The rows in `data` are the rows this tool was handed. Prove it,
-		// before those bytes can become a certified corpus file.
-		if msg := verifyRowsSurvived(path, f.Scenarios, data); msg != "" {
-			fmt.Fprintln(os.Stderr, "DRIFT: "+msg)
-			return exitDrift
-		}
-		pending = append(pending, rewrite{path: path, data: data})
 	}
 
 	fmt.Printf("re-blessed %d scenarios across %d files (%d scenarios inspected)\n",
-		changedScenarios, len(pending), len(all))
+		st.changedScenarios, len(st.pending), len(st.all))
 	if opts.rederiveSetup {
-		fmt.Printf("re-derived %d setup INSERTs; run full_test before committing\n", rederivedSetups)
+		fmt.Printf("re-derived %d setup INSERTs; run full_test before committing\n", st.rederivedSetups)
 	}
-	for _, c := range collisions {
+	for _, c := range st.collisions {
 		fmt.Fprintln(os.Stderr, "COLLISION: "+c)
 	}
-	if len(collisions) > 0 {
+	if len(st.collisions) > 0 {
 		fmt.Fprintf(os.Stderr, "%d dedup-key collisions: the plan flip collapsed distinct plan "+
 			"points onto one, so the corpus now pins the same point twice. Resolve before committing.\n",
-			len(collisions))
+			len(st.collisions))
 		return exitDrift
 	}
 	if dryRun {
 		return exitOK
 	}
 
+	return writeReblessOutputs(st.pending, st.all, censusPath)
+}
+
+type genSeed struct {
+	gen  string
+	seed uint64
+}
+
+// pendingRewrite holds pass one's computed replacement. Nothing is written until
+// every file has cleared, so an abort leaves the tree untouched.
+type pendingRewrite struct {
+	path string
+	data []byte
+}
+
+type reblessState struct {
+	candCache        map[genSeed][]factory.Candidate
+	all              []*factorycorpus.Scenario
+	changedScenarios int
+	rederivedSetups  int
+	pending          []pendingRewrite
+	// seenKey guards the invariant the dedup key exists to enforce: one
+	// committed scenario per (feature vector, plan shape) point. A plan flip can
+	// COLLAPSE two formerly distinct points onto one, and a corpus holding two
+	// files at one point is a silently redundant pin, so it is named rather than
+	// written out.
+	seenKey    map[string]string
+	collisions []string
+}
+
+func newReblessState() *reblessState {
+	return &reblessState{
+		candCache: map[genSeed][]factory.Candidate{},
+		seenKey:   map[string]string{},
+	}
+}
+
+// candidatesFor caches candidate derivation.
+//
+// Candidate derivation is expensive and one seed serves many scenarios, so
+// it is done once per (generator, seed) — the same sharing
+// TestFactoryDeterminism relies on to prove the per-seed derivation is
+// stable across the candidates under it. Keyed by the generator too: the
+// flat and nested families share the seed NUMBER space, and each header
+// names the generator that must reproduce it (factory.CandidatesForGenerator).
+func (s *reblessState) candidatesFor(gen string, seed uint64) ([]factory.Candidate, bool) {
+	k := genSeed{gen, seed}
+	if c, ok := s.candCache[k]; ok {
+		return c, true
+	}
+	c, ok := factory.CandidatesForGenerator(gen, seed)
+	if !ok {
+		return nil, false
+	}
+	s.candCache[k] = c
+	return c, true
+}
+
+func (s *reblessState) processFile(path string, opts options, mangle func([]byte) []byte) int {
+	f, err := factorycorpus.Load(path)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "INFRA: load %s: %v\n", path, err)
+		return exitInfra
+	}
+	fileChanged := false
+	for _, sc := range f.Scenarios {
+		changed, code := s.processScenario(path, sc, opts)
+		if code != exitOK {
+			return code
+		}
+		if changed {
+			fileChanged = true
+		}
+	}
+	if !fileChanged {
+		return exitOK
+	}
+	data, err := factorycorpus.MarshalFamily(f.Scenarios)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "INFRA: marshal %s: %v\n", path, err)
+		return exitInfra
+	}
+	if mangle != nil {
+		data = mangle(data)
+	}
+	// The rows in `data` are the rows this tool was handed. Prove it,
+	// before those bytes can become a certified corpus file.
+	if msg := verifyRowsSurvived(path, f.Scenarios, data); msg != "" {
+		fmt.Fprintln(os.Stderr, "DRIFT: "+msg)
+		return exitDrift
+	}
+	s.pending = append(s.pending, pendingRewrite{path: path, data: data})
+	return exitOK
+}
+
+func (s *reblessState) processScenario(path string, sc *factorycorpus.Scenario, opts options) (bool, int) {
+	h := &sc.Header
+	cands, known := s.candidatesFor(h.Generator, h.Seed)
+	if !known {
+		fmt.Fprintf(os.Stderr, "DRIFT: %s/%s: generator %q is not one this build has (%q, %q). A "+
+			"generator version bump needs a re-blessed batch through the oracle pipeline, not a "+
+			"header rewrite\n", path, h.Name, h.Generator, factory.GeneratorVersion, factory.NestedGeneratorVersion)
+		return false, exitDrift
+	}
+	cand := findCandidate(cands, h.QueryIndex, h.Projection)
+	if cand == nil {
+		fmt.Fprintf(os.Stderr, "DRIFT: %s/%s: seed %d no longer yields a candidate at "+
+			"query %d / projection %d — the reproduction recipe is dead\n",
+			path, h.Name, h.Seed, h.QueryIndex, h.Projection)
+		return false, exitDrift
+	}
+	fileChanged := false
+	if opts.rederiveSetup && len(sc.Doc.Setup) == 1 && sc.Doc.Setup[0] != cand.Case.InsertSQL() {
+		sc.Doc.Setup[0] = cand.Case.InsertSQL()
+		s.rederivedSetups++
+		fileChanged = true
+	}
+	if msg := verifyRecipe(path, h, cand, sc); msg != "" {
+		fmt.Fprintln(os.Stderr, "DRIFT: "+msg)
+		return false, exitDrift
+	}
+
+	queries := cand.TLPQueries()
+	plan, err := embedded.PlanPhysicalForTest(cand.Case.SQL(queries[1], cand.Projection), cand.Case.DDL(), nil)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "DRIFT: %s/%s: the committed query no longer plans: %v\n",
+			path, h.Name, err)
+		return false, exitDrift
+	}
+	shape := factorycorpus.ShapeDigest(explaindiff.ShapeOf(plan))
+	key := factorycorpus.DedupKeyOf(cand.FeatureVector, shape)
+	if shape != h.PlanShape || key != h.DedupKey {
+		s.changedScenarios++
+		fileChanged = true
+		h.PlanShape = shape
+		h.DedupKey = key
+	}
+	if prev, dup := s.seenKey[key]; dup {
+		s.collisions = append(s.collisions, fmt.Sprintf(
+			"dedup key %s is now held by BOTH %s and %s", key, prev, h.Name))
+	}
+	s.seenKey[key] = h.Name
+	s.all = append(s.all, sc)
+	return fileChanged, exitOK
+}
+
+func findCandidate(cands []factory.Candidate, queryIndex, projection int) *factory.Candidate {
+	for i, c := range cands {
+		if c.QueryIndex == queryIndex && c.ProjIndex == projection {
+			return &cands[i]
+		}
+	}
+	return nil
+}
+
+func writeReblessOutputs(pending []pendingRewrite, all []*factorycorpus.Scenario, censusPath string) int {
 	// Pass two. Every file has cleared; only now does anything reach the tree.
 	for _, w := range pending {
 		if err := os.WriteFile(w.path, w.data, 0o644); err != nil {

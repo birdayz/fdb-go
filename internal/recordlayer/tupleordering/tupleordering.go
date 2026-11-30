@@ -202,139 +202,121 @@ func ElementEndPos(data []byte, pos int) (int, error) {
 	}
 	typeCode := data[pos]
 	switch {
-	case typeCode == 0x00:
-		// Standard null (shouldn't appear in nulls-last context, but handle it)
+	case typeCode == 0x00, typeCode == 0x14, typeCode == 0x26, typeCode == 0x27:
+		// Single-byte elements: standard null (0x00; shouldn't appear in nulls-last context, but
+		// handle it), integer zero (0x14), boolean false (0x26), boolean true (0x27)
 		return pos + 1, nil
 
 	case typeCode == 0x01, typeCode == 0x02:
-		// Byte string (0x01) or unicode string (0x02)
-		// Scans for unescaped 0x00 terminator (0x00 0xFF is escaped null)
-		i := pos + 1
-		for i < len(data) {
-			if data[i] == 0x00 {
-				if i+1 < len(data) && data[i+1] == 0xFF {
-					i += 2 // escaped null byte
-					continue
-				}
-				return i + 1, nil // terminator found
-			}
-			i++
-		}
-		return 0, fmt.Errorf("unterminated string/bytes at offset %d", pos)
+		return stringElementEndPos(data, pos)
 
 	case typeCode == 0x05:
-		// Nested tuple: uses same 0x00-terminated, 0x00 0xFF-escaped format
-		// but we need to handle nested nesting (depth tracking)
-		i := pos + 1
-		depth := 1
-		for i < len(data) && depth > 0 {
-			if data[i] == 0x05 {
-				depth++
-				i++
-			} else if data[i] == 0x00 {
-				if i+1 < len(data) && data[i+1] == 0xFF {
-					i += 2 // escaped null within nested tuple
-				} else {
-					depth--
-					i++ // terminator for this nesting level
-				}
-			} else {
-				// Skip over a regular element within the nested tuple
-				end, err := ElementEndPos(data, i)
-				if err != nil {
-					return 0, fmt.Errorf("in nested tuple: %w", err)
-				}
-				i = end
-			}
-		}
-		if depth != 0 {
-			return 0, fmt.Errorf("unterminated nested tuple at offset %d", pos)
-		}
-		return i, nil
-
-	case typeCode == 0x14:
-		// Integer zero
-		return pos + 1, nil
+		return nestedTupleElementEndPos(data, pos)
 
 	case typeCode >= 0x0C && typeCode <= 0x13:
 		// Negative integers: type code encodes byte length as (0x14 - typeCode)
-		n := int(0x14 - typeCode)
-		end := pos + 1 + n
-		if end > len(data) {
-			return 0, fmt.Errorf("truncated negative int at offset %d: need %d bytes, have %d", pos, 1+n, len(data)-pos)
-		}
-		return end, nil
+		return fixedElementEndPos(data, pos, 1+int(0x14-typeCode), "negative int")
 
 	case typeCode >= 0x15 && typeCode <= 0x1C:
 		// Positive integers: type code encodes byte length as (typeCode - 0x14)
-		n := int(typeCode - 0x14)
-		end := pos + 1 + n
-		if end > len(data) {
-			return 0, fmt.Errorf("truncated positive int at offset %d: need %d bytes, have %d", pos, 1+n, len(data)-pos)
-		}
-		return end, nil
+		return fixedElementEndPos(data, pos, 1+int(typeCode-0x14), "positive int")
 
 	case typeCode == 0x0B:
 		// Negative arbitrary precision integer
-		if pos+1 >= len(data) {
-			return 0, fmt.Errorf("truncated negative bigint at offset %d", pos)
-		}
-		n := 255 - int(data[pos+1])
-		end := pos + 2 + n
-		if end > len(data) {
-			return 0, fmt.Errorf("truncated negative bigint at offset %d: need %d bytes, have %d", pos, 2+n, len(data)-pos)
-		}
-		return end, nil
+		return bigIntElementEndPos(data, pos, true)
 
 	case typeCode == 0x1D:
 		// Positive arbitrary precision integer
-		if pos+1 >= len(data) {
-			return 0, fmt.Errorf("truncated positive bigint at offset %d", pos)
-		}
-		n := int(data[pos+1])
-		end := pos + 2 + n
-		if end > len(data) {
-			return 0, fmt.Errorf("truncated positive bigint at offset %d: need %d bytes, have %d", pos, 2+n, len(data)-pos)
-		}
-		return end, nil
+		return bigIntElementEndPos(data, pos, false)
 
 	case typeCode == 0x20:
 		// Float32: type code + 4 bytes
-		if pos+5 > len(data) {
-			return 0, fmt.Errorf("truncated float32 at offset %d: need 5 bytes, have %d", pos, len(data)-pos)
-		}
-		return pos + 5, nil
+		return fixedElementEndPos(data, pos, 5, "float32")
 
 	case typeCode == 0x21:
 		// Float64: type code + 8 bytes
-		if pos+9 > len(data) {
-			return 0, fmt.Errorf("truncated float64 at offset %d: need 9 bytes, have %d", pos, len(data)-pos)
-		}
-		return pos + 9, nil
-
-	case typeCode == 0x26:
-		// Boolean false
-		return pos + 1, nil
-
-	case typeCode == 0x27:
-		// Boolean true
-		return pos + 1, nil
+		return fixedElementEndPos(data, pos, 9, "float64")
 
 	case typeCode == 0x30:
 		// UUID: type code + 16 bytes
-		if pos+17 > len(data) {
-			return 0, fmt.Errorf("truncated UUID at offset %d: need 17 bytes, have %d", pos, len(data)-pos)
-		}
-		return pos + 17, nil
+		return fixedElementEndPos(data, pos, 17, "UUID")
 
 	case typeCode == 0x33:
 		// Versionstamp: type code + 12 bytes
-		if pos+13 > len(data) {
-			return 0, fmt.Errorf("truncated versionstamp at offset %d: need 13 bytes, have %d", pos, len(data)-pos)
-		}
-		return pos + 13, nil
+		return fixedElementEndPos(data, pos, 13, "versionstamp")
 
 	default:
 		return 0, fmt.Errorf("unknown tuple type code 0x%02X at offset %d", typeCode, pos)
 	}
+}
+
+func stringElementEndPos(data []byte, pos int) (int, error) {
+	// Byte string (0x01) or unicode string (0x02)
+	// Scans for unescaped 0x00 terminator (0x00 0xFF is escaped null)
+	i := pos + 1
+	for i < len(data) {
+		if data[i] == 0x00 {
+			if i+1 < len(data) && data[i+1] == 0xFF {
+				i += 2 // escaped null byte
+				continue
+			}
+			return i + 1, nil // terminator found
+		}
+		i++
+	}
+	return 0, fmt.Errorf("unterminated string/bytes at offset %d", pos)
+}
+
+func nestedTupleElementEndPos(data []byte, pos int) (int, error) {
+	// Nested tuple: uses same 0x00-terminated, 0x00 0xFF-escaped format
+	// but we need to handle nested nesting (depth tracking)
+	i := pos + 1
+	depth := 1
+	for i < len(data) && depth > 0 {
+		if data[i] == 0x05 {
+			depth++
+			i++
+		} else if data[i] == 0x00 {
+			if i+1 < len(data) && data[i+1] == 0xFF {
+				i += 2 // escaped null within nested tuple
+			} else {
+				depth--
+				i++ // terminator for this nesting level
+			}
+		} else {
+			// Skip over a regular element within the nested tuple
+			end, err := ElementEndPos(data, i)
+			if err != nil {
+				return 0, fmt.Errorf("in nested tuple: %w", err)
+			}
+			i = end
+		}
+	}
+	if depth != 0 {
+		return 0, fmt.Errorf("unterminated nested tuple at offset %d", pos)
+	}
+	return i, nil
+}
+
+func fixedElementEndPos(data []byte, pos, total int, label string) (int, error) {
+	end := pos + total
+	if end > len(data) {
+		return 0, fmt.Errorf("truncated %s at offset %d: need %d bytes, have %d", label, pos, total, len(data)-pos)
+	}
+	return end, nil
+}
+
+func bigIntElementEndPos(data []byte, pos int, negative bool) (int, error) {
+	label := "positive bigint"
+	if negative {
+		label = "negative bigint"
+	}
+	if pos+1 >= len(data) {
+		return 0, fmt.Errorf("truncated %s at offset %d", label, pos)
+	}
+	n := int(data[pos+1])
+	if negative {
+		n = 255 - n
+	}
+	return fixedElementEndPos(data, pos, 2+n, label)
 }

@@ -180,64 +180,8 @@ func matchField(exp *javayamsql.Value, actual any, sqlType string, rowNum int, c
 		return fmt.Errorf("cell mismatch at row %d, cell %s: %s", rowNum, cellRef, fmt.Sprintf(format, args...))
 	}
 
-	// Every Matchable tag routes its null rejection through
-	// Matchable.shouldNotBeNull, which emits one generic sentence rather than a
-	// per-tag one. Sharing the wording here keeps a failure diagnosable against
-	// the Java message it corresponds to.
-	notNull := func() error {
-		return fmt.Errorf("unexpected NULL at row: %d, cell: %s", rowNum, cellRef)
-	}
-
-	switch exp.TagName() {
-	case javayamsql.TagIgnore:
-		return nil
-	case javayamsql.TagNull:
-		if actual == nil {
-			return nil
-		}
-		return fail("expected NULL, got '%v' instead", actual)
-	case javayamsql.TagNotNull:
-		if actual == nil {
-			return notNull()
-		}
-		return nil
-	case javayamsql.TagStringContains:
-		want, _ := exp.AsString()
-		if actual == nil {
-			return notNull()
-		}
-		s, ok := actualString(actual)
-		if !ok {
-			return fail("expected to match against a String value, however we got %v of type %T", actual, actual)
-		}
-		if !strings.Contains(s, want) {
-			return fail("expected string containing '%s' instead got '%s'", want, s)
-		}
-		return nil
-	case javayamsql.TagUUID:
-		want, _ := exp.AsString()
-		if actual == nil {
-			return notNull()
-		}
-		s, ok := actualString(actual)
-		if !ok || !strings.EqualFold(s, want) {
-			return fail("expected UUID: '%s' got %v", want, actual)
-		}
-		return nil
-	case javayamsql.TagRandomStr:
-		desc, _ := exp.AsString()
-		want, err := expandRandomStr(desc)
-		if err != nil {
-			return fail("%v", err)
-		}
-		if actual == nil {
-			return notNull()
-		}
-		s, ok := actualString(actual)
-		if !ok || s != want {
-			return fail("!randomStr mismatch (expected length %d, actual %v)", len(want), lengthOf(actual))
-		}
-		return nil
+	if matched, err := matchMatchableTag(exp, actual, rowNum, cellRef, fail); matched {
+		return err
 	}
 
 	// Untagged YAML null as an expectation: Java's `expected == null` branch.
@@ -253,41 +197,8 @@ func matchField(exp *javayamsql.Value, actual any, sqlType string, rowNum int, c
 		return fail("actual result set is NULL, expecting non-NULL result set")
 	}
 
-	switch exp.TagName() {
-	case javayamsql.TagVector16, javayamsql.TagVector32, javayamsql.TagVector64:
-		want, err := preparedValue(exp)
-		if err != nil {
-			return fail("%v", err)
-		}
-		got, ok := actual.([]byte)
-		// AbstractRealVector.equals compares the complete serialized bytes,
-		// including the precision ordinal, rather than approximate coordinates.
-		if !ok || string(got) != string(want.(api.Vector)) {
-			return fail("expected vector %v, got %v", want, actual)
-		}
-		return nil
-	case javayamsql.TagLong:
-		n, err := expectedLong(exp)
-		if err != nil {
-			return fail("%v", err)
-		}
-		return matchLong(n, actual, sqlType, fail)
-	case javayamsql.TagFloat:
-		f, err := expectedFloat(exp)
-		if err != nil {
-			return fail("%v", err)
-		}
-		return matchFloat(f, actual, sqlType, fail)
-	case javayamsql.TagBytes:
-		want, err := decodeBytesTag(exp)
-		if err != nil {
-			return fail("%v", err)
-		}
-		got, ok := actual.([]byte)
-		if !ok || string(got) != string(want) {
-			return fail("expected bytes x'%s', got %v", hex.EncodeToString(want), actual)
-		}
-		return nil
+	if matched, err := matchTypedTag(exp, actual, sqlType, fail); matched {
+		return err
 	}
 
 	// Java has one more arm here, between the tags and the scalar comparisons:
@@ -298,7 +209,113 @@ func matchField(exp *javayamsql.Value, actual any, sqlType string, rowNum int, c
 	// `[{'OWNING', 42}]` against an enum column and passes (pinned_ledger_test.go
 	// counts it among the passes); an ordinal or typed value there would fail it.
 
-	u := exp.Untag()
+	return matchUntaggedValue(exp.Untag(), actual, sqlType, rowNum, cellRef, fail)
+}
+
+func matchMatchableTag(exp *javayamsql.Value, actual any, rowNum int, cellRef string, fail func(string, ...any) error) (bool, error) {
+	// Every Matchable tag routes its null rejection through
+	// Matchable.shouldNotBeNull, which emits one generic sentence rather than a
+	// per-tag one. Sharing the wording here keeps a failure diagnosable against
+	// the Java message it corresponds to.
+	notNull := func() error {
+		return fmt.Errorf("unexpected NULL at row: %d, cell: %s", rowNum, cellRef)
+	}
+
+	switch exp.TagName() {
+	case javayamsql.TagIgnore:
+		return true, nil
+	case javayamsql.TagNull:
+		if actual == nil {
+			return true, nil
+		}
+		return true, fail("expected NULL, got '%v' instead", actual)
+	case javayamsql.TagNotNull:
+		if actual == nil {
+			return true, notNull()
+		}
+		return true, nil
+	case javayamsql.TagStringContains:
+		want, _ := exp.AsString()
+		if actual == nil {
+			return true, notNull()
+		}
+		s, ok := actualString(actual)
+		if !ok {
+			return true, fail("expected to match against a String value, however we got %v of type %T", actual, actual)
+		}
+		if !strings.Contains(s, want) {
+			return true, fail("expected string containing '%s' instead got '%s'", want, s)
+		}
+		return true, nil
+	case javayamsql.TagUUID:
+		want, _ := exp.AsString()
+		if actual == nil {
+			return true, notNull()
+		}
+		s, ok := actualString(actual)
+		if !ok || !strings.EqualFold(s, want) {
+			return true, fail("expected UUID: '%s' got %v", want, actual)
+		}
+		return true, nil
+	case javayamsql.TagRandomStr:
+		desc, _ := exp.AsString()
+		want, err := expandRandomStr(desc)
+		if err != nil {
+			return true, fail("%v", err)
+		}
+		if actual == nil {
+			return true, notNull()
+		}
+		s, ok := actualString(actual)
+		if !ok || s != want {
+			return true, fail("!randomStr mismatch (expected length %d, actual %v)", len(want), lengthOf(actual))
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+func matchTypedTag(exp *javayamsql.Value, actual any, sqlType string, fail func(string, ...any) error) (bool, error) {
+	switch exp.TagName() {
+	case javayamsql.TagVector16, javayamsql.TagVector32, javayamsql.TagVector64:
+		want, err := preparedValue(exp)
+		if err != nil {
+			return true, fail("%v", err)
+		}
+		got, ok := actual.([]byte)
+		// AbstractRealVector.equals compares the complete serialized bytes,
+		// including the precision ordinal, rather than approximate coordinates.
+		if !ok || string(got) != string(want.(api.Vector)) {
+			return true, fail("expected vector %v, got %v", want, actual)
+		}
+		return true, nil
+	case javayamsql.TagLong:
+		n, err := expectedLong(exp)
+		if err != nil {
+			return true, fail("%v", err)
+		}
+		return true, matchLong(n, actual, sqlType, fail)
+	case javayamsql.TagFloat:
+		f, err := expectedFloat(exp)
+		if err != nil {
+			return true, fail("%v", err)
+		}
+		return true, matchFloat(f, actual, sqlType, fail)
+	case javayamsql.TagBytes:
+		want, err := decodeBytesTag(exp)
+		if err != nil {
+			return true, fail("%v", err)
+		}
+		got, ok := actual.([]byte)
+		if !ok || string(got) != string(want) {
+			return true, fail("expected bytes x'%s', got %v", hex.EncodeToString(want), actual)
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+func matchUntaggedValue(u *javayamsql.Value, actual any, sqlType string, rowNum int, cellRef string, fail func(string, ...any) error) error {
 	switch u.Kind {
 	case javayamsql.KindMap:
 		return matchStruct(u, actual, rowNum, cellRef, fail)

@@ -146,130 +146,148 @@ func Run(ctx context.Context, raw fdb.Database, prefix, operation string) (Repor
 			return Report{}, err
 		}
 		ss := root.Sub(s.name)
-		_, err = db.Run(ctx, func(rtx *recordlayer.FDBRecordContext) (any, error) {
-			store, err := recordlayer.NewStoreBuilder().SetContext(rtx).SetMetaDataProvider(md).SetSubspace(ss).SetGoOnlyCollation(s.collated).CreateOrOpen()
-			if err != nil {
-				return nil, err
-			}
-			if operation == "delete" || (operation == "update" && s.collated) {
-				records, err := recordlayer.AsList(ctx, store.ScanRecords(nil, recordlayer.ForwardScan()))
-				if err != nil {
-					return nil, err
-				}
-				for _, rec := range records {
-					deleted, err := store.DeleteRecord(rec.PrimaryKey)
-					if err != nil {
-						return nil, err
-					}
-					if !deleted {
-						return nil, fmt.Errorf("record %v not deleted", rec.PrimaryKey)
-					}
-				}
-			}
-			if operation == "write" || operation == "update" {
-				for _, customer := range customers(s, operation == "update") {
-					if _, err := store.SaveRecord(customer); err != nil {
-						return nil, err
-					}
-				}
-			}
-			if operation == "rebuild" {
-				return nil, store.RebuildIndex(index)
-			}
-			return nil, nil
-		})
-		if err != nil {
+		if err := applyStoreOperation(ctx, db, md, index, ss, s, operation); err != nil {
 			return Report{}, fmt.Errorf("%s/%s: %w", operation, s.name, err)
 		}
-		var snapshot Snapshot
-		_, err = db.Run(ctx, func(rtx *recordlayer.FDBRecordContext) (any, error) {
-			store, err := recordlayer.NewStoreBuilder().SetContext(rtx).SetMetaDataProvider(md).SetSubspace(ss).SetGoOnlyCollation(s.collated).Open()
-			if err != nil {
-				return nil, err
-			}
-			snapshot = Snapshot{Name: s.name, Records: []KV{}, Index: []KV{}, Counts: []KV{}, Postings: []Posting{}, Order: []string{}, Lookups: []int{}}
-			read := func(space subspace.Subspace) ([]KV, error) {
-				kvs, err := rtx.Transaction().GetRange(space, fdb.RangeOptions{}).GetSliceWithError()
-				if err != nil {
-					return nil, err
-				}
-				out := make([]KV, 0, len(kvs))
-				for _, kv := range kvs {
-					out = append(out, KV{Key: hex.EncodeToString(kv.Key[len(ss.Bytes()):]), Value: hex.EncodeToString(kv.Value)})
-				}
-				return out, nil
-			}
-			if snapshot.Index, err = read(store.IndexSubspace(index)); err != nil {
-				return nil, err
-			}
-			if s.collated {
-				if snapshot.Records, err = read(store.RecordsSubspace()); err != nil {
-					return nil, err
-				}
-				if snapshot.Counts, err = read(ss.Sub(recordlayer.RecordCountKey)); err != nil {
-					return nil, err
-				}
-				records, err := recordlayer.AsList(ctx, store.ScanRecords(nil, recordlayer.ForwardScan()))
-				if err != nil {
-					return nil, err
-				}
-				for _, rec := range records {
-					snapshot.Order = append(snapshot.Order, rec.Record.(*demopb.Customer).GetName())
-					rows, err := md.GetRecordType("Customer").PrimaryKey.Evaluate(rec, rec.Record)
-					if err != nil {
-						return nil, err
-					}
-					if len(rows) != 1 || len(rows[0]) != 2 {
-						return nil, fmt.Errorf("unexpected collated primary-key shape: %v", rows)
-					}
-					primaryKey := tuple.Tuple{rows[0][0], rows[0][1]}
-					loaded, err := store.LoadRecord(primaryKey)
-					if err != nil {
-						return nil, err
-					}
-					if loaded == nil || !proto.Equal(loaded.Record, rec.Record) {
-						return nil, fmt.Errorf("re-evaluated collated primary-key lookup failed")
-					}
-					entries, err := recordlayer.AsList(ctx, store.ScanIndex(index, recordlayer.TupleRangeAllOf(tuple.Tuple{primaryKey[0]}), nil, recordlayer.ForwardScan()))
-					if err != nil {
-						return nil, err
-					}
-					found := false
-					for _, entry := range entries {
-						if bytes.Equal(entry.PrimaryKey().Pack(), primaryKey.Pack()) {
-							found = true
-						}
-					}
-					if !found {
-						return nil, fmt.Errorf("re-evaluated collated index range omitted primary key %x", primaryKey.Pack())
-					}
-					snapshot.Lookups = append(snapshot.Lookups, len(entries))
-				}
-			} else {
-				entries, err := recordlayer.AsList(ctx, store.ScanIndexByType(index, recordlayer.IndexScanByTextToken, recordlayer.TupleRangeAll, nil, recordlayer.ForwardScan()))
-				if err != nil {
-					return nil, err
-				}
-				for _, entry := range entries {
-					tokenOffset := 0
-					if s.grouped {
-						tokenOffset = 1
-					}
-					p := Posting{Key: hex.EncodeToString(entry.Key.Pack()), Value: hex.EncodeToString(entry.Value.Pack()), Token: entry.Key[tokenOffset].(string), Customer: entry.Key[tokenOffset+1].(int64), Positions: []int64{}}
-					if len(entry.Value) > 0 {
-						for _, pos := range entry.Value[0].(tuple.Tuple) {
-							p.Positions = append(p.Positions, pos.(int64))
-						}
-					}
-					snapshot.Postings = append(snapshot.Postings, p)
-				}
-			}
-			return nil, nil
-		})
+		snapshot, err := inspectStoreSnapshot(ctx, db, md, index, ss, s)
 		if err != nil {
 			return Report{}, fmt.Errorf("inspect %s: %w", s.name, err)
 		}
 		report.Stores = append(report.Stores, snapshot)
 	}
 	return report, nil
+}
+
+func applyStoreOperation(ctx context.Context, db *recordlayer.FDBDatabase, md *recordlayer.RecordMetaData, index *recordlayer.Index, ss subspace.Subspace, s spec, operation string) error {
+	_, err := db.Run(ctx, func(rtx *recordlayer.FDBRecordContext) (any, error) {
+		store, err := recordlayer.NewStoreBuilder().SetContext(rtx).SetMetaDataProvider(md).SetSubspace(ss).SetGoOnlyCollation(s.collated).CreateOrOpen()
+		if err != nil {
+			return nil, err
+		}
+		if operation == "delete" || (operation == "update" && s.collated) {
+			records, err := recordlayer.AsList(ctx, store.ScanRecords(nil, recordlayer.ForwardScan()))
+			if err != nil {
+				return nil, err
+			}
+			for _, rec := range records {
+				deleted, err := store.DeleteRecord(rec.PrimaryKey)
+				if err != nil {
+					return nil, err
+				}
+				if !deleted {
+					return nil, fmt.Errorf("record %v not deleted", rec.PrimaryKey)
+				}
+			}
+		}
+		if operation == "write" || operation == "update" {
+			for _, customer := range customers(s, operation == "update") {
+				if _, err := store.SaveRecord(customer); err != nil {
+					return nil, err
+				}
+			}
+		}
+		if operation == "rebuild" {
+			return nil, store.RebuildIndex(index)
+		}
+		return nil, nil
+	})
+	return err
+}
+
+func inspectStoreSnapshot(ctx context.Context, db *recordlayer.FDBDatabase, md *recordlayer.RecordMetaData, index *recordlayer.Index, ss subspace.Subspace, s spec) (Snapshot, error) {
+	var snapshot Snapshot
+	_, err := db.Run(ctx, func(rtx *recordlayer.FDBRecordContext) (any, error) {
+		store, err := recordlayer.NewStoreBuilder().SetContext(rtx).SetMetaDataProvider(md).SetSubspace(ss).SetGoOnlyCollation(s.collated).Open()
+		if err != nil {
+			return nil, err
+		}
+		snapshot = Snapshot{Name: s.name, Records: []KV{}, Index: []KV{}, Counts: []KV{}, Postings: []Posting{}, Order: []string{}, Lookups: []int{}}
+		if snapshot.Index, err = readStoreRange(rtx, ss, store.IndexSubspace(index)); err != nil {
+			return nil, err
+		}
+		if s.collated {
+			if snapshot.Records, err = readStoreRange(rtx, ss, store.RecordsSubspace()); err != nil {
+				return nil, err
+			}
+			if snapshot.Counts, err = readStoreRange(rtx, ss, ss.Sub(recordlayer.RecordCountKey)); err != nil {
+				return nil, err
+			}
+			return nil, inspectCollatedStore(ctx, store, md, index, &snapshot)
+		}
+		return nil, inspectTextPostings(ctx, store, index, s, &snapshot)
+	})
+	return snapshot, err
+}
+
+func readStoreRange(rtx *recordlayer.FDBRecordContext, root, space subspace.Subspace) ([]KV, error) {
+	kvs, err := rtx.Transaction().GetRange(space, fdb.RangeOptions{}).GetSliceWithError()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]KV, 0, len(kvs))
+	for _, kv := range kvs {
+		out = append(out, KV{Key: hex.EncodeToString(kv.Key[len(root.Bytes()):]), Value: hex.EncodeToString(kv.Value)})
+	}
+	return out, nil
+}
+
+func inspectCollatedStore(ctx context.Context, store *recordlayer.FDBRecordStore, md *recordlayer.RecordMetaData, index *recordlayer.Index, snapshot *Snapshot) error {
+	records, err := recordlayer.AsList(ctx, store.ScanRecords(nil, recordlayer.ForwardScan()))
+	if err != nil {
+		return err
+	}
+	for _, rec := range records {
+		snapshot.Order = append(snapshot.Order, rec.Record.(*demopb.Customer).GetName())
+		rows, err := md.GetRecordType("Customer").PrimaryKey.Evaluate(rec, rec.Record)
+		if err != nil {
+			return err
+		}
+		if len(rows) != 1 || len(rows[0]) != 2 {
+			return fmt.Errorf("unexpected collated primary-key shape: %v", rows)
+		}
+		primaryKey := tuple.Tuple{rows[0][0], rows[0][1]}
+		loaded, err := store.LoadRecord(primaryKey)
+		if err != nil {
+			return err
+		}
+		if loaded == nil || !proto.Equal(loaded.Record, rec.Record) {
+			return fmt.Errorf("re-evaluated collated primary-key lookup failed")
+		}
+		entries, err := recordlayer.AsList(ctx, store.ScanIndex(index, recordlayer.TupleRangeAllOf(tuple.Tuple{primaryKey[0]}), nil, recordlayer.ForwardScan()))
+		if err != nil {
+			return err
+		}
+		found := false
+		for _, entry := range entries {
+			if bytes.Equal(entry.PrimaryKey().Pack(), primaryKey.Pack()) {
+				found = true
+			}
+		}
+		if !found {
+			return fmt.Errorf("re-evaluated collated index range omitted primary key %x", primaryKey.Pack())
+		}
+		snapshot.Lookups = append(snapshot.Lookups, len(entries))
+	}
+	return nil
+}
+
+func inspectTextPostings(ctx context.Context, store *recordlayer.FDBRecordStore, index *recordlayer.Index, s spec, snapshot *Snapshot) error {
+	entries, err := recordlayer.AsList(ctx, store.ScanIndexByType(index, recordlayer.IndexScanByTextToken, recordlayer.TupleRangeAll, nil, recordlayer.ForwardScan()))
+	if err != nil {
+		return err
+	}
+	for _, entry := range entries {
+		tokenOffset := 0
+		if s.grouped {
+			tokenOffset = 1
+		}
+		p := Posting{Key: hex.EncodeToString(entry.Key.Pack()), Value: hex.EncodeToString(entry.Value.Pack()), Token: entry.Key[tokenOffset].(string), Customer: entry.Key[tokenOffset+1].(int64), Positions: []int64{}}
+		if len(entry.Value) > 0 {
+			for _, pos := range entry.Value[0].(tuple.Tuple) {
+				p.Positions = append(p.Positions, pos.(int64))
+			}
+		}
+		snapshot.Postings = append(snapshot.Postings, p)
+	}
+	return nil
 }

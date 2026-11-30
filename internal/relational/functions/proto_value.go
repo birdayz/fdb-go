@@ -223,17 +223,7 @@ func convertScalarProtoValue(fd protoreflect.FieldDescriptor, val any) (protoref
 			return protoreflect.ValueOfBool(v != 0), nil
 		}
 	case protoreflect.Int32Kind, protoreflect.Sint32Kind, protoreflect.Sfixed32Kind:
-		if v, ok := val.(int64); ok {
-			// Java CastValue.LONG_TO_INT range-checks before narrowing. Go
-			// used to silently wrap via int32() which could turn an
-			// INSERT of 2147483648 into -2147483648 — a value-corrupting
-			// divergence. Reject cleanly.
-			if v < math.MinInt32 || v > math.MaxInt32 {
-				return protoreflect.Value{}, api.NewErrorf(api.ErrCodeNumericValueOutOfRange,
-					"value %d out of range for %s column %q", v, fd.Kind(), fd.Name())
-			}
-			return protoreflect.ValueOfInt32(int32(v)), nil
-		}
+		return convertInt32ProtoValue(fd, val, false)
 	case protoreflect.Int64Kind, protoreflect.Sint64Kind, protoreflect.Sfixed64Kind:
 		if v, ok := val.(int64); ok {
 			return protoreflect.ValueOfInt64(v), nil
@@ -246,64 +236,16 @@ func convertScalarProtoValue(fd protoreflect.FieldDescriptor, val any) (protoref
 		// accepted DOUBLE→BIGINT, a divergence; every INSERT and UPDATE now
 		// rejects it while planning — see values.CheckPromotionsTrie.)
 	case protoreflect.Uint32Kind, protoreflect.Fixed32Kind:
-		// The column is INT (Type.java:909-914) and its value a signed Integer in
-		// the target, whose setField stores the Integer's 32 bits: the INT range is
-		// accepted, a negative value stored as its two's-complement bits, so a value
-		// read back (signed) writes back to the same bytes.
-		if v, ok := val.(int64); ok {
-			if v < math.MinInt32 || v > math.MaxInt32 {
-				return protoreflect.Value{}, api.NewErrorf(api.ErrCodeNumericValueOutOfRange,
-					"value %d out of range for %s column %q", v, fd.Kind(), fd.Name())
-			}
-			return protoreflect.ValueOfUint32(uint32(int32(v))), nil
-		}
+		return convertInt32ProtoValue(fd, val, true)
 	case protoreflect.Uint64Kind, protoreflect.Fixed64Kind:
 		// A signed Long in the target: every int64 is stored as its 64 bits.
 		if v, ok := val.(int64); ok {
 			return protoreflect.ValueOfUint64(uint64(v)), nil
 		}
 	case protoreflect.FloatKind:
-		switch v := val.(type) {
-		case float64:
-			// A FLOAT column is written only with a FLOAT: a DOUBLE is refused
-			// while planning (PromoteValue has no DOUBLE_TO_FLOAT), so the
-			// carrier here holds a float32 value widened, and narrowing it back
-			// is exact, NaN and ±Infinity included (a FLOAT column stores
-			// both, as Java's does). The one value narrowing would CHANGE is a
-			// finite double beyond ±MaxFloat32, which becomes Infinity; no
-			// FLOAT-typed value is one, so it can only arrive through a value
-			// whose type was never resolved, and it is refused rather than
-			// silently corrupted. The executor's converter answers the same, so
-			// the verdict does not depend on the syntax that wrote the value.
-			if !math.IsInf(v, 0) && (v > math.MaxFloat32 || v < -math.MaxFloat32) {
-				return protoreflect.Value{}, api.NewErrorf(api.ErrCodeNumericValueOutOfRange,
-					"value %v out of range for FLOAT column %q", v, fd.Name())
-			}
-			return protoreflect.ValueOfFloat32(float32(v)), nil
-		case int64:
-			// No range check, deliberately: Java's PromoteValue.LONG_TO_FLOAT
-			// is the plain widening cast Float.valueOf((Long)in) —
-			// precision-lossy above 2^24, never ±Inf (MaxInt64 ≈ 9.2e18 <
-			// MaxFloat32 ≈ 3.4e38, so overflow is unreachable from an
-			// integer; the float64 arm above range-checks because float64
-			// CAN exceed float32 range).
-			return protoreflect.ValueOfFloat32(float32(v)), nil
-		}
+		return convertFloatProtoValue(fd, val)
 	case protoreflect.DoubleKind:
-		switch v := val.(type) {
-		case float64:
-			// Every IEEE-754 double, NaN and ±Infinity included. Java stores
-			// them: nothing on its write or query path inspects a double's
-			// finiteness (the whole of fdb-record-layer-core's NaN awareness is
-			// CastValue.java:139-173, which is about explicit numeric CASTs),
-			// and its comparator is Double.compareTo, which ranks NaN rather
-			// than refusing it. A guard here also contradicted the executor's
-			// converter, which UPDATE and INSERT … SELECT reach — the same
-			// column accepted or refused the same value by syntax alone.
-			return protoreflect.ValueOfFloat64(v), nil
-		case int64:
-			return protoreflect.ValueOfFloat64(float64(v)), nil
-		}
+		return convertDoubleProtoValue(val)
 	case protoreflect.StringKind:
 		if v, ok := val.(string); ok {
 			return protoreflect.ValueOfString(v), nil
@@ -316,46 +258,129 @@ func convertScalarProtoValue(fd protoreflect.FieldDescriptor, val any) (protoref
 			return protoreflect.ValueOfBytes([]byte(v)), nil
 		}
 	case protoreflect.EnumKind:
-		// A string is promoted to the column's enum as Java's STRING_TO_ENUM
-		// does; nothing else is (an integer has no promotion to an enum, and
-		// NULL never reaches here).
-		if s, ok := val.(string); ok {
-			n, err := values.StringToEnumNumber(fd.Enum(), s)
-			if err != nil {
-				// INVALID_ENUM_VALUE, which ExceptionUtil leaves INTERNAL_ERROR.
-				return protoreflect.Value{}, api.NewError(api.ErrCodeInternalError, err.Error())
-			}
-			return protoreflect.ValueOfEnum(protoreflect.EnumNumber(n)), nil
-		}
+		return convertEnumProtoValue(fd, val)
 	case protoreflect.MessageKind:
-		// UUID columns are stored as the tuple_fields.UUID message
-		// (most_significant_bits, least_significant_bits). Convert here
-		// at the proto-write boundary from either carrier: the canonical
-		// 36-char string, or the neutral [16]byte the Cascades value
-		// layer works with (RFC-162 — CAST('…' AS UUID) folded at plan
-		// time arrives as [16]byte). Mirrors the executor's
-		// goToProtoValue UUID arm so a UUID written via INSERT … VALUES
-		// is byte-identical to one written via UPDATE / INSERT … SELECT.
-		if isUUIDMessageField(fd) {
-			switch v := val.(type) {
-			case string:
-				return uuidStringToProtoMessage(fd, v)
-			case [16]byte:
-				return uuidStringToProtoMessage(fd, uuid.UUID(v).String())
-			}
+		return convertMessageProtoValue(fd, val)
+	}
+	return protoreflect.Value{}, cannotConvertTypeError()
+}
+
+func convertInt32ProtoValue(fd protoreflect.FieldDescriptor, val any, unsigned bool) (protoreflect.Value, error) {
+	v, ok := val.(int64)
+	if !ok {
+		return protoreflect.Value{}, cannotConvertTypeError()
+	}
+	// Java CastValue.LONG_TO_INT range-checks before narrowing. Go
+	// used to silently wrap via int32() which could turn an
+	// INSERT of 2147483648 into -2147483648 — a value-corrupting
+	// divergence. Reject cleanly.
+	// For Uint32Kind/Fixed32Kind: the column is INT (Type.java:909-914) and
+	// its value a signed Integer in the target, whose setField stores the
+	// Integer's 32 bits: the INT range is accepted, a negative value stored as
+	// its two's-complement bits, so a value read back (signed) writes back to
+	// the same bytes.
+	if v < math.MinInt32 || v > math.MaxInt32 {
+		return protoreflect.Value{}, api.NewErrorf(api.ErrCodeNumericValueOutOfRange,
+			"value %d out of range for %s column %q", v, fd.Kind(), fd.Name())
+	}
+	if unsigned {
+		return protoreflect.ValueOfUint32(uint32(int32(v))), nil
+	}
+	return protoreflect.ValueOfInt32(int32(v)), nil
+}
+
+func convertFloatProtoValue(fd protoreflect.FieldDescriptor, val any) (protoreflect.Value, error) {
+	switch v := val.(type) {
+	case float64:
+		// A FLOAT column is written only with a FLOAT: a DOUBLE is refused
+		// while planning (PromoteValue has no DOUBLE_TO_FLOAT), so the
+		// carrier here holds a float32 value widened, and narrowing it back
+		// is exact, NaN and ±Infinity included (a FLOAT column stores
+		// both, as Java's does). The one value narrowing would CHANGE is a
+		// finite double beyond ±MaxFloat32, which becomes Infinity; no
+		// FLOAT-typed value is one, so it can only arrive through a value
+		// whose type was never resolved, and it is refused rather than
+		// silently corrupted. The executor's converter answers the same, so
+		// the verdict does not depend on the syntax that wrote the value.
+		if !math.IsInf(v, 0) && (v > math.MaxFloat32 || v < -math.MaxFloat32) {
+			return protoreflect.Value{}, api.NewErrorf(api.ErrCodeNumericValueOutOfRange,
+				"value %v out of range for FLOAT column %q", v, fd.Name())
 		}
-		// A STRUCT cell. The typed row constructor the DML target-type
-		// push-down builds (Java: RecordConstructorValue, typed by
-		// ExpressionVisitor.parseRecordField's recursion,
-		// ExpressionVisitor.java:967-1008) evaluates to a map keyed by the
-		// TARGET field names — the names the push-down adopted from the
-		// column's Type.Record — so the nested message is built by walking
-		// the TARGET descriptor's fields, which is Java's own pairing:
-		// RecordConstructorValue.eval sets child i on
-		// `fieldDescriptors.get(i)` (RecordConstructorValue.java:113-139).
-		if m, ok := val.(map[string]any); ok {
-			return structToProtoValue(fd.Message(), m)
+		return protoreflect.ValueOfFloat32(float32(v)), nil
+	case int64:
+		// No range check, deliberately: Java's PromoteValue.LONG_TO_FLOAT
+		// is the plain widening cast Float.valueOf((Long)in) —
+		// precision-lossy above 2^24, never ±Inf (MaxInt64 ≈ 9.2e18 <
+		// MaxFloat32 ≈ 3.4e38, so overflow is unreachable from an
+		// integer; the float64 arm above range-checks because float64
+		// CAN exceed float32 range).
+		return protoreflect.ValueOfFloat32(float32(v)), nil
+	}
+	return protoreflect.Value{}, cannotConvertTypeError()
+}
+
+func convertDoubleProtoValue(val any) (protoreflect.Value, error) {
+	switch v := val.(type) {
+	case float64:
+		// Every IEEE-754 double, NaN and ±Infinity included. Java stores
+		// them: nothing on its write or query path inspects a double's
+		// finiteness (the whole of fdb-record-layer-core's NaN awareness is
+		// CastValue.java:139-173, which is about explicit numeric CASTs),
+		// and its comparator is Double.compareTo, which ranks NaN rather
+		// than refusing it. A guard here also contradicted the executor's
+		// converter, which UPDATE and INSERT … SELECT reach — the same
+		// column accepted or refused the same value by syntax alone.
+		return protoreflect.ValueOfFloat64(v), nil
+	case int64:
+		return protoreflect.ValueOfFloat64(float64(v)), nil
+	}
+	return protoreflect.Value{}, cannotConvertTypeError()
+}
+
+func convertEnumProtoValue(fd protoreflect.FieldDescriptor, val any) (protoreflect.Value, error) {
+	// A string is promoted to the column's enum as Java's STRING_TO_ENUM
+	// does; nothing else is (an integer has no promotion to an enum, and
+	// NULL never reaches here).
+	s, ok := val.(string)
+	if !ok {
+		return protoreflect.Value{}, cannotConvertTypeError()
+	}
+	n, err := values.StringToEnumNumber(fd.Enum(), s)
+	if err != nil {
+		// INVALID_ENUM_VALUE, which ExceptionUtil leaves INTERNAL_ERROR.
+		return protoreflect.Value{}, api.NewError(api.ErrCodeInternalError, err.Error())
+	}
+	return protoreflect.ValueOfEnum(protoreflect.EnumNumber(n)), nil
+}
+
+func convertMessageProtoValue(fd protoreflect.FieldDescriptor, val any) (protoreflect.Value, error) {
+	// UUID columns are stored as the tuple_fields.UUID message
+	// (most_significant_bits, least_significant_bits). Convert here
+	// at the proto-write boundary from either carrier: the canonical
+	// 36-char string, or the neutral [16]byte the Cascades value
+	// layer works with (RFC-162 — CAST('…' AS UUID) folded at plan
+	// time arrives as [16]byte). Mirrors the executor's
+	// goToProtoValue UUID arm so a UUID written via INSERT … VALUES
+	// is byte-identical to one written via UPDATE / INSERT … SELECT.
+	if isUUIDMessageField(fd) {
+		switch v := val.(type) {
+		case string:
+			return uuidStringToProtoMessage(fd, v)
+		case [16]byte:
+			return uuidStringToProtoMessage(fd, uuid.UUID(v).String())
 		}
+	}
+	// A STRUCT cell. The typed row constructor the DML target-type
+	// push-down builds (Java: RecordConstructorValue, typed by
+	// ExpressionVisitor.parseRecordField's recursion,
+	// ExpressionVisitor.java:967-1008) evaluates to a map keyed by the
+	// TARGET field names — the names the push-down adopted from the
+	// column's Type.Record — so the nested message is built by walking
+	// the TARGET descriptor's fields, which is Java's own pairing:
+	// RecordConstructorValue.eval sets child i on
+	// `fieldDescriptors.get(i)` (RecordConstructorValue.java:113-139).
+	if m, ok := val.(map[string]any); ok {
+		return structToProtoValue(fd.Message(), m)
 	}
 	return protoreflect.Value{}, cannotConvertTypeError()
 }

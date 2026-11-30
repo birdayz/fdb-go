@@ -153,6 +153,48 @@ func (r *Runner) Run(ctx context.Context, cand Candidate) Outcome {
 	}
 	shape := explaindiff.ShapeOf(plan)
 
+	results, columns, skip := r.executeRenderings(ctx, sqls)
+	if skip != "" {
+		out.Skip = skip
+		return out
+	}
+	if checkTLPPartition(cand, ddl, insert, sqls, results, &out) {
+		return out
+	}
+
+	// One value, read once, feeding both the oracle below and the frozen
+	// expectation further down. See Candidate.Ordered for why it is a method.
+	ordered := cand.Ordered()
+
+	if r.runSecondPlanOracle(ctx, cand, ddl, insert, sqls, results, ordered, &out) {
+		return out
+	}
+
+	blessing := factorycorpus.BlessingMetamorphic
+	oracles := []string{"tlp"}
+	if out.Stats.SecondPlanKept > 0 {
+		oracles = append(oracles, "second-plan")
+	}
+
+	if r.Java != nil {
+		if r.runCrossEngineOracle(ctx, cand, ddl, insert, sqls, results, &out) {
+			return out
+		}
+		blessing = factorycorpus.BlessingCrossEngine
+		oracles = append(oracles, "cross-engine")
+	}
+
+	var ok bool
+	blessing, ok = resolveMetamorphicBlessing(cand, blessing, &out)
+	if !ok {
+		return out
+	}
+
+	populateBlessedOutcome(cand, ddl, insert, sqls, columns, results, ordered, shape, r.Date, blessing, oracles, &out)
+	return out
+}
+
+func (r *Runner) executeRenderings(ctx context.Context, sqls []string) ([][][]any, [][]string, string) {
 	results := make([][][]any, len(sqls))
 	columns := make([][]string, len(sqls))
 	for i, s := range sqls {
@@ -162,17 +204,18 @@ func (r *Runner) Run(ctx context.Context, cand Candidate) Outcome {
 			// generated shape the engine rejects is a gap to report, not a
 			// wrong answer to freeze. Blessing a rejection as an error_code
 			// expectation would pin a limitation as intended behaviour.
-			out.Skip = fmt.Sprintf("engine error on %s: %v", TLPLabels[i], err)
-			return out
+			return nil, nil, fmt.Sprintf("engine error on %s: %v", TLPLabels[i], err)
 		}
 		if len(rows) > MaxExpectationRows {
-			out.Skip = fmt.Sprintf("expectation too large: %s returned %d rows (cap %d)", TLPLabels[i], len(rows), MaxExpectationRows)
-			return out
+			return nil, nil, fmt.Sprintf("expectation too large: %s returned %d rows (cap %d)", TLPLabels[i], len(rows), MaxExpectationRows)
 		}
 		results[i] = rows
 		columns[i] = cols
 	}
+	return results, columns, ""
+}
 
+func checkTLPPartition(cand Candidate, ddl, insert string, sqls []string, results [][][]any, out *Outcome) bool {
 	// A partition whose rows all land in one branch is a partition the oracle
 	// cannot fail on: two of the three comparisons are 0 == 0, and the third
 	// restates the unfiltered query. Committing it spends a file and a review
@@ -183,7 +226,7 @@ func (r *Runner) Run(ctx context.Context, cand Candidate) Outcome {
 	if nonEmptyBranches(results[1], results[2], results[3]) < 2 || len(results[0]) == 0 {
 		out.Skip = fmt.Sprintf("degenerate partition: unfiltered=%d, p=%d, not-p=%d, p-is-null=%d",
 			len(results[0]), len(results[1]), len(results[2]), len(results[3]))
-		return out
+		return true
 	}
 
 	// --- Oracle 1: the ternary-logic partition -----------------------------
@@ -196,19 +239,18 @@ func (r *Runner) Run(ctx context.Context, cand Candidate) Outcome {
 			Left:  fmt.Sprintf("unfiltered=%d rows", len(results[0])),
 			Right: fmt.Sprintf("p=%d not-p=%d p-is-null=%d", len(results[1]), len(results[2]), len(results[3])),
 		})
-		return out
+		return true
 	}
+	return false
+}
 
-	// One value, read once, feeding both the oracle below and the frozen
-	// expectation further down. See Candidate.Ordered for why it is a method.
-	ordered := cand.Ordered()
-
+func (r *Runner) runSecondPlanOracle(ctx context.Context, cand Candidate, ddl, insert string, sqls []string, results [][][]any, ordered bool, out *Outcome) bool {
 	// --- Oracle 2: second-plan agreement -----------------------------------
 	for i, s := range sqls {
 		kept, detail, err := r.secondPlan(ctx, s, results[i], ordered)
 		if err != nil {
 			out.Skip = fmt.Sprintf("second-plan infra on %s: %v", TLPLabels[i], err)
-			return out
+			return true
 		}
 		if detail != "" {
 			out.Stats.SecondPlanViolations++
@@ -216,7 +258,7 @@ func (r *Runner) Run(ctx context.Context, cand Candidate) Outcome {
 				Oracle: "second-plan", Seed: cand.Seed, Candidate: cand.Name(),
 				Detail: detail, DDL: ddl, Setup: insert, Queries: []string{s},
 			})
-			return out
+			return true
 		}
 		if kept {
 			out.Stats.SecondPlanKept++
@@ -224,41 +266,37 @@ func (r *Runner) Run(ctx context.Context, cand Candidate) Outcome {
 			out.Stats.SecondPlanSkipped++
 		}
 	}
+	return false
+}
 
-	blessing := factorycorpus.BlessingMetamorphic
-	oracles := []string{"tlp"}
-	if out.Stats.SecondPlanKept > 0 {
-		oracles = append(oracles, "second-plan")
-	}
-
+func (r *Runner) runCrossEngineOracle(ctx context.Context, cand Candidate, ddl, insert string, sqls []string, results [][][]any, out *Outcome) bool {
 	// --- Oracle 3: the cross-engine differential ---------------------------
-	if r.Java != nil {
-		for i, s := range sqls {
-			javaRows, err := r.Java.Rows(ctx, ddl, []string{insert}, s)
-			if err != nil {
-				// Java refusing a shape Go accepts is a conformance question of
-				// its own, not a blessing. Recorded as a skip so the rate stays
-				// visible; the metamorphic path does NOT silently take over,
-				// because a batch that quietly degrades its own authority is
-				// how a corpus loses its second engine without anyone noticing.
-				out.Skip = fmt.Sprintf("java leg failed on %s: %v", TLPLabels[i], err)
-				return out
-			}
-			if detail := crossEngineDiff(results[i], javaRows); detail != "" {
-				out.Stats.CrossEngineViolations++
-				out.Findings = append(out.Findings, &Finding{
-					Oracle: "cross-engine", Seed: cand.Seed, Candidate: cand.Name(),
-					Detail: detail, DDL: ddl, Setup: insert, Queries: []string{s},
-					Left: fmt.Sprint(results[i]), Right: fmt.Sprint(javaRows),
-				})
-				return out
-			}
-			out.Stats.CrossEngineKept++
+	for i, s := range sqls {
+		javaRows, err := r.Java.Rows(ctx, ddl, []string{insert}, s)
+		if err != nil {
+			// Java refusing a shape Go accepts is a conformance question of
+			// its own, not a blessing. Recorded as a skip so the rate stays
+			// visible; the metamorphic path does NOT silently take over,
+			// because a batch that quietly degrades its own authority is
+			// how a corpus loses its second engine without anyone noticing.
+			out.Skip = fmt.Sprintf("java leg failed on %s: %v", TLPLabels[i], err)
+			return true
 		}
-		blessing = factorycorpus.BlessingCrossEngine
-		oracles = append(oracles, "cross-engine")
+		if detail := crossEngineDiff(results[i], javaRows); detail != "" {
+			out.Stats.CrossEngineViolations++
+			out.Findings = append(out.Findings, &Finding{
+				Oracle: "cross-engine", Seed: cand.Seed, Candidate: cand.Name(),
+				Detail: detail, DDL: ddl, Setup: insert, Queries: []string{s},
+				Left: fmt.Sprint(results[i]), Right: fmt.Sprint(javaRows),
+			})
+			return true
+		}
+		out.Stats.CrossEngineKept++
 	}
+	return false
+}
 
+func resolveMetamorphicBlessing(cand Candidate, blessing factorycorpus.Blessing, out *Outcome) (factorycorpus.Blessing, bool) {
 	// What "blessed" means: cross-engine agreement, OR every APPLICABLE
 	// metamorphic oracle agreed.
 	//
@@ -281,7 +319,7 @@ func (r *Runner) Run(ctx context.Context, cand Candidate) Outcome {
 			out.Skip = "metamorphic blessing needs every applicable oracle; disabling " + secondPlanDisabledRule +
 				" left the plan unchanged for all four renderings, and this shape is not a family whose " +
 				"second-plan inapplicability is structurally established"
-			return out
+			return "", false
 		}
 		// TLP alone, under its OWN label. Never the plain metamorphic one:
 		// authority is a census dimension, and a weaker case absorbed into a
@@ -290,7 +328,10 @@ func (r *Runner) Run(ctx context.Context, cand Candidate) Outcome {
 		out.Stats.TLPOnlyBlessed++
 		out.InapplicableFamily = family.Family
 	}
+	return blessing, true
+}
 
+func populateBlessedOutcome(cand Candidate, ddl, insert string, sqls []string, columns [][]string, results [][][]any, ordered bool, shape []string, date string, blessing factorycorpus.Blessing, oracles []string, out *Outcome) {
 	scenario := &yamsql.Scenario{
 		Name:           cand.Name(),
 		SchemaTemplate: ddl,
@@ -317,14 +358,13 @@ func (r *Runner) Run(ctx context.Context, cand Candidate) Outcome {
 		Seed:          cand.Seed,
 		QueryIndex:    cand.QueryIndex,
 		Projection:    cand.ProjIndex,
-		Date:          r.Date,
+		Date:          date,
 		Blessing:      blessing,
 		Oracles:       oracles,
 		FeatureVector: cand.FeatureVector,
 		PlanShape:     shapeDigest,
 		DedupKey:      factorycorpus.DedupKeyOf(cand.FeatureVector, shapeDigest),
 	}
-	return out
 }
 
 // secondPlan runs the query again under a plan the planner would not otherwise

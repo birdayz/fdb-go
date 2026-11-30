@@ -103,6 +103,21 @@ func runTests(m *testing.M) (code int) {
 // test binary is not production. The measured cost is inside the run-to-run
 // noise of this suite.
 func runUnderLegIdentityCensus(m *testing.M) int {
+	resetLegIdentityCensuses()
+	querycensus.SetLegIdentityCensusEnabled(true)
+	code := m.Run()
+	querycensus.SetLegIdentityCensusEnabled(false)
+
+	if failed := reportLegIdentityCensuses(os.Stderr); failed && code == 0 {
+		code = 1
+	}
+	if runAllCensusGates(os.Stderr) && code == 0 {
+		code = 1
+	}
+	return code
+}
+
+func resetLegIdentityCensuses() {
 	querycensus.ResetLegIdentityCensus()
 	querycensus.ResetDottedLegQualifierCensus()
 	querycensus.ResetSeedWindowReaderCensus()
@@ -114,52 +129,52 @@ func runUnderLegIdentityCensus(m *testing.M) int {
 	querycensus.ResetQualifierRecoveryCensus()
 	querycensus.ResetUnnestLegMintCensus()
 	querycensus.ResetMergeSlotTypingCensus()
-	querycensus.SetLegIdentityCensusEnabled(true)
-	code := m.Run()
-	querycensus.SetLegIdentityCensusEnabled(false)
+}
 
-	querycensus.ReportLegIdentityCensus(os.Stderr, "sqldriver real-FDB corpus")
+func reportLegIdentityCensuses(w io.Writer) bool {
+	failed := false
+	querycensus.ReportLegIdentityCensus(w, "sqldriver real-FDB corpus")
 	// The ACCESSOR-NAME-PATH census: which arm of the one match-domain column
 	// identity carries traffic. Its DECLINE-lazy-dotted class is the field-decision
 	// ratchet's accessor_name_path entry, and zero vs non-zero there mean opposite
 	// things about where that debt actually lives.
-	querycensus.DumpAccessorPathCensus(os.Stderr, "sqldriver real-FDB corpus")
+	querycensus.DumpAccessorPathCensus(w, "sqldriver real-FDB corpus")
 	// ASSERTED, not merely printed: the lazy-render retirement rests on these
 	// numbers, and a printed report fails nothing.
-	if failed := assertAccessorPathCensus(os.Stderr); failed && code == 0 {
-		code = 1
+	if assertAccessorPathCensus(w) {
+		failed = true
 	}
 	// The MINT census: who builds a lazy FieldValue and what they put in its
 	// Field. The consumer census says a rendered Explain label reaches the
 	// match-domain identity; this is the half that can name who wrote it.
-	querycensus.DumpFieldValueMintCensus(os.Stderr, "sqldriver real-FDB corpus")
-	if failed := assertFieldValueMintCensus(os.Stderr); failed && code == 0 {
-		code = 1
+	querycensus.DumpFieldValueMintCensus(w, "sqldriver real-FDB corpus")
+	if assertFieldValueMintCensus(w) {
+		failed = true
 	}
-	querycensus.DumpOrderingBridgeDottedCensus(os.Stderr, "sqldriver real-FDB corpus")
+	querycensus.DumpOrderingBridgeDottedCensus(w, "sqldriver real-FDB corpus")
 	// The MERGE-SLOT TYPING census: what each slot of a positional merge ends up
 	// STATING. It is the surviving half of the retired leg-local bakeability
 	// census — the positional merge outlived the three-quantifier NLJ arm that
 	// census existed to measure, and a live path with no instrument is how the
 	// silent zero-rows defect it watches for gets back in (RFC-235).
-	fmt.Fprintf(os.Stderr, "\n[sqldriver real-FDB corpus] %s\n", querycensus.FormatMergeSlotTypingCensus())
+	fmt.Fprintf(w, "\n[sqldriver real-FDB corpus] %s\n", querycensus.FormatMergeSlotTypingCensus())
 	// The leg-column PROVENANCE census: the executor's last live reader of a
 	// dotted leg-qualified column name, cut by whether the leg it matched by TEXT
 	// also states an IDENTITY. That is the fact the reader's retirement rests on,
 	// and it is a different fact from how often the reader fires.
-	fmt.Fprintf(os.Stderr, "\n[sqldriver real-FDB corpus] %s\n", querycensus.FormatLegColumnProvenanceCensus())
+	fmt.Fprintf(w, "\n[sqldriver real-FDB corpus] %s\n", querycensus.FormatLegColumnProvenanceCensus())
 	// The TRANSLATOR twin of the executor's leg-column provenance census: the two
 	// readers that match a name-split qualifier against a leg table's text. They
 	// hold no correlation and cannot be re-keyed, so what this measures is whether
 	// the leg table's two spellings still agree on the one channel that has to
 	// keep working until its counterparty carries parsed segments.
-	fmt.Fprintf(os.Stderr, "\n[sqldriver real-FDB corpus] %s\n", querycensus.FormatDottedLegQualifierCensus())
+	fmt.Fprintf(w, "\n[sqldriver real-FDB corpus] %s\n", querycensus.FormatDottedLegQualifierCensus())
 	// The seed-window READER census: the five keyed readers of an
 	// OrdinalSeedLegWindows map, plus the two decline classes that are hard zeros.
 	// Nothing else asserts the five readers still run. It is here rather
 	// than in a test for the reason every census on this path is: the population
 	// is only complete after m.Run().
-	fmt.Fprintf(os.Stderr, "\n[sqldriver real-FDB corpus] %s\n", querycensus.FormatSeedWindowReaderCensus())
+	fmt.Fprintf(w, "\n[sqldriver real-FDB corpus] %s\n", querycensus.FormatSeedWindowReaderCensus())
 	// The SELECT RESULT-VALUE MINT census: the site that BUILDS a select's result
 	// value, as against the three that flow it verbatim. The producer census
 	// above can only name the FlatMap construction that handed a value over, and
@@ -167,7 +182,7 @@ func runUnderLegIdentityCensus(m *testing.M) int {
 	// exactly as Java's three constructions do
 	// (ImplementNestedLoopJoinRule.java:187,201,214). Their untyped counts are a
 	// count of couriers; this is the author.
-	fmt.Fprintf(os.Stderr, "\n[sqldriver real-FDB corpus] %s\n", querycensus.FormatSelectResultMintCensus())
+	fmt.Fprintf(w, "\n[sqldriver real-FDB corpus] %s\n", querycensus.FormatSelectResultMintCensus())
 	// The UNNEST LEG-MINT census: which of the five call sites of the surviving
 	// qualified-name unnest rebase the corpus reaches, and what names it mints.
 	// Reported beside the leg-column provenance census because the assertion
@@ -184,15 +199,18 @@ func runUnderLegIdentityCensus(m *testing.M) int {
 	// RFC-212 §10.3 DELIVERABLE 1, gate-before-conversion: which producer named
 	// the leg-type column each dotted-arm answer comes from. Decided BY IDENTITY
 	// (owner correlation), not by name match.
-	fmt.Fprintf(os.Stderr, "\n[sqldriver real-FDB corpus] %s\n", querycensus.FormatDottedWitnessAttribution())
-	fmt.Fprintf(os.Stderr, "\n[sqldriver real-FDB corpus] %s\n", querycensus.FormatDottedRowTypeProducerCensus())
-	fmt.Fprintf(os.Stderr, "\n[sqldriver real-FDB corpus] %s\n", querycensus.FormatUnnestLegMintCensus())
+	fmt.Fprintf(w, "\n[sqldriver real-FDB corpus] %s\n", querycensus.FormatDottedWitnessAttribution())
+	fmt.Fprintf(w, "\n[sqldriver real-FDB corpus] %s\n", querycensus.FormatDottedRowTypeProducerCensus())
+	fmt.Fprintf(w, "\n[sqldriver real-FDB corpus] %s\n", querycensus.FormatUnnestLegMintCensus())
 	// The RFC-213 payoff census: how often a consumer that must decide on a plan's
 	// result type is handed an UNRESOLVED one and declines. Declining is invisible
 	// — it costs a proof or an optimization, never a wrong row — so the size of the
 	// loss has to be counted rather than argued.
-	fmt.Fprintf(os.Stderr, "\n[sqldriver real-FDB corpus] %s\n", querycensus.FormatUnresolvedResultTypeCensus())
+	fmt.Fprintf(w, "\n[sqldriver real-FDB corpus] %s\n", querycensus.FormatUnresolvedResultTypeCensus())
+	return failed
+}
 
+func runAllCensusGates(w io.Writer) bool {
 	// THE GATES, run through the reporter so a failure carries a `--- FAIL:` line
 	// naming which one moved; census_gate_reporting_test.go explains why the
 	// gates cannot simply become test functions.
@@ -201,7 +219,7 @@ func runUnderLegIdentityCensus(m *testing.M) int {
 	// the census dumps above, because the SET of gates that moved is the
 	// diagnosis, and a set is easier to read collected than scattered through
 	// thirty thousand lines of census.
-	if RunCensusGates(os.Stderr, testing.Verbose(), []CensusGate{
+	return RunCensusGates(w, testing.Verbose(), []CensusGate{
 		{"dottedWitnessAttribution", assertDottedWitnessAttributionCensus},
 		{"dottedRowTypeProducer", assertDottedRowTypeProducerCensus},
 		{"unnestLegMint", func(w io.Writer) bool {
@@ -233,10 +251,7 @@ func runUnderLegIdentityCensus(m *testing.M) int {
 		// would be indistinguishable from having fixed it. Floored an order of
 		// magnitude below the measured 15,909 classified reads.
 		{"unresolvedResultType", assertUnresolvedResultTypeCensus},
-	}) && code == 0 {
-		code = 1
-	}
-	return code
+	})
 }
 
 // legColumnProvenanceFloors is EMPTY: the reader is retired.

@@ -140,116 +140,20 @@ func Classify(exitCode int, stdout io.Reader, now time.Time) Result {
 		}
 	}
 
-	var (
-		cfgSeen   bool
-		modified  time.Time
-		goVersion string
-		called    []string
-		imported  []string
-		seen      = map[string]bool{}
-	)
-
-	dec := json.NewDecoder(stdout)
-	for {
-		var msg govulnMessage
-		if err := dec.Decode(&msg); err != nil {
-			if errors.Is(err, io.EOF) {
-				break
-			}
-			return Result{
-				Verdict: VerdictScanFailed,
-				Detail:  fmt.Sprintf("govulncheck exited 0 but its JSON output did not parse: %v", err),
-			}
-		}
-
-		if c := msg.Config; c != nil {
-			cfgSeen = true
-			if c.DBLastModified == "" {
-				return Result{
-					Verdict: VerdictNotConsulted,
-					Detail:  "govulncheck reported no db_last_modified, so nothing establishes which database (if any) it read",
-				}
-			}
-			t, err := time.Parse(time.RFC3339, c.DBLastModified)
-			if err != nil {
-				return Result{
-					Verdict: VerdictNotConsulted,
-					Detail:  fmt.Sprintf("govulncheck reported an unparseable db_last_modified %q: %v", c.DBLastModified, err),
-				}
-			}
-			modified = t
-			goVersion = c.GoVersion
-		}
-
-		if f := msg.Finding; f != nil {
-			// govulncheck emits one finding per reachability level, so the same
-			// OSV appears as separate module-, package- and symbol-level
-			// entries. Only the symbol level means "this code calls it", which
-			// is exactly the set govulncheck's own text mode exits non-zero
-			// for. Failing on the others would redden the build for a
-			// transitive package nothing reaches.
-			symbol := len(f.Trace) > 0 && f.Trace[0].Function != ""
-			key := f.OSV + "|"
-			if symbol {
-				key += "sym"
-			}
-			if seen[key] {
-				continue
-			}
-			seen[key] = true
-			if symbol {
-				called = append(called, f.OSV)
-			} else {
-				imported = append(imported, f.OSV)
-			}
-		}
+	stream, early := parseVulnStream(stdout)
+	if early != nil {
+		return *early
+	}
+	if early := validateVulnDatabase(stream.cfgSeen, stream.modified, now); early != nil {
+		return *early
 	}
 
-	if !cfgSeen {
-		return Result{
-			Verdict: VerdictNotConsulted,
-			Detail:  "govulncheck exited 0 but emitted no config message, so it never reported reading a database",
-		}
-	}
-
-	// The zero time is what an empty or structurally absent database produces.
-	// Treating it as "clean" is the exact silent pass this gate exists to
-	// prevent, so it is checked before any finding-based verdict.
-	if modified.IsZero() {
-		return Result{
-			Verdict:        VerdictNotConsulted,
-			DBLastModified: modified,
-			Detail:         "govulncheck reported the zero time as db_last_modified, which is what an empty or malformed database yields; the scan proves nothing",
-		}
-	}
-
-	if age := now.Sub(modified); age > maxDBPublicationAge {
-		return Result{
-			Verdict:        VerdictNotConsulted,
-			DBLastModified: modified,
-			Detail: fmt.Sprintf("the database govulncheck read was published %s ago (%s), beyond the %s bound; a verdict from it is not evidence of anything current",
-				age.Round(time.Hour), modified.Format(time.RFC3339), maxDBPublicationAge),
-		}
-	}
-
-	// Deduplicate: an OSV that reached symbol level is already fatal, so do not
-	// also list it as merely imported.
-	calledSet := map[string]bool{}
-	for _, o := range called {
-		calledSet[o] = true
-	}
-	var onlyImported []string
-	for _, o := range imported {
-		if !calledSet[o] {
-			onlyImported = append(onlyImported, o)
-		}
-	}
-
-	if len(called) > 0 {
+	onlyImported := dedupImportedOSVs(stream.called, stream.imported)
+	if len(stream.called) > 0 {
 		return Result{
 			Verdict:        VerdictVulnerable,
-			DBLastModified: modified,
-			CalledOSVs:     called,
+			DBLastModified: stream.modified,
+			CalledOSVs:     stream.called,
 			ImportedOSVs:   onlyImported,
 		}
 	}
@@ -269,19 +173,144 @@ func Classify(exitCode int, stdout io.Reader, now time.Time) Result {
 	// called vulnerability already fails the build, and saying so names the
 	// actual finding, which is more actionable than reporting the scan as
 	// inconclusive. Only the CLEAN verdict needs the coverage it implies.
-	if !releaseToolchain.MatchString(goVersion) {
+	if !releaseToolchain.MatchString(stream.goVersion) {
 		return Result{
 			Verdict:        VerdictNotConsulted,
-			DBLastModified: modified,
+			DBLastModified: stream.modified,
 			Detail: fmt.Sprintf("the scan ran under toolchain %q, which is not a released Go version; "+
 				"govulncheck skips every standard-library advisory in that case, so a zero-finding result "+
-				"says nothing about stdlib. Re-run with a released toolchain (GOTOOLCHAIN=go1.x.y)", goVersion),
+				"says nothing about stdlib. Re-run with a released toolchain (GOTOOLCHAIN=go1.x.y)", stream.goVersion),
 		}
 	}
 
 	return Result{
 		Verdict:        VerdictClean,
-		DBLastModified: modified,
+		DBLastModified: stream.modified,
 		ImportedOSVs:   onlyImported,
 	}
+}
+
+type vulnStream struct {
+	cfgSeen   bool
+	modified  time.Time
+	goVersion string
+	called    []string
+	imported  []string
+	seen      map[string]bool
+}
+
+func parseVulnStream(stdout io.Reader) (vulnStream, *Result) {
+	st := vulnStream{seen: map[string]bool{}}
+	dec := json.NewDecoder(stdout)
+	for {
+		var msg govulnMessage
+		if err := dec.Decode(&msg); err != nil {
+			if errors.Is(err, io.EOF) {
+				return st, nil
+			}
+			return st, &Result{
+				Verdict: VerdictScanFailed,
+				Detail:  fmt.Sprintf("govulncheck exited 0 but its JSON output did not parse: %v", err),
+			}
+		}
+		if msg.Config != nil {
+			if early := st.applyConfig(&msg); early != nil {
+				return st, early
+			}
+		}
+		if msg.Finding != nil {
+			st.recordFinding(&msg)
+		}
+	}
+}
+
+func (s *vulnStream) applyConfig(msg *govulnMessage) *Result {
+	c := msg.Config
+	s.cfgSeen = true
+	if c.DBLastModified == "" {
+		return &Result{
+			Verdict: VerdictNotConsulted,
+			Detail:  "govulncheck reported no db_last_modified, so nothing establishes which database (if any) it read",
+		}
+	}
+	t, err := time.Parse(time.RFC3339, c.DBLastModified)
+	if err != nil {
+		return &Result{
+			Verdict: VerdictNotConsulted,
+			Detail:  fmt.Sprintf("govulncheck reported an unparseable db_last_modified %q: %v", c.DBLastModified, err),
+		}
+	}
+	s.modified = t
+	s.goVersion = c.GoVersion
+	return nil
+}
+
+func (s *vulnStream) recordFinding(msg *govulnMessage) {
+	f := msg.Finding
+	// govulncheck emits one finding per reachability level, so the same
+	// OSV appears as separate module-, package- and symbol-level
+	// entries. Only the symbol level means "this code calls it", which
+	// is exactly the set govulncheck's own text mode exits non-zero
+	// for. Failing on the others would redden the build for a
+	// transitive package nothing reaches.
+	symbol := len(f.Trace) > 0 && f.Trace[0].Function != ""
+	key := f.OSV + "|"
+	if symbol {
+		key += "sym"
+	}
+	if s.seen[key] {
+		return
+	}
+	s.seen[key] = true
+	if symbol {
+		s.called = append(s.called, f.OSV)
+	} else {
+		s.imported = append(s.imported, f.OSV)
+	}
+}
+
+func validateVulnDatabase(cfgSeen bool, modified, now time.Time) *Result {
+	if !cfgSeen {
+		return &Result{
+			Verdict: VerdictNotConsulted,
+			Detail:  "govulncheck exited 0 but emitted no config message, so it never reported reading a database",
+		}
+	}
+
+	// The zero time is what an empty or structurally absent database produces.
+	// Treating it as "clean" is the exact silent pass this gate exists to
+	// prevent, so it is checked before any finding-based verdict.
+	if modified.IsZero() {
+		return &Result{
+			Verdict:        VerdictNotConsulted,
+			DBLastModified: modified,
+			Detail:         "govulncheck reported the zero time as db_last_modified, which is what an empty or malformed database yields; the scan proves nothing",
+		}
+	}
+
+	if age := now.Sub(modified); age > maxDBPublicationAge {
+		return &Result{
+			Verdict:        VerdictNotConsulted,
+			DBLastModified: modified,
+			Detail: fmt.Sprintf("the database govulncheck read was published %s ago (%s), beyond the %s bound; a verdict from it is not evidence of anything current",
+				age.Round(time.Hour), modified.Format(time.RFC3339), maxDBPublicationAge),
+		}
+	}
+	return nil
+}
+
+func dedupImportedOSVs(called, imported []string) []string {
+	// Deduplicate: an OSV that reached symbol level is already fatal, so do not
+	// also list it as merely imported.
+	calledSet := map[string]bool{}
+	for _, o := range called {
+		calledSet[o] = true
+	}
+	var onlyImported []string
+	for _, o := range imported {
+		if !calledSet[o] {
+			onlyImported = append(onlyImported, o)
+		}
+	}
+	return onlyImported
 }

@@ -147,6 +147,59 @@ func (db *SimDB) commit(tx *simTxn) error {
 		return nil
 	}
 
+	if err := db.checkCommitPreconditions(tx); err != nil {
+		return err
+	}
+	unknown, err := db.resolveCommitFaults()
+	if err != nil {
+		return err
+	}
+
+	// The commit version is the later of "one past the last commit" and the clock's version, so
+	// versions track elapsed simulated time while staying STRICTLY increasing: when the clock has
+	// not moved (or there is none) successive commits still step by one, and when it has, the
+	// jump is exactly the elapsed microseconds. This is the master's rule — it advances the
+	// version with time and hands out the next one on demand.
+	cv := db.lastVersion + 1
+	if c := db.clockVersion(); c > cv {
+		cv = c
+	}
+	wcr := db.applyMutations(tx, cv)
+	db.recentWrites = append(db.recentWrites, committedWrites{version: cv, ranges: wcr})
+	db.lastVersion = cv
+
+	if unknown {
+		// The mutations are durable but the OUTCOME IS UNKNOWN TO THE CLIENT, so the handle
+		// must NOT be advanced into the committed state. The client only sets hasCommitted on
+		// the success path (client/transaction.go:1908-1925) and runs postCommitReset there
+		// too. Marking the handle committed here had three consequences, each of which lets
+		// SimFDB certify a wrong verdict:
+		//
+		//   - GetCommittedVersion/GetVersionstamp succeed after 1021. On a real client they
+		//     raise used_during_commit(2017), because there IS no known committed version.
+		//   - postCommitReset nils the buffer, so a re-Commit() after 1021 hits the
+		//     "committed && empty buffer" idempotent-no-op arm and returns SUCCESS having
+		//     written nothing. An explicit-transaction COMMIT retry — the RFC-198 path — lands
+		//     exactly there and silently loses the whole transaction.
+		//   - The read version and conflict ranges are dropped, so a retry on the same handle
+		//     resolves against reads it no longer remembers.
+		//
+		// Leaving the handle alone means a re-Commit re-sends the same buffer, which is what a
+		// real retry does — and what makes the applied branch's DOUBLE APPLY observable, the
+		// whole point of the non-idempotent-Add surface.
+		return fdb.Error{Code: 1021}
+	}
+
+	tx.committed = true
+	tx.committedVersion = cv
+	tx.versionstamp = versionstampBytes(cv, 0)
+	tx.postCommitReset()
+	return nil
+}
+
+// checkCommitPreconditions checks client-side size limits, MVCC window, and SSI read-write conflicts.
+// Caller holds db.mu.
+func (db *SimDB) checkCommitPreconditions(tx *simTxn) error {
 	// Size limits (terminal / non-retryable) come FIRST, before every server-side verdict.
 	//
 	// The order is not cosmetic when a transaction qualifies for both. Size limits are enforced
@@ -194,7 +247,12 @@ func (db *SimDB) commit(tx *simTxn) error {
 			}
 		}
 	}
+	return nil
+}
 
+// resolveCommitFaults draws BUGGIFY faults and consumes any targeted injection for this commit.
+// Caller holds db.mu.
+func (db *SimDB) resolveCommitFaults() (bool, error) {
 	// BUGGIFY: seed-chosen commit-time faults so retry/idempotency paths are exercised
 	// deterministically (RFC-199 Tier 1 item 7). Conflict/too-old fire BEFORE apply (nothing
 	// committed); commit_unknown is resolved after them, below.
@@ -215,14 +273,14 @@ func (db *SimDB) commit(tx *simTxn) error {
 	// everything else (1020/1007/1009/size codes) fires here, before any mutation applies.
 	inject := db.takeInject()
 	if inject != 0 && inject != 1021 && inject != injectCommitUnknownApplied && inject != injectCommitUnknownDiscarded {
-		return fdb.Error{Code: inject}
+		return false, fdb.Error{Code: inject}
 	}
 
 	if faultConflict {
-		return fdb.Error{Code: 1020}
+		return false, fdb.Error{Code: 1020}
 	}
 	if faultTooOld {
-		return fdb.Error{Code: 1007}
+		return false, fdb.Error{Code: 1007}
 	}
 
 	// commit_unknown_result(1021) has TWO real branches, and modelling only one certifies a
@@ -251,49 +309,9 @@ func (db *SimDB) commit(tx *simTxn) error {
 	if unknown && !applied {
 		// The commit never reached the proxy: nothing is written, no version is consumed, and
 		// — as on every error return — the handle is untouched.
-		return fdb.Error{Code: 1021}
+		return true, fdb.Error{Code: 1021}
 	}
-
-	// The commit version is the later of "one past the last commit" and the clock's version, so
-	// versions track elapsed simulated time while staying STRICTLY increasing: when the clock has
-	// not moved (or there is none) successive commits still step by one, and when it has, the
-	// jump is exactly the elapsed microseconds. This is the master's rule — it advances the
-	// version with time and hands out the next one on demand.
-	cv := db.lastVersion + 1
-	if c := db.clockVersion(); c > cv {
-		cv = c
-	}
-	wcr := db.applyMutations(tx, cv)
-	db.recentWrites = append(db.recentWrites, committedWrites{version: cv, ranges: wcr})
-	db.lastVersion = cv
-
-	if unknown {
-		// The mutations are durable but the OUTCOME IS UNKNOWN TO THE CLIENT, so the handle
-		// must NOT be advanced into the committed state. The client only sets hasCommitted on
-		// the success path (client/transaction.go:1908-1925) and runs postCommitReset there
-		// too. Marking the handle committed here had three consequences, each of which lets
-		// SimFDB certify a wrong verdict:
-		//
-		//   - GetCommittedVersion/GetVersionstamp succeed after 1021. On a real client they
-		//     raise used_during_commit(2017), because there IS no known committed version.
-		//   - postCommitReset nils the buffer, so a re-Commit() after 1021 hits the
-		//     "committed && empty buffer" idempotent-no-op arm and returns SUCCESS having
-		//     written nothing. An explicit-transaction COMMIT retry — the RFC-198 path — lands
-		//     exactly there and silently loses the whole transaction.
-		//   - The read version and conflict ranges are dropped, so a retry on the same handle
-		//     resolves against reads it no longer remembers.
-		//
-		// Leaving the handle alone means a re-Commit re-sends the same buffer, which is what a
-		// real retry does — and what makes the applied branch's DOUBLE APPLY observable, the
-		// whole point of the non-idempotent-Add surface.
-		return fdb.Error{Code: 1021}
-	}
-
-	tx.committed = true
-	tx.committedVersion = cv
-	tx.versionstamp = versionstampBytes(cv, 0)
-	tx.postCommitReset()
-	return nil
+	return unknown, nil
 }
 
 // applyMutations applies tx's buffered writes to the store at commit version cv, in issue
