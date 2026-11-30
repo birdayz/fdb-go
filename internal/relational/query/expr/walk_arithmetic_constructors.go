@@ -177,11 +177,10 @@ func (r *Resolver) walkArrayConstructor(ac antlrgen.IArrayConstructorContext, al
 		vt := v.Type()
 		if elemType == nil {
 			elemType = vt
-		} else if elemType = values.MaximumType(elemType, vt); elemType == nil {
-			// Java: SemanticException.check(resolvedType != null,
-			// INCOMPATIBLE_TYPE) → relational CANNOT_CONVERT_TYPE.
-			return nil, api.NewErrorf(api.ErrCodeCannotConvertType,
-				"could not resolve a common element type for the array literal")
+		} else if next := values.MaximumType(elemType, vt); next != nil {
+			elemType = next
+		} else {
+			return nil, arrayElementTypeError(elemType, vt)
 		}
 		children = append(children, v)
 	}
@@ -220,11 +219,30 @@ func (r *Resolver) walkArrayConstructor(ac antlrgen.IArrayConstructorContext, al
 // VerifyException to INTERNAL_ERROR).
 func refuseUntypedEmptyArrayElement(children []values.Value) error {
 	for _, c := range children {
-		if ct := c.Type(); ct != nil && ct.Code() == values.TypeCodeNone {
-			return api.NewError(api.ErrCodeInternalError, "an untyped empty array cannot be an element of an array literal")
+		if isNoneType(c.Type()) {
+			return untypedEmptyArrayElementError()
 		}
 	}
 	return nil
+}
+
+// arrayElementTypeError is the refusal of two element types with no common
+// type. Java's Type.maximumType verifies that neither side is unresolved
+// (Verify on None.isUnresolved()), so a pair with the untyped empty array `[]`
+// beside a non-array element (`[[], 1]`, `[1, []]`) is INTERNAL_ERROR (XX000);
+// any other pair is SemanticException INCOMPATIBLE_TYPE, CANNOT_CONVERT_TYPE.
+func arrayElementTypeError(a, b values.Type) error {
+	if isNoneType(a) || isNoneType(b) {
+		return untypedEmptyArrayElementError()
+	}
+	return api.NewErrorf(api.ErrCodeCannotConvertType,
+		"could not resolve a common element type for the array literal")
+}
+
+func isNoneType(t values.Type) bool { return t != nil && t.Code() == values.TypeCodeNone }
+
+func untypedEmptyArrayElementError() error {
+	return api.NewError(api.ErrCodeInternalError, "an untyped empty array cannot be an element of an array literal")
 }
 
 // walkRecordConstructorInner resolves a record constructor in EXPRESSION

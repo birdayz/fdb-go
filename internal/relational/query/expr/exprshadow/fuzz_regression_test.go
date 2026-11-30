@@ -36,7 +36,10 @@ func TestFuzzFoundOperandPredicateOfAOneFieldTable(t *testing.T) {
 // INTERNAL_ERROR (XX000) now, the same from each.
 func TestFuzzFoundArrayOfUntypedEmptyArrays(t *testing.T) {
 	withHarness(t)
-	shapes := []string{"SELECT [[]] FROM users", "SELECT [[], []] FROM users", "SELECT [[], [1]] FROM users", "SELECT [[1], []] FROM users"}
+	shapes := []string{
+		"SELECT [[]] FROM users", "SELECT [[], []] FROM users", "SELECT [[], [1]] FROM users", "SELECT [[1], []] FROM users",
+		"SELECT [[], 1] FROM users", "SELECT [1, []] FROM users", "SELECT [[], 'a'] FROM users",
+	}
 	for _, sql := range shapes {
 		r := newResolver(t)
 		_, err := r.WalkExpression(firstExpr(t, sql))

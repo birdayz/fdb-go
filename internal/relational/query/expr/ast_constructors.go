@@ -116,9 +116,10 @@ func (r *Resolver) walkArrayConstructorAST(ac *ast.ArrayConstructorExpr, mode wa
 		vt := v.Type()
 		if elemType == nil {
 			elemType = vt
-		} else if elemType = values.MaximumType(elemType, vt); elemType == nil {
-			return nil, api.NewErrorf(api.ErrCodeCannotConvertType,
-				"could not resolve a common element type for the array literal")
+		} else if next := values.MaximumType(elemType, vt); next != nil {
+			elemType = next
+		} else {
+			return nil, arrayElementTypeError(elemType, vt)
 		}
 		children = append(children, v)
 	}

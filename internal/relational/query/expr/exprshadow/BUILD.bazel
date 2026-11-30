@@ -36,6 +36,10 @@ go_library(
 
 go_test(
     name = "exprshadow_test",
+    # The fuzz differential over the yamsql corpus runs serially; under -race it
+    # takes minutes (163s measured on a 24-core host), past a moderate budget on
+    # the 4-vCPU race runner.
+    size = "large",
     srcs = [
         "bindings_test.go",
         "bridge_test.go",
