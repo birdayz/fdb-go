@@ -69,7 +69,9 @@ type RecordContextConfig struct {
 // be rejected here. Validation happens at config time, as in Java, so a bad tag
 // fails before any transaction is opened rather than mid-commit.
 const (
-	MaxRecordContextTags   = 5
+	// MaxRecordContextTags is the maximum number of distinct transaction tags permitted on a RecordContextConfig.
+	MaxRecordContextTags = 5
+	// MaxRecordContextTagLen is the maximum length of a transaction tag in UTF-16 code units.
 	MaxRecordContextTagLen = 16
 )
 

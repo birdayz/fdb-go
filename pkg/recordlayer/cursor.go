@@ -379,6 +379,7 @@ func FromListWithContinuation[T any](items []T, continuation []byte) RecordCurso
 	return &listCursor[T]{items: items, pos: start}
 }
 
+// ListCursorContinuation encodes a 0-based slice cursor position as a 4-byte big-endian continuation.
 func ListCursorContinuation(pos int) []byte {
 	return []byte{byte(pos >> 24), byte(pos >> 16), byte(pos >> 8), byte(pos)}
 }

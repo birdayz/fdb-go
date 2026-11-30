@@ -458,8 +458,11 @@ type TimeWindowLeaderboardWindowUpdate struct {
 type TimeWindowRebuild int
 
 const (
-	TimeWindowRebuildNever                TimeWindowRebuild = 0
-	TimeWindowRebuildAlways               TimeWindowRebuild = 1
+	// TimeWindowRebuildNever disables rebuilding the index when time windows change.
+	TimeWindowRebuildNever TimeWindowRebuild = 0
+	// TimeWindowRebuildAlways forces rebuilding the index whenever windows are updated.
+	TimeWindowRebuildAlways TimeWindowRebuild = 1
+	// TimeWindowRebuildIfOverlappingChanged rebuilds the index only when overlapping time windows changed.
 	TimeWindowRebuildIfOverlappingChanged TimeWindowRebuild = 2
 )
 

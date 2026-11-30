@@ -49,8 +49,9 @@ const (
 	// Java equivalent: SERIALIZABLE
 	IsolationLevelSerializable
 
-	// Legacy aliases for backwards compatibility
-	SnapshotIsolation     = IsolationLevelSnapshot
+	// SnapshotIsolation is a legacy alias for IsolationLevelSnapshot.
+	SnapshotIsolation = IsolationLevelSnapshot
+	// SerializableIsolation is a legacy alias for IsolationLevelSerializable.
 	SerializableIsolation = IsolationLevelSerializable
 )
 
@@ -200,6 +201,7 @@ type ExecuteProperties struct {
 	DryRun bool
 }
 
+// DefaultMaterializationLimit is the default maximum number of rows an operator may buffer in memory.
 const DefaultMaterializationLimit = 100_000
 
 // DefaultExecuteProperties returns properties with sensible defaults. Mints a

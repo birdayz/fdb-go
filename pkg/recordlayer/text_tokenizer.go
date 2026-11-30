@@ -111,7 +111,10 @@ type TextTokenizerFactory = textcmp.TextTokenizerFactory
 // DefaultTextTokenizerFactory creates DefaultTextTokenizer instances.
 type DefaultTextTokenizerFactory struct{}
 
+// Name returns DefaultTextTokenizerName ("default").
 func (f *DefaultTextTokenizerFactory) Name() string { return DefaultTextTokenizerName }
+
+// GetTokenizer returns the singleton DefaultTextTokenizer instance.
 func (f *DefaultTextTokenizerFactory) GetTokenizer() TextTokenizer {
 	return defaultTextTokenizerInstance
 }

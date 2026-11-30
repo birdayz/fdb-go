@@ -21,8 +21,10 @@ type IllegalArgumentError struct {
 	Cause   error
 }
 
+// Error returns the illegal argument error message.
 func (e *IllegalArgumentError) Error() string { return e.Message }
 
+// Unwrap returns the underlying cause error.
 func (e *IllegalArgumentError) Unwrap() error { return e.Cause }
 
 // IllegalStateError is Java's IllegalStateException.
@@ -30,6 +32,7 @@ type IllegalStateError struct {
 	Message string
 }
 
+// Error returns the illegal state error message.
 func (e *IllegalStateError) Error() string { return e.Message }
 
 // convertJavaNumError wraps *javanum.IllegalArgumentError and

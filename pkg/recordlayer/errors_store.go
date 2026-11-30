@@ -19,20 +19,24 @@ import (
 // Matches Java's com.apple.foundationdb.record.provider.foundationdb.RecordStoreAlreadyExistsException.
 type RecordStoreAlreadyExistsError struct{}
 
+// Error implements the error interface.
 func (e *RecordStoreAlreadyExistsError) Error() string {
 	return "record store already exists"
 }
 
+// JavaRecordCoreException marks RecordStoreAlreadyExistsError as a Java RecordCoreException.
 func (*RecordStoreAlreadyExistsError) JavaRecordCoreException() {}
 
 // RecordStoreDoesNotExistError is returned when attempting to open a store that does not exist.
 // Matches Java's com.apple.foundationdb.record.provider.foundationdb.RecordStoreDoesNotExistException.
 type RecordStoreDoesNotExistError struct{}
 
+// Error implements the error interface.
 func (e *RecordStoreDoesNotExistError) Error() string {
 	return "record store does not exist"
 }
 
+// JavaRecordCoreException marks RecordStoreDoesNotExistError as a Java RecordCoreException.
 func (*RecordStoreDoesNotExistError) JavaRecordCoreException() {}
 
 // RecordStoreNoInfoButNotEmptyError is returned when a store subspace has data
@@ -42,6 +46,7 @@ type RecordStoreNoInfoButNotEmptyError struct {
 	FirstKey []byte // First key found in the subspace (Java's LogMessageKeys.KEY)
 }
 
+// Error implements the error interface, including the first key if present.
 func (e *RecordStoreNoInfoButNotEmptyError) Error() string {
 	if e.FirstKey != nil {
 		return fmt.Sprintf("record store has no info but is not empty (first key: %x)", e.FirstKey)
@@ -49,6 +54,7 @@ func (e *RecordStoreNoInfoButNotEmptyError) Error() string {
 	return "record store has no info but is not empty"
 }
 
+// JavaRecordCoreException marks RecordStoreNoInfoButNotEmptyError as a Java RecordCoreException.
 func (*RecordStoreNoInfoButNotEmptyError) JavaRecordCoreException() {}
 
 // RecordStoreStateNotLoadedError is returned when store operations are called
@@ -56,10 +62,12 @@ func (*RecordStoreNoInfoButNotEmptyError) JavaRecordCoreException() {}
 // Matches Java's com.apple.foundationdb.record.provider.foundationdb.UninitializedRecordStoreException.
 type RecordStoreStateNotLoadedError struct{}
 
+// Error implements the error interface.
 func (e *RecordStoreStateNotLoadedError) Error() string {
 	return "record store state not loaded"
 }
 
+// JavaRecordCoreException marks RecordStoreStateNotLoadedError as a Java RecordCoreException.
 func (*RecordStoreStateNotLoadedError) JavaRecordCoreException() {}
 
 // StoreIsLockedForRecordUpdatesError is returned when attempting to modify records
@@ -70,10 +78,12 @@ type StoreIsLockedForRecordUpdatesError struct {
 	Timestamp int64
 }
 
+// Error returns a message describing the record-update lock reason and timestamp.
 func (e *StoreIsLockedForRecordUpdatesError) Error() string {
 	return fmt.Sprintf("Record Store is locked for record updates: %s (timestamp: %d)", e.Reason, e.Timestamp)
 }
 
+// JavaRecordCoreException marks StoreIsLockedForRecordUpdatesError as a RecordCoreException.
 func (*StoreIsLockedForRecordUpdatesError) JavaRecordCoreException() {}
 
 // StoreIsFullyLockedError is returned when attempting to open a store with
@@ -84,10 +94,12 @@ type StoreIsFullyLockedError struct {
 	Timestamp int64
 }
 
+// Error returns a message describing the full-store lock reason and timestamp.
 func (e *StoreIsFullyLockedError) Error() string {
 	return fmt.Sprintf("Record Store is fully locked and cannot be opened: %s (timestamp: %d)", e.Reason, e.Timestamp)
 }
 
+// JavaRecordCoreException marks StoreIsFullyLockedError as a RecordCoreException.
 func (*StoreIsFullyLockedError) JavaRecordCoreException() {}
 
 // UnknownStoreLockStateError is returned when a store has an unrecognized lock state
@@ -105,10 +117,12 @@ type UnknownStoreLockStateError struct {
 	UnknownFields []byte
 }
 
+// Error returns a message reporting the unrecognized store lock state value.
 func (e *UnknownStoreLockStateError) Error() string {
 	return fmt.Sprintf("Store has unknown lock state: %d", e.LockStateValue)
 }
 
+// JavaRecordCoreException marks UnknownStoreLockStateError as a RecordCoreException.
 func (*UnknownStoreLockStateError) JavaRecordCoreException() {}
 
 // formatVersionCacheableState is the minimum format version required for
@@ -123,10 +137,12 @@ type StaleMetaDataVersionError struct {
 	StoredVersion int
 }
 
+// Error returns a message reporting the local and stored metadata versions.
 func (e *StaleMetaDataVersionError) Error() string {
 	return fmt.Sprintf("local meta-data has stale version: local %d, stored %d", e.LocalVersion, e.StoredVersion)
 }
 
+// JavaRecordCoreException marks StaleMetaDataVersionError as a RecordCoreException.
 func (*StaleMetaDataVersionError) JavaRecordCoreException() {}
 
 // LegacyKeySpacePrefixError refuses a silent switch from an earlier Go path.
@@ -135,6 +151,7 @@ type LegacyKeySpacePrefixError struct {
 	FlatPrefix   []byte
 }
 
+// Error returns a message identifying the non-empty legacy prefix and the flat prefix.
 func (e *LegacyKeySpacePrefixError) Error() string {
 	return fmt.Sprintf("legacy nested KeySpace prefix %x still contains data; explicit legacy access or cutover to %x required", e.LegacyPrefix, e.FlatPrefix)
 }
@@ -150,10 +167,12 @@ type RecordAlreadyExistsError struct {
 	PrimaryKey any // tuple.Tuple, but using any to avoid import cycle
 }
 
+// Error returns the error message.
 func (e *RecordAlreadyExistsError) Error() string {
 	return e.Message
 }
 
+// JavaRecordCoreException marks this error as a Java RecordCoreException equivalent.
 func (*RecordAlreadyExistsError) JavaRecordCoreException() {}
 
 // RecordDoesNotExistError is returned when attempting to update a record that does not exist.
@@ -167,10 +186,12 @@ type RecordDoesNotExistError struct {
 	PrimaryKey any // tuple.Tuple, but using any to avoid import cycle
 }
 
+// Error returns the error message.
 func (e *RecordDoesNotExistError) Error() string {
 	return e.Message
 }
 
+// JavaRecordCoreException marks this error as a Java RecordCoreException equivalent.
 func (*RecordDoesNotExistError) JavaRecordCoreException() {}
 
 // RecordTypeChangedError is returned when attempting to update a record but its type has changed.
@@ -186,10 +207,12 @@ type RecordTypeChangedError struct {
 	ExpectedType string
 }
 
+// Error returns the error message.
 func (e *RecordTypeChangedError) Error() string {
 	return e.Message
 }
 
+// JavaRecordCoreException marks this error as a Java RecordCoreException equivalent.
 func (*RecordTypeChangedError) JavaRecordCoreException() {}
 
 // FoundSplitOutOfOrderError is raised when a split record's segments are present
@@ -212,11 +235,13 @@ type FoundSplitOutOfOrderError struct {
 	KeyTuple tuple.Tuple // LogMessageKeys.KEY_TUPLE — the key whose suffix broke the sequence
 }
 
+// Error implements the error interface, formatting the expected and found split indexes and key tuple.
 func (e *FoundSplitOutOfOrderError) Error() string {
 	return fmt.Sprintf("Split record segments out of order (split_expected=%d, split_found=%d, key_tuple=%v)",
 		e.Expected, e.Found, e.KeyTuple)
 }
 
+// JavaRecordCoreException marks FoundSplitOutOfOrderError as a Java RecordCoreException.
 func (*FoundSplitOutOfOrderError) JavaRecordCoreException() {}
 
 // Unwrap reports this as storage corruption. Java's exception IS a
@@ -251,11 +276,13 @@ type FoundSplitWithoutStartError struct {
 	KeyTuple  tuple.Tuple // LogMessageKeys.KEY_TUPLE
 }
 
+// Error implements the error interface, formatting the next split index, scan direction, and key tuple.
 func (e *FoundSplitWithoutStartError) Error() string {
 	return fmt.Sprintf("Found split record without start (next_index=%d, reverse=%t, key_tuple=%v)",
 		e.NextIndex, e.Reverse, e.KeyTuple)
 }
 
+// JavaRecordCoreException marks FoundSplitWithoutStartError as a Java RecordCoreException.
 func (*FoundSplitWithoutStartError) JavaRecordCoreException() {}
 
 // PartlyBuiltError is returned when an OnlineIndexer encounters an index that was
@@ -278,11 +305,13 @@ type PartlyBuiltError struct {
 	IndexVersion int
 }
 
+// Error implements the error interface, formatting the index name, message, and saved/expected stamps.
 func (e *PartlyBuiltError) Error() string {
 	return fmt.Sprintf("index %q: %s (saved=%s, expected=%s)",
 		e.IndexName, e.Message, e.SavedStamp, e.ExpectedStamp)
 }
 
+// JavaRecordCoreException marks PartlyBuiltError as a Java RecordCoreException.
 func (*PartlyBuiltError) JavaRecordCoreException() {}
 
 // IncompleteVersionstampError is returned when a tuple carrying an INCOMPLETE
@@ -306,6 +335,7 @@ type IncompleteVersionstampError struct {
 	Context string
 }
 
+// Error implements the error interface, prefixing Context when non-empty.
 func (e *IncompleteVersionstampError) Error() string {
 	const msg = "Incomplete Versionstamp included in vanilla tuple pack"
 	if e.Context == "" {
@@ -329,6 +359,7 @@ type RecordCountKeySizeMismatchError struct {
 	ValueSize     int
 }
 
+// Error implements the error interface, reporting the key column size and value size.
 func (e *RecordCountKeySizeMismatchError) Error() string {
 	return fmt.Sprintf("key and value are not the same size: keyColumnSize=%d, valueSize=%d",
 		e.KeyColumnSize, e.ValueSize)
@@ -337,6 +368,7 @@ func (e *RecordCountKeySizeMismatchError) Error() string {
 // LocatableResolverLockedError is Java's LocatableResolverLockedException.
 type LocatableResolverLockedError struct{ Message string }
 
+// Error implements the error interface.
 func (e *LocatableResolverLockedError) Error() string { return e.Message }
 
 // UnknownOrElseCursorStateError is returned when an OrElse continuation carries a
@@ -344,8 +376,10 @@ func (e *LocatableResolverLockedError) Error() string { return e.Message }
 // OrElseCursor.UnknownOrElseCursorStateException.
 type UnknownOrElseCursorStateError struct{}
 
+// Error implements the error interface.
 func (e *UnknownOrElseCursorStateError) Error() string {
 	return "unknown state for OrElseCursor"
 }
 
+// JavaRecordCoreException marks UnknownOrElseCursorStateError as a Java RecordCoreException.
 func (*UnknownOrElseCursorStateError) JavaRecordCoreException() {}

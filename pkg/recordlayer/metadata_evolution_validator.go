@@ -70,36 +70,43 @@ func DefaultMetaDataEvolutionValidator() *MetaDataEvolutionValidator {
 	return &MetaDataEvolutionValidator{}
 }
 
+// SetAllowNoVersionChange configures whether metadata evolution without a version increase is allowed and returns the builder.
 func (b *MetaDataEvolutionValidatorBuilder) SetAllowNoVersionChange(v bool) *MetaDataEvolutionValidatorBuilder {
 	b.v.allowNoVersionChange = v
 	return b
 }
 
+// SetAllowIndexRebuilds configures whether evolutions that rebuild existing indexes are allowed and returns the builder.
 func (b *MetaDataEvolutionValidatorBuilder) SetAllowIndexRebuilds(v bool) *MetaDataEvolutionValidatorBuilder {
 	b.v.allowIndexRebuilds = v
 	return b
 }
 
+// SetAllowUnsplitToSplit configures whether enabling split-long-records on an unsplit store is allowed and returns the builder.
 func (b *MetaDataEvolutionValidatorBuilder) SetAllowUnsplitToSplit(v bool) *MetaDataEvolutionValidatorBuilder {
 	b.v.allowUnsplitToSplit = v
 	return b
 }
 
+// SetDisallowTypeRenames configures whether renaming record types across versions is disallowed and returns the builder.
 func (b *MetaDataEvolutionValidatorBuilder) SetDisallowTypeRenames(v bool) *MetaDataEvolutionValidatorBuilder {
 	b.v.disallowTypeRenames = v
 	return b
 }
 
+// SetAllowOlderFormerIndexAddedVersion configures whether former indexes with an older added version are allowed and returns the builder.
 func (b *MetaDataEvolutionValidatorBuilder) SetAllowOlderFormerIndexAddedVersion(v bool) *MetaDataEvolutionValidatorBuilder {
 	b.v.allowOlderFormerIndexAddedVersion = v
 	return b
 }
 
+// SetAllowMissingFormerIndexNames configures whether a replacing former index may omit its former name and returns the builder.
 func (b *MetaDataEvolutionValidatorBuilder) SetAllowMissingFormerIndexNames(v bool) *MetaDataEvolutionValidatorBuilder {
 	b.v.allowMissingFormerIndexNames = v
 	return b
 }
 
+// SetAllowNoSinceVersion configures whether new record types without a since version are allowed and returns the builder.
 func (b *MetaDataEvolutionValidatorBuilder) SetAllowNoSinceVersion(v bool) *MetaDataEvolutionValidatorBuilder {
 	b.v.allowNoSinceVersion = v
 	return b
@@ -154,6 +161,7 @@ func (v *MetaDataEvolutionValidator) AsBuilder() *MetaDataEvolutionValidatorBuil
 	return &MetaDataEvolutionValidatorBuilder{v: copy}
 }
 
+// Build returns a new MetaDataEvolutionValidator configured with the builder's options.
 func (b *MetaDataEvolutionValidatorBuilder) Build() *MetaDataEvolutionValidator {
 	v := b.v
 	v.ignoredIndexOptions = maps.Clone(b.v.ignoredIndexOptions)

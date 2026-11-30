@@ -117,9 +117,13 @@ type RecordCoreError struct {
 	Cause       error
 }
 
+// Error implements the error interface.
 func (e *RecordCoreError) Error() string { return e.Message }
+
+// Unwrap returns the underlying cause error.
 func (e *RecordCoreError) Unwrap() error { return e.Cause }
 
+// JavaRecordCoreException marks RecordCoreError as a Java RecordCoreException.
 func (*RecordCoreError) JavaRecordCoreException() {}
 
 // RecordCoreInternalError reports an internal invariant violation, matching
@@ -128,8 +132,10 @@ type RecordCoreInternalError struct {
 	Message string
 }
 
+// Error implements the error interface.
 func (e *RecordCoreInternalError) Error() string { return e.Message }
 
+// JavaRecordCoreException marks RecordCoreInternalError as a Java RecordCoreException.
 func (*RecordCoreInternalError) JavaRecordCoreException() {}
 
 // RecordCoreStorageError signals storage-level corruption detected while
@@ -158,6 +164,7 @@ type RecordCoreStorageError struct {
 	Cause         error       // the exception's cause, e.g. the store header's parse error
 }
 
+// Error implements the error interface, formatting the message and attached storage diagnostics.
 func (e *RecordCoreStorageError) Error() string {
 	if e.Cause != nil && e.KeyTuple == nil && e.IndexName == "" {
 		return fmt.Sprintf("%s: %v", e.Message, e.Cause)
@@ -176,6 +183,7 @@ func (e *RecordCoreStorageError) Error() string {
 		e.Message, e.IndexName, e.PrimaryKey, e.IndexKey)
 }
 
+// JavaRecordCoreException marks RecordCoreStorageError as a Java RecordCoreException.
 func (*RecordCoreStorageError) JavaRecordCoreException() {}
 
 // Unwrap returns the cause.
@@ -189,8 +197,10 @@ func (e *RecordCoreStorageError) Unwrap() error { return e.Cause }
 // commits. errors.As finds it as itself and as a *RecordCoreStorageError.
 type RecordContextNotActiveError struct{ Message string }
 
+// Error implements the error interface.
 func (e *RecordContextNotActiveError) Error() string { return e.Message }
 
+// JavaRecordCoreException marks RecordContextNotActiveError as a Java RecordCoreException.
 func (*RecordContextNotActiveError) JavaRecordCoreException() {}
 
 // Unwrap exposes the RecordCoreStorageException superclass.
@@ -271,6 +281,7 @@ func (e *RecordCoreArgumentError) Error() string {
 	return msg
 }
 
+// JavaRecordCoreException marks this error as a Java RecordCoreException equivalent.
 func (*RecordCoreArgumentError) JavaRecordCoreException() {}
 
 // RecordCoreRetriableTransactionError is Java's
@@ -281,32 +292,39 @@ type RecordCoreRetriableTransactionError struct {
 	Cause   error
 }
 
+// Error implements the error interface.
 func (e *RecordCoreRetriableTransactionError) Error() string { return e.Message }
 
+// Unwrap returns the underlying cause error.
 func (e *RecordCoreRetriableTransactionError) Unwrap() error { return e.Cause }
 
+// JavaRecordCoreException marks RecordCoreRetriableTransactionError as a Java RecordCoreException.
 func (*RecordCoreRetriableTransactionError) JavaRecordCoreException() {}
 
 // UnsupportedOperationError corresponds to Java's UnsupportedOperationException.
 type UnsupportedOperationError struct{ Message string }
 
+// Error implements the error interface.
 func (e *UnsupportedOperationError) Error() string { return e.Message }
 
 // ClassCastError corresponds to Java's ClassCastException, e.g. a vector
 // index reading a value column that is not bytes (Tuple.getBytes).
 type ClassCastError struct{ Message string }
 
+// Error implements the error interface.
 func (e *ClassCastError) Error() string { return e.Message }
 
 // IndexOutOfBoundsError corresponds to Java's IndexOutOfBoundsException, e.g.
 // a vector index entry without a value column or with an unknown vector type.
 type IndexOutOfBoundsError struct{ Message string }
 
+// Error implements the error interface.
 func (e *IndexOutOfBoundsError) Error() string { return e.Message }
 
 // NoSuchElementError is Java's NoSuchElementException.
 type NoSuchElementError struct{ Message string }
 
+// Error implements the error interface.
 func (e *NoSuchElementError) Error() string { return e.Message }
 
 // NumberFormatError is Java's NumberFormatException, raised by
@@ -350,13 +368,16 @@ type TagValidationError struct {
 	Tag string
 }
 
+// Error returns the tag validation error message.
 func (e *TagValidationError) Error() string { return e.Message }
 
 // RunnerClosedError corresponds to FDBDatabaseRunner.RunnerClosed.
 type RunnerClosedError struct{}
 
+// Error returns the runner-closed error message.
 func (*RunnerClosedError) Error() string { return "runner is closed" }
 
+// JavaRecordCoreException marks this error as a Java RecordCoreException equivalent.
 func (*RunnerClosedError) JavaRecordCoreException() {}
 
 // BackendCapabilityError is returned when an operation is not supported on the
@@ -371,6 +392,7 @@ type BackendCapabilityError struct {
 	Op string // the unavailable operation, e.g. "CreateTransaction"
 }
 
+// Error returns a message describing the unsupported backend operation.
 func (e *BackendCapabilityError) Error() string {
 	return fmt.Sprintf("recordlayer: %s is not supported on this fdb backend "+
 		"(pure-Go-only; the libfdb_c escape hatch covers the Run/RunRead path)", e.Op)
@@ -384,6 +406,7 @@ type TransactionSizeExceededError struct {
 	LimitBytes   int64
 }
 
+// Error returns a message reporting the current and maximum transaction byte sizes.
 func (e *TransactionSizeExceededError) Error() string {
 	return fmt.Sprintf("transaction size %d bytes exceeds limit %d bytes", e.CurrentBytes, e.LimitBytes)
 }
@@ -403,6 +426,7 @@ type MemoryLimitExceededError struct {
 	Limit int64
 }
 
+// Error returns the formatted statement memory budget exceeded message.
 func (e *MemoryLimitExceededError) Error() string {
 	return fmt.Sprintf("statement memory budget exceeded: %d bytes buffered exceeds limit %d bytes", e.Used, e.Limit)
 }
@@ -414,10 +438,12 @@ type TimeLimitExceededError struct {
 	Elapsed   time.Duration
 }
 
+// Error returns a message reporting the configured time limit and elapsed duration.
 func (e *TimeLimitExceededError) Error() string {
 	return fmt.Sprintf("online indexer time limit exceeded: limit=%v, elapsed=%v", e.TimeLimit, e.Elapsed)
 }
 
+// JavaRecordCoreException marks TimeLimitExceededError as a RecordCoreException.
 func (*TimeLimitExceededError) JavaRecordCoreException() {}
 
 // ScanLimitReachedError is returned by a leaf cursor when it hits a
@@ -433,6 +459,7 @@ type ScanLimitReachedError struct {
 	Reason NoNextReason
 }
 
+// Error implements the error interface, describing which scan limit was exceeded.
 func (e *ScanLimitReachedError) Error() string {
 	switch e.Reason {
 	case ByteLimitReached:
@@ -444,4 +471,5 @@ func (e *ScanLimitReachedError) Error() string {
 	}
 }
 
+// JavaRecordCoreException marks ScanLimitReachedError as a Java RecordCoreException.
 func (*ScanLimitReachedError) JavaRecordCoreException() {}

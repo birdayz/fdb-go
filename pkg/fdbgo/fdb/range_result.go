@@ -17,6 +17,7 @@ type RangeMaterializationLimitError struct {
 	Cause        error
 }
 
+// Error returns a message describing the exceeded byte ceiling and any underlying cause.
 func (e *RangeMaterializationLimitError) Error() string {
 	msg := fmt.Sprintf("fdbgo: GetRange materialized %d bytes, exceeding the configured WithRangeByteCeiling of %d bytes; use Iterator() for large/unbounded scans",
 		e.ReachedBytes, e.LimitBytes)
@@ -49,9 +50,13 @@ type RangeResult interface {
 // for the same backend-substitution reason as RangeResult (RFC-109). Returned key and
 // value bytes are owned by the caller and are never reused by the iterator.
 type RangeIterator interface {
+	// Advance moves to the next key-value pair and reports whether one is available.
 	Advance() bool
+	// Get returns the current key-value pair or any error encountered while advancing.
 	Get() (KeyValue, error)
+	// MustGet returns the current key-value pair or panics on error.
 	MustGet() KeyValue
+	// SetTraceLog installs a callback invoked after each batch fetch for diagnostics.
 	SetTraceLog(fn func(iteration, requested, returned int, more bool, err error))
 }
 

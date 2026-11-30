@@ -16,6 +16,7 @@ type Error struct {
 	Code int
 }
 
+// Error returns a formatted description and numeric code for the FoundationDB error.
 func (e Error) Error() string {
 	if desc, ok := errorDescriptions[e.Code]; ok {
 		return fmt.Sprintf("%s (%d)", desc, e.Code)

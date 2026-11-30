@@ -56,37 +56,44 @@ func NewKeyStoreSerializationKeyManagerBuilder() *KeyStoreSerializationKeyManage
 	return &KeyStoreSerializationKeyManagerBuilder{cipherName: DefaultCipher}
 }
 
+// SetKeyStoreFileName sets the path to the key store file and returns the builder.
 func (b *KeyStoreSerializationKeyManagerBuilder) SetKeyStoreFileName(name string) *KeyStoreSerializationKeyManagerBuilder {
 	b.keyStoreFileName = name
 	return b
 }
 
+// SetKeyStorePassword sets the password used to open and verify the key store and returns the builder.
 func (b *KeyStoreSerializationKeyManagerBuilder) SetKeyStorePassword(p string) *KeyStoreSerializationKeyManagerBuilder {
 	b.keyStorePassword = &p
 	return b
 }
 
+// SetKeyEntryPassword sets the password used to decrypt secret key entries and returns the builder.
 func (b *KeyStoreSerializationKeyManagerBuilder) SetKeyEntryPassword(p string) *KeyStoreSerializationKeyManagerBuilder {
 	b.keyEntryPassword = &p
 	return b
 }
 
+// SetDefaultKeyEntryAlias sets the alias of the default serialization key entry and returns the builder.
 func (b *KeyStoreSerializationKeyManagerBuilder) SetDefaultKeyEntryAlias(a string) *KeyStoreSerializationKeyManagerBuilder {
 	b.defaultKeyEntryAlias = &a
 	return b
 }
 
+// SetKeyEntryAliases copies and sets the ordered list of key entry aliases indexed by key number and returns the builder.
 func (b *KeyStoreSerializationKeyManagerBuilder) SetKeyEntryAliases(aliases []string) *KeyStoreSerializationKeyManagerBuilder {
 	b.keyEntryAliases = append([]string(nil), aliases...)
 	b.keyEntryAliasesSet = true
 	return b
 }
 
+// SetCipherName sets the cipher transformation name reported for keys and returns the builder.
 func (b *KeyStoreSerializationKeyManagerBuilder) SetCipherName(name string) *KeyStoreSerializationKeyManagerBuilder {
 	b.cipherName = name
 	return b
 }
 
+// SetRandom sets the randomness source returned by GetRandom and returns the builder.
 func (b *KeyStoreSerializationKeyManagerBuilder) SetRandom(r io.Reader) *KeyStoreSerializationKeyManagerBuilder {
 	b.random = r
 	return b
@@ -154,6 +161,7 @@ func (b *KeyStoreSerializationKeyManagerBuilder) resolveAliases() ([]string, int
 	}
 }
 
+// GetSerializationKey returns the default key number for serializing new records.
 func (m *KeyStoreSerializationKeyManager) GetSerializationKey() int32 { return m.defaultKeyNumber }
 
 // GetKey is Java's getKey. A key that does not decrypt is Java's
@@ -207,6 +215,8 @@ func (m *KeyStoreSerializationKeyManager) secretKey(keyNumber int32) (rlcrypto.S
 	return k, nil
 }
 
+// GetCipher returns the configured cipher transformation name.
 func (m *KeyStoreSerializationKeyManager) GetCipher(int32) (string, error) { return m.cipherName, nil }
 
+// GetRandom returns the configured randomness reader, or nil if unset.
 func (m *KeyStoreSerializationKeyManager) GetRandom(int32) (io.Reader, error) { return m.random, nil }

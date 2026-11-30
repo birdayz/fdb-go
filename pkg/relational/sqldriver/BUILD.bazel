@@ -47,6 +47,7 @@ go_test(
         "dsn_transaction_timeout_fdb_test.go",
         "embedded_fdb_errors_test.go",
         "engine_test.go",
+        "example_test.go",
         "execution_stats_fdb_test.go",
         "execution_stats_retry_test.go",
         "main_test.go",
@@ -148,6 +149,14 @@ go_test(
         "//pkg/recordlayer",
         "@org_golang_google_protobuf//proto",
     ],
+)
+
+# Runnable godoc examples: no FDB, so they run in the fast lane (`just test`),
+# unlike sqldriver_test, which is tagged test-full as a whole.
+go_test(
+    name = "sqldriver_examples_test",
+    srcs = ["example_test.go"],
+    embed = [":sqldriver"],
 )
 
 # NewConnector and read_only over SimFDB: no Docker, so they run in the fast

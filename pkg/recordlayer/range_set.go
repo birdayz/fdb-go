@@ -15,10 +15,17 @@ var (
 )
 
 type (
-	RangeSet                   = rlcollections.RangeSet
-	RangeSetRange              = rlcollections.RangeSetRange
-	RangeSetEmptyKeyError      = rlcollections.RangeSetEmptyKeyError
-	RangeSetKeyTooLargeError   = rlcollections.RangeSetKeyTooLargeError
+	// RangeSet tracks ranges of completed work in an FDB subspace.
+	// See rlcollections.RangeSet.
+	RangeSet = rlcollections.RangeSet
+	// RangeSetRange represents a gap (missing range) as [Begin, End).
+	// See rlcollections.RangeSetRange.
+	RangeSetRange = rlcollections.RangeSetRange
+	// RangeSetEmptyKeyError is returned when a RangeSet operation receives an empty key.
+	RangeSetEmptyKeyError = rlcollections.RangeSetEmptyKeyError
+	// RangeSetKeyTooLargeError is returned when a key is >= \xff.
+	RangeSetKeyTooLargeError = rlcollections.RangeSetKeyTooLargeError
+	// RangeSetInvertedRangeError is returned when begin > end in a range operation.
 	RangeSetInvertedRangeError = rlcollections.RangeSetInvertedRangeError
 )
 

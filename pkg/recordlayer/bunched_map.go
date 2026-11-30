@@ -15,7 +15,11 @@ import (
 )
 
 type (
-	BunchedMap              = rlcollections.BunchedMap
+	// BunchedMap is a FoundationDB-backed map that bunches close keys together.
+	// See rlcollections.BunchedMap.
+	BunchedMap = rlcollections.BunchedMap
+	// BunchedMapIterator iterates over a single BunchedMap's entries.
+	// See rlcollections.BunchedMapIterator.
 	BunchedMapIterator      = rlcollections.BunchedMapIterator
 	subspaceSplitter        = rlcollections.SubspaceSplitter
 	textSubspaceSplitter    = rlcollections.TextSubspaceSplitter

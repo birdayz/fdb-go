@@ -26,6 +26,7 @@ const (
 	MappedResultGetRange MappedResultKind = 2
 )
 
+// String returns the human-readable name of k.
 func (k MappedResultKind) String() string {
 	switch k {
 	case MappedResultNone:
@@ -144,17 +145,24 @@ func ownedMappedKeyValues(rows []client.MappedKeyValue) []MappedKeyValue {
 
 // MappedRangeResult is a serializable mapped read over an exact primary range.
 type MappedRangeResult interface {
+	// GetSliceWithError materializes all mapped rows in the range into a slice.
 	GetSliceWithError() ([]MappedKeyValue, error)
+	// GetSliceOrPanic materializes all mapped rows in the range or panics on error.
 	GetSliceOrPanic() []MappedKeyValue
+	// Iterator returns a MappedRangeIterator for streaming mapped rows in batches.
 	Iterator() MappedRangeIterator
 }
 
 // MappedRangeIterator advances primary rows in scan order. Secondary range rows
 // always arrive forward. Returned bytes remain valid after subsequent batches.
 type MappedRangeIterator interface {
+	// Advance moves to the next mapped row and reports whether one is available.
 	Advance() bool
+	// Get returns the current mapped row or any error encountered while advancing.
 	Get() (MappedKeyValue, error)
+	// MustGet returns the current mapped row or panics on error.
 	MustGet() MappedKeyValue
+	// SetTraceLog installs a callback invoked after each batch fetch for diagnostics.
 	SetTraceLog(fn func(iteration, requested, returned int, more bool, err error))
 }
 

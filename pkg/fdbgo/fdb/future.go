@@ -10,8 +10,11 @@ import (
 // RawFuture represents the low-level readiness and cancellation contract
 // shared by FoundationDB futures.
 type RawFuture interface {
+	// BlockUntilReady blocks until the future completes or is cancelled.
 	BlockUntilReady()
+	// IsReady reports whether the future has completed without blocking.
 	IsReady() bool
+	// Cancel completes the future with operation_cancelled (1101) if it is not yet ready.
 	Cancel()
 }
 
@@ -67,7 +70,9 @@ func runFuture[T any](f *futureBase, val *T, fn func() (T, error)) {
 // FutureByteSlice represents the asynchronous result of a function that
 // returns a byte slice.
 type FutureByteSlice interface {
+	// Get blocks until the future is ready and returns the resulting byte slice or error.
 	Get() ([]byte, error)
+	// MustGet calls Get and panics if it returns a non-nil error.
 	MustGet() []byte
 	RawFuture
 }
@@ -212,7 +217,9 @@ func (f *pendingFutureByteSlice) Cancel() {
 // FutureNil represents the asynchronous result of a function that has no
 // return value.
 type FutureNil interface {
+	// Get blocks until the future is ready and returns any error.
 	Get() error
+	// MustGet calls Get and panics if it returns a non-nil error.
 	MustGet()
 	RawFuture
 }
@@ -265,7 +272,9 @@ func newFutureNilCancel(fn func() error, cancel func()) FutureNil {
 // FutureKey represents the asynchronous result of a function that returns
 // a Key.
 type FutureKey interface {
+	// Get blocks until the future is ready and returns the resulting Key or error.
 	Get() (Key, error)
+	// MustGet calls Get and panics if it returns a non-nil error.
 	MustGet() Key
 	RawFuture
 }
@@ -305,7 +314,9 @@ func newFutureKey(fn func() (Key, error)) FutureKey {
 // FutureInt64 represents the asynchronous result of a function that returns
 // an int64.
 type FutureInt64 interface {
+	// Get blocks until the future is ready and returns the resulting int64 or error.
 	Get() (int64, error)
+	// MustGet calls Get and panics if it returns a non-nil error.
 	MustGet() int64
 	RawFuture
 }
@@ -345,7 +356,9 @@ func newFutureInt64(fn func() (int64, error)) FutureInt64 {
 // FutureKeyArray represents the asynchronous result of a function that
 // returns an array of keys.
 type FutureKeyArray interface {
+	// Get blocks until the future is ready and returns the resulting key slice or error.
 	Get() ([]Key, error)
+	// MustGet calls Get and panics if it returns a non-nil error.
 	MustGet() []Key
 	RawFuture
 }
@@ -378,7 +391,9 @@ func newFutureKeyArray(fn func() ([]Key, error)) FutureKeyArray {
 // FutureStringSlice represents the asynchronous result of a function that
 // returns a slice of strings.
 type FutureStringSlice interface {
+	// Get blocks until the future is ready and returns the resulting string slice or error.
 	Get() ([]string, error)
+	// MustGet calls Get and panics if it returns a non-nil error.
 	MustGet() []string
 	RawFuture
 }

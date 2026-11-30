@@ -19,22 +19,35 @@ import (
 
 // Aggregate function name constants matching Java's FunctionNames.
 const (
-	FunctionNameCount        = "count"
+	// FunctionNameCount is the aggregate function name for counting records.
+	FunctionNameCount = "count"
+	// FunctionNameCountNotNull is the aggregate function name for counting non-null values.
 	FunctionNameCountNotNull = "count_not_null"
+	// FunctionNameCountUpdates is the aggregate function name for counting index updates.
 	FunctionNameCountUpdates = "count_updates"
-	FunctionNameSum          = "sum"
-	FunctionNameMinEver      = "min_ever"
-	FunctionNameMaxEver      = "max_ever"
-	FunctionNameMin          = "min"
-	FunctionNameMax          = "max"
+	// FunctionNameSum is the aggregate function name for summing values.
+	FunctionNameSum = "sum"
+	// FunctionNameMinEver is the aggregate function name for tracking the minimum value ever observed.
+	FunctionNameMinEver = "min_ever"
+	// FunctionNameMaxEver is the aggregate function name for tracking the maximum value ever observed.
+	FunctionNameMaxEver = "max_ever"
+	// FunctionNameMin is the aggregate function name for the minimum value.
+	FunctionNameMin = "min"
+	// FunctionNameMax is the aggregate function name for the maximum value.
+	FunctionNameMax = "max"
 
 	// RANK aggregate function names.
-	FunctionNameRankForScore         = "rank_for_score"
-	FunctionNameScoreForRank         = "score_for_rank"
-	FunctionNameScoreForRankElseSkip = "score_for_rank_else_skip"
-	FunctionNameCountDistinct        = "count_distinct"
 
-	// BITMAP_VALUE aggregate function name.
+	// FunctionNameRankForScore is the RANK aggregate function name for looking up a score's rank.
+	FunctionNameRankForScore = "rank_for_score"
+	// FunctionNameScoreForRank is the RANK aggregate function name for looking up the score at a rank.
+	FunctionNameScoreForRank = "score_for_rank"
+	// FunctionNameScoreForRankElseSkip is the RANK aggregate function name for looking up the score at a rank or returning a skip sentinel.
+	FunctionNameScoreForRankElseSkip = "score_for_rank_else_skip"
+	// FunctionNameCountDistinct is the RANK aggregate function name for counting distinct scores.
+	FunctionNameCountDistinct = "count_distinct"
+
+	// FunctionNameBitmapValue is the aggregate function name for BITMAP_VALUE indexes.
 	FunctionNameBitmapValue = "bitmap_value"
 )
 

@@ -314,6 +314,7 @@ go_test(
         "errors_java_class_test.go",
         "errors_test.go",
         "estimated_range_size_probe_test.go",
+        "example_test.go",
         "execute_state_test.go",
         "existence_test.go",
         "exotic_float_index_order_test.go",

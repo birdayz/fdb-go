@@ -20,6 +20,7 @@ func (k Key) String() string {
 // KeyConvertible can be converted to a FoundationDB Key.
 // All functions that address a specific key accept a KeyConvertible.
 type KeyConvertible interface {
+	// FDBKey returns the FoundationDB key representation.
 	FDBKey() Key
 }
 

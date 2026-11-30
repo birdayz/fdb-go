@@ -19,10 +19,12 @@ type UnsupportedFormatVersionError struct {
 	MaxVersion int32
 }
 
+// Error implements the error interface, formatting the unsupported version and maximum supported version.
 func (e *UnsupportedFormatVersionError) Error() string {
 	return fmt.Sprintf("unsupported format version %d (max supported: %d)", e.Version, e.MaxVersion)
 }
 
+// JavaRecordCoreException marks UnsupportedFormatVersionError as a Java RecordCoreException.
 func (*UnsupportedFormatVersionError) JavaRecordCoreException() {}
 
 // UnsupportedFeatureForFormatVersionError is returned when a version-gated store
@@ -42,11 +44,13 @@ type UnsupportedFeatureForFormatVersionError struct {
 	RequiredVersion int32
 }
 
+// Error implements the error interface, formatting the unsupported feature, current version, and required version.
 func (e *UnsupportedFeatureForFormatVersionError) Error() string {
 	return fmt.Sprintf("store does not support %s at format version %d (requires >= %d)",
 		e.Feature, e.Version, e.RequiredVersion)
 }
 
+// JavaRecordCoreException marks UnsupportedFeatureForFormatVersionError as a Java RecordCoreException.
 func (*UnsupportedFeatureForFormatVersionError) JavaRecordCoreException() {}
 
 // UnsupportedValueTypeError is the RecordCoreException Java's
@@ -58,10 +62,12 @@ type UnsupportedValueTypeError struct {
 	JavaClass string
 }
 
+// Error returns a message naming the unsupported Java class for the value.
 func (e *UnsupportedValueTypeError) Error() string {
 	return "Unsupported value type class " + e.JavaClass
 }
 
+// JavaRecordCoreException marks UnsupportedValueTypeError as a RecordCoreException.
 func (*UnsupportedValueTypeError) JavaRecordCoreException() {}
 
 // RecordSerializationError is Java's
@@ -90,6 +96,7 @@ type RecordSerializationError struct {
 	generalSecurity bool
 }
 
+// Error implements the error interface, formatting the message and underlying cause.
 func (e *RecordSerializationError) Error() string {
 	switch {
 	case e.Message != "" && e.Cause != nil:
@@ -100,8 +107,10 @@ func (e *RecordSerializationError) Error() string {
 	return fmt.Sprintf("failed to serialize record: %v", e.Cause)
 }
 
+// JavaRecordCoreException marks RecordSerializationError as a Java RecordCoreException.
 func (*RecordSerializationError) JavaRecordCoreException() {}
 
+// Unwrap returns the underlying serialization cause.
 func (e *RecordSerializationError) Unwrap() error {
 	return e.Cause
 }
@@ -120,6 +129,7 @@ type RecordSerializationValidationError struct {
 	Cause      error
 }
 
+// Error implements the error interface, formatting the message, record identity, and cause.
 func (e *RecordSerializationValidationError) Error() string {
 	msg := e.Message
 	if e.RecordType != "" {
@@ -131,8 +141,10 @@ func (e *RecordSerializationValidationError) Error() string {
 	return msg
 }
 
+// JavaRecordCoreException marks RecordSerializationValidationError as a Java RecordCoreException.
 func (*RecordSerializationValidationError) JavaRecordCoreException() {}
 
+// Unwrap returns the underlying validation cause.
 func (e *RecordSerializationValidationError) Unwrap() error {
 	return e.Cause
 }
@@ -144,6 +156,7 @@ type RecordDeserializationError struct {
 	Cause      error
 }
 
+// Error implements the error interface, formatting the primary key if present and underlying cause.
 func (e *RecordDeserializationError) Error() string {
 	if e.PrimaryKey != nil {
 		return fmt.Sprintf("failed to deserialize record %v: %v", e.PrimaryKey, e.Cause)
@@ -151,8 +164,10 @@ func (e *RecordDeserializationError) Error() string {
 	return fmt.Sprintf("failed to deserialize record: %v", e.Cause)
 }
 
+// JavaRecordCoreException marks RecordDeserializationError as a Java RecordCoreException.
 func (*RecordDeserializationError) JavaRecordCoreException() {}
 
+// Unwrap returns the underlying deserialization cause.
 func (e *RecordDeserializationError) Unwrap() error {
 	return e.Cause
 }
@@ -175,6 +190,7 @@ type ContinuationParseError struct {
 	Cause    error
 }
 
+// Error implements the error interface, formatting the message, raw continuation bytes, and cause.
 func (e *ContinuationParseError) Error() string {
 	msg := e.Message
 	if msg == "" {
@@ -183,8 +199,10 @@ func (e *ContinuationParseError) Error() string {
 	return fmt.Sprintf("%s (raw_bytes=%x): %v", msg, e.RawBytes, e.Cause)
 }
 
+// JavaRecordCoreException marks ContinuationParseError as a Java RecordCoreException.
 func (*ContinuationParseError) JavaRecordCoreException() {}
 
+// Unwrap returns the underlying parse cause.
 func (e *ContinuationParseError) Unwrap() error {
 	return e.Cause
 }
@@ -197,10 +215,12 @@ type ContinuationEncodeError struct {
 	Message string
 }
 
+// Error implements the error interface.
 func (e *ContinuationEncodeError) Error() string {
 	return e.Message
 }
 
+// JavaRecordCoreException marks ContinuationEncodeError as a Java RecordCoreException.
 func (*ContinuationEncodeError) JavaRecordCoreException() {}
 
 // QueryInvalidExpressionError is Java's
@@ -212,6 +232,7 @@ type QueryInvalidExpressionError struct {
 	Message string
 }
 
+// Error implements the error interface.
 func (e *QueryInvalidExpressionError) Error() string {
 	return e.Message
 }
@@ -222,6 +243,7 @@ type KeyExpressionError struct {
 	Message string
 }
 
+// Error implements the error interface.
 func (e *KeyExpressionError) Error() string {
 	return e.Message
 }
@@ -237,10 +259,12 @@ type KeyExpressionDeserializationError struct {
 	Message string
 }
 
+// Error implements the error interface.
 func (e *KeyExpressionDeserializationError) Error() string {
 	return e.Message
 }
 
+// JavaRecordCoreException marks KeyExpressionDeserializationError as a Java RecordCoreException.
 func (*KeyExpressionDeserializationError) JavaRecordCoreException() {}
 
 // Unwrap reports it as the RecordCoreError Java's exception is, so a caller
@@ -260,9 +284,11 @@ type KeyExpressionInvalidResultError struct {
 	ActualType   string
 }
 
+// Error returns the formatted invalid-argument-type error message.
 func (e *KeyExpressionInvalidResultError) Error() string {
 	return fmt.Sprintf("Invalid type in value: function %s argument %d expected %s, got %s",
 		e.Function, e.Index, e.ExpectedType, e.ActualType)
 }
 
+// JavaRecordCoreException marks this error as a Java RecordCoreException equivalent.
 func (*KeyExpressionInvalidResultError) JavaRecordCoreException() {}

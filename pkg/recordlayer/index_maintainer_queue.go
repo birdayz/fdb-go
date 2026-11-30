@@ -7,12 +7,15 @@ import (
 	"google.golang.org/protobuf/types/known/anypb"
 )
 
+// IsPendingWriteQueueAllowed reports whether this maintainer supports the pending write queue (false for standard value indexes).
 func (m *StandardIndexMaintainer) IsPendingWriteQueueAllowed() bool { return false }
 
+// SerializePendingWriteQueue returns UnsupportedOperationError because StandardIndexMaintainer does not support the pending write queue.
 func (m *StandardIndexMaintainer) SerializePendingWriteQueue(_, _ *FDBStoredRecord[proto.Message]) (*anypb.Any, error) {
 	return nil, &UnsupportedOperationError{Message: m.index.Name + " does not support the pending write queue"}
 }
 
+// UpdateFromQueue returns UnsupportedOperationError because StandardIndexMaintainer does not support the pending write queue.
 func (m *StandardIndexMaintainer) UpdateFromQueue(_ *anypb.Any) error {
 	return &UnsupportedOperationError{Message: m.index.Name + " does not support the pending write queue"}
 }

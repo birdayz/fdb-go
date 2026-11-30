@@ -13,7 +13,10 @@ go_library(
 
 go_test(
     name = "subspace_test",
-    srcs = ["subspace_test.go"],
+    srcs = [
+        "example_test.go",
+        "subspace_test.go",
+    ],
     embed = [":subspace"],
     deps = [
         "//pkg/fdbgo/fdb",
