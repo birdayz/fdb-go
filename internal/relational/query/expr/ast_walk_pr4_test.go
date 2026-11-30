@@ -155,7 +155,7 @@ func TestASTWalkerPR4FamiliesAreAllPorted(t *testing.T) {
 			t.Errorf("family %q is not ported", f)
 		}
 	}
-	for _, f := range []string{"function", "case", "exists-subquery", "keyword"} {
+	for _, f := range []string{"user-function", "window", "vector-distance", "case", "exists-subquery", "keyword"} {
 		if ported[f] {
 			t.Errorf("family %q is reported ported", f)
 		}

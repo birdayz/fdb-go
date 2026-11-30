@@ -21,7 +21,7 @@ func shadowOf(t *testing.T) ShadowReport {
 func TestShadowMatchesAPortedWalkAndTalliesItsFamilies(t *testing.T) {
 	withHarness(t)
 	r := newResolver(t)
-	if _, err := r.WalkPredicate(whereExpr(t, "SELECT id FROM users WHERE (id = 1 AND active) OR NOT active OR id IN (1, 2) AND [1, 2][0] + 1 = 3 AND (id, 2) IS NULL")); err != nil {
+	if _, err := r.WalkPredicate(whereExpr(t, "SELECT id FROM users WHERE (id = 1 AND active) OR NOT active OR id IN (1, 2) AND [1, 2][0] + 1 = 3 AND (id, 2) IS NULL AND CAST(id AS BIGINT) = abs(id) AND COUNT(*) = 1")); err != nil {
 		t.Fatal(err)
 	}
 	sh := shadowOf(t)
@@ -42,17 +42,16 @@ func TestShadowMatchesAPortedWalkAndTalliesItsFamilies(t *testing.T) {
 func TestShadowTalliesAnUnportedWalkAsSkippedNeverMatched(t *testing.T) {
 	withHarness(t)
 	r := newResolver(t)
-	for _, sql := range []string{"SELECT upper(id) FROM users", "SELECT CASE WHEN active THEN 1 END FROM users"} {
-		if _, err := r.WalkExpression(firstExpr(t, sql)); err != nil {
-			t.Fatal(err)
-		}
+	for _, sql := range []string{"SELECT cardinality(id) FROM users", "SELECT CASE WHEN active THEN 1 END FROM users"} {
+		// cardinality(id) is no array: the ANTLR walk fails, the AST walk is skipped.
+		_, _ = r.WalkExpression(firstExpr(t, sql))
 	}
 	sh := shadowOf(t)
 	if sh.Compared[expr.WalkKindExpression] != 0 || sh.Matched[expr.WalkKindExpression] != 0 {
 		t.Errorf("an unported walk was counted: compared %v matched %v", sh.Compared, sh.Matched)
 	}
-	if sh.Skipped[SkipCell{expr.WalkKindExpression, "function"}] != 1 || sh.Skipped[SkipCell{expr.WalkKindExpression, "case"}] != 1 {
-		t.Errorf("skipped %v, want one function and one case", sh.Skipped)
+	if sh.Skipped[SkipCell{expr.WalkKindExpression, "user-function"}] != 1 || sh.Skipped[SkipCell{expr.WalkKindExpression, "case"}] != 1 {
+		t.Errorf("skipped %v, want one user-function and one case", sh.Skipped)
 	}
 	if msg := Snapshot().FloorFailures(); msg != "" {
 		t.Errorf("a skipped call failed the floors: %s", msg)

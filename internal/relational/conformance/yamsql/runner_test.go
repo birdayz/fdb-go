@@ -19,17 +19,19 @@ import (
 
 var clusterFilePath string
 
-// unreachedFamilies are the cells of the family floor this corpus cannot fill
-// yet: it writes arrays, subscripts and record constructors only inside a CAST
-// or a function call, whose walks the AST walker skips until functions are
-// ported. Each is dropped (the floor fails when it is stale) once it is reached.
+// unreachedFamilies are the cells of the family floor this corpus cannot fill:
+// none of its walker calls of that entry kind carries the node (no call has a
+// subscript at all, none an ARRAY constructor in a WHERE, none a record or an
+// aggregate in a projection). None is hidden under a node the AST walker skips:
+// the cells that waited for the functions to be ported are filled now. Each is
+// dropped (the floor fails when it is stale) once the corpus reaches it.
 var unreachedFamilies = []exprshadow.FloorExemption{
 	{Kind: expr.WalkKindPredicate, Family: "array"},
 	{Kind: expr.WalkKindPredicate, Family: "subscript"},
-	{Kind: expr.WalkKindExpression, Family: "array"},
 	{Kind: expr.WalkKindExpression, Family: "subscript"},
 	{Kind: expr.WalkKindProjection, Family: "subscript"},
 	{Kind: expr.WalkKindProjection, Family: "record"},
+	{Kind: expr.WalkKindProjection, Family: "aggregate"},
 }
 
 // TestMain links the expr differential harness: every expression the corpus

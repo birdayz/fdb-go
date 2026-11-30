@@ -138,10 +138,16 @@ func (r *Resolver) walkArrayAgg(awf *antlrgen.AggregateWindowedFunctionContext) 
 	if err != nil {
 		return nil, err
 	}
+	return arrayAggValue(arg, ignore, limit)
+}
+
+// arrayAggValue is the ARRAY_AGG value over a walked argument; the argument's
+// type must be known.
+func arrayAggValue(arg values.Value, ignoreNulls bool, limit int) (values.Value, error) {
 	if t := arg.Type(); t == nil || t.Code() == values.TypeCodeUnknown || t.Code() == values.TypeCodeNull {
 		return nil, api.NewError(api.ErrCodeUnknownType, "Cannot resolve the argument type of ARRAY_AGG()")
 	}
-	return values.NewArrayAggValue(arg, ignore, limit), nil
+	return values.NewArrayAggValue(arg, ignoreNulls, limit), nil
 }
 
 // walkSpecificFunction dispatches the SpecificFunction subtypes.
@@ -201,18 +207,22 @@ func (r *Resolver) walkSpecificFunction(sf antlrgen.ISpecificFunctionContext) (v
 	// dropping the suffix here used to cast the ARRAY operand to the bare
 	// element type and die "No cast defined from ARRAY to STRING".
 	if dtc.ARRAY() != nil {
-		// The ELEMENT type is always NOT NULL (Java SemanticAnalyzer.
-		// lookupType: `ArrayType.from(type.withNullable(false), …)`,
-		// SemanticAnalyzer.java:739) — element nullability is part of the
-		// array-comparison type match, so a nullable element here made
-		// `arr = CAST([] AS INTEGER ARRAY)` reject 42804 against a column
-		// whose element type is NOT NULL by the same Java rule.
-		if target.Code() != values.TypeCodeUnknown && target.IsNullable() {
-			target = values.WithNullability(target, false)
-		}
-		target = values.NewArrayType(true, target)
+		target = arrayCastTarget(target)
 	}
 	return r.ResolveCast(inner, target)
+}
+
+// arrayCastTarget is the target of CAST(x AS <type> ARRAY): ARRAY(<type>). The
+// ELEMENT type is always NOT NULL (Java SemanticAnalyzer.lookupType:
+// `ArrayType.from(type.withNullable(false), …)`, SemanticAnalyzer.java:739) —
+// element nullability is part of the array-comparison type match, so a
+// nullable element here made `arr = CAST([] AS INTEGER ARRAY)` reject 42804
+// against a column whose element type is NOT NULL by the same Java rule.
+func arrayCastTarget(target values.Type) values.Type {
+	if target.Code() != values.TypeCodeUnknown && target.IsNullable() {
+		target = values.WithNullability(target, false)
+	}
+	return values.NewArrayType(true, target)
 }
 
 // walkSimpleFunctionCall handles the SQL-standard no-argument datetime
@@ -233,9 +243,17 @@ func (r *Resolver) walkSimpleFunctionCall(ctx *antlrgen.SimpleFunctionCallContex
 	case ctx.LOCALTIME() != nil:
 		name = "LOCALTIME"
 	case ctx.CURRENT_USER() != nil:
-		return &values.ConstantValue{Value: "", Typ: values.NullableString}, nil
+		name = "CURRENT_USER"
 	default:
 		return nil, &UnsupportedExpressionShapeError{Shape: "unsupported SimpleFunctionCall"}
+	}
+	return simpleFunctionValue(name)
+}
+
+// simpleFunctionValue is the value of a no-argument SQL-standard function.
+func simpleFunctionValue(name string) (values.Value, error) {
+	if name == "CURRENT_USER" {
+		return &values.ConstantValue{Value: "", Typ: values.NullableString}, nil
 	}
 	typ, ok := values.ScalarFunctionDeclaredResultType(name)
 	if !ok {
@@ -279,6 +297,11 @@ func (r *Resolver) walkScalarFunction(s *antlrgen.ScalarFunctionCallContext) (va
 	if err != nil {
 		return nil, err
 	}
+	return r.resolveScalarCall(name, args)
+}
+
+// resolveScalarCall resolves a named scalar call over its walked arguments.
+func (r *Resolver) resolveScalarCall(name string, args []values.Value) (values.Value, error) {
 	// Vector distance functions (euclidean_distance, cosine_distance, ...)
 	// build a DistanceValue — the K-NN ORDER BY operand inside an OVER clause.
 	// Java models these as DistanceValue (an ArithmeticValue subclass).
@@ -533,13 +556,21 @@ func ArrayAggOptions(awf *antlrgen.AggregateWindowedFunctionContext) (ignoreNull
 		ignoreNulls = nt.IGNORE() != nil
 	}
 	if lc, ok := awf.AggregateLimitClause().(*antlrgen.AggregateLimitClauseContext); ok && lc != nil {
-		n, perr := strconv.ParseInt(lc.GetLimit().GetText(), 10, 64)
-		if perr != nil || n < 0 || n > math.MaxInt32 {
-			return false, 0, api.NewError(api.ErrCodeInvalidParameter, "the LIMIT of an aggregate must be a non-negative integer")
+		if limit, err = arrayAggLimit(lc.GetLimit().GetText()); err != nil {
+			return false, 0, err
 		}
-		limit = int(n)
 	}
 	return ignoreNulls, limit, nil
+}
+
+// arrayAggLimit reads the in-call LIMIT of ARRAY_AGG from the text of its
+// literal.
+func arrayAggLimit(text string) (int, error) {
+	n, err := strconv.ParseInt(text, 10, 64)
+	if err != nil || n < 0 || n > math.MaxInt32 {
+		return 0, api.NewError(api.ErrCodeInvalidParameter, "the LIMIT of an aggregate must be a non-negative integer")
+	}
+	return int(n), nil
 }
 
 // aggregateFunctionName reads which terminal is present on the
