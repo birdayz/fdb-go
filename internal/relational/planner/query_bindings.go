@@ -216,6 +216,8 @@ func normalizeQueryBindingsWith(tree antlr.ParseTree, md *recordlayer.RecordMeta
 		programs.put(tree, runtimeTop, program)
 	}
 	result := queryBindings{constants: make(map[string]any), pins: literalPins{}}
+	// The pin callback outlives this call, in the table; it holds the map and not result.
+	pins := result.pins
 	var text, equivalence strings.Builder
 	byValue := make(map[string]int)
 	type replacement struct {
@@ -233,7 +235,7 @@ func normalizeQueryBindingsWith(tree antlr.ParseTree, md *recordlayer.RecordMeta
 			if !sharesStream(parent, token) {
 				parent = nil
 			}
-			table = expr.NewBindings(token.GetInputStream(), parent, func(position int) { result.pins[position] = true })
+			table = expr.NewBindings(token.GetInputStream(), parent, func(position int) { pins[position] = true })
 		}
 		return table
 	}

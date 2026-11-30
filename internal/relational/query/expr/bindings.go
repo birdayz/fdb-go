@@ -41,7 +41,7 @@ func (b Binding) Pooled() bool { return b.Literal != nil }
 // the later token binding replaces the earlier one. Dropping the table drops
 // its sites; the parent is untouched. Nothing is restored.
 //
-// Pins: Specialize (the offset-keyed specialize) and Pin record that a
+// Pins: Specialize (specialize, keyed by the pool reference) and Pin record that a
 // decision depended on a pooled constant's value, and tell the table's pin
 // callback, which the statement's planner points at its constraint set.
 //
@@ -50,7 +50,11 @@ func (b Binding) Pooled() bool { return b.Literal != nil }
 // and is garbage once planning ends. It is not safe for concurrent use. After
 // the last Bind its read-only methods (Lookup, IsBound, BoundValue, Each, Len)
 // may be called from several goroutines, as long as none calls Specialize, Pin
-// or PinConstants, which record state. A cached parse tree or binding program
+// or PinConstants, which record state.
+//
+// Nil: every method may be called on a nil table, which is an empty one:
+// lookups find nothing, Specialize returns its argument, and Bind, Pin and the
+// other recording methods do nothing. A resolver of synthesized text may hold one. A cached parse tree or binding program
 // never holds a table: the values are the statement's arguments.
 type Bindings struct {
 	stream antlr.CharStream
@@ -69,19 +73,34 @@ func NewBindings(stream antlr.CharStream, parent *Bindings, onPin func(position 
 }
 
 // Stream returns the character stream whose text the offsets are into.
-func (b *Bindings) Stream() antlr.CharStream { return b.stream }
+func (b *Bindings) Stream() antlr.CharStream {
+	if b == nil {
+		return nil
+	}
+	return b.stream
+}
 
 // Parent returns the table this one sits over, or nil.
-func (b *Bindings) Parent() *Bindings { return b.parent }
+func (b *Bindings) Parent() *Bindings {
+	if b == nil {
+		return nil
+	}
+	return b.parent
+}
 
 // Len returns the number of sites the table itself holds, not its parent's.
-func (b *Bindings) Len() int { return len(b.sites) }
+func (b *Bindings) Len() int {
+	if b == nil {
+		return 0
+	}
+	return len(b.sites)
+}
 
 // Bind records a site, replacing the table's own site at the same offset. A
 // site with a negative offset or a nil Value is ignored. Sites normally arrive
 // in increasing offset order, which appends; an earlier one is inserted.
 func (b *Bindings) Bind(s Binding) {
-	if s.Offset < 0 || s.Value == nil {
+	if b == nil || s.Offset < 0 || s.Value == nil {
 		return
 	}
 	b.byRef = nil
@@ -126,6 +145,9 @@ func (b *Bindings) BoundValue(offset int) (values.Value, bool) {
 // EachOwn calls fn for each site the table itself holds, in increasing offset
 // order.
 func (b *Bindings) EachOwn(fn func(Binding)) {
+	if b == nil {
+		return
+	}
 	for _, s := range b.sites {
 		fn(s)
 	}
@@ -196,6 +218,9 @@ func (b *Bindings) PinConstants(v values.Value) {
 // Pin records that the pooled constant at position was pinned and calls the
 // pin callback. It is idempotent, and the callback runs every time.
 func (b *Bindings) Pin(position int) {
+	if b == nil {
+		return
+	}
 	if b.pinned == nil {
 		b.pinned = make(map[int]struct{})
 	}
@@ -205,15 +230,42 @@ func (b *Bindings) Pin(position int) {
 	}
 }
 
+// Fork returns a copy of the table and its parents that shares their sites and
+// nothing else: it has no pin callback, and its own pinned set is pinned, where
+// each parent keeps the set it has. The differential harness walks the AST
+// against a fork, so that the walk pins no constant of the statement itself.
+func (b *Bindings) Fork(pinned []int) *Bindings {
+	if b == nil {
+		return nil
+	}
+	f := &Bindings{stream: b.stream, sites: slices.Clone(b.sites)}
+	if b.parent != nil {
+		f.parent = b.parent.Fork(b.parent.Pinned())
+	}
+	if len(pinned) > 0 {
+		f.pinned = make(map[int]struct{}, len(pinned))
+		for _, p := range pinned {
+			f.pinned[p] = struct{}{}
+		}
+	}
+	return f
+}
+
 // IsPinned reports whether the table's own pooled constant at position was
 // pinned.
 func (b *Bindings) IsPinned(position int) bool {
+	if b == nil {
+		return false
+	}
 	_, ok := b.pinned[position]
 	return ok
 }
 
 // Pinned returns the positions pinned in the table itself, ascending.
 func (b *Bindings) Pinned() []int {
+	if b == nil {
+		return []int{}
+	}
 	out := make([]int, 0, len(b.pinned))
 	for p := range b.pinned {
 		out = append(out, p)
