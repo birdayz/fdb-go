@@ -1,0 +1,44 @@
+package fdb.dev/pkg/fdbgo/fdb/directory
+
+func Create(t fdb.Transactor, path []string, layer []byte) (DirectorySubspace, error)
+
+func CreateOrOpen(t fdb.Transactor, path []string, layer []byte) (DirectorySubspace, error)
+
+type Directory interface {
+	CreateOrOpen(t fdb.Transactor, path []string, layer []byte) (DirectorySubspace, error)
+	Open(rt fdb.ReadTransactor, path []string, layer []byte) (DirectorySubspace, error)
+	Create(t fdb.Transactor, path []string, layer []byte) (DirectorySubspace, error)
+	CreatePrefix(t fdb.Transactor, path []string, layer []byte, prefix []byte) (DirectorySubspace, error)
+	Move(t fdb.Transactor, oldPath []string, newPath []string) (DirectorySubspace, error)
+	MoveTo(t fdb.Transactor, newAbsolutePath []string) (DirectorySubspace, error)
+	Remove(t fdb.Transactor, path []string) (bool, error)
+	Exists(rt fdb.ReadTransactor, path []string) (bool, error)
+	List(rt fdb.ReadTransactor, path []string) ([]string, error)
+	GetLayer() []byte
+	GetPath() []string
+}
+
+type DirectorySubspace interface {
+	subspace.Subspace
+	Directory
+}
+
+var ErrDirAlreadyExists = errors.New(…)
+
+var ErrDirNotExists = errors.New(…)
+
+var ErrParentDirDoesNotExist = errors.New(…)
+
+func Exists(rt fdb.ReadTransactor, path []string) (bool, error)
+
+func List(rt fdb.ReadTransactor, path []string) ([]string, error)
+
+func Move(t fdb.Transactor, oldPath []string, newPath []string) (DirectorySubspace, error)
+
+func NewDirectoryLayer(nodeSS, contentSS subspace.Subspace, allowManualPrefixes bool) Directory
+
+func NewDirectoryLayerWithRandom(nodeSS, contentSS subspace.Subspace, allowManualPrefixes bool, int63n func(n int64) int64) Directory
+
+func Open(rt fdb.ReadTransactor, path []string, layer []byte) (DirectorySubspace, error)
+
+func Root() Directory

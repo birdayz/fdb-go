@@ -1,0 +1,9 @@
+package fdb.dev/pkg/fdbgo/fdbmetrics
+
+func Handler(src MetricsSource) http.Handler
+
+type MetricsSource interface {
+	Metrics() fdb.MetricsSnapshot
+}
+
+func WriteText(w io.Writer, s fdb.MetricsSnapshot) error

@@ -1,0 +1,137 @@
+package fdb.dev/pkg/recordlayer/keyspace
+
+type ArgumentError struct {
+	Message string
+	ParentDir string
+	DirName string
+	DirType *KeyType
+	DirValue any
+	KeyTuple tuple.Tuple
+	KeyPos int
+}
+
+func (*ArgumentError) Error() string
+
+type Directory struct {
+	Name string
+	KeyType KeyType
+	Value any
+	Resolver ResolverFunc
+}
+
+func (*Directory) AddSubdirectories(children ...*Directory) error
+
+func (*Directory) AddSubdirectory(child *Directory) error
+
+func (*Directory) Depth() int
+
+func (*Directory) FindChildForValue(value any) *Directory
+
+func (*Directory) GetSubdirectories() []*Directory
+
+func (*Directory) GetSubdirectory(name string) *Directory
+
+func (*Directory) IsConstant() bool
+
+func (*Directory) IsLeaf() bool
+
+func (*Directory) NameInTree() string
+
+func (*Directory) Parent() *Directory
+
+func (*Directory) ToPathString() string
+
+func (*Directory) ToTree() string
+
+type KeySpace struct {}
+
+func (*KeySpace) Path(ctx context.Context, name string, value any) (*Path, error)
+
+func (*KeySpace) PathFromTuple(t tuple.Tuple) (*Path, tuple.Tuple, error)
+
+func (*KeySpace) Root() *Directory
+
+func (*KeySpace) String() string
+
+func (*KeySpace) Validate() error
+
+type KeyType int
+
+func (KeyType) String() string
+
+func (KeyType) ValidateValue(v any) error
+
+const KeyTypeBoolean KeyType = iota /* iota=6 */
+
+const KeyTypeBytes KeyType = iota /* iota=1 */
+
+const KeyTypeDouble KeyType = iota /* iota=5 */
+
+const KeyTypeFloat KeyType = iota /* iota=4 */
+
+const KeyTypeLong KeyType = iota /* iota=3 */
+
+const KeyTypeNull KeyType = iota /* iota=0 */
+
+const KeyTypeString KeyType = iota /* iota=2 */
+
+const KeyTypeUUID KeyType = iota /* iota=7 */
+
+type LocatableResolver interface {
+	Resolve(ctx context.Context, name string) (int64, error)
+	ReverseLookup(ctx context.Context, value int64) (string, bool, error)
+}
+
+type MemoryResolver struct {}
+
+func (*MemoryResolver) Resolve(_ context.Context, name string) (int64, error)
+
+func (*MemoryResolver) ReverseLookup(_ context.Context, value int64) (string, bool, error)
+
+func (*MemoryResolver) Size() int
+
+func NewConstantDirectory(name string, keyType KeyType, value any) *Directory
+
+func NewDirectory(name string, keyType KeyType) *Directory
+
+func NewKeySpace(root *Directory) *KeySpace
+
+func NewMemoryResolver(startValue int64) *MemoryResolver
+
+type Path struct {}
+
+func (*Path) Add(ctx context.Context, name string, value any) (*Path, error)
+
+func (*Path) Depth() int
+
+func (*Path) Directory() *Directory
+
+func (*Path) DirectoryName() string
+
+func (*Path) Equal(other *Path) bool
+
+func (*Path) Flatten() []*Path
+
+func (*Path) GetValue() any
+
+func (*Path) HasSubdirectory(name string) bool
+
+func (*Path) IsSameDirectory(other *Path) bool
+
+func (*Path) LegacyNestedSubspace() subspace.Subspace
+
+func (*Path) ListSubdirectories() []string
+
+func (*Path) Parent() *Path
+
+func (*Path) String() string
+
+func (*Path) ToRange() (fdb.KeyRange, error)
+
+func (*Path) ToSubspace() subspace.Subspace
+
+func (*Path) ToTuple() tuple.Tuple
+
+func ResolverDirectory(name string, resolver LocatableResolver) *Directory
+
+type ResolverFunc func(ctx context.Context, value any) (any, error)

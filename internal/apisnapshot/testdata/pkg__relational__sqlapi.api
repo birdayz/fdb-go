@@ -1,0 +1,273 @@
+package fdb.dev/pkg/relational/sqlapi
+
+func AsError(err error) *Error
+
+func AtBeginning(c Continuation) bool
+
+func AtEnd(c Continuation) bool
+
+type Continuation interface {
+	Serialize() []byte
+	ExecutionState() []byte
+	Reason() ContinuationReason
+}
+
+const ContinuationCursorAfterLast ContinuationReason = iota /* iota=3 */
+
+const ContinuationQueryExecutionLimitReached ContinuationReason = iota /* iota=2 */
+
+type ContinuationReason int
+
+func (ContinuationReason) String() string
+
+const ContinuationTransactionLimitReached ContinuationReason = iota /* iota=1 */
+
+const ContinuationUserRequested ContinuationReason = iota /* iota=0 */
+
+type CrossDatabaseDDLError struct {
+	Operation string
+	SessionDatabase string
+	TargetDatabase string
+}
+
+func (*CrossDatabaseDDLError) Error() string
+
+const ErrCodeAmbiguousColumn ErrorCode = "42702"
+
+const ErrCodeAnnotationAlreadyExists ErrorCode = "42F56"
+
+const ErrCodeArrayElementError ErrorCode = "2202E"
+
+const ErrCodeCannotCommitRollbackWithAutocommit ErrorCode = "08F02"
+
+const ErrCodeCannotConvertType ErrorCode = "22000"
+
+const ErrCodeCardinalityViolation ErrorCode = "21000"
+
+const ErrCodeCharacterNotInRepertoire ErrorCode = "22021"
+
+const ErrCodeColumnAlreadyExists ErrorCode = "42701"
+
+const ErrCodeConnectionDoesNotExist ErrorCode = "08003"
+
+const ErrCodeCopyImportValidationError ErrorCode = "22F08"
+
+const ErrCodeCopySerializationError ErrorCode = "22F04"
+
+const ErrCodeDatabaseAlreadyExists ErrorCode = "42F04"
+
+const ErrCodeDatatypeMismatch ErrorCode = "42804"
+
+const ErrCodeDatetimeFieldOverflow ErrorCode = "22008"
+
+const ErrCodeDeserializationFailure ErrorCode = "XXF01"
+
+const ErrCodeDivisionByZero ErrorCode = "22012"
+
+const ErrCodeDuplicateAlias ErrorCode = "42712"
+
+const ErrCodeDuplicateFunction ErrorCode = "42723"
+
+const ErrCodeDuplicateSchemaTemplate ErrorCode = "42F62"
+
+const ErrCodeEscapeCharacterConflict ErrorCode = "2200B"
+
+const ErrCodeExecuteUpdateReturnedResultSet ErrorCode = "42F61"
+
+const ErrCodeExecutionLimitReached ErrorCode = "54F01"
+
+const ErrCodeGroupingError ErrorCode = "42803"
+
+const ErrCodeIncompatibleTableAlias ErrorCode = "42F20"
+
+const ErrCodeIncorrectMetadataTableVersion ErrorCode = "42F58"
+
+const ErrCodeIndexAlreadyExists ErrorCode = "42F57"
+
+const ErrCodeInsufficientPrivilege ErrorCode = "42501"
+
+const ErrCodeInternalError ErrorCode = "XX000"
+
+const ErrCodeInvalidArgumentForFunction ErrorCode = "22F00"
+
+const ErrCodeInvalidBinaryRepresentation ErrorCode = "22F03"
+
+const ErrCodeInvalidCast ErrorCode = "22F3H"
+
+const ErrCodeInvalidColumnReference ErrorCode = "42F10"
+
+const ErrCodeInvalidContinuation ErrorCode = "24F00"
+
+const ErrCodeInvalidCursorState ErrorCode = "24000"
+
+const ErrCodeInvalidDatabase ErrorCode = "42F66"
+
+const ErrCodeInvalidEscapeCharacter ErrorCode = "22019"
+
+const ErrCodeInvalidEscapeSequence ErrorCode = "22025"
+
+const ErrCodeInvalidFunctionDefinition ErrorCode = "42F13"
+
+const ErrCodeInvalidName ErrorCode = "42602"
+
+const ErrCodeInvalidParameter ErrorCode = "22023"
+
+const ErrCodeInvalidPath ErrorCode = "08F01"
+
+const ErrCodeInvalidPreparedStatementParameter ErrorCode = "42F60"
+
+const ErrCodeInvalidRecursion ErrorCode = "42F19"
+
+const ErrCodeInvalidRowCountInLimitClause ErrorCode = "2201W"
+
+const ErrCodeInvalidSchemaTemplate ErrorCode = "42F59"
+
+const ErrCodeInvalidTableDefinition ErrorCode = "42F16"
+
+const ErrCodeInvalidTransactionState ErrorCode = "25000"
+
+const ErrCodeNoResultSet ErrorCode = "02F01"
+
+const ErrCodeNotNullViolation ErrorCode = "23502"
+
+const ErrCodeNumericValueOutOfRange ErrorCode = "22003"
+
+const ErrCodePlanComplexityLimitReached ErrorCode = "54F02"
+
+const ErrCodeSchemaAlreadyExists ErrorCode = "42F06"
+
+const ErrCodeSchemaMappingAlreadyExists ErrorCode = "42F50"
+
+const ErrCodeSerializationFailure ErrorCode = "40001"
+
+const ErrCodeStatementClosed ErrorCode = "55F00"
+
+const ErrCodeStatementCompletionUnknown ErrorCode = "40003"
+
+const ErrCodeSuccess ErrorCode = "00000"
+
+const ErrCodeSyntaxError ErrorCode = "42601"
+
+const ErrCodeSyntaxOrAccessViolation ErrorCode = "42000"
+
+const ErrCodeTableAlreadyExists ErrorCode = "42F07"
+
+const ErrCodeTooManyColumns ErrorCode = "54011"
+
+const ErrCodeTransactionInactive ErrorCode = "25F01"
+
+const ErrCodeTransactionTimeout ErrorCode = "53F00"
+
+const ErrCodeUnableToEstablishSQLConnection ErrorCode = "08001"
+
+const ErrCodeUndefinedColumn ErrorCode = "42703"
+
+const ErrCodeUndefinedDatabase ErrorCode = "42F00"
+
+const ErrCodeUndefinedFile ErrorCode = "58F01"
+
+const ErrCodeUndefinedFunction ErrorCode = "42883"
+
+const ErrCodeUndefinedIndex ErrorCode = "42F54"
+
+const ErrCodeUndefinedParameter ErrorCode = "42F02"
+
+const ErrCodeUndefinedSchema ErrorCode = "42F51"
+
+const ErrCodeUndefinedTable ErrorCode = "42F01"
+
+const ErrCodeUnionIncompatibleColumns ErrorCode = "42F65"
+
+const ErrCodeUnionIncorrectColumnCount ErrorCode = "42F64"
+
+const ErrCodeUniqueConstraintViolation ErrorCode = "23505"
+
+const ErrCodeUnknown ErrorCode = "XXXXX"
+
+const ErrCodeUnknownDatabase ErrorCode = "42F63"
+
+const ErrCodeUnknownSchemaTemplate ErrorCode = "42F55"
+
+const ErrCodeUnknownType ErrorCode = "42F18"
+
+const ErrCodeUnsupportedOperation ErrorCode = "0A000"
+
+const ErrCodeUnsupportedQuery ErrorCode = "0AF00"
+
+const ErrCodeUnsupportedSort ErrorCode = "0AF01"
+
+const ErrCodeWindowingError ErrorCode = "42F21"
+
+const ErrCodeWrongObjectType ErrorCode = "42809"
+
+type Error struct {
+	Code ErrorCode
+	Message string
+	Cause error
+	Context map[string]any
+}
+
+func (*Error) Error() string
+
+func (*Error) SQLState() string
+
+func (*Error) Unwrap() error
+
+func (*Error) WithContext(key string, value any) *Error
+
+type ErrorCode string
+
+func (ErrorCode) Class() string
+
+func (ErrorCode) String() string
+
+func ErrorCodeFromString(s string) ErrorCode
+
+func ErrorCodeOf(err error) ErrorCode
+
+func IsRetryable(err error) bool
+
+func IsTransactionTimeLimit(err error) bool
+
+func MarkFDBTransactionTooOld(cause error) *Error
+
+func NewCrossDatabaseDDLError(operation, sessionDatabase, targetDatabase string) *Error
+
+func NewError(code ErrorCode, message string) *Error
+
+func NewErrorf(code ErrorCode, format string, args ...any) *Error
+
+func NewSchemaTemplateDDLRestrictedError(operation, sessionDatabase string) *Error
+
+func NewTransactionTimeLimitError(elapsed, limit time.Duration) *Error
+
+type RelationalException = Error
+
+type SchemaTemplateDDLRestrictedError struct {
+	Operation string
+	SessionDatabase string
+}
+
+func (*SchemaTemplateDDLRestrictedError) Error() string
+
+const TimeLimitFDBTooOld TimeLimitSource = "fdb-transaction-too-old"
+
+const TimeLimitPreempted TimeLimitSource = "driver-preempted"
+
+type TimeLimitSource string
+
+type TransactionTimeLimitError struct {
+	Source TimeLimitSource
+	Elapsed time.Duration
+	Limit time.Duration
+}
+
+func (*TransactionTimeLimitError) Error() string
+
+func (*TransactionTimeLimitError) Unwrap() error
+
+func WrapError(code ErrorCode, message string, cause error) *Error
+
+func WrapErrorf(cause error, code ErrorCode, format string, args ...any) *Error
+
+func WrapStatedError(code ErrorCode, message string, cause error) *Error

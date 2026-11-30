@@ -1,0 +1,271 @@
+package fdb.dev/pkg/recordlayer/vectorindex
+
+func BuildSPFreshIndex(ctx context.Context, db *recordlayer.FDBDatabase, storeBuilder func(*recordlayer.FDBRecordContext) (*recordlayer.FDBRecordStore, error), indexName string, seed int64) error
+
+type ClusterUnsplittableError struct {
+	IndexName string
+	Prefix tuple.Tuple
+	Cluster tuple.UUID
+	Count int
+	Limit int
+	Cause string
+}
+
+func (*ClusterUnsplittableError) Error() string
+
+var CountSPFreshCSplits = recordlayer.Event{…}
+
+var CountSPFreshLeaseSkips = recordlayer.Event{…}
+
+var CountSPFreshMerges = recordlayer.Event{…}
+
+var CountSPFreshNPAs = recordlayer.Event{…}
+
+var CountSPFreshRefineConverged = recordlayer.Event{…}
+
+var CountSPFreshRefineMoves = recordlayer.Event{…}
+
+var CountSPFreshSplits = recordlayer.Event{…}
+
+var CountSPFreshTaskErrors = recordlayer.Event{…}
+
+var CountSPFreshZombieCleans = recordlayer.Event{…}
+
+func DefaultHNSWConfig(numDimensions int) HNSWConfig
+
+func DefaultSPFreshConfig(numDimensions int) SPFreshConfig
+
+func GetHNSWStats(ctx context.Context) *HNSWStats
+
+type GuardiannEngine struct {}
+
+func (*GuardiannEngine) Delete(tx fdb.WritableTransaction, pk tuple.Tuple, vector []float64, maintainInTransaction bool) error
+
+func (*GuardiannEngine) ExecuteDeferredTasks(tx fdb.WritableTransaction, numTasks int) (int, error)
+
+func (*GuardiannEngine) Insert(tx fdb.WritableTransaction, pk tuple.Tuple, vector []float64, maintainInTransaction bool) error
+
+func (*GuardiannEngine) Search(tx fdb.ReadTransaction, k int, vector []float64) ([]tuple.Tuple, error)
+
+func GuardiannVectorIDHashMapOrder(pks []tuple.Tuple, uuids []tuple.UUID) []int
+
+type HNSWConfig struct {
+	NumDimensions int
+	M int
+	MMax int
+	MMax0 int
+	EfConstruction int
+	Metric VectorMetric
+	ExtendCandidates bool
+	KeepPrunedConnections bool
+	EfRepair int
+	UseInlining bool
+	Quantizer VectorQuantizer
+	SampleVectorStatsProbability float64
+	MaintainStatsProbability float64
+	StatsThreshold int
+	MaxNumConcurrentNodeFetches int
+	MaxNumConcurrentNeighborhoodFetches int
+	MaxNumConcurrentDeleteFromLayer int
+}
+
+func HNSWConfigOf(index *recordlayer.Index) (HNSWConfig, error)
+
+type HNSWStats struct {
+	FDBGets atomic.Int64
+	FDBBatchGets atomic.Int64
+	FDBRangeReads atomic.Int64
+	CacheHits atomic.Int64
+}
+
+func Maintainers() []recordlayer.IndexMaintainerFactory
+
+func MeasureSPFreshRecall(ctx context.Context, store *recordlayer.FDBRecordStore, indexName string, k, querySamples int, seed int64) (SPFreshRecallReport, error)
+
+type NegativeTaskCountError struct {
+	Prefix tuple.Tuple
+	Count int64
+}
+
+func (*NegativeTaskCountError) Error() string
+
+func (*NegativeTaskCountError) JavaRecordCoreException()
+
+func NewGuardiannEngine(ss subspace.Subspace, options map[string]string) (*GuardiannEngine, error)
+
+func RebalanceSPFreshIndex(ctx context.Context, db *recordlayer.FDBDatabase, storeBuilder func(*recordlayer.FDBRecordContext) (*recordlayer.FDBRecordStore, error), indexName string) (int, error)
+
+func RefineSPFreshIndex(ctx context.Context, db *recordlayer.FDBDatabase, storeBuilder func(*recordlayer.FDBRecordContext) (*recordlayer.FDBRecordStore, error), indexName string, budget int) (int, bool, error)
+
+func RefineSPFreshIndexAll(ctx context.Context, db *recordlayer.FDBDatabase, storeBuilder func(*recordlayer.FDBRecordContext) (*recordlayer.FDBRecordStore, error), indexName string) (int, error)
+
+func RefineSPFreshIndexes(ctx context.Context, db *recordlayer.FDBDatabase, tenants []SPFreshTenant, opts SPFreshRefineOptions) (SPFreshRefineResult, error)
+
+func RunSPFreshMaintenance(ctx context.Context, db *recordlayer.FDBDatabase, opts SPFreshMaintenanceOptions) error
+
+func SPFreshAuditTrail(fineID int64) []string
+
+func SPFreshCheckIntegrity(rtx *recordlayer.FDBRecordContext, store *recordlayer.FDBRecordStore, indexName string, sample int) (SPFreshIntegrityReport, error)
+
+type SPFreshConfig struct {
+	NumDimensions int
+	Metric VectorMetric
+	Lmax int
+	LminRatio int
+	CellTarget int
+	CellMax int
+	Replication int
+	Alpha float64
+	Kn int
+	CooldownSec int
+	NumExBits int
+	Sidecar bool
+	BuildAssignCells int
+}
+
+func (SPFreshConfig) Lmin() int
+
+func SPFreshDebugIntegrity(rtx *recordlayer.FDBRecordContext, store *recordlayer.FDBRecordStore, indexName string, sample int) string
+
+func SPFreshDebugTopology(rtx *recordlayer.FDBRecordContext, store *recordlayer.FDBRecordStore, indexName string) string
+
+func SPFreshDisableAudit()
+
+func SPFreshEnableAudit()
+
+func SPFreshHasPendingMaintenance(ctx context.Context, db *recordlayer.FDBDatabase, storeBuilder func(*recordlayer.FDBRecordContext) (*recordlayer.FDBRecordStore, error), indexName string) (bool, error)
+
+type SPFreshIntegrityReport struct {
+	Members int
+	Sampled int
+	OK int
+	MembershipWithoutEntry int
+	TargetStates map[string]int
+	BadTargets int
+	ActiveFines int
+	Oversized int
+	OversizedHard int
+	MaxPostingLen int
+	Violations []SPFreshIntegrityViolation
+}
+
+type SPFreshIntegrityViolation struct {
+	PrimaryKey tuple.Tuple
+	FineID int64
+	Kind string
+}
+
+func (SPFreshIntegrityViolation) String() string
+
+type SPFreshMaintenanceOptions struct {
+	Tenants []SPFreshTenant
+	SweepInterval time.Duration
+	RefineInterval time.Duration
+	DisableRefine bool
+	Sweep SPFreshSweepOptions
+	Refine SPFreshRefineOptions
+	OnSweep func(SPFreshSweepResult, error)
+	OnRefine func(SPFreshRefineResult, error)
+}
+
+type SPFreshRecallReport struct {
+	K int
+	CorpusSize int
+	QueriesRun int
+	MeanRecall float64
+	MinRecall float64
+	PerfectFraction float64
+}
+
+type SPFreshRefineOptions struct {
+	BudgetPerTenant int
+	Timer *recordlayer.StoreTimer
+}
+
+type SPFreshRefineResult struct {
+	Moves int
+	Refined int
+	Converged int
+}
+
+type SPFreshSweepOptions struct {
+	MaxRoundsPerTenant int
+	MaxActionsPerTenant int
+	Timer *recordlayer.StoreTimer
+}
+
+type SPFreshSweepResult struct {
+	Actions int
+	Worked int
+	Undrained int
+}
+
+type SPFreshTenant struct {
+	StoreBuilder func(*recordlayer.FDBRecordContext) (*recordlayer.FDBRecordStore, error)
+	IndexName string
+}
+
+func SearchSPFreshIndex(store *recordlayer.FDBRecordStore, indexName string, queryVector []float64, k int) ([]recordlayer.VectorSearchResult, error)
+
+func SerializeVector(vec []float64) []byte
+
+func SweepSPFreshIndexes(ctx context.Context, db *recordlayer.FDBDatabase, tenants []SPFreshTenant, opts SPFreshSweepOptions) (SPFreshSweepResult, error)
+
+const UnsplittableNoUsablePartition = "no usable partition under the rule"
+
+const UnsplittablePeelNotAdmitted = "a peel the rule does not admit"
+
+func ValidateSPFreshConfig(c SPFreshConfig) error
+
+type VectorCapabilityError struct {
+	IndexName string
+	Engine string
+	Operation string
+	Option string
+	Value int
+	Reason string
+}
+
+func (*VectorCapabilityError) Error() string
+
+const VectorEngineGuardiann VectorEngineKind = iota /* iota=1 */
+
+const VectorEngineHNSW VectorEngineKind = iota /* iota=0 */
+
+type VectorEngineKind int
+
+func (VectorEngineKind) String() string
+
+func VectorEngineOf(index *recordlayer.Index) (VectorEngineKind, error)
+
+type VectorIndexClusterTooLargeError struct {
+	Message string
+	Cause error
+}
+
+func (*VectorIndexClusterTooLargeError) Error() string
+
+func (*VectorIndexClusterTooLargeError) JavaRecordCoreException()
+
+func (*VectorIndexClusterTooLargeError) Unwrap() error
+
+func VectorIndexMetric(index *recordlayer.Index) (VectorMetric, error)
+
+type VectorMetric int
+
+const VectorMetricCosine VectorMetric = iota /* iota=1 */
+
+const VectorMetricEuclidean VectorMetric = iota /* iota=0 */
+
+const VectorMetricEuclideanSquare VectorMetric = iota /* iota=3 */
+
+const VectorMetricInnerProduct VectorMetric = iota /* iota=2 */
+
+type VectorQuantizer interface {
+	Encode(vector []float64) []byte
+	Distance(query []float64, storedBytes []byte, numDimensions int) (float64, error)
+	Decode(storedBytes []byte, numDimensions int) ([]float64, error)
+	GetTypeByte() byte
+}
+
+func WithHNSWStats(ctx context.Context) (context.Context, *HNSWStats)

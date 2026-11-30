@@ -121,6 +121,7 @@ nogo(
         "//internal/linters/gofumpt",
         "//internal/linters/noemptyiface",
         "//internal/linters/norecover",
+        "//internal/linters/publicdoc",
         "//internal/linters/archdeps",
         "//internal/linters/structsize",
         "//internal/linters/typeimmutable",
