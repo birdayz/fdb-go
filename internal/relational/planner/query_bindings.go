@@ -32,6 +32,9 @@ type queryBindings struct {
 	constants   map[string]any
 	literals    []queryLiteralBinding
 	pins        literalPins
+	// table is the statement's bound sites by byte offset, for a walk that
+	// reads them by span. It is not part of the plan-cache constraint.
+	table *expr.Bindings
 }
 
 // literalPins records the runtime literals whose value planning consumed;
@@ -95,7 +98,7 @@ func (c queryBindingConstraint) accepts(b queryBindings) bool {
 }
 
 func normalizeQueryBindings(tree antlr.ParseTree, md *recordlayer.RecordMetaData) (queryBindings, func(), error) {
-	return normalizeQueryBindingsWith(tree, md, nil)
+	return normalizeQueryBindingsWith(tree, md, nil, nil)
 }
 
 // bindingStep is one step of a statement's binding walk: static cache text, or
@@ -104,7 +107,8 @@ type bindingStep struct {
 	text    string      // appended when token is nil
 	token   antlr.Token // the binding site's token
 	literal values.Value
-	runtime bool // a parameter's runtime flag; literals are runtime
+	runtime bool  // a parameter's runtime flag; literals are runtime
+	offset  int32 // the site's byte offset in the statement text, -1 if unknown
 }
 
 // bindingProgram is the walk of normalizeQueryBindings over one tree, which
@@ -132,6 +136,7 @@ func compileBindingProgram(tree antlr.ParseTree, runtimeTop bool) (*bindingProgr
 		flush()
 		p.steps = append(p.steps, s)
 	}
+	var offsets siteOffsets
 	var walk func(antlr.Tree, bool) error
 	walk = func(node antlr.Tree, runtime bool) error {
 		switch n := node.(type) {
@@ -154,7 +159,7 @@ func compileBindingProgram(tree antlr.ParseTree, runtimeTop bool) (*bindingProgr
 				runtime = false
 			}
 		case *antlrgen.PreparedStatementParameterContext:
-			site(bindingStep{token: n.GetStart(), runtime: runtime})
+			site(bindingStep{token: n.GetStart(), runtime: runtime, offset: offsets.of(n.GetStart())})
 		case antlrgen.IConstantContext:
 			if runtime {
 				value, err := expr.ResolveLiteral(n)
@@ -165,7 +170,7 @@ func compileBindingProgram(tree antlr.ParseTree, runtimeTop bool) (*bindingProgr
 					return err
 				}
 				if value.Type().Code() != values.TypeCodeNull {
-					site(bindingStep{token: n.GetStart(), literal: value, runtime: true})
+					site(bindingStep{token: n.GetStart(), literal: value, runtime: true, offset: offsets.of(n.GetStart())})
 					pending = append(pending, "?")
 					return nil
 				}
@@ -197,8 +202,10 @@ func compileBindingProgram(tree antlr.ParseTree, runtimeTop bool) (*bindingProgr
 }
 
 // normalizeQueryBindings with the statement's compiled walks: programs, when
-// not nil, keeps tree's program (statementPrograms bounds it).
-func normalizeQueryBindingsWith(tree antlr.ParseTree, md *recordlayer.RecordMetaData, programs *statementPrograms) (queryBindings, func(), error) {
+// not nil, keeps tree's program (statementPrograms bounds it). params, when not
+// nil, is the statement's parameter table (bindStatementTable), which the
+// result's table sits over.
+func normalizeQueryBindingsWith(tree antlr.ParseTree, md *recordlayer.RecordMetaData, programs *statementPrograms, params *expr.Bindings) (queryBindings, func(), error) {
 	runtimeTop := !requiresLiteralIndexProof(md)
 	program := programs.get(tree, runtimeTop)
 	if program == nil {
@@ -217,7 +224,21 @@ func normalizeQueryBindingsWith(tree antlr.ParseTree, md *recordlayer.RecordMeta
 	}
 	var replaced []replacement
 	var refs []*values.ConstantObjectValue
+	// table gets this walk's sites: its pool references, and the parameters
+	// that stay plain when no parameter table holds them.
+	var table *expr.Bindings
+	ownTable := func(token antlr.Token) *expr.Bindings {
+		if table == nil {
+			parent := params
+			if !sharesStream(parent, token) {
+				parent = nil
+			}
+			table = expr.NewBindings(token.GetInputStream(), parent, func(position int) { result.pins[position] = true })
+		}
+		return table
+	}
 	release := func() {
+		expr.ObserveReleased(table, tree)
 		for _, ref := range refs {
 			expr.ForgetSpecializable(ref)
 		}
@@ -235,7 +256,7 @@ func normalizeQueryBindingsWith(tree antlr.ParseTree, md *recordlayer.RecordMeta
 		}
 		text.WriteString(s)
 	}
-	bind := func(token antlr.Token, v values.Value, runtime bool) {
+	bind := func(token antlr.Token, offset int32, v values.Value, runtime, isParam bool) {
 		var exact strings.Builder
 		writeLengthPrefixed(&exact, v.Type().String())
 		writeBindingKey(&exact, constantPayload(v))
@@ -252,6 +273,9 @@ func normalizeQueryBindingsWith(tree antlr.ParseTree, md *recordlayer.RecordMeta
 			result.literals = append(result.literals, literal)
 			equivalence.WriteByte('E')
 			writeLengthPrefixed(&equivalence, exact.String())
+			if isParam && params == nil {
+				ownTable(token).Bind(expr.Binding{Offset: int(offset), Value: v})
+			}
 			return
 		}
 		if first, exists := byValue[exact.String()]; exists {
@@ -269,22 +293,30 @@ func normalizeQueryBindingsWith(tree antlr.ParseTree, md *recordlayer.RecordMeta
 		replaced = append(replaced, replacement{token: token, value: old})
 		ref := values.NewConstantObjectValue(relexec.QueryConstantsAlias, id, v.Type())
 		refs = append(refs, ref)
-		pins := result.pins
-		expr.BindSpecializableParameter(token, ref, v, func() { pins[position] = true })
+		t := ownTable(token)
+		t.Bind(expr.Binding{Offset: int(offset), Value: ref, Literal: v, Position: position})
+		expr.BindSpecializableParameter(token, ref, v, func() { t.Pin(position) })
 	}
 	for _, s := range program.steps {
 		switch {
 		case s.token == nil:
 			appendText(s.text)
 		case s.literal != nil:
-			bind(s.token, s.literal, true)
+			bind(s.token, s.offset, s.literal, true, false)
 		default:
 			if value, ok := expr.BoundParameter(s.token); ok {
-				bind(s.token, value, s.runtime)
+				bind(s.token, s.offset, value, s.runtime, true)
 			}
 		}
 	}
 	result.text, result.equivalence = text.String(), equivalence.String()
+	if p, ok := tree.(antlr.ParserRuleContext); ok && sharesStream(params, p.GetStart()) {
+		result.table = params
+	}
+	if table != nil {
+		result.table = table
+		expr.ObserveBound(table, tree)
+	}
 	return result, release, nil
 }
 

@@ -156,7 +156,7 @@ func (g *Generator) planSelectCascades(ctx context.Context, q antlrgen.IQueryCon
 	}
 	// Plan-cache key parts: a VERBATIM schema+version+planner-options scope
 	// (case-sensitive) and the token-rendered query text.
-	bindings, releaseBindings, bindErr := normalizeQueryBindingsWith(q, md, g.programs)
+	bindings, releaseBindings, bindErr := normalizeQueryBindingsWith(q, md, g.programs, g.params)
 	if bindErr != nil {
 		return nil, bindErr
 	}

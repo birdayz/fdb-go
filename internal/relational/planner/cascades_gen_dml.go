@@ -209,9 +209,12 @@ func rejectUnsupportedDMLShapes(dml antlrgen.IDmlStatementContext) error {
 func (g *Generator) dmlQueryBindings(dml antlrgen.IDmlStatementContext, md *recordlayer.RecordMetaData) (queryBindings, func(), error) {
 	bindings := queryBindings{text: planCacheText(dml)}
 	if dml.InsertStatement() != nil {
+		if sharesStream(g.params, dml.GetStart()) {
+			bindings.table = g.params
+		}
 		return bindings, nil, nil
 	}
-	return normalizeQueryBindingsWith(dml, md, g.programs)
+	return normalizeQueryBindingsWith(dml, md, g.programs, g.params)
 }
 
 // newDMLCascadesPlan wraps a DML's physical plan and scalar subqueries in the

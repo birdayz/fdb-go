@@ -8,6 +8,7 @@ go_library(
     name = "planner",
     srcs = [
         "binding_allocator.go",
+        "binding_offsets.go",
         "bound_exists_on.go",
         "bound_query.go",
         "cascades_gen_candidates.go",
@@ -182,6 +183,7 @@ go_test(
         "aggregate_output_slot_recorded_test.go",
         "aggregate_ungrouped_candidate_test.go",
         "ast_text_diff_test.go",
+        "binding_offsets_test.go",
         "block_select_access_test.go",
         "bound_admission_test.go",
         "bound_query_test.go",
@@ -632,6 +634,8 @@ go_test(
         "exprshadow_identity_corpus_test.go",
         "exprshadow_identity_test.go",
         "ast_text_diff_test.go",
+        "binding_offsets.go",
+        "binding_offsets_test.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [

@@ -22,6 +22,7 @@ import (
 
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query"
+	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/pkg/recordlayer"
 )
@@ -40,6 +41,9 @@ type Generator struct {
 	// programs are the binding walks compiled over the statement's cached
 	// parse tree (parse_cache.go).
 	programs *statementPrograms
+	// params are the statement's bound parameters by byte offset
+	// (bindStatementTable); nil when it has none.
+	params *expr.Bindings
 }
 
 // NewGenerator is the generator planning for the connection h describes.
@@ -117,10 +121,11 @@ func (g *Generator) Plan(ctx context.Context, sql string) (query.Plan, error) {
 			g.programs = &st.programs
 		}
 	}
-	release, err := bindStatementParameters(root, g.args)
+	release, params, err := bindStatementTable(root, g.args)
 	if err != nil {
 		return nil, err
 	}
+	g.params = params
 	g.h.AddReleaseParams(release)
 
 	stmts := root.Statements()
