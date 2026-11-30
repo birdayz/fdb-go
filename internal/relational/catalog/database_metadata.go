@@ -26,7 +26,7 @@ import (
 // not surface.
 //
 // The Go DatabaseMetaData interface is a lean subset of Java's
-// RelationalDatabaseMetaData — see api/database_metadata.go for
+// RelationalDatabaseMetaData — see relapi/database_metadata.go for
 // what's included and what's deferred.
 type CatalogDatabaseMetaData struct {
 	storeCatalog       api.StoreCatalog
@@ -293,7 +293,7 @@ func (m *CatalogDatabaseMetaData) PrimaryKeys(_ context.Context, catalog, schema
 
 // Columns returns per-column metadata matching the given catalog /
 // schema / table / column patterns. 24-column JDBC shape — see
-// api/database_metadata.go for the column list and ordering.
+// relapi/database_metadata.go for the column list and ordering.
 //
 // DATA_TYPE is derived from api.JDBCType on the column's DataType.
 // TYPE_NAME is the DataType.String() rendering. NULLABLE /

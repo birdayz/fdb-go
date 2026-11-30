@@ -454,7 +454,7 @@ func TestComputeDistinctRecords_MergeSortUnionIsTrue(t *testing.T) {
 
 // TestComputeDistinctRecords_MergeSortUnionRemoveDuplicatesFalseIsFalse pins
 // the ordered UNION ALL mode (removeDuplicates=false): mergeSortCursor
-// (executor_new_plans.go) lets tied rows from non-leading children re-emit
+// (executor/op_setop_merge_union.go) lets tied rows from non-leading children re-emit
 // when the flag is false, so the property must report non-distinct. Before
 // this fix computeDistinctRecords claimed every RecordQueryMergeSortUnionPlan
 // was distinct regardless of the flag, which would have let

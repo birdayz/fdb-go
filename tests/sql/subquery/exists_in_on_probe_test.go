@@ -147,7 +147,7 @@ func scanTriples(t *testing.T, db *sql.DB, ctx context.Context, q string) []stri
 // TestFDB_ExistsInOnPlusWhereExists pins, on data that can tell, that BOTH
 // existentials of `JOIN … ON … AND EXISTS(d) WHERE EXISTS(e)` are applied —
 // an inner join's ON-EXISTS is a WHERE-EXISTS, folded into the WHERE by the
-// builder (embedded/on_exists_fold.go) — on the binary join and on a
+// builder (planner/on_exists_fold.go) — on the binary join and on a
 // three-leg cluster with the EXISTS in either join's ON. The translator used
 // to attach only the WHERE's existential quantifier on the binary shape,
 // leaving the ON's `EXISTS(q$N)` marker referencing a quantifier no Select

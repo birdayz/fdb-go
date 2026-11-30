@@ -77,12 +77,12 @@ func drainClientBatches(t *testing.T, db gofdb.Database, begin, end string, opts
 //
 // THE PROPERTY IS EMERGENT, NOT ENFORCED. Nothing asserts "EXACT is single-batch" anywhere in
 // the source; it falls out of several independent sites agreeing by construction. Every success
-// return in rangeScanImpl gates the same way (readpath.go:697 `false`, :793 `true` only once
-// remaining hits 0, :852 `remaining <= 0`), the RYW layer's own returns gate `more` on the
-// budget being exactly consumed (client/ryw.go:691,701,757,768,790), and simfdb's fetchRange
-// does the same (txn.go:626,673). Change any one of them to hand back a partial prefix and the
+// return in rangeScanImpl gates the same way (client/readpath_range.go: `false`, `true` only once
+// remaining hits 0, `remaining <= 0`), the RYW layer's own returns gate `more` on the
+// budget being exactly consumed (client/ryw.go), and simfdb's fetchRange
+// does the same (txn_reads.go fetchRange). Change any one of them to hand back a partial prefix and the
 // property is gone. The unreadable-cap arm is the closest such trigger: it currently ERRORS
-// rather than returning what it read (ryw.go:689,699 and simfdb/txn.go:667), and relaxing that
+// rather than returning what it read (client/ryw.go and simfdb/txn_reads.go), and relaxing that
 // to return the prefix would make EXACT multi-fetch the same afternoon. Nothing pins those
 // sites, which is exactly why this test asserts the emergent property directly.
 //

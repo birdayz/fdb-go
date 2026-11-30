@@ -131,7 +131,7 @@ func SetKnob(knob string) error {
 // ctxBoundedWait). Like pure-Go, the auto-commit is detached from the caller ctx — the
 // watcher is stopped before it and no FDB timeout bounds it, so neither a cancel nor a
 // deadline that lands after the callback returned can abort the commit (cf.
-// client/transaction.go:1437, the WithoutCancel commit). See runLoop + withCancelWatcher.
+// client/tx_commit.go, the detached native commit). See runLoop + withCancelWatcher.
 type database struct {
 	db          cgofdb.Database
 	clusterFile string
@@ -209,7 +209,7 @@ func (d *database) LocalityGetBoundaryKeys(r fdb.ExactRange, limit int, readVers
 // is no commit (cgofdb.ReadTransact). The auto-commit is NOT under the cancel watcher and
 // is bounded by no FDB timeout, so a late cancel/deadline cannot abort it — the commit
 // runs to completion (commit_unknown_result idempotency; pure-Go WithoutCancel commit,
-// client/transaction.go:1437).
+// client/tx_commit.go).
 func (d *database) runLoop(ctx context.Context, commit bool, run func(cgofdb.Transaction) (any, error)) (any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -371,7 +371,7 @@ func (d *database) Close() error {
 // into each read RPC. There is deliberately NO deadline→SetTimeout conversion: pure-Go
 // imposes no FDB transaction timeout from the ctx (it threads ctx per-RPC), and an FDB
 // timeout would also abort cgofdb's auto-commit — which must run detached from the
-// caller ctx (client/transaction.go:1437, the WithoutCancel commit).
+// caller ctx (client/tx_commit.go, the detached native commit).
 //
 // The watcher is stopped AND joined before fn returns, and once stopped it never
 // cancels: when ctx fires, the goroutine re-checks `stop` before calling cancelTx, so

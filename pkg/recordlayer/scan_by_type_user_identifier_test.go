@@ -136,7 +136,7 @@ var _ = Describe("ScanRecordsByType with a SQL identifier", func() {
 // RecordMetaData.getRecordType is case-sensitive too; this is not the defect.
 //
 // The defect is that the SQL layer hands it that spelling. recordTypeCI
-// (logical_predicate.go:6553) resolves a DML target case-INSENSITIVELY, so
+// (planner/logical_pred_types.go) resolves a DML target case-INSENSITIVELY, so
 // `DELETE FROM customer` validates against a type stored `Customer` and then
 // plans Delete(CUSTOMER, Scan(CUSTOMER, ...)). This spec is the other half of
 // that chain: the scan finds nothing, executeDelete deletes by primary key over

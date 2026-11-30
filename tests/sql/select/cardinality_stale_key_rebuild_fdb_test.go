@@ -106,7 +106,7 @@ func cq90MetaData(t *testing.T, name string, withCountIndex bool) *recordlayer.R
 // Two details are deliberate and each is load-bearing:
 //
 //   - AddedVersion is left ALONE. MetaDataEvolutionValidator requires it to be
-//     unchanged (metadata_evolution_validator.go:482-487; Java
+//     unchanged (metadata_evolution_validator.go; Java
 //     MetaDataEvolutionValidator.java:633-637, the `oldIndex.getAddedVersion()
 //     != newIndex.getAddedVersion()` check in validateIndex — NOT :543-546,
 //     which is the separate new-index "version not newer than the old meta-data

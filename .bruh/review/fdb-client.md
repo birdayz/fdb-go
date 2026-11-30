@@ -61,6 +61,6 @@ Check: real FoundationDB via testcontainers, not mocks; races pinned with determ
 fault injection (dropped replies, gated replies, manual timeout queues) rather than sleeps
 or tight timeouts; fault tests inject the literal code the server sends, not the code under
 test's own constant; a divergence fix has a red-to-green regression, preferably a libfdb_c
-differential (pkg/fdbgo/bench, pkg/fdbgo/libfdbc) or wire golden.
+differential (bench/fdbgo, internal/fdbclient/libfdbc) or wire golden.
 Verify: show how the test would pass without the fix, or flake.
 Not a finding: pure unit tests of a helper with no timing.

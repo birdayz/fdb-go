@@ -40,21 +40,21 @@ Check if the C++ schema extractor has produced a schema:
 ```
 OR from the existing schemas:
 ```
-pkg/fdbgo/wire/schema/{TypeName}.json
+internal/fdbwire/vtables/{TypeName}.vtables.json
 ```
 
 The schema provides: vtable, vtable_closure, per-field trait/size/align/indirection.
 
 ### 3. Write the Go implementation
 
-Create file: `pkg/fdbgo/wire/types/{type_name}.go`
+Create file: `internal/fdbwire/types/{type_name}.go`
 
 The file must:
 
 ```go
 package types
 
-import "github.com/birdayz/fdb-record-layer-go/pkg/fdbgo/wire"
+import "fdb.dev/internal/fdbwire"
 
 // {TypeName}VTable is the vtable from the C++ schema extractor.
 var {TypeName}VTable = wire.VTable{...}  // from JSON
@@ -120,17 +120,17 @@ func (m *{TypeName}) UnmarshalFrom(r *wire.Reader) error {
 
 ### 5. Verify
 
-If a test vector exists (`pkg/fdbgo/wire/testdata/{TypeName}.json`):
+If a test vector exists (in `internal/fdbwire/types/testdata.json`):
 - Unmarshal the test vector bytes
 - Re-marshal and compare (should produce identical bytes for default-constructed values)
 
-Run: `bazelisk test //pkg/fdbgo/wire/types:types_test`
+Run: `bazelisk test //internal/fdbwire/types:types_test`
 
 ### 6. Reference files
 
-- Interface definition: `pkg/fdbgo/wire/serializable.go`
-- ObjectWriter: `pkg/fdbgo/wire/writer.go`
-- Reader: `pkg/fdbgo/wire/reader.go`
+- Interface definition: `internal/fdbwire/serializer.go`
+- ObjectWriter: `internal/fdbwire/writer.go`
+- Reader: `internal/fdbwire/reader.go`
 - Static vs logic split: `docs/wire-format-static-vs-logic.md`
 - C++ schema extractor: `cmd/fdb-schema-extract/main.cpp`
 - Extracted schemas: `/tmp/fdb-schemas-v4/*.json`

@@ -10,7 +10,7 @@ import (
 
 // TestSendFrame_PostEnqueueCtxDone_TransportStillOwnsBody pins the transport contract that the
 // client-side buffer-pool fix depends on: when SendFrame's FIRST select enqueues the
-// frame onto writeCh but its SECOND select then returns via ctx.Done (conn.go:454) instead of errCh,
+// frame onto writeCh but its SECOND select then returns via ctx.Done (conn_write.go SendFrame) instead of errCh,
 // the returned error does NOT mean the transport is done with `body` — the enqueued writeReq (which
 // writeLoop's WriteFrame reads) still references the SAME backing array. So a caller that owns a
 // POOLED body and returns it to the pool on a SendFrame error would hand a still-referenced buffer
@@ -35,7 +35,7 @@ func TestSendFrame_PostEnqueueCtxDone_TransportStillOwnsBody(t *testing.T) {
 
 	// Wait until SendFrame's first select has enqueued the frame (writeCh holds it) and it is now
 	// parked on the errCh/ctx.Done select. Only then cancel — so we exercise the POST-enqueue ctx.Done
-	// path (conn.go:454), not the never-enqueued one (conn.go:440).
+	// path (conn_write.go SendFrame), not the never-enqueued one (the pre-enqueue ctx check).
 	deadline := time.Now().Add(5 * time.Second)
 	for len(c.writeCh) == 0 {
 		if time.Now().After(deadline) {

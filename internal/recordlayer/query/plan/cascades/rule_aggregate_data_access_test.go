@@ -29,7 +29,7 @@ func aggregateDataRowType(recordName string) *values.RecordType {
 		{Name: "region", FieldType: values.NullableString},
 		{Name: "status", FieldType: values.NullableString},
 		// NOT NULL: a SUM over it is never a residue, so it needs no COUNT(col)
-		// companion (aggregate_sum_non_null_companion_test.go).
+		// companion.
 		{Name: "amount", FieldType: values.NotNullLong},
 		{Name: "id", FieldType: values.NotNullLong},
 		{Name: "year", FieldType: values.NullableString},

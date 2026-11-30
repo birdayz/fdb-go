@@ -20,16 +20,15 @@ func aggregateShortcutRowType() *values.RecordType {
 //
 // WHY THIS EXISTS. An aggregate index entry has NO backing record: its key is
 // only the grouping key and its value is the running aggregate, so
-// Index.getEntryPrimaryKey yields an EMPTY tuple. Three rules take a shortcut
+// Index.getEntryPrimaryKey yields an EMPTY tuple. Two rules take a shortcut
 // that turns a MatchCandidate straight into a bare, record-FETCHING
 // RecordQueryIndexPlan, bypassing the traversal-based data-access path and the
 // index-type gating in the candidate enumerator:
 //
 //	rule_implement_nested_loop_join.go  correlated EXISTS probe
-//	rule_ordered_index_scan.go          ORDER BY served from index order
 //	rule_streaming_agg_from_index.go    GROUP BY served from index order
 //
-// If an AggregateIndexMatchCandidate is admitted to any of them, the resulting
+// If an AggregateIndexMatchCandidate is admitted to either of them, the resulting
 // plan scans the aggregate index and then fetches a record per entry — from an
 // empty primary key — and execution aborts with Java's
 // IndexOrphanBehavior.ERROR fault:

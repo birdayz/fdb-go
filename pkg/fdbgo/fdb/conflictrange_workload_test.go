@@ -567,7 +567,7 @@ func TestConflictRange_SelectorGetRange_Native(t *testing.T) {
 // reverse=true, and a limit small enough to force more=true — with a concurrent write inside the returned
 // (reverse, limited) window. This is where C++'s rangeBegin = (begin.offset<=1 && more) ? end.getKey() :
 // begin.getKey() collapse (ReadYourWrites.actor.cpp:295) and Go's rangeConflictExtent reverse+more clamp
-// (transaction.go:1059) must agree. The write must conflict.
+// (client/tx_conflicts.go) must agree. The write must conflict.
 func TestConflictRange_TrivialBeginReverseMore(t *testing.T) {
 	t.Parallel()
 	db := openTestDB(t)

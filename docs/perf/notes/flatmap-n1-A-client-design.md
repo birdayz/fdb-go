@@ -61,7 +61,7 @@ Go change: goRangeIterator starts batch N+1 via (A)'s eager issue path when the 
 handed out by Get (pure-Go Get is idempotent; trigger once per batch); Advance waits on it. Consequence to
 keep (Apple parity): a batch issued at the boundary counts as an issued read (commit waits; conflict added)
 even if the caller never advances again.
-Measurement recipe draft: pkg/fdbgo/bench long-scan Go vs CGo iterator, StreamingModeIterator, >=50k keys
+Measurement recipe draft: bench/fdbgo long-scan Go vs CGo iterator, StreamingModeIterator, >=50k keys
 x ~100B values in one txn, with and without per-row work (prefetch only overlaps work done on the last row).
 
 ## (B) rework plan after fp-code NAK (start only once A exists)
@@ -77,7 +77,7 @@ x ~100B values in one txn, with and without per-row work (prefetch only overlaps
 
 ## fp-spec Lows folded into (B) rework
 (1) IN-join innerFactory errors: surface at fill (Java throws in tryToFillPipeline), not via errResultCursor
-    at the head (executor_new_plans.go:1788-1792) — change the generic factory to return (cursor, error).
+    at the head (executor/op_in.go) — change the generic factory to return (cursor, error).
 (2) executor fill: advance lastOuterContinuation / consume the armed inner only after openInner succeeds
     (Java keeps outerNextFuture until the entry is added, FlatMapPipelinedCursor.java:221-222).
 (3) double close — see above. (5) memory budget of opened-ahead inners and (6) nil tx at construction: noted.

@@ -73,8 +73,8 @@ func TestMemoAdmissionIsWiredIntoTheMemo(t *testing.T) {
 		// violation; nothing proved the planner ACTS on it.
 		//
 		// A foreign ROOT does not test this. The task drivers call
-		// prepareReferenceMemberBatch themselves (unified_tasks.go:458/603/725,
-		// expression_matcher.go:157, implementation_rule.go:310), so a foreign
+		// prepareReferenceMemberBatch themselves (expression_matcher.go,
+		// implementation_rule.go, planner_memo_merge.go), so a foreign
 		// root fails the run through a rule-call failure whether or not the drain
 		// exists — a test written that way passes with the drain deleted, which
 		// is how this one was first written and what deleting the drain proved.

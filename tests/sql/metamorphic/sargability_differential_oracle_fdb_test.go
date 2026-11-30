@@ -80,7 +80,7 @@ package sqltest
 //     case at all: both engines reject it identically at semantic analysis
 //     (42809 WRONG_OBJECT_TYPE, "NULL values are not allowed in the IN
 //     list" — Java's SemanticAnalyzer.validateInListItems, ported in
-//     logical_predicate.go/walk.go and already pinned end-to-end in
+//     planner/logical_pred_where.go and query/expr/walk_in_column_list.go and already pinned end-to-end in
 //     not_in_null_probe_test.go), so there is no row-level behavior to
 //     differential-test — the query never reaches a plan. Confirmed by
 //     running this file with the shape included: every such case failed with

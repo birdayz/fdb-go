@@ -38,7 +38,7 @@ import (
 // has no reachable Go counterpart yet; wiring one in is scoped to whatever
 // workstream first makes InSourceParameter reachable from SQL, alongside the
 // executor's InJoin loop itself (which today only iterates a plan-time
-// literal list — see executeInJoin, executor_new_plans.go).
+// literal list — see executeInJoin, executor/op_in.go).
 //
 // Java's comparator throws (ClassCastException / NullPointerException) on a
 // null or cross-type pair rather than defining an order for it. Go mirrors

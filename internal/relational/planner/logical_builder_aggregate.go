@@ -241,10 +241,10 @@ func buildAggregateOutputSlots(keys []logical.GroupKey, aggCols []aggSelectCol, 
 					//
 					// IT RUNS AFTER THIS LOOP, NOT BEFORE, and saying otherwise
 					// would misdescribe the only thing keeping this `break`
-					// honest. This builder runs inside visitSelectGroupBy at
-					// plan_visitor.go:546 (step 3); the guard runs at
-					// plan_visitor.go:1023 (step 10, via
-					// upgradeAggregateOperands), later in the SAME function. So a
+					// honest. This builder runs inside visitSelectGroupBy
+					// (plan_visitor_agg_order.go); the guard runs from
+					// upgradeAggregateOperands (plan_visitor_simple_table.go), later in the
+					// SAME plan build. So a
 					// conflatable pair DOES reach this loop and DOES get bound to
 					// slots 0 and 1 — measured — and what makes that harmless is
 					// that the guard then fails the statement and the whole plan

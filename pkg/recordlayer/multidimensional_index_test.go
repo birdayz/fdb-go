@@ -188,7 +188,7 @@ var _ = Describe("MultidimensionalIndex", func() {
 		// *ScanLimiterState pointer on ExecuteProperties.ScanState) across
 		// every call — exactly the mechanism executeInJoin/executeInUnion use
 		// for real IN-list legs (props.ClearSkipAndLimit(), never a fresh
-		// DefaultExecuteProperties() per leg — executor_new_plans.go:1055).
+		// DefaultExecuteProperties() per leg — executor/op_in.go executeInJoin).
 		// Each "leg" here is a full unbound-prefix scan of a tiny index (one
 		// partition, two points in it), so it always hits prefixSkipScanCursor
 		// (dimExpr.PrefixSize > 0, scanRange.Low == nil) — the cursor that used

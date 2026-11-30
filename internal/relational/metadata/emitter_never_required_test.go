@@ -10,9 +10,9 @@ package metadata
 // express REQUIRED at all: it contains exactly THREE label assignments and no
 // REQUIRED branch —
 //
-//	builder.go:951  LABEL_OPTIONAL   nullable array (wrapper message)
-//	builder.go:957  LABEL_REPEATED   non-nullable array (flat repeated)
-//	builder.go:963  LABEL_OPTIONAL   everything else — scalars and structs
+//	builder_descriptor.go  LABEL_OPTIONAL   nullable array (wrapper message)
+//	builder_descriptor.go  LABEL_REPEATED   non-nullable array (flat repeated)
+//	builder_descriptor.go  LABEL_OPTIONAL   everything else — scalars and structs
 //
 // so no input can steer it to REQUIRED, whatever column kinds exist. The
 // template below CORROBORATES that over the shapes it covers; it does not
@@ -63,12 +63,12 @@ import (
 // counts, so a bare "reddens at N fields" is unreproducible; both are recorded
 // here with the edit that produces them:
 //
-//	CANONICAL. builder.go:963, LABEL_OPTIONAL -> LABEL_REQUIRED
+//	CANONICAL. builder_descriptor.go (the "everything else" arm), LABEL_OPTIONAL -> LABEL_REQUIRED
 //	           (unconditional): reddens at 10 fields —
 //	           T.ID, T.S_NULL, T.S_NOTNULL, T.B_NOTNULL, T.D_NOTNULL, T.REC,
 //	           OUTER.ON, OUTER.OI, INNER.IX, INNER.IY.
 //
-//	NARROWER.  builder.go:963 gated on !dt.IsNullable(): reddens at 6 —
+//	NARROWER.  builder_descriptor.go (the same arm) gated on !dt.IsNullable(): reddens at 6 —
 //	           T.ID, T.S_NOTNULL, T.B_NOTNULL, T.D_NOTNULL, OUTER.ON, INNER.IY.
 //	           It misses the nullable scalar (T.S_NULL) and the three
 //	           message-typed struct columns (T.REC, OUTER.OI, INNER.IX), which

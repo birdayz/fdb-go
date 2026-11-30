@@ -19,7 +19,7 @@ import (
 // TestDifferential_RangeLimitInvalid — getRange row limit. libfdb_c (api > 13, fdb_c.cpp:983 no
 // negative→reverse remap) rejects a row limit < -1 with range_limits_invalid (2012), because
 // GetRangeLimits::isValid (FDBTypes.h:754) accepts only rows >= 0 || rows == ROW_LIMIT_UNLIMITED(-1).
-// Go used to map every limit <= 0 to "unlimited" (readpath.go:650) and silently accept -2/-100/INT_MIN.
+// Go used to map every limit <= 0 to "unlimited" (range_limits.go newRangeLimits) and silently accept -2/-100/INT_MIN.
 func TestDifferential_RangeLimitInvalid(t *testing.T) {
 	t.Parallel()
 	gr := gofdb.KeyRange{Begin: gofdb.Key("difflim_a"), End: gofdb.Key("difflim_z")}

@@ -18,7 +18,7 @@ GROUP BY queries on 1M-row tables take 5-10s because the planner does full table
 | `atomicMutationIndexMaintainer` | `recordlayer/atomic_mutation_index_maintainer.go` | Insert/update/delete maintenance |
 | `atomicMutation` enum (COUNT, SUM, MIN, MAX, etc.) | `recordlayer/atomic_mutation.go` | 9 mutation types |
 | FDB atomic ops (ADD, MIN, MAX, BYTE_MIN, BYTE_MAX, COMPARE_AND_CLEAR) | `fdbgo/fdb/transaction.go` | Full Go client support |
-| `RecordQueryStreamingAggregationPlan` | `plans/streaming_agg.go` | Streaming plan type |
+| `RecordQueryStreamingAggregationPlan` | `plans/streaming_aggregation.go` | Streaming plan type |
 | `StreamingAggFromIndexRule` | `cascades/rule_streaming_agg_from_index.go` | Streaming agg from ordered regular index |
 | `ImplementStreamingAggregationRule` | `cascades/rule_implement_streaming_agg.go` | Streaming agg with InMemorySort fallback |
 

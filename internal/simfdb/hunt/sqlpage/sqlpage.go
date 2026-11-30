@@ -1,6 +1,6 @@
 // Package sqlpage is RFC-199 Tier 2's SQL-query pagination oracle.
 //
-// The continuation driver (pkg/simfdb/hunt/continuation) paginates RAW record and index scans. This
+// The continuation driver (internal/simfdb/hunt/continuation) paginates RAW record and index scans. This
 // one goes a layer up: it paginates whole SQL QUERIES — filter, ORDER BY, GROUP BY, DISTINCT, joins —
 // so the executor's cursor tree (and its per-operator continuation logic) is what's under test. That
 // is where a subtle bug like the FlatMap mid-inner continuation drop lived: a correlated join where

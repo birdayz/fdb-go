@@ -27,7 +27,7 @@ import (
 // THE CODE ALONE CANNOT SAY WHICH CONDITION OCCURRED, and that is why this type
 // exists. 40001 is shared with at least two other conditions, not one: a genuine
 // read/write conflict (FDB's not_committed, 1020) and a stale-plan retry
-// (index_state_planning.go:270). The conflict case is the sharpest — it demands
+// (planner/index_state_planning.go). The conflict case is the sharpest — it demands
 // the OPPOSITE response, since a conflict is retried as-is and usually succeeds
 // while an exhausted window is retried identically forever, the remedy being to
 // commit sooner or decompose the work. A caller that cannot tell them apart

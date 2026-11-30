@@ -38,7 +38,7 @@ import (
 // ProtoUtils.java), reproduced faithfully — the escaped names are WIRE, so
 // diverging to fix it would make Go store different bytes than Java for
 // the same DDL. The collision witnesses are pinned as reproduced-upstream
-// in proto_names_test.go.
+// in protoname_test.go.
 //
 // These escaped names are WIRE: they are the message and field names inside
 // the persisted RecordMetaData descriptor, so the escaping must match Java

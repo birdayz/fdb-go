@@ -80,8 +80,8 @@ func rfc219UnstampedIndex(t *testing.T) *plans.RecordQueryIndexPlan {
 //
 // This documents a LATENT asymmetry, not a reachable bug, and the distinction
 // is load-bearing. Every production construction site stamps its index plan via
-// stampIndexMetadata (aggregate_index_candidate.go:276, match_candidate_index.go:968,
-// rule_implement_nested_loop_join.go:4373, windowed_index_match_candidate.go:337),
+// stampIndexMetadata (aggregate_index_candidate.go, match_candidate_index_columns.go,
+// rule_nlj_exists_fastpath.go, rule_streaming_agg_from_index.go, windowed_index_match_candidate.go),
 // so the unstamped shape built below is one production never constructs, and a
 // reachability census over the SQL corpus reaches this arm zero times. Structurally
 // an abstention would set unboundedDataAccess and erase maxDataAccessCardinality

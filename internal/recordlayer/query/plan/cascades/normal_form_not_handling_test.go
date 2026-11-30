@@ -16,7 +16,7 @@ import (
 // that measured this divergence before it was closed (RFC-240 §8.4).
 //
 // It replaces an assertion that Go had TWO normal-form implementations which
-// disagreed — `normalize_dnf_exact.go` pushed a NOT through De Morgan while the
+// disagreed — the former `normalize_dnf_exact.go` pushed a NOT through De Morgan while the
 // planner-wired `normalizeCNF` treated every NotPredicate as a leaf and
 // declined. There is one implementation now, so the thing to assert is the
 // answer rather than the disagreement.

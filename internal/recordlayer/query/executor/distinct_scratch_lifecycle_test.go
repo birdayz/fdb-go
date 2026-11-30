@@ -54,7 +54,7 @@ func unwrapDistinctHash(t *testing.T, cur recordlayer.RecordCursor[QueryResult])
 // execution, so two identical logical states produced different bytes. The
 // statement's stall detector is a byte comparison against the previous
 // continuation (bytes.Equal(contBytes, r.continuation),
-// cascades_generator.go:2025), so DISTINCT masked it and the statement would
+// relational/executor/pagination.go), so DISTINCT masked it and the statement would
 // fetch empty pages forever instead of reporting the resource limit. Measured
 // before the fix on this shape: same inner position, tokens 1 and 2.
 func TestDistinctNoProgressPageIsByteStable(t *testing.T) {
@@ -144,7 +144,7 @@ func TestDistinctNoProgressPageIsByteStable(t *testing.T) {
 // Limit(Distinct(...)) leaves no scratch garbage behind.
 //
 // THE DEFECT IT DETECTS: limitEnvelopeCursor serializes its child's
-// continuation on every emitted row (executor.go:2005), and parking used to
+// continuation on every emitted row (op_limit.go), and parking used to
 // happen per serialized continuation, so an N-row page parked N states. Nothing
 // ever adopts them and eviction only ran on adoption, so they lived for the
 // whole statement — invisible to the memory budget, which releases a page's
@@ -216,7 +216,7 @@ func TestDistinctScratchDoesNotLeakOnSingleLimitedPage(t *testing.T) {
 //
 // THE SHAPE IS LOAD-BEARING AND HAS TO BE THIS EXACT ONE. ToBytes must run on
 // EVERY row, because parkSeen re-publishes the cursor's live slice only when it
-// re-runs — that is precisely what limitEnvelopeCursor does (executor.go:2005),
+// re-runs — that is precisely what limitEnvelopeCursor does (op_limit.go),
 // and it is what makes the entry outrun the early continuation. A test that
 // serializes once cannot express the defect at all: the entry and the
 // continuation agree, and folding "everything" and folding "the prefix" are the

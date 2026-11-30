@@ -16,10 +16,10 @@ package sqldriver
 // paginatingRows.executeProps arms EVERY page with TimeLimit = txPageTimeLimit and
 // hands it the TRANSACTION-scoped *ScanLimiterState, which preflightTxBudget has
 // just re-anchored on the client's read-version instant. Every leaf cursor then
-// re-checks that anchor BEFORE EACH RECORD — key_value_cursor.go:195,
-// index_scan.go:567, recordKeyCursor.OnNext via tryScanLimits, text_cursor.go:102,
-// count_index_maintainer.go:222, bitmap_value_index_maintainer.go:574,
-// multidimensional_index_maintainer.go:659 — so the budget binds at RECORD
+// re-checks that anchor BEFORE EACH RECORD — key_value_cursor.go,
+// index_scan.go, recordKeyCursor.OnNext via tryScanLimits, text_cursor.go,
+// count_index_maintainer.go, bitmap_value_index_maintainer.go,
+// multidimensional_index_maintainer.go — so the budget binds at RECORD
 // granularity inside the page, and the preflight only converts the resulting
 // out-of-band stop into the caller-facing 40001 at the next page boundary.
 //
@@ -63,7 +63,7 @@ package sqldriver
 // Those two deletions are edits to PRODUCTION files, so no test can re-derive
 // their receipts and none are quoted here. To re-run either, exactly:
 //   - per-record check: delete the TimeLimit branch in
-//     pkg/recordlayer/cursors/key_value_cursor.go (the one consulting
+//     pkg/recordlayer/key_value_cursor.go (the one consulting
 //     ScanLimiterState), then run this test. GUARD ONE fails — the scan drains
 //     the whole table inside page one, so no second page is requested and the
 //     preflight never runs.

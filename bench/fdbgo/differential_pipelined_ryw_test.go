@@ -18,7 +18,7 @@ import (
 // The facade's Get routes every point read through Transaction.GetPipelined
 // (fdb/transaction.go), which answers from the RYW write map when it can and falls
 // back to the full ryw.get() server-read+merge path via ErrNeedFullRYW when the key
-// carries pending atomics (client/transaction.go GetPipelined). That fast path is a
+// carries pending atomics (client/tx_reads.go GetPipelined). That fast path is a
 // second RYW read implementation that must agree with the full path — and with
 // libfdb_c — at every boundary. libfdb_c has ONE implementation (RYWIterator over
 // the write map, ReadYourWrites.actor.cpp), so any fast-vs-full drift shows up here
@@ -29,7 +29,7 @@ import (
 // RangeOptions runner requires success, so any error there is loud; the 1036
 // cases compare codes explicitly.
 //
-// Boundary arms exercised (client/transaction.go GetPipelined):
+// Boundary arms exercised (client/tx_reads.go GetPipelined):
 //   - pending-atomic fallback: entry.hasAtomics → ErrNeedFullRYW → server read +
 //     merge (the arm RFC-175 E3 names "pending atomic op on the read key");
 //   - the eager-fold FAST path: an atomic over a same-txn Set/cleared base folds

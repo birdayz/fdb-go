@@ -30,7 +30,7 @@ import (
 // first link's name-based seed — served the OTHER leg's value through a
 // box-leg column, silently wrong. Rows here are the name-based ground truth;
 // the seed-form boundary itself is pinned white-box in
-// 2d_chained_spine_seed_test.go.
+// internal/relational/query/chained_spine_seed_test.go.
 //
 // Data (T4(10) carries TWO SARR elements so the first-link AT ordinal has a
 // discriminating P=2 row — a constant-1 ordinal emission fails the pin):

@@ -20,7 +20,7 @@ func allRange() fdb.KeyRange { return fdb.KeyRange{Begin: fdb.Key(""), End: fdb.
 // transaction_cancelled(1025) after Cancel(), not just Get and GetKey.
 //
 // In the client every one of these funnels through ensureReadVersion, whose first act is
-// checkCancelled (client/transaction.go:662-665); the two metrics entry points bypass the read
+// checkCancelled (client/tx_errors.go); the two metrics entry points bypass the read
 // version and so gate explicitly (client/metrics.go getEstimatedRangeSizeBytesImpl, getRangeSplitPointsImpl). A gap here is not
 // cosmetic: a cancelled transaction that can still scan a range hands the caller data it must
 // never have seen, and the sim would certify a driver that reads after cancellation as correct.
@@ -99,7 +99,7 @@ func TestCancelledTransactionReadEntryPoints(t *testing.T) {
 		_, err := tx.GetVersionstamp().Get()
 		if code := errCode(t, err); code != 1025 {
 			t.Fatalf("GetVersionstamp after Cancel: got %d, want 1025 (it out-ranks the "+
-				"not-yet-committed verdict, client/transaction.go:2217-2219)", code)
+				"not-yet-committed verdict, client/tx_commit.go stateGetVersionstamp)", code)
 		}
 	})
 }
@@ -110,7 +110,7 @@ func TestCancelledTransactionReadEntryPoints(t *testing.T) {
 //
 // C++ gates getApproximateSize on the deferred error and nothing else — no resetPromise race —
 // so a cancelled-but-unpoisoned transaction still returns its size (ThreadSafeTransaction.cpp:
-// 715-721, ported at client/transaction.go:2510-2517, whose differential_cancel_test pins the
+// 715-721, ported at client/tx_metrics.go stateGetApproximateSize, whose differential_cancel_test pins the
 // parity against libfdb_c).
 func TestCancelledTransactionApproximateSizeStillAnswers(t *testing.T) {
 	t.Parallel()
@@ -340,7 +340,7 @@ func findKV(kvs []fdb.KeyValue, key string) *fdb.KeyValue {
 // bytes" inequality — a tolerance test would pass with any invented constant.
 //
 // The client charges sizeof(MutationRef)=44 per mutation and sizeof(KeyRangeRef)=24 per conflict
-// range on top of the key/value bytes (client/transaction.go:2492-2504, 2510-2543), values
+// range on top of the key/value bytes (client/tx_metrics.go approximateCommitSize, stateGetApproximateSize), values
 // verified byte-exact against libfdb_c by its TestDifferential_ApproximateSize. SimFDB summed raw
 // key/value bytes only, so a transaction of many small mutations read as a fraction of its real
 // size — and the record layer's "is this batch full yet?" checks run off this number.
@@ -369,8 +369,8 @@ func TestApproximateSizeChargesPerEntryOverhead(t *testing.T) {
 //
 // C++ models a single-key clear as a write-map RANGE entry and charges its mutation half
 // sizeof(KeyRangeRef), not sizeof(MutationRef) (ReadYourWrites.actor.cpp:2431, ported at
-// client/transaction.go:2536-2542). The commit-time 2101 accounting deliberately does NOT apply
-// that refund (client/transaction.go:2556-2562). Two callers, one formula, one documented delta.
+// client/tx_metrics.go stateGetApproximateSize). The commit-time 2101 accounting deliberately does NOT apply
+// that refund (client/tx_metrics.go approximateCommitSize). Two callers, one formula, one documented delta.
 func TestApproximateSizeRefundsSingleKeyClear(t *testing.T) {
 	t.Parallel()
 	db := New(nil)
@@ -444,7 +444,7 @@ func TestTransactionTooLargeCountsOverheadAndConflictRanges(t *testing.T) {
 // TestSizeCheckPrecedesTooOld pins the ORDER with a transaction that would trigger both.
 //
 // The two verdicts come from different machines. 2101 is decided entirely client-side, inside
-// Commit, before the request is sent (client/transaction.go:1768-1808); 1007 is the resolver's
+// Commit, before the request is sent (client/tx_commit.go snapshotAndValidateCommit); 1007 is the resolver's
 // answer and only exists once the request reached the cluster (SkipList.cpp:837). A
 // client-rejected transaction never gets a 1007.
 //
@@ -493,7 +493,7 @@ func TestSizeCheckPrecedesTooOld(t *testing.T) {
 // TestNegativeRowLimitIsRangeLimitsInvalid pins the SLICE path specifically. The iterator path
 // already rejected a limit < -1 (range_result.go Iterator), but GetSliceWithError never runs that
 // check, so a bad limit was silently treated as unlimited and returned rows. The client rejects at
-// the CALL, covering both consumers (client/transaction.go:1266-1268 in getRangeDir).
+// the CALL, covering both consumers (client/tx_reads.go getRangeDir).
 func TestNegativeRowLimitIsRangeLimitsInvalid(t *testing.T) {
 	t.Parallel()
 	db := New(nil)

@@ -212,7 +212,7 @@ type distinctHashCursor struct {
 	// position it started at re-emits resumeBytes verbatim instead of minting:
 	// identical logical state must serialize to identical bytes, or the paging
 	// loop's stall detector (bytes.Equal against the previous continuation,
-	// cascades_generator.go:2025) can never fire and the statement spins
+	// relational/executor/pagination.go) can never fire and the statement spins
 	// fetching empty pages forever. Inner cursors really do report an unchanged
 	// non-end position (positionReplayCursor re-emits its incoming token on a
 	// truncated replay, and emits StartContinuation before its first row), so
@@ -463,7 +463,7 @@ func (c *distinctHashCursor) releaseUnhanded() int64 {
 // Close does NOT retire this cursor's scratch entry, and must not: closing is a
 // CURSOR lifecycle event, and retirement follows NAMEABILITY. Even exhaustion
 // does not imply un-nameability — aggregateCursor.emitFinal emits its final row
-// carrying a RETAINED earlier inner continuation (streaming_cursors.go:393-401),
+// carrying a RETAINED earlier inner continuation (aggregate_cursor.go emitFinal),
 // so a token minted before this cursor exhausted is still named after it, and
 // reclaiming here made that valid continuation fail to resume. Retirement is
 // ExecutionScratch.SweepAfterPage's job.

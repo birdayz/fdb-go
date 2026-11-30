@@ -110,11 +110,11 @@ func (tx *Transaction) readConflictForKeyRYW(key []byte) bool {
 //
 // lastReturnedKey/firstReturnedKey are both kvs[len-1].Key: forward results are ascending (so
 // kvs[last] is the highest) and reverse results descending (so kvs[last] is the lowest =
-// C++ result.end()[-1].key; readpath.go:781). A more=true read genuinely did not observe the
+// C++ result.end()[-1].key; readpath_range.go rangeScanImpl). A more=true read genuinely did not observe the
 // unread tail (forward) / head (reverse), so narrowing there cannot under-conflict; an empty or
 // fully-drained (!more) read keeps the full [begin,end) so a concurrent insert ANYWHERE in the
 // requested range still trips a conflict (phantom protection). more⇒non-empty for Go's row-limited
-// GetRange (readpath.go:752-757,774), so the !more/empty arm is what fires on an empty read. (RFC-121 D1.)
+// GetRange (readpath_range.go rangeScanImpl), so the !more/empty arm is what fires on an empty read. (RFC-121 D1.)
 func rangeConflictExtent(begin, end []byte, kvs []KeyValue, more, reverse bool) (cBegin, cEnd []byte) {
 	if !more || len(kvs) == 0 {
 		return begin, end

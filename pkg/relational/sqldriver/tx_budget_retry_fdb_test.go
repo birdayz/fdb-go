@@ -165,7 +165,7 @@ func TestFDB_TxBudget_PreemptsAnExplicitTransactionUnderALateClock(t *testing.T)
 // runInTxWithRetry is the *sql.DB-shaped spelling of retryTx, kept because the
 // call sites read better without an options literal when all they need is an
 // attempt count and a retry hook. txAttempt and the loop itself live in
-// tx_budget_retry_shared_test.go, so every converted test shares ONE decision
+// internal/relational/sqltest/testkit/tx_budget_retry_shared.go, so every converted test shares ONE decision
 // about what is retryable.
 func runInTxWithRetry(
 	t *testing.T,

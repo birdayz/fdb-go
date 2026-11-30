@@ -324,7 +324,7 @@ func (store *FDBRecordStore) ScanIndexByType(
 	// scanIndex entry point that takes the scan type inside its IndexScanBounds and
 	// instruments there (FDBRecordStore.java:1479-1481); Go split the by-type
 	// dispatch into its own method, and instrumenting only the other one left the
-	// query executor's aggregate/group scans (executor_new_plans.go BY_GROUP) and
+	// query executor's aggregate/group scans (executor/op_agg.go BY_GROUP) and
 	// every vector scan invisible. Wrapping the dispatch once, here, restores Java's
 	// property that no index scan can happen without the event.
 	return instrumentCursor(store.context.Timer(), EventScanIndex,

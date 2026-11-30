@@ -255,7 +255,7 @@ func (t *cascadesTranslator) buildExistentialJoinSelect(
 
 	// Every existential of the block is on the filter: an inner join's
 	// ON-clause EXISTS was folded into the WHERE by the builder
-	// (embedded/on_exists_fold.go), so a Select owning a marker always owns
+	// (planner/on_exists_fold.go), so a Select owning a marker always owns
 	// its quantifier; CheckBuriedExistentialPredicate refuses a dangling one
 	// (DanglingExistentialPredicateError) should a marker ever arrive alone.
 	sourceAliases := []string{leftAlias, rightAlias}

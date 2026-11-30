@@ -11,7 +11,7 @@
 
 The vtable closure is part of the wire format. Missing or misordered vtables = server crash.
 
-## What the C++ build produces (vtables_generated.go)
+## What the C++ build produces (`internal/fdbwire/types/*_generated.go`)
 
 One C++ binary (`cmd/fdb-schema-extract/`) compiles against real FDB 7.3.77 and outputs Go constants:
 
@@ -36,7 +36,7 @@ For a byte-identical GetValueRequest, the Go code must:
 5. Write VersionVector as 16 zero bytes (not nil) → matches C++ empty serialization ✓
 6. Use nested type vtables (SpanContextVTable, etc.) for WriteStruct → identical nested objects ✓
 
-Steps 1-2 come from `vtables_generated.go`. Steps 3-6 come from the ported serialize() logic.
+Steps 1-2 come from the generated `*_generated.go` vtables. Steps 3-6 come from the ported serialize() logic.
 
 ---
 

@@ -15,7 +15,7 @@ import (
 // `fmt.Sprintf("%T", r)` scanned backwards for '.' or '*'.
 //
 // Reproduced rather than approximated on purpose. This gate's entire job is to
-// prove a name string matches what planner.go:829 looks up; an approximation
+// prove a name string matches what default_rules.go shortTypeName looks up; an approximation
 // that happened to agree for the common case would be a gate validating
 // itself, and it would agree right up until the one name that mattered.
 func shortTypeNameLikePlanner(r any) string {

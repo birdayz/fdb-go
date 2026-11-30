@@ -23,7 +23,7 @@ import (
 //
 // The empty map is deliberate: plan-level EqualsWithoutChildren has no map
 // parameter, the physical wrappers receive one and discard it
-// (physical_map_wrapper.go), and the memo interns leaves under the empty map
+// (cascades/physical_wrapper.go), and the memo interns leaves under the empty map
 // (memo.go) — so empty-map comparison preserves the alias-literal
 // discrimination the previous rendering compare had (an unmapped alias maps to
 // itself). Threading the wrappers' actual alias maps down (Java-faithful

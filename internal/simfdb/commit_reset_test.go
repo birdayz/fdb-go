@@ -4,7 +4,7 @@ package simfdb
 // pure-Go client realizes that in Transaction.postCommitReset, which clears the read
 // version (hasReadVersion=false, readVersion=0) along with the mutation buffer and
 // BOTH conflict-range vectors, on the normal commit path AND on the read-only fast
-// path (client/transaction.go:1810-1821, :3198-3204). SimFDB must match: it is the
+// path (client/tx_commit.go Commit, client/tx_lifecycle.go postCommitReset). SimFDB must match: it is the
 // third fdb.BackendDatabase, and the record layer's DDL path really does commit twice
 // on one handle (ddl.go commits inside a db.Run closure whose Transact commits again).
 //

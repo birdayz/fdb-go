@@ -231,7 +231,7 @@ func TestBuildCommitTransactionRequest_TenantAdjustsVersionstampOffset(t *testin
 // The success path round-trip requires ErrorOr<CommitID> wire-marshalling
 // infrastructure that the wire package does not expose (only ErrorOrError
 // has a public MarshalFDB; ErrorOr-success is server-only). The integration
-// tests at //internal/fdbgo/client/correctness exercise the success path
+// tests in internal/fdbgo/client/correctness_test.go exercise the success path
 // end-to-end. Here we pin the failure paths, which are the ones that
 // could regress silently.
 // ============================================================================

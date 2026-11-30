@@ -358,7 +358,7 @@ var corpusDirRoots = []logicalRoot{
 }
 
 // corpusTreeRoot is scanned recursively: every package of the end-to-end SQL
-// suite (//pkg/relational/sqltest:corpus or //tests/sql:corpus).
+// suite (//tests/sql:corpus).
 var corpusTreeRoot = logicalRoot{
 	name:       "sqltest",
 	candidates: []string{"pkg/relational/sqltest", "tests/sql"},

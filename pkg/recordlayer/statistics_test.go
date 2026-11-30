@@ -530,7 +530,7 @@ var _ = Describe("CollectStatistics", func() {
 	// is a normal transient state for a fleet, not a corrupt one.
 	//
 	// Both callers therefore open with SetSkipPossiblyRebuild + Open, never
-	// CreateOrOpen (embedded/connection_stats.go, core/fleet/statistics.go). This is
+	// CreateOrOpen (embedded/connection_stats.go, internal/relational/fleet/statistics.go). This is
 	// the pin for that choice, and it needs the VERSION SKEW to exist — which is
 	// why it cannot live in the CLI suite, where a schema is created and
 	// collected at the same version and both open modes behave identically.

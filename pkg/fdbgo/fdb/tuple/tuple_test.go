@@ -160,7 +160,7 @@ func TestPackerPoolRoundtrip(t *testing.T) {
 
 // TestPack1_IncompleteVersionstampPanics pins that the single-element APIs (Pack1WithPrefix,
 // Pack1ConcatWithPrefix, Packer.EncodeElement) reject an INCOMPLETE versionstamp exactly as the
-// vanilla Tuple.Pack path does (encodeTuple guard, tuple.go:455) — failing loud instead of silently
+// vanilla Tuple.Pack path does (encodeTuple guard, tuple_pack.go) — failing loud instead of silently
 // encoding an unresolved 0xFF×10 versionstamp that would never be filled in at commit. A COMPLETE
 // versionstamp encodes fine and matches Tuple.Pack byte-for-byte.
 func TestPack1_IncompleteVersionstampPanics(t *testing.T) {

@@ -266,7 +266,7 @@ func TestPlanner_DeleteOverScanProducesPhysicalDelete(t *testing.T) {
 // after Plan() — Go's extra concat RecordQueryUnionPlan competes with the
 // Java-aligned unordered concat implementation and either may win. The wrapper's
 // FORMATION is pinned by the direct-fire tests in
-// rule_implement_union_test.go; this test pins that the full planner
+// rule_implement_unordered_union_test.go; this test pins that the full planner
 // keeps SOME valid 2-child physical union as the winner.
 func TestPlanner_UnionOverTwoScansProducesPhysicalUnion(t *testing.T) {
 	t.Parallel()

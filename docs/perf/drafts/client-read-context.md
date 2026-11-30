@@ -6,7 +6,7 @@ Go stdlib cites are for the toolchain on the box (go1.27.1, `$GOROOT/src/context
 ## 1. Problem
 
 Every top-level read op goes through `Transaction.opContext`
-(`pkg/fdbgo/client/read_incarnation.go:144-185`). It builds a fresh `cancelCtx` child of
+(`internal/fdbgo/client/read_incarnation.go`). It builds a fresh `cancelCtx` child of
 the caller's ctx, links it to the incarnation's own `cancelCtx` with `context.AfterFunc`,
 wraps it in a `valueCtx` that carries a `*readOperation`, and returns a closure that tears
 all of this down. The pipelined binding read (`fdb.Transaction.Get` → `GetPipelined` +
@@ -62,7 +62,7 @@ Notes:
    - hedging is synchronous (`hedge.go`);
    - dials are bound to `db.ctx` (`database.go:588`);
    - the handshake watcher is joined (`conn.go:378-391`).
-   The cold-path `context.WithTimeout(ctx, …)` derivations (`locality.go:549`, `metrics.go`)
+   The cold-path `context.WithTimeout(ctx, …)` derivations (`locality.go`, `metrics.go`)
    are cancelled by their callers' `defer`.
 
 ## 3. C++ semantics to preserve (7.3.77)
@@ -372,7 +372,7 @@ should be a sibling PR.
   - a parent `cancelCtx` survives 10k ops without growth, checked through a test-only
     custom parent that counts `AfterFunc` registrations;
   - a static check finds no `PendingGet` or op ctx reachable after `completeLocked`.
-- **T6: libfdb_c differential.** Extend `bench/differential_cancel_test.go` (`test-full`):
+- **T6: libfdb_c differential.** Extend `bench/fdbgo/differential_cancel_test.go` (`test-full`):
   - read in flight, then Cancel → 1025 on both;
   - Reset, then the old future → 1025 and the new op succeeds;
   - timeout mid-read → 1031;

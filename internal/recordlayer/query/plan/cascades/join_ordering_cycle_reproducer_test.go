@@ -1,7 +1,7 @@
 package cascades
 
 // Pins the fix for the compareJoinOrdering non-transitivity documented at
-// planning_cost_model.go:1450 (TODO.md CQ-24) and the (now deleted)
+// planning_cost_model.go (TODO.md CQ-24) and the (now deleted)
 // pair-dependent joinShapesDiffer CPU branch.
 //
 // The comparator used to pick its metric from a property of the PAIR being

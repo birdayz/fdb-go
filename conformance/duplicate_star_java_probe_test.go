@@ -17,7 +17,7 @@ package conformance_test
 //
 // It makes NO assertions; it prints each shape's outcome for both engines so
 // the pinned expectations in
-// pkg/relational/sqldriver/ambiguous_column_star_test.go can be diffed
+// tests/sql/select/ambiguous_column_star_test.go can be diffed
 // against the live JVM whenever either engine changes.
 
 import (

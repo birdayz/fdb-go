@@ -3,8 +3,8 @@
 Tooling for a realistic remote FoundationDB benchmark: one client machine with no
 `fdbserver`, three FoundationDB server machines, all on one isolated private
 cloud network. Benchmarks themselves are the frozen harness
-(`tools/clientbench`, `pkg/recordlayer/benchfetch`, `.../planskip`,
-`pkg/relational/sqlbench/fetchmethod`); see
+(`tools/clientbench`, `bench/recordlayer/benchfetch`, `.../planskip`,
+`bench/relational/sqlbench/fetchmethod`); see
 `docs/benchmarks/campaign-harness.md`. The protocol, frozen orders, provisioning
 plan and every receipt live in a campaign directory **outside** this
 repository. Results are written up in

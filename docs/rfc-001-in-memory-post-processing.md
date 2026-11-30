@@ -94,7 +94,7 @@ type RecordQueryInMemorySortPlan struct {
 }
 ```
 
-File: `pkg/recordlayer/query/plan/plans/in_memory_sort.go`
+File: `internal/recordlayer/query/plan/plans/in_memory_sort.go`
 
 ### `physicalInMemorySortWrapper` (Go extension)
 

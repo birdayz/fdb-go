@@ -22,7 +22,7 @@ package conformance_test
 // answers at this tag.
 //
 // It makes NO assertions; it prints both engines' outcomes so
-// pkg/relational/sqldriver/whole_struct_comparison_fdb_test.go's pins can be
+// tests/sql/types/whole_struct_comparison_fdb_test.go's pins can be
 // re-checked against the live JVM whenever either engine changes.
 
 import (

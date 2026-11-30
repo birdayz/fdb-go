@@ -8,7 +8,7 @@ import (
 	fdb "fdb.dev/pkg/fdbgo/fdb"
 )
 
-// The retry_limit option on the simulator, as the client honours it (client/transaction.go:2504,
+// The retry_limit option on the simulator, as the client honours it (client/tx_retry.go OnError,
 // C++ Transaction::onError): OnError grants at most retryLimit retries, then returns the input
 // error. The record layer's attempt loop sets 0 so that each of its attempts is ONE backend
 // attempt; when SimDB ignored the option, every attempt on the simulator was up to 101 backend
@@ -103,7 +103,7 @@ func (w *wrappedConflict) Error() string { return "record layer: " + w.inner.Err
 func (w *wrappedConflict) Unwrap() error { return w.inner }
 
 // At the retry limit the loop returns the BODY's error, its chain intact, as the pure-Go
-// client's OnError(ctx, err) returns the caller's error (client/transaction.go, the retryLimit
+// client's OnError(ctx, err) returns the caller's error (client/tx_retry.go, the retryLimit
 // check): the simulator's OnError takes the extracted fdb.Error and hands it back bare, and
 // returning that dropped every wrapper around it.
 func TestSimRetryLimit_DeclinedRetryKeepsTheBodysErrorChain(t *testing.T) {
