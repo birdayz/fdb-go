@@ -191,8 +191,10 @@ func TestASTInspectorsMatchLegacyOnHandwrittenShapes(t *testing.T) {
 		{
 			"SELECT a FROM t JOIN u USING (id, \"K\") JOIN w USING (id)",
 			// Every context of the synthesized ON texts pairs and is compared:
-			// two joins, three alias styles, each text an AND of comparisons.
-			map[string]int{"fragment: USING ON contexts paired": 6},
+			// two joins in three alias styles each. The two-column ON text is an
+			// AND of two comparisons (3 expression contexts), the one-column text
+			// a single comparison (1), so 3 x 3 + 3 x 1 = 12.
+			map[string]int{"fragment: USING ON contexts paired": 12},
 		},
 	} {
 		t.Run(tc.sql, func(t *testing.T) {
@@ -212,6 +214,11 @@ func TestASTInspectorsMatchLegacyOnHandwrittenShapes(t *testing.T) {
 				if n != 0 && what != "fragment: root whose text is a whole statement" {
 					t.Errorf("%d unpaired: %s", n, what)
 				}
+			}
+			// A synthesized fragment the parser refuses is never paired, so
+			// a USING case also requires that none was refused.
+			if _, using := tc.want["fragment: USING ON contexts paired"]; using && rep.fragmentsRejected != 0 {
+				t.Errorf("%d fragments rejected by the fragment parser", rep.fragmentsRejected)
 			}
 		})
 	}
