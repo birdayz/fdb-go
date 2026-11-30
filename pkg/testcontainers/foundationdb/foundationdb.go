@@ -168,13 +168,39 @@ func retryContainerStart(ctx context.Context, maxAttempts int, backoff func(atte
 // runOnce performs a single container bring-up (create + init) with no retry. Run wraps it in
 // retryContainerStart. Each call creates a brand-new container.
 func runOnce(ctx context.Context, img string, opts ...testcontainers.ContainerCustomizer) (*Container, error) {
+	cfg, genReq, portStr, err := buildFDBContainerRequest(img, opts...)
+	if err != nil {
+		return nil, err
+	}
+
+	ctr, err := testcontainers.GenericContainer(ctx, genReq)
+	if err != nil {
+		return nil, startupFailure(ctr, fmt.Errorf("create container: %w", err))
+	}
+
+	c, err := inspectStartedFDBContainer(ctx, ctr, portStr, cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	// Auto-initialize unless disabled.
+	if cfg.autoInit {
+		if err := autoInitFDBContainer(ctx, c, cfg); err != nil {
+			return nil, startupFailure(ctr, err)
+		}
+	}
+
+	return c, nil
+}
+
+func buildFDBContainerRequest(img string, opts ...testcontainers.ContainerCustomizer) (options, testcontainers.GenericContainerRequest, string, error) {
 	cfg := defaultOptions()
 
 	// Apply our module options to extract config.
 	for _, opt := range opts {
 		if o, ok := opt.(Option); ok {
 			if err := o.apply(&cfg); err != nil {
-				return nil, fmt.Errorf("apply option: %w", err)
+				return cfg, testcontainers.GenericContainerRequest{}, "", fmt.Errorf("apply option: %w", err)
 			}
 		}
 	}
@@ -239,15 +265,14 @@ func runOnce(ctx context.Context, img string, opts ...testcontainers.ContainerCu
 			continue // already applied above
 		}
 		if err := opt.Customize(&genReq); err != nil {
-			return nil, fmt.Errorf("customize request: %w", err)
+			return cfg, testcontainers.GenericContainerRequest{}, "", fmt.Errorf("customize request: %w", err)
 		}
 	}
 
-	ctr, err := testcontainers.GenericContainer(ctx, genReq)
-	if err != nil {
-		return nil, startupFailure(ctr, fmt.Errorf("create container: %w", err))
-	}
+	return cfg, genReq, portStr, nil
+}
 
+func inspectStartedFDBContainer(ctx context.Context, ctr testcontainers.Container, portStr string, cfg options) (*Container, error) {
 	// Get the host-mapped port for external connectivity.
 	mapped, err := ctr.MappedPort(ctx, nat.Port(portStr))
 	if err != nil {
@@ -294,7 +319,7 @@ func runOnce(ctx context.Context, img string, opts ...testcontainers.ContainerCu
 		primaryCF = internalCF
 	}
 
-	c := &Container{
+	return &Container{
 		Container:   ctr,
 		network:     cfg.network,
 		clusterFile: primaryCF,
@@ -302,38 +327,36 @@ func runOnce(ctx context.Context, img string, opts ...testcontainers.ContainerCu
 		containerIP: containerIP,
 		mappedPort:  mapped.Int(),
 		config:      cfg,
-	}
+	}, nil
+}
 
-	// Auto-initialize unless disabled.
-	if cfg.autoInit {
-		if cfg.processCount > 1 {
-			// Multi-process: init with single redundancy first (so the DB is
-			// available with just 1 process), start additional processes, then
-			// reconfigure to the requested redundancy mode.
-			savedMode := c.config.redundancyMode
-			c.config.redundancyMode = "single"
-			if err := c.InitializeDatabase(ctx); err != nil {
-				return nil, startupFailure(ctr, fmt.Errorf("initialize database: %w", err))
-			}
-			if err := c.startAdditionalProcesses(ctx); err != nil {
-				return nil, startupFailure(ctr, fmt.Errorf("start additional processes: %w", err))
-			}
-			// Reconfigure to requested redundancy now that all processes are up.
-			c.config.redundancyMode = savedMode
-			if savedMode != "single" {
-				cmd := fmt.Sprintf("configure %s", savedMode)
-				if err := c.configureWithRetry(ctx, "reconfigure redundancy", cmd); err != nil {
-					return nil, startupFailure(ctr, err)
-				}
-			}
-		} else {
-			if err := c.InitializeDatabase(ctx); err != nil {
-				return nil, startupFailure(ctr, fmt.Errorf("initialize database: %w", err))
+func autoInitFDBContainer(ctx context.Context, c *Container, cfg options) error {
+	if cfg.processCount > 1 {
+		// Multi-process: init with single redundancy first (so the DB is
+		// available with just 1 process), start additional processes, then
+		// reconfigure to the requested redundancy mode.
+		savedMode := c.config.redundancyMode
+		c.config.redundancyMode = "single"
+		if err := c.InitializeDatabase(ctx); err != nil {
+			return fmt.Errorf("initialize database: %w", err)
+		}
+		if err := c.startAdditionalProcesses(ctx); err != nil {
+			return fmt.Errorf("start additional processes: %w", err)
+		}
+		// Reconfigure to requested redundancy now that all processes are up.
+		c.config.redundancyMode = savedMode
+		if savedMode != "single" {
+			cmd := fmt.Sprintf("configure %s", savedMode)
+			if err := c.configureWithRetry(ctx, "reconfigure redundancy", cmd); err != nil {
+				return err
 			}
 		}
+		return nil
 	}
-
-	return c, nil
+	if err := c.InitializeDatabase(ctx); err != nil {
+		return fmt.Errorf("initialize database: %w", err)
+	}
+	return nil
 }
 
 // ClusterFile returns the mapped-port bootstrap address, or bridge IP with [WithDirectIP].

@@ -462,41 +462,67 @@ func (b *CHBackend) Audit(ctx context.Context) (stats Statistics, err error) {
 		return Statistics{}, err
 	}
 	stats = Statistics{Structures: map[string]Size{}, Details: map[string]string{"storage": "system.parts active bytes; source + every MV destination included", "semantic_class": "immutable unique span corpus; no replication/durability equivalence claimed"}}
-	wire, err := b.request(ctx, "SELECT version() FORMAT TabSeparated", nil, nil)
-	if err != nil {
+	if err := b.auditServerAndCounts(ctx, &stats); err != nil {
 		return stats, err
-	}
-	stats.Details["server_version"] = strings.TrimSpace(string(wire))
-	wire, err = b.request(ctx, "SELECT toString(count()) AS n,toString(sum(length(terms))) AS a FROM "+b.database+".spans FORMAT JSONEachRow", nil, nil)
-	if err != nil {
-		return stats, err
-	}
-	var counts struct {
-		N string `json:"n"`
-		A string `json:"a"`
-	}
-	if err := json.Unmarshal(bytes.TrimSpace(wire), &counts); err != nil {
-		return stats, err
-	}
-	stats.Rows, err = strconv.ParseInt(counts.N, 10, 64)
-	if err != nil {
-		return stats, err
-	}
-	stats.Attributes, err = strconv.ParseInt(counts.A, 10, 64)
-	if err != nil {
-		return stats, err
-	}
-	if stats.Rows != int64(b.cfg.Count) || stats.Attributes != int64(b.cfg.Count*b.cfg.Attributes) {
-		return stats, fail("audit", "source census", "CH row/attribute audit mismatch")
 	}
 	// One unordered streaming source scan: no ordinal predicate on a different
 	// sorting key, no OFFSET, and no whole-corpus response allocation.
 	if err := b.auditSources(ctx); err != nil {
 		return stats, err
 	}
-	wire, err = b.request(ctx, "SELECT table,toString(sum(rows)) AS rows,toString(sum(bytes_on_disk)) AS disk,toString(sum(data_uncompressed_bytes)) AS logical FROM system.parts WHERE database={db:String} AND active GROUP BY table FORMAT JSONEachRow", nil, map[string]string{"db": b.database})
-	if err != nil {
+	if err := b.auditPartSizes(ctx, &stats); err != nil {
 		return stats, err
+	}
+	if err := b.auditExplainPlans(ctx, &stats); err != nil {
+		return stats, err
+	}
+	if err := b.auditProjections(ctx, &stats); err != nil {
+		return stats, err
+	}
+	if b.attrs && stats.Structures["attr_lookup"].Keys != stats.Attributes {
+		return stats, fail("audit", "posting census", "CH attribute destination row census mismatch")
+	}
+	if err := b.auditMergeTreeLayout(ctx, stats.Details); err != nil {
+		return stats, err
+	}
+	return stats, nil
+}
+
+func (b *CHBackend) auditServerAndCounts(ctx context.Context, stats *Statistics) error {
+	wire, err := b.request(ctx, "SELECT version() FORMAT TabSeparated", nil, nil)
+	if err != nil {
+		return err
+	}
+	stats.Details["server_version"] = strings.TrimSpace(string(wire))
+	wire, err = b.request(ctx, "SELECT toString(count()) AS n,toString(sum(length(terms))) AS a FROM "+b.database+".spans FORMAT JSONEachRow", nil, nil)
+	if err != nil {
+		return err
+	}
+	var counts struct {
+		N string `json:"n"`
+		A string `json:"a"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(wire), &counts); err != nil {
+		return err
+	}
+	stats.Rows, err = strconv.ParseInt(counts.N, 10, 64)
+	if err != nil {
+		return err
+	}
+	stats.Attributes, err = strconv.ParseInt(counts.A, 10, 64)
+	if err != nil {
+		return err
+	}
+	if stats.Rows != int64(b.cfg.Count) || stats.Attributes != int64(b.cfg.Count*b.cfg.Attributes) {
+		return fail("audit", "source census", "CH row/attribute audit mismatch")
+	}
+	return nil
+}
+
+func (b *CHBackend) auditPartSizes(ctx context.Context, stats *Statistics) error {
+	wire, err := b.request(ctx, "SELECT table,toString(sum(rows)) AS rows,toString(sum(bytes_on_disk)) AS disk,toString(sum(data_uncompressed_bytes)) AS logical FROM system.parts WHERE database={db:String} AND active GROUP BY table FORMAT JSONEachRow", nil, map[string]string{"db": b.database})
+	if err != nil {
+		return err
 	}
 	for _, line := range bytes.Split(bytes.TrimSpace(wire), []byte{'\n'}) {
 		if len(line) == 0 {
@@ -504,51 +530,59 @@ func (b *CHBackend) Audit(ctx context.Context) (stats Statistics, err error) {
 		}
 		var r struct{ Table, Rows, Disk, Logical string }
 		if err := json.Unmarshal(line, &r); err != nil {
-			return stats, err
+			return err
 		}
 		n, e := strconv.ParseInt(r.Rows, 10, 64)
 		if e != nil {
-			return stats, e
+			return e
 		}
 		disk, e := strconv.ParseInt(r.Disk, 10, 64)
 		if e != nil {
-			return stats, e
+			return e
 		}
 		logical, e := strconv.ParseInt(r.Logical, 10, 64)
 		if e != nil {
-			return stats, e
+			return e
 		}
 		stats.Structures[r.Table] = Size{Keys: n, ValueBytes: logical, PhysicalBytes: disk}
 	}
+	return nil
+}
+
+func (b *CHBackend) auditExplainPlans(ctx context.Context, stats *Statistics) error {
 	sql, params := b.querySQL(Attribute{"span", QueryKey, "string", QueryValue})
 	sql = strings.TrimSuffix(sql, " FORMAT JSONEachRow")
 	plan, err := b.request(ctx, "EXPLAIN indexes=1 "+sql, nil, params)
 	if err != nil {
-		return stats, err
+		return err
 	}
 	stats.Details["rare_query_explain"] = string(plan)
 	traceSQL, traceParams := b.traceSQL(Generate(b.cfg, 2*b.cfg.Tenant).Trace)
 	tracePlan, err := b.request(ctx, "EXPLAIN indexes=1 "+strings.TrimSuffix(traceSQL, " FORMAT JSONEachRow"), nil, traceParams)
 	if err != nil {
-		return stats, err
+		return err
 	}
 	stats.Details["trace_query_explain"] = string(tracePlan)
 	sample := Generate(b.cfg, 2*b.cfg.Tenant)
 	spanSQL, spanParams := b.spanSQL(sample.ID)
 	spanPlan, err := b.request(ctx, "EXPLAIN indexes=1 "+strings.TrimSuffix(spanSQL, " FORMAT JSONEachRow"), nil, spanParams)
 	if err != nil {
-		return stats, err
+		return err
 	}
 	stats.Details["span_query_explain"] = string(spanPlan)
 	timeSQL, timeParams := b.timeSQL(TimeRange{Start: sample.Start, End: sample.Start + 1})
 	timePlan, err := b.request(ctx, "EXPLAIN indexes=1 "+strings.TrimSuffix(timeSQL, " FORMAT JSONEachRow"), nil, timeParams)
 	if err != nil {
-		return stats, err
+		return err
 	}
 	stats.Details["time_query_explain"] = string(timePlan)
+	return nil
+}
+
+func (b *CHBackend) auditProjections(ctx context.Context, stats *Statistics) error {
 	projectionBytes, err := b.request(ctx, "SELECT name,toString(sum(rows)) AS rows,toString(sum(bytes_on_disk)) AS disk,toString(sum(data_uncompressed_bytes)) AS logical FROM system.projection_parts WHERE database={db:String} AND table='spans' AND active GROUP BY name FORMAT JSONEachRow", nil, map[string]string{"db": b.database})
 	if err != nil {
-		return stats, err
+		return err
 	}
 	projections := map[string]bool{}
 	for _, line := range bytes.Split(bytes.TrimSpace(projectionBytes), []byte{'\n'}) {
@@ -557,37 +591,31 @@ func (b *CHBackend) Audit(ctx context.Context) (stats Statistics, err error) {
 		}
 		var row struct{ Name, Rows, Disk, Logical string }
 		if err := json.Unmarshal(line, &row); err != nil {
-			return stats, wrap("audit", "projection parts", err)
+			return wrap("audit", "projection parts", err)
 		}
 		rows, err := strconv.ParseInt(row.Rows, 10, 64)
 		if err != nil {
-			return stats, wrap("audit", "projection rows", err)
+			return wrap("audit", "projection rows", err)
 		}
 		disk, err := strconv.ParseInt(row.Disk, 10, 64)
 		if err != nil {
-			return stats, wrap("audit", "projection bytes", err)
+			return wrap("audit", "projection bytes", err)
 		}
 		logical, err := strconv.ParseInt(row.Logical, 10, 64)
 		if err != nil {
-			return stats, wrap("audit", "projection logical bytes", err)
+			return wrap("audit", "projection logical bytes", err)
 		}
 		if projections[row.Name] || rows != stats.Rows || disk <= 0 || logical <= 0 {
-			return stats, failf("audit", "projection census", "invalid projection %q: rows=%d disk=%d logical=%d", row.Name, rows, disk, logical)
+			return failf("audit", "projection census", "invalid projection %q: rows=%d disk=%d logical=%d", row.Name, rows, disk, logical)
 		}
 		projections[row.Name] = true
 	}
 	for _, name := range []string{"by_trace", "by_span", "by_time"} {
 		if !projections[name] {
-			return stats, failf("audit", "projection census", "missing %s", name)
+			return failf("audit", "projection census", "missing %s", name)
 		}
 	}
 	stats.Details["projection_parts_bytes"] = strings.TrimSpace(string(projectionBytes))
 	stats.Details["projection_accounting"] = "by_trace, by_span and by_time are built synchronously during every source INSERT; report observed system.parts totals and all three named projection_parts components separately; verify whether parent totals include projection files before adding or comparing totals"
-	if b.attrs && stats.Structures["attr_lookup"].Keys != stats.Attributes {
-		return stats, fail("audit", "posting census", "CH attribute destination row census mismatch")
-	}
-	if err := b.auditMergeTreeLayout(ctx, stats.Details); err != nil {
-		return stats, err
-	}
-	return stats, nil
+	return nil
 }

@@ -70,6 +70,43 @@ func main() {
 	}
 	defer rec.close()
 
+	profiles := loadHuntProfiles(*only)
+
+	// Stop on either the time budget or a signal. done is closed once; workers observe it and
+	// drain.
+	done := make(chan struct{})
+	var stopOnce sync.Once
+	stop := func() { stopOnce.Do(func() { close(done) }) }
+	startStopWatchers(rec, *seconds, done, stop)
+
+	start := time.Now()
+	stats := &huntStats{}
+	stats.nextSeed.Store(*seedStart)
+
+	rec.logf("start: workers=%d seed-start=%d seconds=%.0f profiles=%d numops-override=%d",
+		*workers, *seedStart, *seconds, len(profiles), *numOps)
+
+	// Heartbeat.
+	var hbWG sync.WaitGroup
+	hbWG.Add(1)
+	go runHuntHeartbeat(rec, start, *progressGap, *seedStart, stats, done, &hbWG)
+
+	runHuntWorkers(*workers, *numOps, profiles, rec, stats, done)
+	hbWG.Wait()
+
+	elapsed := time.Since(start).Seconds()
+	rec.logf("done: checked=%d bugs=%d faults=%d elapsed=%.0fs rate=%.1f seeds/s high-water-seed=%d",
+		stats.checked.Load(), stats.bugs.Load(), stats.faults.Load(), elapsed, float64(stats.checked.Load())/elapsed, stats.nextSeed.Load())
+}
+
+type huntStats struct {
+	nextSeed atomic.Uint64
+	checked  atomic.Uint64
+	bugs     atomic.Uint64
+	faults   atomic.Uint64 // total commit faults injected — proves a clean sweep actually exercised faults
+}
+
+func loadHuntProfiles(only string) []hunt.Profile {
 	// Record-layer + SQL + concurrent-interleave profiles. Add a workload package's Profiles() here
 	// to fold it into the sweep (RFC-199 Tier 2 — "add a workload, hunt a new surface").
 	profiles := append(hunt.Profiles(), sqlhunt.AllProfiles()...)
@@ -78,104 +115,85 @@ func main() {
 	profiles = append(profiles, rangeconflict.Profiles()...)
 	profiles = append(profiles, sqlpage.Profiles()...)
 	profiles = append(profiles, atomicops.Profiles()...)
-	if *only != "" {
-		profiles = filterProfiles(profiles, strings.Split(*only, ","))
+	if only != "" {
+		profiles = filterProfiles(profiles, strings.Split(only, ","))
 		if len(profiles) == 0 {
-			fmt.Fprintf(os.Stderr, "dst-hunt: -profiles %q matched no profiles\n", *only)
+			fmt.Fprintf(os.Stderr, "dst-hunt: -profiles %q matched no profiles\n", only)
 			os.Exit(2)
 		}
 	}
+	return profiles
+}
 
-	// Stop on either the time budget or a signal. done is closed once; workers observe it and
-	// drain.
-	done := make(chan struct{})
-	var stopOnce sync.Once
-	stop := func() { stopOnce.Do(func() { close(done) }) }
-
+func startStopWatchers(rec *recorder, seconds float64, done <-chan struct{}, stop func()) {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
 	go func() { <-sig; rec.logf("signal received — draining"); stop() }()
-	if *seconds > 0 {
+	if seconds > 0 {
 		go func() {
-			t := time.NewTimer(time.Duration(*seconds * float64(time.Second)))
+			t := time.NewTimer(time.Duration(seconds * float64(time.Second)))
 			defer t.Stop()
 			select {
 			case <-t.C:
-				rec.logf("time budget (%.0fs) reached — draining", *seconds)
+				rec.logf("time budget (%.0fs) reached — draining", seconds)
 				stop()
 			case <-done:
 			}
 		}()
 	}
+}
 
-	start := time.Now()
-	var (
-		nextSeed atomic.Uint64
-		checked  atomic.Uint64
-		bugs     atomic.Uint64
-		faults   atomic.Uint64 // total commit faults injected — proves a clean sweep actually exercised faults
-	)
-	nextSeed.Store(*seedStart)
-
-	rec.logf("start: workers=%d seed-start=%d seconds=%.0f profiles=%d numops-override=%d",
-		*workers, *seedStart, *seconds, len(profiles), *numOps)
-
-	// Heartbeat.
-	var hbWG sync.WaitGroup
-	hbWG.Add(1)
-	go func() {
-		defer hbWG.Done()
-		tick := time.NewTicker(time.Duration(*progressGap * float64(time.Second)))
-		defer tick.Stop()
-		for {
-			select {
-			case <-done:
-				rec.heartbeat(start, checked.Load(), bugs.Load(), faults.Load(), *seedStart, nextSeed.Load(), "final")
-				return
-			case <-tick.C:
-				rec.heartbeat(start, checked.Load(), bugs.Load(), faults.Load(), *seedStart, nextSeed.Load(), "tick")
-			}
+func runHuntHeartbeat(rec *recorder, start time.Time, progressGap float64, seedStart uint64, stats *huntStats, done <-chan struct{}, hbWG *sync.WaitGroup) {
+	defer hbWG.Done()
+	tick := time.NewTicker(time.Duration(progressGap * float64(time.Second)))
+	defer tick.Stop()
+	for {
+		select {
+		case <-done:
+			rec.heartbeat(start, stats.checked.Load(), stats.bugs.Load(), stats.faults.Load(), seedStart, stats.nextSeed.Load(), "final")
+			return
+		case <-tick.C:
+			rec.heartbeat(start, stats.checked.Load(), stats.bugs.Load(), stats.faults.Load(), seedStart, stats.nextSeed.Load(), "tick")
 		}
-	}()
+	}
+}
 
+func runHuntWorkers(workers, numOps int, profiles []hunt.Profile, rec *recorder, stats *huntStats, done <-chan struct{}) {
 	var wg sync.WaitGroup
-	for w := 0; w < *workers; w++ {
+	for w := 0; w < workers; w++ {
 		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for {
-				select {
-				case <-done:
-					return
-				default:
-				}
-				seed := nextSeed.Add(1) - 1
-				p := profiles[int(seed%uint64(len(profiles)))]
-				cfg := p.Cfg
-				if *numOps > 0 {
-					cfg.NumOps = *numOps
-				}
-				var rep *hunt.Report
-				if msg := protect(func() { rep = hunt.Run(seed, cfg) }); msg != "" {
-					// A seed that panics a maintainer is the severest possible bug — record it
-					// and keep sweeping rather than aborting the night.
-					rep = &hunt.Report{Seed: seed, Err: msg}
-				}
-				checked.Add(1)
-				faults.Add(uint64(rep.FaultsFired))
-				if rep.Failed() {
-					bugs.Add(1)
-					rec.finding(p, seed, cfg, rep)
-				}
-			}
-		}()
+		go runHuntWorker(numOps, profiles, rec, stats, done, &wg)
 	}
 	wg.Wait()
-	hbWG.Wait()
+}
 
-	elapsed := time.Since(start).Seconds()
-	rec.logf("done: checked=%d bugs=%d faults=%d elapsed=%.0fs rate=%.1f seeds/s high-water-seed=%d",
-		checked.Load(), bugs.Load(), faults.Load(), elapsed, float64(checked.Load())/elapsed, nextSeed.Load())
+func runHuntWorker(numOps int, profiles []hunt.Profile, rec *recorder, stats *huntStats, done <-chan struct{}, wg *sync.WaitGroup) {
+	defer wg.Done()
+	for {
+		select {
+		case <-done:
+			return
+		default:
+		}
+		seed := stats.nextSeed.Add(1) - 1
+		p := profiles[int(seed%uint64(len(profiles)))]
+		cfg := p.Cfg
+		if numOps > 0 {
+			cfg.NumOps = numOps
+		}
+		var rep *hunt.Report
+		if msg := protect(func() { rep = hunt.Run(seed, cfg) }); msg != "" {
+			// A seed that panics a maintainer is the severest possible bug — record it
+			// and keep sweeping rather than aborting the night.
+			rep = &hunt.Report{Seed: seed, Err: msg}
+		}
+		stats.checked.Add(1)
+		stats.faults.Add(uint64(rep.FaultsFired))
+		if rep.Failed() {
+			stats.bugs.Add(1)
+			rec.finding(p, seed, cfg, rep)
+		}
+	}
 }
 
 // recorder serializes durable output to the results directory.

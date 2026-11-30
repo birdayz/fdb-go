@@ -46,12 +46,20 @@ func newDevUpCmd() *cobra.Command {
 	return newDevUpCmdWithDocker(requireLocalDocker, runDocker, pullDockerImage)
 }
 
+type devUpOptions struct {
+	name      string
+	image     string
+	ctxName   string
+	keyspace  string
+	outputFmt string
+	port      int
+}
+
 func newDevUpCmdWithDocker(checkLocal func(context.Context) error,
 	run func(context.Context, ...string) (string, error),
 	pull func(context.Context, string, io.Writer) error,
 ) *cobra.Command {
-	var name, image, ctxName, keyspace, outputFmt string
-	var port int
+	var opts devUpOptions
 	c := &cobra.Command{
 		Use:   "up",
 		Short: "Start and configure a local FoundationDB, then point fdb at it",
@@ -77,141 +85,179 @@ func newDevUpCmdWithDocker(checkLocal func(context.Context) error,
   fdb dev up --name myfdb --context myfdb --port 4689
   fdb sql --cluster-file $(fdb dev up) --database /FRL/demo`,
 		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) (err error) {
-			if err := cmd.Context().Err(); err != nil {
-				return err
-			}
-			if err := validateOutputFormat(outputFmt, "text", "json"); err != nil {
-				return err
-			}
-			if port < 1 || port > 65535 {
-				return fmt.Errorf("port must be between 1 and 65535")
-			}
-			// Progress is chatter, not output — stderr, so that
-			// $(fdb dev up) captures only the cluster-file path.
-			progress := cmd.ErrOrStderr()
-			if err := checkLocal(cmd.Context()); err != nil {
-				return err
-			}
-			if running, err := dockerContainerExists(cmd.Context(), name, run); err != nil {
-				return err
-			} else if running {
-				return fmt.Errorf("container %q already exists; run `fdb dev down --name %s` first (or pick --name)", name, name)
-			}
-			// A first-run pull can take minutes; only Ctrl-C bounds it.
-			if err := ensureFdbImage(cmd.Context(), image, progress, run, pull); err != nil {
-				return err
-			}
-
-			instance := newDevInstanceLabel()
-			ctx, cancel := context.WithTimeout(cmd.Context(), 2*time.Minute)
-			defer cancel()
-			// A name can be claimed by another invocation; the daemon-side label marks
-			// only our creation, even if the CLI died after the daemon created it.
-			defer func() {
-				if err != nil {
-					cleanupCtx := context.WithoutCancel(cmd.Context())
-					ids, _ := fdbContainersByLabel(cleanupCtx, run, instance)
-					for _, id := range ids {
-						_, _ = run(cleanupCtx, "rm", "-fv", id)
-					}
-				}
-			}()
-			fmt.Fprintf(progress, "Starting %s (container %q, 127.0.0.1:%d)...\n", image, name, port)
-			if o, err := run(ctx, fdbRunArgs(name, image, instance, port)...); err != nil {
-				return fmt.Errorf("docker run: %w\n%s", err, o)
-			}
-			ids, err := fdbContainersByLabel(ctx, run, instance)
-			if err != nil {
-				return fmt.Errorf("resolve created container: %w", err)
-			}
-			if len(ids) != 1 {
-				return fmt.Errorf("resolve created container: found %d containers labeled %s, want 1", len(ids), instance)
-			}
-			containerID := ids[0]
-
-			// fdbcli is not reachable the instant the container starts; retry
-			// the one-time `configure new` until it takes.
-			fmt.Fprintln(progress, "Configuring (new single memory)...")
-			if err := retry(ctx, 15, 2*time.Second, func() error {
-				o, err := run(ctx, "exec", containerID, "fdbcli", "--timeout", "5", "--exec", "configure new single memory")
-				return configureNewOutcome(o, err)
-			}); err != nil {
-				return fmt.Errorf("configure cluster (is the image healthy?): %w\n%s",
-					err, fdbStartupDiagnostics(cmd.Context(), run, containerID))
-			}
-
-			fmt.Fprint(progress, "Waiting for the database to become available")
-			if err := retry(ctx, 30, 2*time.Second, func() error {
-				fmt.Fprint(progress, ".")
-				o, err := run(ctx, "exec", containerID, "fdbcli", "--timeout", "5", "--exec", "status minimal")
-				if err != nil {
-					return err
-				}
-				if strings.Contains(o, "is available") {
-					return nil
-				}
-				return fmt.Errorf("not available yet")
-			}); err != nil {
-				fmt.Fprintln(progress)
-				return fmt.Errorf("database did not become available: %w\n%s",
-					err, fdbStartupDiagnostics(cmd.Context(), run, containerID))
-			}
-			fmt.Fprintln(progress, " ready")
-
-			cluster, err := run(ctx, "exec", containerID, "cat", "/var/fdb/fdb.cluster")
-			if err != nil {
-				return fmt.Errorf("read container cluster file: %w\n%s", err, cluster)
-			}
-			if strings.TrimSpace(cluster) != fdbClusterString(port) {
-				return fmt.Errorf("container cluster file does not match the requested loopback endpoint; check --image")
-			}
-			// Keep the actual container cluster file beside the fdb config.
-			cfgPath, err := config.Path()
-			if err != nil {
-				return err
-			}
-			clusterFile := filepath.Join(filepath.Dir(cfgPath), name+".cluster")
-			if err := os.MkdirAll(filepath.Dir(clusterFile), 0o755); err != nil {
-				return fmt.Errorf("mkdir %s: %w", filepath.Dir(clusterFile), err)
-			}
-			if err := os.WriteFile(clusterFile, []byte(cluster), 0o644); err != nil {
-				return fmt.Errorf("write cluster file: %w", err)
-			}
-
-			cfg, err := config.Load()
-			if err != nil {
-				return err
-			}
-			setContext(cfg, ctxName, clusterFile, keyspace)
-			if err := config.Save(cfg); err != nil {
-				return err
-			}
-
-			fmt.Fprintf(progress, "\nFoundationDB is up. Context %q is active (cluster file %s).\n", ctxName, clusterFile)
-			fmt.Fprintf(progress, "Try: fdb tx read-version\nSetup examples: https://fdb.dev/docs/cli/\n")
-			fmt.Fprintf(progress, "Tear down with: fdb dev down --name %s\n", name)
-
-			if outputFmt == "json" {
-				enc := json.NewEncoder(cmd.OutOrStdout())
-				enc.SetIndent("", "  ")
-				return enc.Encode(map[string]string{
-					"cluster_file": clusterFile,
-					"container":    name,
-					"context":      ctxName,
-				})
-			}
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), clusterFile)
-			return err
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			return runDevUp(cmd, opts, checkLocal, run, pull)
 		},
 	}
-	c.Flags().StringVar(&name, "name", defaultFdbContainer, "Docker container name")
-	c.Flags().StringVar(&image, "image", defaultFdbImage, "FoundationDB Docker image")
-	c.Flags().StringVar(&ctxName, "context", defaultFdbContainer, "fdb context name to write and activate")
-	c.Flags().StringVar(&keyspace, "keyspace", "/dev", "keyspace_path for the written context")
-	c.Flags().IntVar(&port, "port", 4500, "fdbserver port, published on 127.0.0.1 (same port inside the container)")
-	c.Flags().StringVarP(&outputFmt, "output", "o", "text", "stdout format: text (bare cluster-file path) or json")
+	c.Flags().StringVar(&opts.name, "name", defaultFdbContainer, "Docker container name")
+	c.Flags().StringVar(&opts.image, "image", defaultFdbImage, "FoundationDB Docker image")
+	c.Flags().StringVar(&opts.ctxName, "context", defaultFdbContainer, "fdb context name to write and activate")
+	c.Flags().StringVar(&opts.keyspace, "keyspace", "/dev", "keyspace_path for the written context")
+	c.Flags().IntVar(&opts.port, "port", 4500, "fdbserver port, published on 127.0.0.1 (same port inside the container)")
+	c.Flags().StringVarP(&opts.outputFmt, "output", "o", "text", "stdout format: text (bare cluster-file path) or json")
 	return c
+}
+
+func runDevUp(cmd *cobra.Command, opts devUpOptions,
+	checkLocal func(context.Context) error,
+	run func(context.Context, ...string) (string, error),
+	pull func(context.Context, string, io.Writer) error,
+) (err error) {
+	if err := validateDevUpPreflight(cmd, opts, checkLocal, run, pull); err != nil {
+		return err
+	}
+	// Progress is chatter, not output — stderr, so that
+	// $(fdb dev up) captures only the cluster-file path.
+	progress := cmd.ErrOrStderr()
+	instance := newDevInstanceLabel()
+	ctx, cancel := context.WithTimeout(cmd.Context(), 2*time.Minute)
+	defer cancel()
+	// A name can be claimed by another invocation; the daemon-side label marks
+	// only our creation, even if the CLI died after the daemon created it.
+	defer func() {
+		if err != nil {
+			cleanupCtx := context.WithoutCancel(cmd.Context())
+			ids, _ := fdbContainersByLabel(cleanupCtx, run, instance)
+			for _, id := range ids {
+				_, _ = run(cleanupCtx, "rm", "-fv", id)
+			}
+		}
+	}()
+
+	cluster, err := startAndConfigureDevFDB(ctx, cmd.Context(), progress, opts, instance, run)
+	if err != nil {
+		return err
+	}
+	clusterFile, err := persistDevUpClusterConfig(opts, cluster)
+	if err != nil {
+		return err
+	}
+	return writeDevUpOutput(cmd.OutOrStdout(), progress, opts, clusterFile)
+}
+
+func validateDevUpPreflight(cmd *cobra.Command, opts devUpOptions,
+	checkLocal func(context.Context) error,
+	run func(context.Context, ...string) (string, error),
+	pull func(context.Context, string, io.Writer) error,
+) error {
+	if err := cmd.Context().Err(); err != nil {
+		return err
+	}
+	if err := validateOutputFormat(opts.outputFmt, "text", "json"); err != nil {
+		return err
+	}
+	if opts.port < 1 || opts.port > 65535 {
+		return fmt.Errorf("port must be between 1 and 65535")
+	}
+	progress := cmd.ErrOrStderr()
+	if err := checkLocal(cmd.Context()); err != nil {
+		return err
+	}
+	if running, err := dockerContainerExists(cmd.Context(), opts.name, run); err != nil {
+		return err
+	} else if running {
+		return fmt.Errorf("container %q already exists; run `fdb dev down --name %s` first (or pick --name)", opts.name, opts.name)
+	}
+	// A first-run pull can take minutes; only Ctrl-C bounds it.
+	return ensureFdbImage(cmd.Context(), opts.image, progress, run, pull)
+}
+
+func startAndConfigureDevFDB(ctx, diagCtx context.Context, progress io.Writer, opts devUpOptions, instance string,
+	run func(context.Context, ...string) (string, error),
+) (string, error) {
+	fmt.Fprintf(progress, "Starting %s (container %q, 127.0.0.1:%d)...\n", opts.image, opts.name, opts.port)
+	if o, err := run(ctx, fdbRunArgs(opts.name, opts.image, instance, opts.port)...); err != nil {
+		return "", fmt.Errorf("docker run: %w\n%s", err, o)
+	}
+	ids, err := fdbContainersByLabel(ctx, run, instance)
+	if err != nil {
+		return "", fmt.Errorf("resolve created container: %w", err)
+	}
+	if len(ids) != 1 {
+		return "", fmt.Errorf("resolve created container: found %d containers labeled %s, want 1", len(ids), instance)
+	}
+	containerID := ids[0]
+
+	// fdbcli is not reachable the instant the container starts; retry
+	// the one-time `configure new` until it takes.
+	fmt.Fprintln(progress, "Configuring (new single memory)...")
+	if err := retry(ctx, 15, 2*time.Second, func() error {
+		o, err := run(ctx, "exec", containerID, "fdbcli", "--timeout", "5", "--exec", "configure new single memory")
+		return configureNewOutcome(o, err)
+	}); err != nil {
+		return "", fmt.Errorf("configure cluster (is the image healthy?): %w\n%s",
+			err, fdbStartupDiagnostics(diagCtx, run, containerID))
+	}
+
+	fmt.Fprint(progress, "Waiting for the database to become available")
+	if err := retry(ctx, 30, 2*time.Second, func() error {
+		fmt.Fprint(progress, ".")
+		o, err := run(ctx, "exec", containerID, "fdbcli", "--timeout", "5", "--exec", "status minimal")
+		if err != nil {
+			return err
+		}
+		if strings.Contains(o, "is available") {
+			return nil
+		}
+		return fmt.Errorf("not available yet")
+	}); err != nil {
+		fmt.Fprintln(progress)
+		return "", fmt.Errorf("database did not become available: %w\n%s",
+			err, fdbStartupDiagnostics(diagCtx, run, containerID))
+	}
+	fmt.Fprintln(progress, " ready")
+
+	cluster, err := run(ctx, "exec", containerID, "cat", "/var/fdb/fdb.cluster")
+	if err != nil {
+		return "", fmt.Errorf("read container cluster file: %w\n%s", err, cluster)
+	}
+	if strings.TrimSpace(cluster) != fdbClusterString(opts.port) {
+		return "", fmt.Errorf("container cluster file does not match the requested loopback endpoint; check --image")
+	}
+	return cluster, nil
+}
+
+func persistDevUpClusterConfig(opts devUpOptions, cluster string) (string, error) {
+	// Keep the actual container cluster file beside the fdb config.
+	cfgPath, err := config.Path()
+	if err != nil {
+		return "", err
+	}
+	clusterFile := filepath.Join(filepath.Dir(cfgPath), opts.name+".cluster")
+	if err := os.MkdirAll(filepath.Dir(clusterFile), 0o755); err != nil {
+		return "", fmt.Errorf("mkdir %s: %w", filepath.Dir(clusterFile), err)
+	}
+	if err := os.WriteFile(clusterFile, []byte(cluster), 0o644); err != nil {
+		return "", fmt.Errorf("write cluster file: %w", err)
+	}
+
+	cfg, err := config.Load()
+	if err != nil {
+		return "", err
+	}
+	setContext(cfg, opts.ctxName, clusterFile, opts.keyspace)
+	if err := config.Save(cfg); err != nil {
+		return "", err
+	}
+	return clusterFile, nil
+}
+
+func writeDevUpOutput(stdout, progress io.Writer, opts devUpOptions, clusterFile string) error {
+	fmt.Fprintf(progress, "\nFoundationDB is up. Context %q is active (cluster file %s).\n", opts.ctxName, clusterFile)
+	fmt.Fprintf(progress, "Try: fdb tx read-version\nSetup examples: https://fdb.dev/docs/cli/\n")
+	fmt.Fprintf(progress, "Tear down with: fdb dev down --name %s\n", opts.name)
+
+	if opts.outputFmt == "json" {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(map[string]string{
+			"cluster_file": clusterFile,
+			"container":    opts.name,
+			"context":      opts.ctxName,
+		})
+	}
+	_, err := fmt.Fprintln(stdout, clusterFile)
+	return err
 }
 
 func newDevDownCmd() *cobra.Command {

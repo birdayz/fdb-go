@@ -345,20 +345,27 @@ func durationSummary(cfg Config, measured durationPhase) map[string]any {
 	}
 }
 
+type durationRunState struct {
+	runErr       error
+	failureStage string
+}
+
+func (s *durationRunState) fail(stage string, err error) {
+	if err != nil {
+		if s.failureStage == "" {
+			s.failureStage = stage
+		}
+		s.runErr = errors.Join(s.runErr, err)
+	}
+}
+
 func runDuration(cfg Config, db LifecycleDatabase, metadata map[string]any, afterIdentity Stats) error {
 	if err := os.MkdirAll(cfg.Output, 0o755); err != nil {
 		return err
 	}
 	attemptsScope := "transaction callback entries only; retries=sum(max(attempts-1,0)) for completed logical operations in the observed window; internal RPC retries and hedges unobserved"
 	windowScope := "one common observed [start, timer-wake stop) window; requested duration plus recorded timer lateness; success and terminal-error latencies separate; boundary completions excluded and drained before validation/shutdown"
-	if err := WriteJSON(filepath.Join(cfg.Output, "manifest.json"), map[string]any{
-		"config": cfg, "backend": metadata, "pid": os.Getpid(), "go_version": runtime.Version(), "gomaxprocs": runtime.GOMAXPROCS(0),
-		"started_utc": time.Now().UTC(), "timing": timing(cfg), "mode": "duration", "window_scope": windowScope, "attempts_scope": attemptsScope,
-		"cpu_scope":     "process user+system CPU snapshots adjacent to observed window boundaries; stop snapshot precedes boundary-drain join but may include concurrent boundary work up to the snapshot; excludes quantiles, CSV, validation and shutdown",
-		"payload_scope": "two alternating pregenerated worker-local payloads per phase; final successful persisted writes checked including drain",
-		"sample_scope":  "timed-samples.csv contains every measured operation and boundary drain, no warmup rows; exact nearest-rank quantiles after the window",
-		"environment":   map[string]string{"GOMAXPROCS": os.Getenv("GOMAXPROCS"), "GOGC": os.Getenv("GOGC"), "GOMEMLIMIT": os.Getenv("GOMEMLIMIT"), "GODEBUG": os.Getenv("GODEBUG")},
-	}); err != nil {
+	if err := writeDurationManifest(cfg, metadata, windowScope, attemptsScope); err != nil {
 		return err
 	}
 	d := Prepare(cfg.Prefix, cfg.Workers, 0, 0)
@@ -374,6 +381,23 @@ func runDuration(cfg Config, db LifecycleDatabase, metadata map[string]any, afte
 			expected[worker] = d.BatchInitial[worker]
 		}
 	}
+	var st durationRunState
+	warm, measured, before, after, delta := executeDurationWindows(cfg, db, d, warmOperands, measureOperands, expected, &st)
+	return finalizeDurationRun(cfg, db, d, metadata, afterIdentity, warm, measured, before, after, delta, expected, windowScope, attemptsScope, &st)
+}
+
+func writeDurationManifest(cfg Config, metadata map[string]any, windowScope, attemptsScope string) error {
+	return WriteJSON(filepath.Join(cfg.Output, "manifest.json"), map[string]any{
+		"config": cfg, "backend": metadata, "pid": os.Getpid(), "go_version": runtime.Version(), "gomaxprocs": runtime.GOMAXPROCS(0),
+		"started_utc": time.Now().UTC(), "timing": timing(cfg), "mode": "duration", "window_scope": windowScope, "attempts_scope": attemptsScope,
+		"cpu_scope":     "process user+system CPU snapshots adjacent to observed window boundaries; stop snapshot precedes boundary-drain join but may include concurrent boundary work up to the snapshot; excludes quantiles, CSV, validation and shutdown",
+		"payload_scope": "two alternating pregenerated worker-local payloads per phase; final successful persisted writes checked including drain",
+		"sample_scope":  "timed-samples.csv contains every measured operation and boundary drain, no warmup rows; exact nearest-rank quantiles after the window",
+		"environment":   map[string]string{"GOMAXPROCS": os.Getenv("GOMAXPROCS"), "GOGC": os.Getenv("GOGC"), "GOMEMLIMIT": os.Getenv("GOMEMLIMIT"), "GODEBUG": os.Getenv("GODEBUG")},
+	})
+}
+
+func executeDurationWindows(cfg Config, db LifecycleDatabase, d Dataset, warmOperands, measureOperands [][][]byte, expected [][]byte, st *durationRunState) (warm, measured durationPhase, before, after, delta ClientCounters) {
 	operation := func(operands [][][]byte) func(int, int) (int, error) {
 		return func(index, worker int) (int, error) {
 			payload := operands[worker][(index/cfg.Workers)%2]
@@ -384,75 +408,67 @@ func runDuration(cfg Config, db LifecycleDatabase, metadata map[string]any, afte
 			return attempts, err
 		}
 	}
-	var runErr error
-	failureStage := ""
-	fail := func(stage string, err error) {
-		if err != nil {
-			if failureStage == "" {
-				failureStage = stage
-			}
-			runErr = errors.Join(runErr, err)
-		}
+	st.fail("seed", d.Seed(db))
+	if st.runErr == nil {
+		st.fail("seed_validation", d.ValidateSeed(db))
 	}
-	var warm, measured durationPhase
-	var before, after, delta ClientCounters
-	fail("seed", d.Seed(db))
-	if runErr == nil {
-		fail("seed_validation", d.ValidateSeed(db))
-	}
-	if runErr == nil {
+	if st.runErr == nil {
 		warm = runDurationPhase(cfg.WarmupDuration, cfg.Workers, operation(warmOperands), false, readProcessCPU)
-		fail("warmup", warm.statsError)
-		fail("warmup_correctness", warm.firstCorrectnessError)
+		st.fail("warmup", warm.statsError)
+		st.fail("warmup_correctness", warm.firstCorrectnessError)
 	}
-	if runErr == nil {
+	if st.runErr == nil {
 		stop, err := StartProfile(cfg.Profile, cfg.Output)
-		fail("profile", err)
+		st.fail("profile", err)
 		if err == nil {
 			before = db.Counters()
 			measured = runDurationPhase(cfg.Duration, cfg.Workers, operation(measureOperands), true, readProcessCPU)
 			after = db.Counters()
 			delta, err = CounterDelta(before, after)
-			fail("measure", errors.Join(measured.statsError, err))
-			fail("measured_correctness", measured.firstCorrectnessError)
+			st.fail("measure", errors.Join(measured.statsError, err))
+			st.fail("measured_correctness", measured.firstCorrectnessError)
 			if err == nil && measured.successful > 0 {
-				fail("counters", ValidateGRVWorkload(delta, cfg.Workload, measured.successful))
+				st.fail("counters", ValidateGRVWorkload(delta, cfg.Workload, measured.successful))
 			}
-			fail("profile_stop", stop())
+			st.fail("profile_stop", stop())
 			if measured.successful+measured.failed == 0 {
-				fail("measure", errors.New("no logical operations completed in the measured window"))
+				st.fail("measure", errors.New("no logical operations completed in the measured window"))
 			}
 		}
 	}
+	return warm, measured, before, after, delta
+}
+
+func finalizeDurationRun(cfg Config, db LifecycleDatabase, d Dataset, metadata map[string]any, afterIdentity Stats, warm, measured durationPhase, before, after, delta ClientCounters, expected [][]byte, windowScope, attemptsScope string, st *durationRunState) error {
 	// Workers have joined even on terminal errors. Cleanup never closes a
 	// database concurrently with a measured operation.
 	var lifecycle Lifecycle
 	var err error
 	lifecycle.MeasurementDrain, err = DrainFinalizers()
-	fail("measurement_drain", err)
+	st.fail("measurement_drain", err)
 	if err == nil {
 		err = db.Barrier()
 		lifecycle.MeasurementBarrier = err == nil
-		fail("measurement_barrier", err)
+		st.fail("measurement_barrier", err)
 	}
 	lifecycle.AfterDrain, err = ReadStats(true)
-	fail("drain_stats", err)
+	st.fail("drain_stats", err)
 	postValidation := "error"
 	if err := d.validateDurationWrites(db, cfg.Workload, expected); err != nil {
-		fail("persisted_validation", err)
+		st.fail("persisted_validation", err)
 	} else {
 		postValidation = "ok"
 	}
-	fail("samples", writeDurationSamples(filepath.Join(cfg.Output, "timed-samples.csv"), measured))
+	st.fail("samples", writeDurationSamples(filepath.Join(cfg.Output, "timed-samples.csv"), measured))
 	summary := durationSummary(cfg, measured)
 	lifecycle.ShutdownDrain, err = DrainFinalizers()
-	fail("shutdown_drain", err)
+	st.fail("shutdown_drain", err)
 	lifecycle.NetworkStopped, err = db.Shutdown()
 	lifecycle.DatabaseClosed = err == nil
-	fail("shutdown", err)
+	st.fail("shutdown", err)
 	lifecycle.AfterShutdown, err = ReadStats(true)
 	lifecycle.Complete = err == nil && lifecycle.DatabaseClosed && lifecycle.MeasurementBarrier && lifecycle.MeasurementDrain.Complete && lifecycle.ShutdownDrain.Complete
-	fail("shutdown_stats", err)
+	st.fail("shutdown_stats", err)
 	summary["backend"], summary["stats_after_identity"], summary["lifecycle"] = metadata, afterIdentity, lifecycle
 	summary["client_counters_before"], summary["client_counters_after"], summary["client_counters_delta"] = before, after, delta
 	summary["client_counters_scope"] = "raw measurement plus boundary drain; not used as headline window counts"
@@ -465,10 +481,10 @@ func runDuration(cfg Config, db LifecycleDatabase, metadata map[string]any, afte
 	if measured.firstError != nil {
 		summary["first_measurement_error_raw"] = measured.firstError.Error()
 	}
-	summary["persisted_validation"], summary["failure_stage"], summary["success"] = postValidation, failureStage, runErr == nil
+	summary["persisted_validation"], summary["failure_stage"], summary["success"] = postValidation, st.failureStage, st.runErr == nil
 	summary["failure"] = ""
-	if runErr != nil {
-		summary["failure"] = runErr.Error()
+	if st.runErr != nil {
+		summary["failure"] = st.runErr.Error()
 	}
-	return errors.Join(runErr, WriteJSON(filepath.Join(cfg.Output, "timed-summary.json"), summary))
+	return errors.Join(st.runErr, WriteJSON(filepath.Join(cfg.Output, "timed-summary.json"), summary))
 }

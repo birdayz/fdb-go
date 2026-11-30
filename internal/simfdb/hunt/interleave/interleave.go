@@ -184,6 +184,37 @@ func (w Workload) run(seed uint64) *Result {
 	rep := &hunt.Report{Seed: seed}
 	res := &Result{Report: rep, Txns: w.Txns}
 
+	txns, ok := w.initTxns(rng, db, rep)
+	if !ok {
+		return res
+	}
+
+	aborted, ok := w.runPhase1Interleave(rng, db, txns, keyBytes, res)
+	if !ok {
+		return res
+	}
+
+	// ---- Phase 2: serially drain every aborted transaction to one successful commit ----
+	for _, ts := range aborted {
+		if v := w.drain(db, ts, keyBytes); v != "" {
+			rep.Ops = res.opsRun
+			rep.Violations = append(rep.Violations, v)
+			return res
+		}
+	}
+	rep.Ops = res.opsRun
+
+	expected := expectedInterleaveValues(w.Keys, txns)
+	if v := checkState(db, keyBytes, expected); len(v) > 0 {
+		rep.Violations = append(rep.Violations, v...)
+		return res
+	}
+
+	rep.Fingerprint = fingerprint(db)
+	return res
+}
+
+func (w Workload) initTxns(rng *rand.Rand, db *simfdb.SimDB, rep *hunt.Report) ([]*txnState, bool) {
 	// Generate each transaction's program and open its transaction.
 	txns := make([]*txnState, w.Txns)
 	for i := range txns {
@@ -199,14 +230,18 @@ func (w Workload) run(seed uint64) *Result {
 		tx, err := db.CreateWritableTransaction()
 		if err != nil {
 			rep.Err = fmt.Sprintf("create txn %d: %v", i, err)
-			return res
+			return nil, false
 		}
 		txns[i] = &txnState{id: i, prog: steps, tx: tx, readSet: map[int]bool{}, writeSet: map[int]bool{}}
 	}
+	return txns, true
+}
 
+func (w Workload) runPhase1Interleave(rng *rand.Rand, db *simfdb.SimDB, txns []*txnState, keyBytes [][]byte, res *Result) ([]*txnState, bool) {
 	var modelVersion int64
 	var committed []committedTxn
 	var aborted []*txnState
+	rep := res.Report
 
 	// ---- Phase 1: interleave every transaction's program and its commit ----
 	// Repeatedly pick a random still-active transaction and either run its next op or (if its
@@ -221,86 +256,87 @@ func (w Workload) run(seed uint64) *Result {
 			if err := w.execStep(ts, keyBytes, modelVersion); err != nil {
 				rep.Ops = res.opsRun
 				rep.Err = fmt.Sprintf("txn %d step %d: %v", ts.id, ts.cursor, err)
-				return res
+				return nil, false
 			}
 			ts.cursor++
 			res.opsRun++
 			continue
 		}
 
-		// Program exhausted: predict the verdict, then commit and compare.
-		predict := predictConflict(ts, committed)
-		if predict {
-			res.Predicted++
-		}
-		code, bad := commitOutcome(ts.tx.Commit().Get())
-		if bad != nil {
-			rep.Ops = res.opsRun
-			rep.Err = fmt.Sprintf("txn %d commit: unexpected error %v", ts.id, bad)
-			return res
-		}
-		// Verdict oracle. Fault-free: exact — a real conflict iff 1020. With faults: one-directional.
-		// The resolver runs BEFORE fault injection (conflict.go), so a genuine read-write conflict
-		// still surfaces as 1020; but a clean transaction may ALSO be hit by an injected 1020/1007/1021
-		// we don't predict, so we only assert the missed-conflict direction.
-		if w.Faults == 0 {
-			if conflict := code == 1020; conflict != predict {
-				rep.Ops = res.opsRun
-				rep.Violations = append(rep.Violations, verdictViolation(ts, predict, conflict))
-				return res
-			}
-		} else if predict && code != 1020 {
-			rep.Ops = res.opsRun
-			rep.Violations = append(rep.Violations, fmt.Sprintf(
-				"verdict oracle (faults on): txn %d readVer=%d readSet=%v had a real read-write conflict but "+
-					"SimFDB returned code %d, not 1020 — the resolver runs before fault injection, so a genuine "+
-					"conflict must surface as not_committed(1020)", ts.id, ts.readVer, sortedKeys(ts.readSet), code,
-			))
-			return res
-		}
-		switch {
-		case code == 0:
-			modelVersion++
-			committed = append(committed, committedTxn{version: modelVersion, writeSet: copySet(ts.writeSet)})
-		case code == 1021:
-			// commit_unknown_result has two real branches and the oracle has to know which one
-			// happened to predict the final keyspace. The APPLIED branch took a commit version
-			// exactly like a clean commit, so it joins the committed log (later transactions
-			// must conflict against it), counts once toward the state total, and is NOT retried.
-			// The DISCARDED branch applied nothing, so it is drained like a 1020/1007.
-			//
-			// The branch is simulator ground truth, not something the transaction could infer —
-			// which is why it is read off the SimDB and used ONLY here, in the oracle.
-			if db.LastCommitUnknownApplied() {
-				modelVersion++
-				committed = append(committed, committedTxn{version: modelVersion, writeSet: copySet(ts.writeSet)})
-				res.Applied1021++
-			} else {
-				res.Discarded1021++
-				aborted = append(aborted, ts)
-			}
-		case code == 1020:
-			res.Conflicts++
-			aborted = append(aborted, ts)
-		default: // 1007 transaction_too_old (injected) — nothing applied; retry
-			aborted = append(aborted, ts)
+		if !w.commitAndVerifyInterleave(db, ts, &modelVersion, &committed, &aborted, res) {
+			return nil, false
 		}
 		ready[i] = ready[len(ready)-1] // remove ts (swap-with-last; deterministic under fixed draws)
 		ready = ready[:len(ready)-1]
 	}
+	return aborted, true
+}
 
-	// ---- Phase 2: serially drain every aborted transaction to one successful commit ----
-	for _, ts := range aborted {
-		if v := w.drain(db, ts, keyBytes); v != "" {
-			rep.Ops = res.opsRun
-			rep.Violations = append(rep.Violations, v)
-			return res
-		}
+func (w Workload) commitAndVerifyInterleave(db *simfdb.SimDB, ts *txnState, modelVersion *int64, committed *[]committedTxn, aborted *[]*txnState, res *Result) bool {
+	rep := res.Report
+	// Program exhausted: predict the verdict, then commit and compare.
+	predict := predictConflict(ts, *committed)
+	if predict {
+		res.Predicted++
 	}
-	rep.Ops = res.opsRun
+	code, bad := commitOutcome(ts.tx.Commit().Get())
+	if bad != nil {
+		rep.Ops = res.opsRun
+		rep.Err = fmt.Sprintf("txn %d commit: unexpected error %v", ts.id, bad)
+		return false
+	}
+	// Verdict oracle. Fault-free: exact — a real conflict iff 1020. With faults: one-directional.
+	// The resolver runs BEFORE fault injection (conflict.go), so a genuine read-write conflict
+	// still surfaces as 1020; but a clean transaction may ALSO be hit by an injected 1020/1007/1021
+	// we don't predict, so we only assert the missed-conflict direction.
+	if w.Faults == 0 {
+		if conflict := code == 1020; conflict != predict {
+			rep.Ops = res.opsRun
+			rep.Violations = append(rep.Violations, verdictViolation(ts, predict, conflict))
+			return false
+		}
+	} else if predict && code != 1020 {
+		rep.Ops = res.opsRun
+		rep.Violations = append(rep.Violations, fmt.Sprintf(
+			"verdict oracle (faults on): txn %d readVer=%d readSet=%v had a real read-write conflict but "+
+				"SimFDB returned code %d, not 1020 — the resolver runs before fault injection, so a genuine "+
+				"conflict must surface as not_committed(1020)", ts.id, ts.readVer, sortedKeys(ts.readSet), code,
+		))
+		return false
+	}
+	switch {
+	case code == 0:
+		*modelVersion++
+		*committed = append(*committed, committedTxn{version: *modelVersion, writeSet: copySet(ts.writeSet)})
+	case code == 1021:
+		// commit_unknown_result has two real branches and the oracle has to know which one
+		// happened to predict the final keyspace. The APPLIED branch took a commit version
+		// exactly like a clean commit, so it joins the committed log (later transactions
+		// must conflict against it), counts once toward the state total, and is NOT retried.
+		// The DISCARDED branch applied nothing, so it is drained like a 1020/1007.
+		//
+		// The branch is simulator ground truth, not something the transaction could infer —
+		// which is why it is read off the SimDB and used ONLY here, in the oracle.
+		if db.LastCommitUnknownApplied() {
+			*modelVersion++
+			*committed = append(*committed, committedTxn{version: *modelVersion, writeSet: copySet(ts.writeSet)})
+			res.Applied1021++
+		} else {
+			res.Discarded1021++
+			*aborted = append(*aborted, ts)
+		}
+	case code == 1020:
+		res.Conflicts++
+		*aborted = append(*aborted, ts)
+	default: // 1007 transaction_too_old (injected) — nothing applied; retry
+		*aborted = append(*aborted, ts)
+	}
+	return true
+}
 
+func expectedInterleaveValues(keys int, txns []*txnState) []int64 {
 	// ---- State oracle: final keyspace == seed-derived sum of every program's effect ----
-	expected := make([]int64, w.Keys)
+	expected := make([]int64, keys)
 	for _, ts := range txns {
 		for _, s := range ts.prog {
 			if s.kind == opAdd {
@@ -310,13 +346,7 @@ func (w Workload) run(seed uint64) *Result {
 			}
 		}
 	}
-	if v := checkState(db, keyBytes, expected); len(v) > 0 {
-		rep.Violations = append(rep.Violations, v...)
-		return res
-	}
-
-	rep.Fingerprint = fingerprint(db)
-	return res
+	return expected
 }
 
 // execStep runs one program step against the transaction and updates the model. The first read

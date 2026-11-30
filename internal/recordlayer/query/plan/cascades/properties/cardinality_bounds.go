@@ -193,15 +193,7 @@ func provenCardinalities(e expressions.RelationalExpression, child []Cardinaliti
 // the twin is what inverts the extraction preference; divergence from Java's
 // LOGICAL arm is invisible to the property map, which only ever visits plans.
 func provenLogicalCardinalities(e expressions.RelationalExpression, child []Cardinalities) Cardinalities {
-	only := func() Cardinalities {
-		if len(child) != 1 {
-			return UnknownCardinalities()
-		}
-		return child[0]
-	}
-
 	switch ex := e.(type) {
-
 	// Twin: RecordQueryScanPlan with no full-primary-key equality bind. A
 	// FullUnorderedScanExpression carries no comparisons at all, so it can
 	// never take the bounded branch.
@@ -219,21 +211,21 @@ func provenLogicalCardinalities(e expressions.RelationalExpression, child []Card
 	// already dropped the minimum to zero (the sound answer), and this arm
 	// matches the Go twin so the pair stays symmetric.
 	case *expressions.LogicalFilterExpression:
-		return Cardinalities{Min: OfCardinality(0), Max: only().GetMaxCardinality()}
+		return Cardinalities{Min: OfCardinality(0), Max: singleChildCardinalities(child).GetMaxCardinality()}
 
 	// Twin: RecordQueryInMemorySortPlan — a sort reorders, it does not filter.
 	case *expressions.LogicalSortExpression:
-		return only()
+		return singleChildCardinalities(child)
 
 	// Twin: RecordQueryDistinctPlan — the current model conservatively
 	// preserves the child's bounds rather than claiming a dedup ratio.
 	case *expressions.LogicalDistinctExpression:
-		return only()
+		return singleChildCardinalities(child)
 
 	// Twin: RecordQueryTypeFilterPlan — transparent, matching Java's
 	// CardinalitiesVisitor.
 	case *expressions.LogicalTypeFilterExpression:
-		return only()
+		return singleChildCardinalities(child)
 
 	// Twin: RecordQueryUnionPlan / MergeSortUnion / UnorderedUnion.
 	case *expressions.LogicalUnionExpression:
@@ -254,14 +246,7 @@ func provenLogicalCardinalities(e expressions.RelationalExpression, child []Card
 	// minimum is the weaker of the two, so the clamp can only floor the LOGICAL
 	// side higher, which preserves physical <= logical rather than inverting it.
 	case *expressions.SelectExpression:
-		if len(child) == 0 {
-			return UnknownCardinalities()
-		}
-		out := child[0]
-		for _, c := range child[1:] {
-			out = out.Times(c)
-		}
-		return out
+		return logicalSelectCardinalities(child)
 
 	// Twin: RecordQueryStreamingAggregationPlan. An ungrouped aggregation emits
 	// at most one row; a grouped one has an unknown group count.
@@ -270,15 +255,12 @@ func provenLogicalCardinalities(e expressions.RelationalExpression, child []Card
 	// Go's physical twin proves at-most-one, and this arm follows the twin: a
 	// disagreement on the minimum is exactly what makes a clamp asymmetric.
 	case *expressions.GroupByExpression:
-		if len(ex.GetGroupingKeys()) == 0 {
-			return Cardinalities{Min: OfCardinality(0), Max: OfCardinality(1)}
-		}
-		return UnknownMaxCardinality()
+		return logicalGroupByCardinalities(ex)
 
 	// Twin: RecordQueryInsertPlan / RecordQueryDeletePlan / RecordQueryUpdatePlan
 	// — one effect per consumed row.
 	case *expressions.InsertExpression, *expressions.UpdateExpression, *expressions.DeleteExpression:
-		return only()
+		return singleChildCardinalities(child)
 
 	// Twin: RecordQueryValuesPlan — a literal row source is one deterministic row.
 	case *expressions.LogicalValuesExpression:
@@ -288,17 +270,12 @@ func provenLogicalCardinalities(e expressions.RelationalExpression, child []Card
 	// body for the cap arithmetic (zero-vs-negative limit, min(child.min, limit))
 	// rather than a second transcription that has to be kept in step.
 	case *expressions.LogicalLimitExpression:
-		return limitBound(ex.GetLimit(), only())
+		return limitBound(ex.GetLimit(), singleChildCardinalities(child))
 
 	// Twin: RecordQueryUnorderedPrimaryKeyDistinctPlan — dedup leaves the maximum
 	// alone, and a known non-empty input still yields at least one distinct row.
 	case *expressions.LogicalUniqueExpression:
-		c := only()
-		minCard := c.GetMinCardinality()
-		if !minCard.IsUnknown() && minCard.Value() > 0 {
-			minCard = OfCardinality(1)
-		}
-		return Cardinalities{Min: minCard, Max: c.GetMaxCardinality()}
+		return logicalUniqueCardinalities(child)
 
 	// Twin: RecordQueryRecursiveLevelUnionPlan / RecordQueryRecursiveDfsJoinPlan
 	// — the recursion emits at least its seed leg, to an unknown depth.
@@ -309,14 +286,52 @@ func provenLogicalCardinalities(e expressions.RelationalExpression, child []Card
 	// this pairing was enumerated, which is how a zero-collapse survived on the
 	// physical alternative the cost model prefers.
 	case *expressions.RecursiveUnionExpression:
-		if len(child) == 0 {
-			return UnknownMaxCardinality()
-		}
-		return Cardinalities{Min: child[0].GetMinCardinality(), Max: UnknownCardinality()}
+		return logicalRecursiveUnionCardinalities(child)
 
 	default:
 		return UnknownCardinalities()
 	}
+}
+
+func singleChildCardinalities(child []Cardinalities) Cardinalities {
+	if len(child) != 1 {
+		return UnknownCardinalities()
+	}
+	return child[0]
+}
+
+func logicalSelectCardinalities(child []Cardinalities) Cardinalities {
+	if len(child) == 0 {
+		return UnknownCardinalities()
+	}
+	out := child[0]
+	for _, c := range child[1:] {
+		out = out.Times(c)
+	}
+	return out
+}
+
+func logicalGroupByCardinalities(ex *expressions.GroupByExpression) Cardinalities {
+	if len(ex.GetGroupingKeys()) == 0 {
+		return Cardinalities{Min: OfCardinality(0), Max: OfCardinality(1)}
+	}
+	return UnknownMaxCardinality()
+}
+
+func logicalUniqueCardinalities(child []Cardinalities) Cardinalities {
+	c := singleChildCardinalities(child)
+	minCard := c.GetMinCardinality()
+	if !minCard.IsUnknown() && minCard.Value() > 0 {
+		minCard = OfCardinality(1)
+	}
+	return Cardinalities{Min: minCard, Max: c.GetMaxCardinality()}
+}
+
+func logicalRecursiveUnionCardinalities(child []Cardinalities) Cardinalities {
+	if len(child) == 0 {
+		return UnknownMaxCardinality()
+	}
+	return Cardinalities{Min: child[0].GetMinCardinality(), Max: UnknownCardinality()}
 }
 
 // limitBound is the LIMIT cap arithmetic, shared by the logical arm above and

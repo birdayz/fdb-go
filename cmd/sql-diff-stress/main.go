@@ -100,66 +100,81 @@ func run(seeds, seedStart uint64, templates bool) (code int) {
 	}
 
 	start := time.Now()
-	histogram := map[string]int{}
-	var executed, mismatches, infra, declines int
-
-	report := func(label string, res *rowdiff.SeedResult) {
-		executed += res.Executed
-		for fam, n := range res.Histogram {
-			histogram[fam] += n
-		}
-		for _, pe := range res.PlanErrors {
-			fmt.Fprintf(os.Stderr, "%s plan-error: %s\n", label, pe)
-		}
-		declines += len(res.Declines)
-		for _, d := range res.Declines {
-			fmt.Fprintf(os.Stderr, "%s DECLINE: %s\n", label, d)
-		}
-		// Report each dimension independently of Kind: a seed can hold
-		// confirmed mismatches AND a later infra failure (mismatch takes
-		// Kind precedence; the infra evidence must still surface and count).
-		if res.InfraErr != nil {
-			infra++
-			fmt.Fprintf(os.Stderr, "%s INFRA: %v\n", label, res.InfraErr)
-		}
-		mismatches += len(res.Mismatches)
-		for _, m := range res.Mismatches {
-			fmt.Fprintf(os.Stderr, "%s", m.String())
-		}
-	}
+	tally := &stressTally{histogram: map[string]int{}}
 
 	if templates {
-		for _, tpl := range rowdiff.Templates() {
-			if err := rowdiff.CheckTemplateFamily(tpl); err != nil {
-				mismatches++
-				fmt.Fprintf(os.Stderr, "template family gate: %v\n", err)
-				continue
-			}
-			report("template "+tpl.Name,
-				rowdiff.RunCaseWithOpener(ctx, setup, dbPath, openSchemaDB, tpl.Case, "tpl"+tpl.Name, 0))
-		}
+		tally.runTemplates(ctx, setup, dbPath, openSchemaDB)
 	}
+	tally.runSeeds(ctx, setup, dbPath, openSchemaDB, seeds, seedStart)
 
+	return tally.summarize(start, seeds, seedStart)
+}
+
+type stressTally struct {
+	histogram                             map[string]int
+	executed, mismatches, infra, declines int
+}
+
+func (t *stressTally) report(label string, res *rowdiff.SeedResult) {
+	t.executed += res.Executed
+	for fam, n := range res.Histogram {
+		t.histogram[fam] += n
+	}
+	for _, pe := range res.PlanErrors {
+		fmt.Fprintf(os.Stderr, "%s plan-error: %s\n", label, pe)
+	}
+	t.declines += len(res.Declines)
+	for _, d := range res.Declines {
+		fmt.Fprintf(os.Stderr, "%s DECLINE: %s\n", label, d)
+	}
+	// Report each dimension independently of Kind: a seed can hold
+	// confirmed mismatches AND a later infra failure (mismatch takes
+	// Kind precedence; the infra evidence must still surface and count).
+	if res.InfraErr != nil {
+		t.infra++
+		fmt.Fprintf(os.Stderr, "%s INFRA: %v\n", label, res.InfraErr)
+	}
+	t.mismatches += len(res.Mismatches)
+	for _, m := range res.Mismatches {
+		fmt.Fprintf(os.Stderr, "%s", m.String())
+	}
+}
+
+func (t *stressTally) runTemplates(ctx context.Context, setup *sql.DB, dbPath string, openSchemaDB func(string) (*sql.DB, error)) {
+	for _, tpl := range rowdiff.Templates() {
+		if err := rowdiff.CheckTemplateFamily(tpl); err != nil {
+			t.mismatches++
+			fmt.Fprintf(os.Stderr, "template family gate: %v\n", err)
+			continue
+		}
+		t.report("template "+tpl.Name,
+			rowdiff.RunCaseWithOpener(ctx, setup, dbPath, openSchemaDB, tpl.Case, "tpl"+tpl.Name, 0))
+	}
+}
+
+func (t *stressTally) runSeeds(ctx context.Context, setup *sql.DB, dbPath string, openSchemaDB func(string) (*sql.DB, error), seeds, seedStart uint64) {
 	for seed := seedStart; seed < seedStart+seeds; seed++ {
-		report(fmt.Sprintf("seed %d", seed),
+		t.report(fmt.Sprintf("seed %d", seed),
 			rowdiff.RunSeedWithOpener(ctx, setup, dbPath, openSchemaDB, seed))
 		if (seed-seedStart+1)%100 == 0 {
 			fmt.Printf("... %d/%d seeds, %d comparisons, %d mismatches\n",
-				seed-seedStart+1, seeds, executed, mismatches)
+				seed-seedStart+1, seeds, t.executed, t.mismatches)
 		}
 	}
+}
 
+func (t *stressTally) summarize(start time.Time, seeds, seedStart uint64) int {
 	elapsed := time.Since(start)
 	fmt.Printf("sql-diff-stress: %d seeds (start %d), %d comparisons in %s (%.1f seeds/s)\n",
-		seeds, seedStart, executed, elapsed.Round(time.Millisecond),
+		seeds, seedStart, t.executed, elapsed.Round(time.Millisecond),
 		float64(seeds)/elapsed.Seconds())
-	fmt.Printf("plan-family histogram: %v\n", histogram)
-	fmt.Printf("outcomes: %d mismatches, %d infra, %d known-gap declines\n", mismatches, infra, declines)
+	fmt.Printf("plan-family histogram: %v\n", t.histogram)
+	fmt.Printf("outcomes: %d mismatches, %d infra, %d known-gap declines\n", t.mismatches, t.infra, t.declines)
 
 	switch {
-	case mismatches > 0:
+	case t.mismatches > 0:
 		return 1
-	case infra > 0:
+	case t.infra > 0:
 		return 2
 	}
 	return 0
