@@ -901,9 +901,7 @@ func TestSortKeySegments_AliasRebaseClearsStaleSegments(t *testing.T) {
 	t.Parallel()
 	sq := parseSelect(t, `SELECT id AS v FROM t ORDER BY v`)
 	// Force the deferred-strip shape the builder rebases under.
-	sq.postSortStripProj = []string{"ID"}
-	sq.postSortStripAliases = []string{"V"}
-	sq.postSortSQLNames = []string{"V"}
+	sq.postSortStrip = []postSortStripSlot{{projection: "ID", alias: "V", aggregateOutputOrdinal: invalidAggregateOutputOrdinal, sqlName: "V"}}
 	op := buildSelectShell(logical.NewScan("t", ""), sq, "")
 	sort, ok := op.(*logical.LogicalSort)
 	if !ok {

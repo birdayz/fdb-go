@@ -42,7 +42,7 @@ func newLimitExprFromLogical(o *logical.LogicalLimit, q expressions.Quantifier) 
 func (t *cascadesTranslator) translateSort(tc translateCtx, s *logical.LogicalSort) expressions.RelationalExpression {
 	// The translator's INPUT CONTRACT: a Sort never arrives over a Project.
 	// Every logical builder defers the SELECT-list projection PAST the sort
-	// (`postSortStripProj`), which is what keeps an aggregate's private
+	// (`postSortStrip`), which is what keeps an aggregate's private
 	// [keys..., calls...] row addressable to ORDER BY at all, and the arm that
 	// once resolved sort keys against a projection's output SPELLINGS was
 	// removed as unreachable. Nothing below reconstructs it, so a
@@ -140,7 +140,7 @@ type sortKeyEnv struct {
 }
 
 // A sort NEVER sits over the grouped select's reshaping projection: both
-// builders defer that projection PAST the sort (`postSortStripProj`), which
+// builders defer that projection PAST the sort (`postSortStrip`), which
 // is what keeps the aggregate's private [keys..., calls...] row addressable
 // to ORDER BY at all. The pull-up-onto-projection-output arm that used to
 // live here was therefore unreachable from the day it was written, and its

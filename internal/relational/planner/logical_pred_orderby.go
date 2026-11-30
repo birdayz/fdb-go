@@ -42,8 +42,8 @@ func orderByOutputAliasBinding(rawExpr antlrgen.IExpressionContext, sq *selectQu
 // labels. Named sources qualify inherited attributes; unnamed sources do not.
 // Grouped pull-up clears qualifiers from its visible output expressions.
 func orderByOutputAliasNames(sq *selectQuery, resolver *expr.Resolver) []string {
-	if sq.postSortSQLNames != nil {
-		return sq.postSortSQLNames
+	if len(sq.postSortStrip) > 0 {
+		return postSortStripSQLNames(sq.postSortStrip)
 	}
 	if sq.countStar || len(sq.aggCols) > 0 {
 		var names []string

@@ -418,18 +418,11 @@ type selectClassification struct {
 	// postAggExprs is populated by the visitor's visitSelectGroupBy when
 	// post-aggregation computed projections are emitted.
 	postAggExprs []antlrgen.IExpressionContext
-	// postSortStripProj / postSortStripAliases are populated by the
-	// visitor's visitSelectGroupBy when non-visible aggregate columns
-	// need stripping after the Sort operator.
-	postSortStripProj    []string
-	postSortStripAliases []string
-	// postSortAggregateOutputOrdinals / postSortIsComputed stay parallel to
-	// postSortStripProj for the aggregate-output Project deliberately emitted
-	// after ORDER BY. Direct slots address the aggregate's native output ABI;
-	// negative slots are computed from postAggExprs.
-	postSortAggregateOutputOrdinals []int
-	postSortIsComputed              []bool
-	postSortSQLNames                []string
+	// postSortStrip is populated by the visitor's visitSelectGroupBy when
+	// non-visible aggregate columns need stripping after the Sort operator:
+	// one slot per column of the aggregate-output Project deliberately emitted
+	// after ORDER BY.
+	postSortStrip []postSortStripSlot
 	// postAggSlotCols is the aggregate output column each slot of the
 	// post-aggregate projection was minted from, in slot order
 	// (buildPostAggregateProjection skips hidden accumulators), for

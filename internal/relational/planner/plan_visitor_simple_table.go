@@ -223,17 +223,13 @@ func (v *PlanVisitor) visitSimpleTableClauses(op logical.LogicalOperator, simple
 	// simpleTable.OrderByClause() and resolves positional references
 	// against the SELECT column list.
 	hasAggregate := cls.countStar || len(cls.aggCols) > 0
-	op = v.visitOrderBy(op, simpleTable, selectCols, selectAliases, cls.aggCols, stripPrefix, groupKeyRefDisplays(cls.groupBy), cls.groupByAliases, cls.postSortStripProj, cls.postSortSQLNames, cls.postSortAggregateOutputOrdinals)
+	op = v.visitOrderBy(op, simpleTable, selectCols, selectAliases, cls.aggCols, stripPrefix, groupKeyRefDisplays(cls.groupBy), cls.groupByAliases, cls.postSortStrip)
 
 	// Post-sort strip projection: when hasSortOnly is true in the
 	// aggregate path, the visible-only projection is deferred past
 	// Sort so sort-key columns remain accessible.
-	if len(cls.postSortStripProj) > 0 {
-		proj := logical.NewProject(op, cls.postSortStripProj, cls.postSortStripAliases)
-		proj.AggregateOutputOrdinals = append([]int(nil), cls.postSortAggregateOutputOrdinals...)
-		proj.IsComputed = append([]bool(nil), cls.postSortIsComputed...)
-		proj.SQLNames = append([]string(nil), cls.postSortSQLNames...)
-		op = proj
+	if len(cls.postSortStrip) > 0 {
+		op = newPostSortStripProject(op, cls.postSortStrip)
 	}
 
 	// Step 5: Projection (non-aggregate) + DISTINCT → directly from

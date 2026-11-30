@@ -104,11 +104,7 @@ func (v *PlanVisitor) visitSelectGroupBy(op logical.LogicalOperator, cls *select
 	// available on the canonical [keys..., calls...] row.
 	if proj, antlr, slotCols := buildPostAggregateProjection(op, outputAggCols, strip); proj != nil {
 		cls.postAggSlotCols = slotCols
-		cls.postSortStripProj = append([]string(nil), proj.Projections...)
-		cls.postSortStripAliases = append([]string(nil), proj.Aliases...)
-		cls.postSortAggregateOutputOrdinals = append([]int(nil), proj.AggregateOutputOrdinals...)
-		cls.postSortIsComputed = append([]bool(nil), proj.IsComputed...)
-		cls.postSortSQLNames = append([]string(nil), proj.SQLNames...)
+		cls.postSortStrip = postSortStripSlotsOf(proj)
 		cls.postAggExprs = antlr
 	}
 
@@ -207,21 +203,19 @@ func groupKeysEquivalent(a, b logical.GroupKey) bool {
 // resolution. aggCols is the aggregate classification from
 // classifySelectElements, used as a fallback when the SELECT list
 // was reclassified (projCols nil, aggCols non-nil).
-func (v *PlanVisitor) visitOrderBy(op logical.LogicalOperator, simpleTable *antlrgen.SimpleTableContext, selectCols, selectAliases []string, aggCols []aggSelectCol, stripPrefix string, groupBy []string, groupByAliases map[string]int, deferredStripProj, deferredStripAliases []string, deferredOutputOrdinals []int) logical.LogicalOperator {
+func (v *PlanVisitor) visitOrderBy(op logical.LogicalOperator, simpleTable *antlrgen.SimpleTableContext, selectCols, selectAliases []string, aggCols []aggSelectCol, stripPrefix string, groupBy []string, groupByAliases map[string]int, postSortStrip []postSortStripSlot) logical.LogicalOperator {
 	orderByCtx := simpleTable.OrderByClause()
 	if orderByCtx == nil {
 		return op
 	}
 	sc := orderBySortContext{
-		selectCols:             selectCols,
-		selectAliases:          selectAliases,
-		aggCols:                aggCols,
-		stripPrefix:            stripPrefix,
-		groupBy:                groupBy,
-		groupByAliases:         groupByAliases,
-		deferredStripProj:      deferredStripProj,
-		deferredStripAliases:   deferredStripAliases,
-		deferredOutputOrdinals: deferredOutputOrdinals,
+		selectCols:     selectCols,
+		selectAliases:  selectAliases,
+		aggCols:        aggCols,
+		stripPrefix:    stripPrefix,
+		groupBy:        groupBy,
+		groupByAliases: groupByAliases,
+		postSortStrip:  postSortStrip,
 	}
 
 	obExprs := orderByCtx.AllOrderByExpression()
@@ -255,9 +249,7 @@ type orderBySortContext struct {
 	stripPrefix               string
 	groupBy                   []string
 	groupByAliases            map[string]int
-	deferredStripProj         []string
-	deferredStripAliases      []string
-	deferredOutputOrdinals    []int
+	postSortStrip             []postSortStripSlot
 }
 
 func (c orderBySortContext) strip(s string) string {
@@ -334,10 +326,10 @@ func (c orderBySortContext) positionalSortKey(posName string, pos int, dir logic
 	// strip the sort input is the aggregate's INTERNAL layout whose
 	// slots differ from the visible ones. Retain the selected output
 	// position and its native aggregate ordinal through rebasing.
-	if len(c.deferredStripProj) > 0 && pos >= 1 && pos <= len(c.deferredStripProj) {
-		sk := logical.SortKey{Expr: c.deferredStripProj[pos-1], Dir: dir, NullsFirst: nf, Pos: pos}
-		if pos <= len(c.deferredOutputOrdinals) && c.deferredOutputOrdinals[pos-1] >= 0 {
-			sk.AggregateOutputOrdinal = c.deferredOutputOrdinals[pos-1]
+	if len(c.postSortStrip) > 0 && pos >= 1 && pos <= len(c.postSortStrip) {
+		sk := logical.SortKey{Expr: c.postSortStrip[pos-1].projection, Dir: dir, NullsFirst: nf, Pos: pos}
+		if ordinal, ok := c.postSortStrip[pos-1].outputOrdinal(); ok {
+			sk.AggregateOutputOrdinal = ordinal
 			sk.HasAggregateOutputOrdinal = true
 		}
 		return sk
@@ -363,10 +355,10 @@ func (c orderBySortContext) columnSortKey(obExpr antlrgen.IOrderByExpressionCont
 	kb, kq, kqf, ksegs := splitColumnRef(obExpr.Expression())
 	origColName := colName
 	outputPos := 0
-	if len(c.deferredStripProj) > 0 {
-		outputPos, _ = selectOutputAliasPosition(obExpr.Expression(), c.deferredStripAliases)
-		if outputPos > 0 && outputPos <= len(c.deferredStripProj) {
-			colName = c.deferredStripProj[outputPos-1]
+	if len(c.postSortStrip) > 0 {
+		outputPos, _ = selectOutputAliasPosition(obExpr.Expression(), postSortStripSQLNames(c.postSortStrip))
+		if outputPos > 0 && outputPos <= len(c.postSortStrip) {
+			colName = c.postSortStrip[outputPos-1].projection
 		}
 	}
 	// Resolve GROUP BY alias (`ORDER BY z` where `GROUP BY
@@ -383,9 +375,11 @@ func (c orderBySortContext) columnSortKey(obExpr antlrgen.IOrderByExpressionCont
 	// The selected output slot survives rebasing. Its rendered name is
 	// diagnostic, not another alias to resolve in a subsequent pass.
 	sk := logical.SortKey{Expr: c.strip(colName), Dir: dir, NullsFirst: nf, Pos: outputPos, BareRef: bareRef, Bare: kb, Qualifier: kq, Qualified: kqf, Segs: ksegs}
-	if outputPos > 0 && outputPos <= len(c.deferredOutputOrdinals) && c.deferredOutputOrdinals[outputPos-1] >= 0 {
-		sk.AggregateOutputOrdinal = c.deferredOutputOrdinals[outputPos-1]
-		sk.HasAggregateOutputOrdinal = true
+	if outputPos > 0 && outputPos <= len(c.postSortStrip) {
+		if ordinal, ok := c.postSortStrip[outputPos-1].outputOrdinal(); ok {
+			sk.AggregateOutputOrdinal = ordinal
+			sk.HasAggregateOutputOrdinal = true
+		}
 	}
 	if kb != "" && (colName != origColName || sk.Expr != colName) {
 		// A COLUMN key rebased/alias-resolved to an internal OUTPUT

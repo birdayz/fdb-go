@@ -461,12 +461,8 @@ func buildSelectShell(op logical.LogicalOperator, sq *selectQuery, stripPrefix s
 		op = buildShellSort(op, sq, strip)
 	}
 
-	if len(sq.postSortStripProj) > 0 {
-		proj := logical.NewProject(op, sq.postSortStripProj, sq.postSortStripAliases)
-		proj.AggregateOutputOrdinals = append([]int(nil), sq.postSortAggregateOutputOrdinals...)
-		proj.IsComputed = append([]bool(nil), sq.postSortIsComputed...)
-		proj.SQLNames = append([]string(nil), sq.postSortSQLNames...)
-		op = proj
+	if len(sq.postSortStrip) > 0 {
+		op = newPostSortStripProject(op, sq.postSortStrip)
 	}
 
 	// Projection: skip when the projection is SELECT * (projCols is
@@ -522,11 +518,7 @@ func buildShellAggregate(op logical.LogicalOperator, sq *selectQuery, strip func
 	// canonical [keys..., calls...] row.
 	if proj, antlr, slotCols := buildPostAggregateProjection(op, outputAggCols, strip); proj != nil {
 		sq.postAggSlotCols = slotCols
-		sq.postSortStripProj = append([]string(nil), proj.Projections...)
-		sq.postSortStripAliases = append([]string(nil), proj.Aliases...)
-		sq.postSortAggregateOutputOrdinals = append([]int(nil), proj.AggregateOutputOrdinals...)
-		sq.postSortIsComputed = append([]bool(nil), proj.IsComputed...)
-		sq.postSortSQLNames = append([]string(nil), proj.SQLNames...)
+		sq.postSortStrip = postSortStripSlotsOf(proj)
 		sq.postAggExprs = antlr
 	}
 	return op
@@ -544,12 +536,12 @@ func buildShellSort(op logical.LogicalOperator, sq *selectQuery, strip func(stri
 // shellSortKey builds the sort key of one ORDER BY item.
 func shellSortKey(ob orderByClause, sq *selectQuery, strip func(string) string) logical.SortKey {
 	outputPos := ob.pos
-	if len(sq.postSortStripProj) > 0 {
+	if len(sq.postSortStrip) > 0 {
 		if outputPos == 0 {
-			outputPos, _ = selectOutputAliasPosition(ob.rawExpr, sq.postSortSQLNames)
+			outputPos, _ = selectOutputAliasPosition(ob.rawExpr, postSortStripSQLNames(sq.postSortStrip))
 		}
-		if outputPos >= 1 && outputPos <= len(sq.postSortStripProj) {
-			ob.colName = sq.postSortStripProj[outputPos-1]
+		if outputPos >= 1 && outputPos <= len(sq.postSortStrip) {
+			ob.colName = sq.postSortStrip[outputPos-1].projection
 			ob.bare, ob.qualifier, ob.qualified, ob.segs = ob.colName, "", false, nil
 		}
 	}
@@ -597,10 +589,11 @@ func shellSortKey(ob orderByClause, sq *selectQuery, strip func(string) string) 
 		Qualified:  ob.qualified,
 		Segs:       append([]string(nil), ob.segs...),
 	}
-	if outputPos >= 1 && outputPos <= len(sq.postSortAggregateOutputOrdinals) &&
-		sq.postSortAggregateOutputOrdinals[outputPos-1] >= 0 {
-		sk.AggregateOutputOrdinal = sq.postSortAggregateOutputOrdinals[outputPos-1]
-		sk.HasAggregateOutputOrdinal = true
+	if outputPos >= 1 && outputPos <= len(sq.postSortStrip) {
+		if ordinal, ok := sq.postSortStrip[outputPos-1].outputOrdinal(); ok {
+			sk.AggregateOutputOrdinal = ordinal
+			sk.HasAggregateOutputOrdinal = true
+		}
 	}
 	if ob.bare != "" && expr != ob.colName {
 		// A COLUMN key stripped/rebased to an internal name — bare
