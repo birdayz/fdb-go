@@ -32,6 +32,7 @@ go_test(
     srcs = [
         "corpus_test.go",
         "followups_test.go",
+        "inspect_test.go",
         "kinds_test.go",
         "parse_test.go",
         "spans_test.go",

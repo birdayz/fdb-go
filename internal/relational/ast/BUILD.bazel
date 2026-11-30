@@ -14,6 +14,11 @@ go_library(
         "expr_access.go",
         "format.go",
         "ident.go",
+        "inspect.go",
+        "inspect_ddl.go",
+        "inspect_expr.go",
+        "inspect_query.go",
+        "inspect_stmt.go",
         "query.go",
         "query_access.go",
         "stmt.go",
@@ -28,7 +33,10 @@ go_library(
 
 go_test(
     name = "ast_test",
-    srcs = ["ast_test.go"],
+    srcs = [
+        "ast_test.go",
+        "inspect_test.go",
+    ],
     data = glob(["*.go"]),  # keep: TestAstPackageHasZeroANTLRImports parses ast/*.go
     deps = [":ast"],
 )
