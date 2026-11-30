@@ -46,6 +46,16 @@ func BindSpecializableParameter(tok antlr.Token, ref *values.ConstantObjectValue
 // ForgetSpecializable drops ref once its statement is planned.
 func ForgetSpecializable(ref *values.ConstantObjectValue) { specializableConstants.Delete(ref) }
 
+// SpecializableLiteral returns the literal the statement-pool reference ref
+// stands for, without pinning it.
+func SpecializableLiteral(ref *values.ConstantObjectValue) (values.Value, bool) {
+	entry, ok := specializableConstants.Load(ref)
+	if !ok {
+		return nil, false
+	}
+	return entry.(specializableConstant).literal, true
+}
+
 // specialize returns v's literal, pinning it, when v is a statement-pool reference.
 func specialize(v values.Value) (values.Value, bool) {
 	ref, ok := v.(*values.ConstantObjectValue)

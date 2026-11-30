@@ -42,7 +42,7 @@ func TestParseCacheReusesTreeAndBindingProgram(t *testing.T) {
 	}
 	// The statement's binding walk is compiled once and reused.
 	bind := func() {
-		_, release, err := normalizeQueryBindingsWith(first.root, nil, &first.programs)
+		_, release, err := normalizeQueryBindingsWith(first.root, nil, &first.programs, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -238,7 +238,7 @@ func TestBindingProgramReplaysTheWalk(t *testing.T) {
 			}
 			texts = append(texts, want.text)
 			for run, cache := range []*statementPrograms{nil, &programs, &programs} {
-				got, releaseGot, err := normalizeQueryBindingsWith(root, md, cache)
+				got, releaseGot, err := normalizeQueryBindingsWith(root, md, cache, nil)
 				if err != nil {
 					t.Fatalf("%s runtime %t run %d: %v", sql, runtimeTop, run, err)
 				}
@@ -294,7 +294,7 @@ func TestStatementProgramsAreBounded(t *testing.T) {
 				t.Fatalf("subtree %d: reference: %v", i, err)
 			}
 			releaseWant()
-			got, releaseGot, err := normalizeQueryBindingsWith(node, nil, &programs)
+			got, releaseGot, err := normalizeQueryBindingsWith(node, nil, &programs, nil)
 			if err != nil {
 				t.Fatalf("subtree %d: %v", i, err)
 			}

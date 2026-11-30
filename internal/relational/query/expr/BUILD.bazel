@@ -5,6 +5,8 @@ package(default_visibility = ["//:__subpackages__"])
 go_library(
     name = "expr",
     srcs = [
+        "bindings.go",
+        "bindings_observer.go",
         "doc.go",
         "expr.go",
         "float32_bounds.go",
@@ -21,6 +23,7 @@ go_library(
         "resolve_projection.go",
         "resolver_iface.go",
         "text_search.go",
+        "token_offsets.go",
         "walk.go",
         "walk_arithmetic_constructors.go",
         "walk_case.go",
@@ -53,6 +56,7 @@ go_test(
     name = "expr_test",
     srcs = [
         "bench_test.go",
+        "bindings_test.go",
         "column_ref_mint_arms_test.go",
         "descends_into_struct_test.go",
         "domain_registration_test.go",
@@ -74,6 +78,7 @@ go_test(
         "shadowing_qualified_nested_descent_test.go",
         "source_column_ordinal_test.go",
         "temporal_promotion_property_test.go",
+        "token_offsets_test.go",
         "typed_literal_suffix_test.go",
         "walk_nullable_array_mode_test.go",
         "walk_test.go",
@@ -92,6 +97,7 @@ go_test(
         "//internal/relational/query/semantic",
         "//internal/relational/relapi",
         "//pkg/recordlayer",
+        "@com_github_antlr4_go_antlr_v4//:antlr",
         "@com_github_stretchr_testify//require",
     ],
 )

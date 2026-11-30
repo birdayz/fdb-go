@@ -9,9 +9,9 @@ import (
 )
 
 // TestMain links the expr differential harness into this package's tests: every
-// walker call the tests make is paired with the AST (most of these tests parse
-// expression fragments, which tally as unpaired-fragment until PR1). The
-// pairing floor is checked after the run.
+// walker call the tests make is paired with the AST, through the statement,
+// expression or query entry point that takes its text. The pairing floor is
+// checked after the run.
 func TestMain(m *testing.M) {
 	exprshadow.Install()
 	code := m.Run()

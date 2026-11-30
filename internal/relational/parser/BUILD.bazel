@@ -7,6 +7,7 @@ go_library(
     srcs = [
         "case_insensitive.go",
         "doc.go",
+        "lex.go",
         "parser.go",
     ],
     importpath = "fdb.dev/internal/relational/parser",

@@ -35,6 +35,15 @@ import (
 // x (repeatable, mixable with positional ones). A missing value is 42F02; an
 // unused argument is ignored. It returns a release that removes the bindings.
 func bindStatementParameters(tree antlr.Tree, args []driver.NamedValue) (func(), error) {
+	release, _, err := bindStatementTable(tree, args)
+	return release, err
+}
+
+// bindStatementTable is bindStatementParameters that also returns the bound
+// parameters by byte offset (nil when the statement has none), for a walk that
+// reads them by span. The table lives until the statement is planned; the
+// release does not need it.
+func bindStatementTable(tree antlr.Tree, args []driver.NamedValue) (func(), *expr.Bindings, error) {
 	var positional []any
 	named := map[string]any{}
 	for _, a := range args {
@@ -45,7 +54,13 @@ func bindStatementParameters(tree antlr.Tree, args []driver.NamedValue) (func(),
 		}
 	}
 	var bound []antlr.Token
+	var table *expr.Bindings
+	var offsets siteOffsets
+	observed := false
 	release := func() {
+		if observed {
+			expr.ObserveReleased(table, tree)
+		}
 		for _, tok := range bound {
 			expr.UnbindParameter(tok)
 		}
@@ -101,6 +116,10 @@ func bindStatementParameters(tree antlr.Tree, args []driver.NamedValue) (func(),
 			}
 			expr.BindParameter(pp.GetStart(), v)
 			bound = append(bound, pp.GetStart())
+			if table == nil {
+				table = expr.NewBindings(pp.GetStart().GetInputStream(), nil, nil)
+			}
+			table.Bind(expr.Binding{Offset: int(offsets.of(pp.GetStart())), Value: v})
 			return nil
 		}
 		for i := 0; i < n.GetChildCount(); i++ {
@@ -112,9 +131,11 @@ func bindStatementParameters(tree antlr.Tree, args []driver.NamedValue) (func(),
 	}
 	if err := walk(tree); err != nil {
 		release()
-		return func() {}, err
+		return func() {}, nil, err
 	}
-	return release, nil
+	observed = true
+	expr.ObserveBound(table, tree)
+	return release, table, nil
 }
 
 // constantPayload is a bound constant's carrier; a BOOLEAN binds as a

@@ -21,7 +21,10 @@
 // type passes are follow-up work.
 package semantic
 
-import "fdb.dev/internal/unicode15"
+import (
+	"fdb.dev/internal/relational/ast"
+	"fdb.dev/internal/unicode15"
+)
 
 // Identifier is a SQL identifier — a table, column, alias, or
 // function name. Carries the normalized form (case-folded per SQL
@@ -61,6 +64,21 @@ func New(raw string, caseSensitive bool) Identifier {
 		return Identifier{name: raw}
 	}
 	return Identifier{name: unicode15.ToUpperString(raw)}
+}
+
+// FromIdent converts an AST identifier to an Identifier exactly as New does for
+// the identifier's source spelling (what FromUidContext reads from the parse
+// tree): a quoted identifier keeps its text and case, an unquoted one folds to
+// upper case unless caseSensitive.
+func FromIdent(id ast.Ident, caseSensitive bool) Identifier {
+	switch {
+	case id.Quoted && id.Name != "":
+		return Identifier{name: id.Name, wasQuoted: true}
+	case id.Quoted:
+		return New(id.String(), caseSensitive)
+	default:
+		return New(id.Name, caseSensitive)
+	}
 }
 
 // NewUnquoted is the common path — a case-insensitive bare

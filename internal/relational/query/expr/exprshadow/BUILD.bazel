@@ -8,6 +8,7 @@ go_library(
     # production binary links it" a BUILD-enforced invariant.
     testonly = True,
     srcs = [
+        "bindings.go",
         "bridge.go",
         "compare.go",
         "install.go",
@@ -30,6 +31,7 @@ go_library(
 go_test(
     name = "exprshadow_test",
     srcs = [
+        "bindings_test.go",
         "bridge_test.go",
         "compare_test.go",
         "install_test.go",

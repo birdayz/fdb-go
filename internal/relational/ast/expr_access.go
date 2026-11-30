@@ -453,6 +453,7 @@ type FuncCallExprParams struct {
 	Distinct      bool
 	All           bool
 	Args          []FuncArg
+	ArgList       bool
 	NullTreatment NullTreatment
 	OrderBy       []OrderByItem
 	Limit         Expr
@@ -473,6 +474,7 @@ func NewFuncCallExpr(p FuncCallExprParams) *FuncCallExpr {
 		distinct:      p.Distinct,
 		all:           p.All,
 		args:          slices.Clone(p.Args),
+		argList:       p.ArgList,
 		nullTreatment: p.NullTreatment,
 		orderBy:       slices.Clone(p.OrderBy),
 		limit:         p.Limit,
@@ -484,13 +486,23 @@ func NewFuncCallExpr(p FuncCallExprParams) *FuncCallExpr {
 	}
 }
 
-func (f *FuncCallExpr) Kind() FuncCallKind           { return f.kind }
-func (f *FuncCallExpr) Name() Ident                  { return f.name }
-func (f *FuncCallExpr) Niladic() bool                { return f.niladic }
-func (f *FuncCallExpr) Star() bool                   { return f.star }
-func (f *FuncCallExpr) Distinct() bool               { return f.distinct }
-func (f *FuncCallExpr) All() bool                    { return f.all }
-func (f *FuncCallExpr) Args() []FuncArg              { return slices.Clone(f.args) }
+func (f *FuncCallExpr) Kind() FuncCallKind { return f.kind }
+func (f *FuncCallExpr) Name() Ident        { return f.name }
+func (f *FuncCallExpr) Niladic() bool      { return f.niladic }
+func (f *FuncCallExpr) Star() bool         { return f.star }
+func (f *FuncCallExpr) Distinct() bool     { return f.distinct }
+func (f *FuncCallExpr) All() bool          { return f.all }
+func (f *FuncCallExpr) Args() []FuncArg    { return slices.Clone(f.args) }
+
+// ArgList reports that the arguments were written with the grammar's
+// functionArgs production (one or more comma-separated arguments) rather than
+// a single functionArg or the named/unnamed form. COUNT(DISTINCT a) and
+// GROUP_CONCAT use it, COUNT(a), COUNT(ALL a), SUM(a) and ARRAY_AGG(a) do not,
+// and neither do a call without arguments, a user-defined function or a window
+// function; builtin scalar calls with arguments and CHAR use it. A single
+// argument is Args()[0] either way: this records the grammar form the ANTLR
+// walker branches on (it reads only a direct functionArg of an aggregate).
+func (f *FuncCallExpr) ArgList() bool                { return f.argList }
 func (f *FuncCallExpr) NullTreatment() NullTreatment { return f.nullTreatment }
 func (f *FuncCallExpr) OrderBy() []OrderByItem       { return slices.Clone(f.orderBy) }
 func (f *FuncCallExpr) Limit() Expr                  { return f.limit }

@@ -24,13 +24,16 @@ type Cell struct {
 type Report struct {
 	Cells    []Cell
 	Examples map[Outcome][]Example
+	// Bindings is the binding replay: the token-keyed and the offset-keyed
+	// bindings compared (bindings.go).
+	Bindings BindingReport
 }
 
 // Snapshot returns the tallies so far.
 func Snapshot() Report {
 	mu.Lock()
 	defer mu.Unlock()
-	r := Report{Examples: map[Outcome][]Example{}}
+	r := Report{Examples: map[Outcome][]Example{}, Bindings: bindingSnapshot()}
 	for k, n := range cells {
 		r.Cells = append(r.Cells, Cell{Kind: k.kind, Outcome: k.outcome, ASTKind: k.astKind, N: n})
 	}
@@ -81,7 +84,7 @@ func (r Report) Total() int {
 	return n
 }
 
-var allOutcomes = []Outcome{Paired, NoAST, Fragment, NoSpanMatch}
+var allOutcomes = []Outcome{Paired, NoAST, Fragment, NoSpanMatch, LowerFailed}
 
 var allKinds = []expr.WalkKind{
 	expr.WalkKindPredicate, expr.WalkKindExpression, expr.WalkKindProjection, expr.WalkKindMacroBody,
@@ -93,19 +96,19 @@ func (r Report) Summary() string {
 	fmt.Fprintf(&b, "exprshadow: %d walker calls\n", r.Total())
 	fmt.Fprintf(&b, "%-30s", "entry kind")
 	for _, o := range allOutcomes {
-		fmt.Fprintf(&b, " %24s", o)
+		fmt.Fprintf(&b, " %30s", o)
 	}
 	b.WriteByte('\n')
 	for _, k := range allKinds {
 		fmt.Fprintf(&b, "%-30s", k)
 		for _, o := range allOutcomes {
-			fmt.Fprintf(&b, " %24d", r.CountKind(k, o))
+			fmt.Fprintf(&b, " %30d", r.CountKind(k, o))
 		}
 		b.WriteByte('\n')
 	}
 	fmt.Fprintf(&b, "%-30s", "all")
 	for _, o := range allOutcomes {
-		fmt.Fprintf(&b, " %24d", r.Count(o))
+		fmt.Fprintf(&b, " %30d", r.Count(o))
 	}
 	b.WriteByte('\n')
 	return b.String()
@@ -116,6 +119,7 @@ func (r Report) Summary() string {
 func (r Report) String() string {
 	var b strings.Builder
 	b.WriteString(r.Summary())
+	b.WriteString(r.Bindings.String())
 	b.WriteString("paired, per entry kind and AST expression kind:\n")
 	for _, c := range r.Cells {
 		if c.Outcome == Paired {
@@ -124,7 +128,11 @@ func (r Report) String() string {
 	}
 	for _, o := range allOutcomes[1:] {
 		for _, ex := range r.Examples[o] {
-			fmt.Fprintf(&b, "%s example (%s): context %q in %q\n", o, ex.Kind, ex.Context, ex.SQL)
+			fmt.Fprintf(&b, "%s example (%s): context %q in %q", o, ex.Kind, ex.Context, ex.SQL)
+			if ex.Err != "" {
+				fmt.Fprintf(&b, " (AST: %s)", strings.SplitN(ex.Err, "\n", 2)[0])
+			}
+			b.WriteByte('\n')
 		}
 	}
 	return b.String()
@@ -151,14 +159,31 @@ func (r Report) Dump(t testing.TB, name string) {
 }
 
 // FloorFailures describes every floor the report violates, or is empty. The
-// floor: each call on text that lowers to an AST pairs, so no call has
-// NoSpanMatch. Fragment and no-AST calls are reported, not bounded: fragments
-// become pairs in PR1, and no-AST is the AST's unsupported-syntax set.
+// floor: every walker call pairs with an AST expression. So no call may have
+// NoSpanMatch (its text lowers but no expression has its span), NoAST (the AST
+// does not model its text), Fragment (no AST entry point takes its fragment) or
+// LowerFailed (ParseSQL fails on a full statement).
 func (r Report) FloorFailures() string {
+	var msgs []string
 	if n := r.Count(NoSpanMatch); n != 0 {
-		return fmt.Sprintf("%d walker calls on text that lowers to an AST have no AST expression at their span:\n%s", n, r)
+		msgs = append(msgs, fmt.Sprintf("%d walker calls on text that lowers to an AST have no AST expression at their span", n))
 	}
-	return ""
+	if n := r.Count(NoAST); n != 0 {
+		msgs = append(msgs, fmt.Sprintf("%d walker calls are on text the AST rejects as unsupported syntax", n))
+	}
+	if n := r.Count(Fragment); n != 0 {
+		msgs = append(msgs, fmt.Sprintf("%d walker calls are on a fragment no AST entry point (expression, query) takes", n))
+	}
+	if n := r.Count(LowerFailed); n != 0 {
+		msgs = append(msgs, fmt.Sprintf("%d walker calls are on a full statement that ParseSQL fails to lower (not as unsupported syntax)", n))
+	}
+	if msg := r.Bindings.floorFailure(); msg != "" {
+		msgs = append(msgs, msg)
+	}
+	if len(msgs) == 0 {
+		return ""
+	}
+	return strings.Join(msgs, "\n") + ":\n" + r.String()
 }
 
 // RequireFloors fails t when FloorFailures is not empty.

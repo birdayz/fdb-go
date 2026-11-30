@@ -16,6 +16,7 @@ import (
 	"fdb.dev/internal/relational/ast"
 	"fdb.dev/internal/relational/parser"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
+	api "fdb.dev/internal/relational/relapi"
 )
 
 // UnsupportedSyntaxError reports a parse-tree construct that has no AST lowering
@@ -46,23 +47,60 @@ func ParseSQL(sql string) (ast.Statement, error) {
 	return lowerWith(sql, func(l *lowerer) (ast.Statement, error) { return l.lowerRoot(root) })
 }
 
-// ParseView parses a view-definition query (the text after CREATE VIEW ... AS)
-// into an ast.QueryExpr.
-func ParseView(sql string) (ast.QueryExpr, error) {
+// ParseQuery parses a query fragment (the grammar's query rule, as the planner
+// parses view definitions and rewritten SELECTs) into an ast.QueryExpr whose
+// spans are byte offsets into sql. Unlike the legacy fragment parser it
+// requires the whole text to be one query: input after it is a syntax error
+// rather than silently ignored.
+func ParseQuery(sql string) (ast.QueryExpr, error) {
 	ctx, err := parser.ParseView(sql)
 	if err != nil {
+		return nil, err
+	}
+	if err := requireConsumed(sql, ctx); err != nil {
 		return nil, err
 	}
 	return lowerWith(sql, func(l *lowerer) (ast.QueryExpr, error) { return l.lowerQuery(ctx) })
 }
 
-// ParseExpression parses a standalone scalar expression into an ast.Expr.
+// ParseView parses a view-definition query (the text after CREATE VIEW ... AS)
+// into an ast.QueryExpr. It is ParseQuery.
+func ParseView(sql string) (ast.QueryExpr, error) { return ParseQuery(sql) }
+
+// ParseExpression parses a standalone scalar expression (the grammar's
+// expression rule, as the planner parses the text it synthesizes for JOIN ...
+// USING and correlated star columns) into an ast.Expr whose spans are byte
+// offsets into sql. Unlike the legacy fragment parser it requires the whole
+// text to be one expression: input after it is a syntax error.
 func ParseExpression(sql string) (ast.Expr, error) {
 	ctx, err := parser.ParseExpression(sql)
 	if err != nil {
 		return nil, err
 	}
+	if err := requireConsumed(sql, ctx); err != nil {
+		return nil, err
+	}
 	return lowerWith(sql, func(l *lowerer) (ast.Expr, error) { return l.lowerExpr(ctx) })
+}
+
+// requireConsumed fails when a fragment rule stopped before the last token of
+// sql: the legacy fragment entry points do not insist on end of input, so
+// trailing tokens would otherwise be dropped from the AST.
+func requireConsumed(sql string, ctx antlr.ParserRuleContext) error {
+	toks, err := parser.Lex(sql)
+	if err != nil {
+		return err
+	}
+	stop := ctx.GetStop()
+	if stop == nil {
+		return nil
+	}
+	for _, tok := range toks {
+		if tok.GetStart() > stop.GetStop() {
+			return api.NewErrorf(api.ErrCodeSyntaxError, "syntax error: unexpected %q after the end of the fragment", tok.GetText())
+		}
+	}
+	return nil
 }
 
 // ParseFunction parses a CREATE FUNCTION statement (the same text the schema

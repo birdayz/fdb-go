@@ -8,6 +8,11 @@ import (
 
 // Format renders any AST node into canonical SQL text. A nil Node, including
 // a typed nil pointer such as (*SelectQuery)(nil), formats as the empty string.
+//
+// The text is a rendering of the AST, not of the source: it folds spellings and
+// drops whitespace. Do not use it for text a golden, an explain string or a
+// plan-cache key can see; Tokens.SourceText and Tokens.TokenText reproduce the
+// planner's texts byte for byte.
 func Format(n Node) string {
 	if n == nil {
 		return ""

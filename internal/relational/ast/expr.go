@@ -397,6 +397,7 @@ type FuncCallExpr struct {
 	distinct      bool
 	all           bool
 	args          []FuncArg
+	argList       bool
 	nullTreatment NullTreatment
 	orderBy       []OrderByItem
 	limit         Expr
