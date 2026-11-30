@@ -620,7 +620,7 @@ func TestCycle_SurvivesInjectedReadFaults(t *testing.T) {
 // TestCycle_SurvivesInjectedWrongShard runs the Cycle workload through SimTransport while wrong_shard
 // (1001) is injected on every 4th storage READ reply. Unlike 1009/1037 (which bubble to onError for a
 // re-read), 1001 drives a DISTINCT in-read-path recovery: classify→invalidate the location cache→
-// re-locate→re-read (readpath.go:434-439; onErrorRetryable(1001) is FALSE, so 1001 must be absorbed in
+// re-locate→re-read (readpath_get.go getValueImpl; onErrorRetryable(1001) is FALSE, so 1001 must be absorbed in
 // the read path and never reach onError raw). On budget exhaustion getValueImpl surfaces a RETRYABLE
 // transaction_too_old (1007) — never terminal — so sustained injection cannot fail a swap spuriously
 // (matching libfdb_c, which never propagates wrong_shard/all_alternatives_failed to the app). Cycle

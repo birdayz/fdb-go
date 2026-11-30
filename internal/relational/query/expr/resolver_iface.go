@@ -13,7 +13,7 @@ import (
 // Per RFC-025 §"Closing the leaks": the embedded layer's projection
 // fold pass needs a way to walk an ANTLR IExpressionContext to a
 // values.Value at plan time. Today it instantiates a real Resolver
-// inline (see embedded/projection_fold.go) which forces every test to
+// inline (see planner/inline_values.go) which forces every test to
 // set up RecordMetaData + a demo proto schema + an Analyzer + a Scope
 // just to verify routing logic. With this interface, callers can
 // inject a fake walker — the test boundary stays at "did the fold

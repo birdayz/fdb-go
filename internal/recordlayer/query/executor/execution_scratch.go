@@ -87,13 +87,13 @@ import (
 //   - on EXHAUSTION: an enclosing operator can retain a child continuation
 //     OBJECT past the child's end and serialize it later —
 //     aggregateCursor.emitFinal emits its final row carrying a retained earlier
-//     inner position (streaming_cursors.go:393-401). A token minted before the
+//     inner position (aggregate_cursor.go emitFinal). A token minted before the
 //     inner ended is still named after it.
 //
 // Object-graph reachability from the surviving continuation is what this
 // WANTED to be, and the code forbids it: sixteen sites wrap a child by
 // serializing it eagerly into a plain BytesContinuation (limitEnvelopeCursor,
-// executor.go:2009, is the one that matters here), so the child object is
+// op_limit.go, is the one that matters here), so the child object is
 // dropped and no walk — however careful about byte caching — can see through
 // it. Bytes are the only medium that survives, so ADOPTION is the only ground
 // truth available: a page adopts exactly the entries its own continuation
@@ -165,7 +165,7 @@ type ExecutionScratch struct {
 // high-water mark and clears the page-scoped records. Safe on a nil scratch.
 //
 // THE DISCARD IS THE OTHER HALF OF RETRY IDEMPOTENCE. This runs inside the FDB
-// retry loop's body (cascades_generator.go:2002), so a second call without an
+// retry loop's body (relational/executor/pagination.go), so a second call without an
 // intervening SweepAfterPage means the previous attempt's transaction DIED: its
 // rows were dropped and its continuation bytes with them. Everything it parked
 // is therefore named by nothing — and it is CHARGED, because a cursor hands its
@@ -244,14 +244,14 @@ func (s *ExecutionScratch) holdForwardedName() {
 // Deliberately NOT object-graph reachability from the surviving continuation,
 // which is the shape this wanted to be: enclosing operators serialize their
 // child eagerly and hand back a plain BytesContinuation (limitEnvelopeCursor,
-// executor.go:2009, plus fifteen other sites), so the child object is dropped
+// op_limit.go, plus fifteen other sites), so the child object is dropped
 // and no walk can see through it. Adoption is the only ground truth that
 // survives that, at the cost of one page of lag.
 //
 // Retiring on a CURSOR lifecycle event instead — park, close, exhaustion — is
 // the mistake this replaced three times over. Exhaustion in particular does not
 // imply un-nameability: aggregateCursor.emitFinal emits its final row carrying
-// a RETAINED earlier inner continuation (streaming_cursors.go:393-401), so a
+// a RETAINED earlier inner continuation (aggregate_cursor.go emitFinal), so a
 // token minted before the inner exhausted is still named after it.
 //
 // Safe on a nil scratch.

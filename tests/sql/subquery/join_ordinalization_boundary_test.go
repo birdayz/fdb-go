@@ -149,7 +149,7 @@ func TestFDB_TwoWayJoinUnderThreeWayClusterStaysNameModel(t *testing.T) {
 //
 // It used to pin a clean 0AF00 for every spelling, because a JOIN-BODIED
 // derived table had no derivable output row: buildDerivedTableSource
-// (embedded/logical_predicate.go) declined it, buildSelectScope dropped the
+// (planner/logical_pred_derived_scope.go) declined it, buildSelectScope dropped the
 // whole resolver, and nothing downstream could address t1/t2. That decline
 // also masked a WRONG-ROWS hazard — upgradeJoinOnPredicates' early
 // `if !scopeOK { return nil }` skipped the ON upgrade, so the explicit-JOIN

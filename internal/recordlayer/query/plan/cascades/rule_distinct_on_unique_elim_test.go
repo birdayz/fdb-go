@@ -131,7 +131,7 @@ func TestDistinctFinal_FloatingPrimaryKeyNeverEliminates(t *testing.T) {
 
 // distinctRead is a projected BARE column reference, baked at the column's
 // ordinal in the scan row's layout — the shape the resolver produces
-// (expr.go:296-297). Case-insensitive, like every resolution path in the engine.
+// (query/expr/resolve_identifiers.go). Case-insensitive, like every resolution path in the engine.
 func distinctRead(recType, col string) values.Value {
 	layout := distinctScanType(recType)
 	id, ok := values.OrdinalOfNameIn(layout, col)

@@ -134,8 +134,8 @@ func NewForMatchCompensationWithPrimaryKeyDistinct(
 // That identity is the argument for this definition, and it is structural rather
 // than empirical: if IsNeeded is false then BOTH gates are false, so
 // ApplyAllNeeded is provably the identity function on its input. Every consumer
-// branches the same way on it — abstract_data_access_rule.go:580 and
-// intersector_primary_key.go:1153 both read "false → emit the expression as is,
+// branches the same way on it — abstract_data_access_rule.go and
+// intersector_primary_key.go both read "false → emit the expression as is,
 // true → ApplyAllNeeded" — so a compensation this reports false for is one those
 // call sites would have passed through unchanged anyway. The definition is
 // output-identical at every consumer; it just stops the predicate lying.

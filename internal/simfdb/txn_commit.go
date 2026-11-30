@@ -99,7 +99,7 @@ func (tx *simTxn) CompareAndClear(key fdb.KeyConvertible, param []byte) {
 // SetVersionstampedKey additionally marks the whole CANDIDATE STAMP RANGE unreadable and buffers
 // the mutation at the key TRANSFORMED with the min-bound stamp — both halves of C++ RYW::atomicOp
 // (ReadYourWrites.actor.cpp:2263-2277, over getVersionstampKeyRange in Atomic.h:268-300), ported
-// at client/transaction.go:1553-1613. The transform is invisible after commit (the proxy
+// at client/tx_writes.go stateAtomic. The transform is invisible after commit (the proxy
 // overwrites [pos,pos+10) with the assigned stamp either way) but it decides WHERE the pending
 // entry sits during the transaction, which is what the range head's boundaries are measured from.
 func (tx *simTxn) SetVersionstampedKey(key fdb.KeyConvertible, param []byte) {
@@ -124,7 +124,7 @@ func (tx *simTxn) SetVersionstampedKey(key fdb.KeyConvertible, param []byte) {
 }
 
 // versionstampKeyRange ports C++ getVersionstampKeyRange plus the in-place key transform
-// (Atomic.h:258-300), identically to client/transaction.go:1623-1655. `key` carries a trailing
+// (Atomic.h:258-300), identically to client/tx_writes.go versionstampKeyRange. `key` carries a trailing
 // 4-byte little-endian offset naming the position of its 10-byte placeholder. Returns the
 // candidate stamp range [key@stamp(minVersion,0), key@\xff×10 + \x00) clamped to maxKey, and the
 // key transformed with the min-bound stamp — offset suffix PRESERVED, because the suffix is what
@@ -204,7 +204,7 @@ func (tx *simTxn) addWriteConflict(begin, end []byte) {
 
 // AddReadConflictRange records an EXPLICIT read conflict. It is filtered through the write map
 // exactly like an implicit one: C++ addReadConflictRange runs updateConflictMap
-// (ReadYourWrites.actor.cpp:1986, ported at client/transaction.go:3140), because a segment the
+// (ReadYourWrites.actor.cpp:1986, ported at client/tx_conflicts.go addReadConflict), because a segment the
 // transaction already wrote independently was satisfied with no database read whether the
 // caller asked for the conflict or not.
 func (tx *simTxn) AddReadConflictRange(er fdb.ExactRange) error {
@@ -229,7 +229,7 @@ func (tx *simTxn) AddReadConflictKey(key fdb.KeyConvertible) error {
 }
 
 // AddWriteConflictRange records an EXPLICIT write conflict, validated exactly as the client
-// validates it (client/transaction.go:3153-3176).
+// validates it (client/tx_conflicts.go addWriteConflictRangeRYW).
 //
 // An UNVALIDATED inverted range is not inert here — it is actively harmful. rangesOverlap
 // (conflict.go) is the plain half-open predicate `a.begin < b.end && b.begin < a.end`, which an
@@ -288,7 +288,7 @@ func (tx *simTxn) Commit() fdb.FutureNil {
 
 // postCommitReset returns a successfully-committed handle to the state a NEW logical
 // transaction starts in, mirroring the client's Transaction.postCommitReset
-// (client/transaction.go:3198-3213). Both the read version AND the three buffers go:
+// (client/tx_lifecycle.go). Both the read version AND the three buffers go:
 // clearing the buffers alone leaves the handle reading at its pre-commit snapshot, which
 // breaks read-your-writes across the commit boundary AND makes the handle's next commit
 // conflict against its own previous one (its commit version is greater than the stale read
@@ -341,7 +341,7 @@ func (tx *simTxn) resetState() {
 
 // maybeCommitted reports whether code is in C++'s FDB_ERROR_PREDICATE_MAYBE_COMMITTED set —
 // the errors after which the transaction's mutations MAY already be durable. Same two codes
-// the client's OnError special-cases (client/transaction.go:2382, ErrCommitUnknownResult /
+// the client's OnError special-cases (client/tx_retry.go OnError, ErrCommitUnknownResult /
 // ErrClusterVersionChanged).
 func maybeCommitted(code int) bool {
 	return code == 1021 || code == 1039
@@ -355,7 +355,7 @@ func maybeCommitted(code int) bool {
 // ranges of the attempt that may have landed are carried over as READ conflict ranges, so if
 // that commit did land, the retry sees its own write as a concurrent one and aborts 1020
 // instead of applying the mutations a second time. This is the client's behaviour
-// (client/transaction.go:2382-2400) and it is the only thing that makes a non-idempotent
+// (client/tx_retry.go OnError) and it is the only thing that makes a non-idempotent
 // mutation — an Add — survive a 1021 retry with the right value.
 //
 // The sim is synchronous, so the specific interleaving the client guards against — a commit
@@ -449,7 +449,7 @@ type lazyVersionstamp struct{ tx *simTxn }
 
 func (f *lazyVersionstamp) Get() (fdb.Key, error) {
 	// transaction_cancelled(1025) out-ranks the not-yet-committed verdict, as in the client
-	// (client/transaction.go:2217-2219: checkCancelled precedes the hasCommitted check).
+	// (client/tx_commit.go stateGetVersionstamp).
 	if f.tx.cancelled.Load() {
 		return nil, fdb.Error{Code: 1025}
 	}
@@ -472,7 +472,7 @@ func (f *lazyVersionstamp) IsReady() bool    { return f.tx.committed }
 func (f *lazyVersionstamp) Cancel()          {}
 
 // GetApproximateSize returns the transaction's size the way the client's RYW counter does
-// (client/transaction.go:2510-2543): the commit accounting — every mutation charged
+// (client/tx_metrics.go stateGetApproximateSize): the commit accounting — every mutation charged
 // sizeof(MutationRef), every read and write conflict range charged sizeof(KeyRangeRef) — with one
 // correction. C++ models a single-key clear as a write-map RANGE entry and charges its MUTATION
 // half sizeof(KeyRangeRef) rather than sizeof(MutationRef) (ReadYourWrites.actor.cpp:2431), so

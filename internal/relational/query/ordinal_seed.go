@@ -115,7 +115,7 @@ func (t *cascadesTranslator) derivedGatedJoinBody(tc translateCtx, op logical.Lo
 
 // gatedLegBox is the join a gated leg IS, seen through the filters the
 // builder places directly above an inner cluster (an ON-clause EXISTS folded
-// in place under an OUTER join — embedded/on_exists_fold.go — is such a
+// in place under an OUTER join — planner/on_exists_fold.go — is such a
 // filter). A filter adds no column and no source: the leg's row is the
 // cluster's concat and its buried legs are the cluster's, so every layout
 // site — the buried-leg bounds, the box binding, the bake windows — must

@@ -36,7 +36,7 @@ package conformance_test
 // guard would have exploded over [NULL, 999] — planning cleanly, running, and
 // silently answering a different query. The guard now tests IsConstantValue.
 // The plan-shape half of that is pinned in
-// pkg/relational/sqldriver/in_list_non_constant_fdb_test.go, which asserts both
+// tests/sql/subquery/in_list_non_constant_fdb_test.go, which asserts both
 // that a non-constant list stays a residual filter and that a CONSTANT one
 // still reaches the InJoin path.
 //

@@ -386,7 +386,7 @@ func TestPartialBatchReply_RoundTrip(t *testing.T) {
 // injected on the SECOND GetKeyValues frame of a getRange scan (mid-continuation),
 // forward and reverse. The first frame is forced to More=true (a partial batch —
 // legitimate server behavior) so the client enters the inner continuation loop
-// with the shard begin/end already NARROWED past frame 0's rows (readpath.go:762);
+// with the shard begin/end already NARROWED past frame 0's rows (readpath_range.go rangeScanImpl);
 // the injected 1001 on the continuation then drives the relocate, which must
 // invalidate only the narrowed range (:704) and resume from there — producing the
 // full result set with NO duplicated and NO dropped key.
@@ -491,10 +491,10 @@ func TestSimRangeWrongShardMidScan(t *testing.T) {
 // QueueModel's per-address backoff. C++ loadBalance reads errCode from the inline
 // field, sets futureVersion (LoadBalance.actor.h:348), and threads it to
 // QueueModel::endRequest, which grows futureVersionBackoff and sets failedUntil
-// (QueueModel.cpp:36-46). Go wires this at readpath.go:323/548/885 via
+// (QueueModel.cpp:36-46). Go wires this in readpath_get.go, readpath_getkey.go and readpath_range.go via
 // endRequestFull(..., isFutureVersionOrProcessBehind(err)). The read SURFACES the
 // code (getValueImpl/getKey/getRange treat 1009/1037 as "other error" → bubble up,
-// readpath.go:716), so the assertion is on QueueModel state (the cause) — a
+// readpath_get.go), so the assertion is on QueueModel state (the cause) — a
 // single-SS testcontainer cannot observe re-selection (the effect; pinned at
 // loadbalance_test.go). Canonical literals (anti-self-confirming).
 func TestSimInlineFutureVersion_QueueModelBackoff(t *testing.T) {

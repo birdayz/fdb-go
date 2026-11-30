@@ -27,7 +27,7 @@ import "bytes"
 // which branch on presence rather than on size.
 //
 // API-version note: the client upgrades And->AndV2 and Min->MinV2 when the API
-// version is >= 510 (client/transaction.go:1413-1419, mirroring C++
+// version is >= 510 (client/tx_writes.go stateAtomic, mirroring C++
 // ReadYourWrites::atomicOp). A SimFDB backend therefore receives the V2 opcodes,
 // so atomicAnd/atomicMin fold to `param` on an absent key. The single-op enum
 // below has no V1 variants because Tier-1 SimFDB only ever sees the modern
@@ -62,7 +62,7 @@ const (
 //
 // For a non-clearing result the returned slice is always non-nil (an atomic op
 // never tombstones a key; only CompareAndClear clears). This normalisation mirrors
-// the client's resolveAtomics (ryw.go:1391-1392), which coerces a nil fold result
+// the client's resolveAtomics (client/ryw_atomics.go), which coerces a nil fold result
 // to []byte{} so an empty-param mutation stores a present empty value rather than a
 // spurious tombstone.
 func applyAtomic(op atomicOp, existing, param []byte) (newVal []byte, clear bool) {
@@ -92,7 +92,7 @@ func applyAtomic(op atomicOp, existing, param []byte) (newVal []byte, clear bool
 		// validates opcodes upstream). Absent stays absent.
 		newVal = existing
 	}
-	// Mirror the client's resolveAtomics normalisation (ryw.go:1391-1392): a clear
+	// Mirror the client's resolveAtomics normalisation (client/ryw_atomics.go): a clear
 	// tombstones the key (nil); any other nil result is a PRESENT empty value, not a
 	// tombstone. This matters for CompareAndClear-no-match on a present empty value
 	// (doCompareAndClear returns nil for an empty existing), which must stay present.

@@ -31,7 +31,7 @@ package values
 // thrown away; it never reaches FDB. The stored-schema emitter in
 // internal/relational/metadata is the one whose bytes are wire, and it is
 // deliberately NOT reused here — its inputs and its error rules are the DDL's.
-// What the two share is the escaping (pkg/recordlayer/protoname) and the
+// What the two share is the escaping (internal/recordlayer/protoname) and the
 // structural choices, which are copied from the same Java methods.
 //
 // THE ONE DELIBERATE DIVERGENCE — synthetic type names. Java names an

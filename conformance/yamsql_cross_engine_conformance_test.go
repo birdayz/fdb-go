@@ -391,7 +391,7 @@ func crossEngineScenarios() []*yamsql.Scenario {
 		// grammar extension (subqueryExpressionAtom). Java fdb-relational
 		// 4.12.11.0 has no such grammar rule and rejects every form with a
 		// 42601 syntax error, so it can never be asserted equivalent. Go-only
-		// coverage lives in pkg/relational/sqldriver/scalar_subquery_cte_test.go
+		// coverage lives in tests/sql/cte/scalar_subquery_cte_test.go
 		// and quality_probes_test.go (TestFDB_QualityProbe_ScalarSubquery), plus
 		// the yamsql testdata/scalar_subquery*.yaml corpus. Same not-cross-engine
 		// bucket as the GROUP BY / DISTINCT / LIMIT Java limitations above.
@@ -1717,8 +1717,8 @@ func betweenScenario() *yamsql.Scenario {
 // `SELECT NOT b`, `SELECT b OR FALSE`) was deferred
 // because Go's embedded engine rejected with "expected BooleanValue
 // but got FieldValue". Re-enabled after threading
-// allowBareField=true through evalExprPredicateTri's value-context
-// callers (eval_predicate.go) so operands of AND/OR/NOT/XOR and
+// allowBareField=true through the value-context predicate
+// callers so operands of AND/OR/NOT/XOR and
 // projection-context expressions accept bare FieldValue and evaluate
 // it as a value. WHERE-top-level `WHERE flag` still rejects to match
 // Java.
@@ -3510,7 +3510,7 @@ func stringComparisonOpsScenario() *yamsql.Scenario {
 // castChainScenario probes nested CAST conversions: int → string → int,
 // DOUBLE round-trip preservation, and DOUBLE→BIGINT rounding (Java's
 // `Math.round` semantics — `floor(x + 0.5)` — already implemented in
-// `internal/relational/functions/cast.go`'s `CastValue.DOUBLE_TO_LONG`
+// `internal/recordlayer/query/plan/cascades/values/value_cast.go`'s `javaMathRound`
 // path; both engines round 1.9 → 2). Net-new.
 func castChainScenario() *yamsql.Scenario {
 	return &yamsql.Scenario{

@@ -34,7 +34,7 @@ package sqltest
 // coverage that will notice if a future one does.
 //
 // The detector lives beside the decision, in
-// core/embedded/aggregate_output_slot_recorded_test.go, which asserts that the
+// planner/aggregate_output_slot_recorded_test.go, which asserts that the
 // reference CARRIES the slot rather than that the answer happens to come out
 // right. It goes red on revert; this file does not, and claiming otherwise is
 // the failure mode that would make it worthless.

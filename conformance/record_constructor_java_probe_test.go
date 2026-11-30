@@ -17,7 +17,7 @@ package conformance_test
 // silent positional override or an error is what this measures.
 //
 // The original diagnostic spec prints both engines' outcomes so the pins in
-// pkg/relational/sqldriver/record_constructor_expression_fdb_test.go can be
+// tests/sql/types/record_constructor_expression_fdb_test.go can be
 // re-checked against the live JVM. The numeric-array spec additionally pins
 // recursive mixed-width promotion and explicitly uniform-width success controls.
 

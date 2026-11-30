@@ -133,17 +133,16 @@ func (c *rywCache) fetchServer(ctx context.Context, begin, end []byte, limit, by
 // and later reads just see a known-empty range.
 //
 // The read path cannot produce that pair. rangeScanImpl returns more=true in
-// four places: the two soft byte stops (readpath.go:794 and :916), which
-// require len(allKVs) > 0; isReached after a reply's decrement (:891); and the
-// final `limits.rows == 0` (:957). The last two need a limit that was not
+// four places: the two soft byte stops (readpath_range.go), which
+// require len(allKVs) > 0; isReached after a reply's decrement; and the
+// final `limits.rows == 0`. The last two need a limit that was not
 // reached on entry to reach zero, and decrement lowers rows and minRows only by
 // rows appended — the RYW range read's limits come from newRangeLimits
-// (readpath.go:642), which gives rows >= 1 (0 becomes unlimited; callers reject
+// (range_limits.go), which gives rows >= 1 (0 becomes unlimited; callers reject
 // rows below -1) and minRows = 1, and a byte limit alone is not reached until
-// minRows is. So more=true implies rows were returned. The zero-row break at
-// readpath.go:908 is a different guard: it stops a misbehaving storage server
-// that reports more=true with an empty batch from reaching the narrowing at
-// :921, which would index kvs[len(kvs)-1] on an empty slice. It bounds the
+// minRows is. So more=true implies rows were returned. The zero-row break in
+// readpath_range.go is a different guard: it stops a misbehaving storage server
+// that reports more=true with an empty batch from reaching the narrowing, which would index kvs[len(kvs)-1] on an empty slice. It bounds the
 // inner re-query loop; it is not what establishes the invariant relied on here.
 func (c *rywCache) cacheServerResult(fetchBegin, fetchEnd []byte, serverKVs []KeyValue, serverMore bool, reverse bool) {
 	c.cacheServerReply(fetchBegin, fetchEnd, serverKVs, serverMore, reverse, nil)

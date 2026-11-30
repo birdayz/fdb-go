@@ -911,7 +911,7 @@ func TestNestedLoopJoinPlan_HintCost_SameLayoutInnerCorrelation_StillCorrected(t
 //
 // This is deliberately pinned as the ACCEPT direction's negative: exactness
 // costs a decline whenever the translator's inconsistent upper-casing
-// (cascades_translator.go:2366 folds, :1862/:8730 do not) hands the proof a
+// (some cascades_translator.go sites fold, others do not) hands the proof a
 // leg spelled differently from the plan's own alias. That decline is the
 // translator's bug to fix at the source. Masking it here would trade a
 // recoverable missed optimization for an unrecoverable forged identity.

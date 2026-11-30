@@ -47,7 +47,7 @@ package sqldriver
 // commit fast path would otherwise swallow an injected fault.
 //
 // WHAT LET IT THROUGH. Pagination and commit faults were each well covered, on
-// disjoint axes: the sqlpage oracle (pkg/simfdb/hunt/sqlpage) paginates whole
+// disjoint axes: the sqlpage oracle (internal/simfdb/hunt/sqlpage) paginates whole
 // SQL queries hard but runs with faults OFF, and the sim SQL fault tests inject
 // at commit but drive single-page statements. The defect lives only at the
 // crossing, which nothing reached. The reason it was first written up as latent

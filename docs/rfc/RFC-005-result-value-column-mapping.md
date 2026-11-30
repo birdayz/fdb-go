@@ -85,9 +85,9 @@ The EXISTS NLJ checks this before materializing. Plans correlated to the outer s
 ## Scope
 
 ~200-300 lines, mostly in:
-- `pkg/relational/core/embedded/cascades_generator.go` (column derivation)
+- `internal/relational/planner/cascades_generator.go` (column derivation)
 - `pkg/recordlayer/query/executor/executor_new_plans.go` (predicate resolution)
-- `pkg/recordlayer/query/plan/cascades/rule_implement_nested_loop_join.go` (cleanup workarounds)
+- `internal/recordlayer/query/plan/cascades/rule_implement_nested_loop_join.go` (cleanup workarounds)
 
 ## Non-Goals
 

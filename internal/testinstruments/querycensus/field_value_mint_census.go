@@ -47,8 +47,8 @@ import (
 // FOUR POST-CONSTRUCTION MUTATIONS are hooked too, and finding them is the
 // reason this census cannot be described as a MINT census without qualification:
 // FieldValue.Field is a plain exported string field and four sites ASSIGN to it
-// after construction (logical_predicate.go:9417, cascades_translator.go:4016 and
-// :7335, unnest_gather.go:399). A node can therefore acquire a name its
+// after construction (in logical_predicate.go, cascades_translator.go and
+// unnest_gather.go). A node can therefore acquire a name its
 // constructor never saw, which no hook at construction can observe. Enumerate
 // them with: grep -rn '\.Field = ' pkg/ | grep -v '_test\.go'
 //

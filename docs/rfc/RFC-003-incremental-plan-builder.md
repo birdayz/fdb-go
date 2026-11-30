@@ -51,7 +51,7 @@ SELECT elements with those visible, then reverting. Clean and local.
 
 ### Phase 1: Define the incremental builder
 
-New file: `pkg/relational/core/embedded/plan_visitor.go`
+New file: `internal/relational/planner/plan_visitor.go`
 
 ```go
 // PlanVisitor walks ANTLR parse tree nodes and builds a

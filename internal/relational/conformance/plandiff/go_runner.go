@@ -480,7 +480,7 @@ func rowSetFrom(sqlRows *sql.Rows, updateCount *int64) (RowSet, error) {
 //
 // STRUCT and ARRAY columns are the two cell types that are NOT Go scalars:
 // the driver hands them over as api.Struct / api.Array (see
-// pkg/relational/sqldriver/record_constructor_expression_fdb_test.go, which
+// tests/sql/types/record_constructor_expression_fdb_test.go, which
 // type-asserts exactly that). The Java side arrives through json.Unmarshal
 // into []any, so a struct is a map[string]any and an array is a []any there.
 // Without the two arms below those cells fell to the default `return v` and

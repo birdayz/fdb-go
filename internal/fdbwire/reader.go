@@ -263,7 +263,7 @@ var fdbErrorDescriptions = map[int]string{
 // type tag at vtable slot 0 and a RelativeOffset to the chosen alternative at
 // slot 1. The tag is the union index + 1, so 1 = Error, 2 = the value T (0 = the
 // empty NONE state). Matches C++ flow.h union_like_traits<ErrorOr<T>> +
-// flat_buffers.h save_with_vtables; the Go writer in wire/types/erroror.go emits
+// flat_buffers.h save_with_vtables; the Go writer in types/erroror.go emits
 // the identical layout. FDB sends every ReplyPromise<T> reply this way.
 const (
 	errorOrTagSlot   = 0 // uint8 union type tag

@@ -172,7 +172,7 @@ func (r *Resolver) liftValueToPredicate(v values.Value) (predicates.QueryPredica
 	case values.TypeCodeBoolean, values.TypeCodeUnknown:
 		// 4. A boolean value (column / expression) → `value = TRUE` (Java
 		//    :399). This is byte-for-byte the ComparisonPredicate that
-		//    `value = TRUE` builds (ResolveComparison, expr.go:314), so a bare
+		//    `value = TRUE` builds (ResolveComparison, resolve_comparison.go), so a bare
 		//    `WHERE flag` and `WHERE flag = TRUE` unify — same plan, same
 		//    EXPLAIN, same semantic hash, and the SAME index match (Go's index
 		//    matcher binds only *ComparisonPredicate; a bare ValuePredicate

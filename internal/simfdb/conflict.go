@@ -46,7 +46,7 @@ func getMaxClearKeySize(key []byte) int {
 }
 
 // clampConflictRange applies the shared validation both explicit conflict-range entry points
-// perform, in the client's order (client/transaction.go:3103-3128 read, :3153-3176 write):
+// perform, in the client's order (client/tx_conflicts.go addReadConflictRangeRYW read, addWriteConflictRangeRYW write):
 // inverted_range(2005) first, then the oversized-endpoint clamp, then the drop when the clamp
 // collapses the range to empty. ok=false means the caller returns nil without recording anything.
 //
@@ -139,7 +139,7 @@ func (db *SimDB) commit(tx *simTxn) error {
 		tx.committed = true
 		tx.committedVersion = -1
 		// The client runs the FULL postCommitReset on this path too
-		// (client/transaction.go:1810-1821). It matters here even though there are no
+		// (client/tx_commit.go Commit). It matters here even though there are no
 		// mutations: a read-only transaction still accumulates READ-conflict ranges, and
 		// leaving them (plus the read version) on the handle makes the NEXT logical
 		// transaction resolve against reads it never issued.
@@ -171,7 +171,7 @@ func (db *SimDB) commit(tx *simTxn) error {
 	if unknown {
 		// The mutations are durable but the OUTCOME IS UNKNOWN TO THE CLIENT, so the handle
 		// must NOT be advanced into the committed state. The client only sets hasCommitted on
-		// the success path (client/transaction.go:1908-1925) and runs postCommitReset there
+		// the success path (client/tx_commit.go Commit) and runs postCommitReset there
 		// too. Marking the handle committed here had three consequences, each of which lets
 		// SimFDB certify a wrong verdict:
 		//
@@ -360,7 +360,7 @@ func (db *SimDB) applyMutations(tx *simTxn, cv int64) []keyRange {
 // low, so a batch sized against SimFDB overflows against FDB.
 //
 // The values are the client's, verified byte-exact against libfdb_c
-// (client/transaction.go:2492-2504 and its TestDifferential_ApproximateSize /
+// (client/tx_metrics.go approximateCommitSize and its TestDifferential_ApproximateSize /
 // TestDifferential_TransactionSizeLimit): flow/Arena.h:370 wraps StringRef in
 // `#pragma pack(push, 4)`, so StringRef is 12 bytes, giving
 // sizeof(KeyRangeRef) = 2×StringRef = 24 and sizeof(MutationRef) = 44. The natural-alignment
@@ -375,9 +375,9 @@ const (
 // would go on the wire, not the shape this package happens to buffer:
 //
 //   - A single-key Clear is rewritten by the client into ClearRange(k, k+\x00), Key=k and
-//     Value=k+\x00 (client/transaction.go:1352-1360), so it costs len(k) TWICE plus the trailing
+//     Value=k+\x00 (client/tx_writes.go stateClear), so it costs len(k) TWICE plus the trailing
 //     zero byte. SimFDB stores it as key-only, which under-counts it by nearly half.
-//   - A ClearRange rides as Key=begin, Value=end (client/transaction.go:1393-1397).
+//   - A ClearRange rides as Key=begin, Value=end (client/tx_writes.go stateClearRange).
 //   - Everything else is key + value.
 func mutationBytes(m mutation) int64 {
 	switch m.kind {
@@ -392,7 +392,7 @@ func mutationBytes(m mutation) int64 {
 
 // conflictRangeBytes sizes a conflict-range list: its keys plus sizeof(KeyRangeRef) each. Both
 // the read and the write list are charged — the commit request carries both
-// (client/transaction.go:2565-2578).
+// (client/tx_metrics.go approximateCommitSize).
 func conflictRangeBytes(rs []keyRange) int64 {
 	var n int64
 	for _, r := range rs {
@@ -402,7 +402,7 @@ func conflictRangeBytes(rs []keyRange) int64 {
 }
 
 // commitSize is the size the transaction_too_large(2101) gate measures — the client's
-// approximateCommitSize (client/transaction.go:2555-2579): every mutation charged
+// approximateCommitSize (client/tx_metrics.go): every mutation charged
 // sizeof(MutationRef), every read AND write conflict range charged sizeof(KeyRangeRef).
 //
 // One deliberate divergence, called out because it moves the threshold in the UNSAFE direction:
@@ -421,7 +421,7 @@ func commitSize(tx *simTxn) int64 {
 
 // checkSizeLimits enforces the terminal key/value/transaction size limits, in the client's own
 // order: per-mutation key/value validation first, then the whole-transaction size
-// (client/transaction.go:1768-1808), so an oversized key or value that ALSO crosses 10 MB
+// (client/tx_commit.go snapshotAndValidateCommit), so an oversized key or value that ALSO crosses 10 MB
 // reports 2102/2103 rather than 2101.
 func checkSizeLimits(tx *simTxn) error {
 	for _, m := range tx.buffer {

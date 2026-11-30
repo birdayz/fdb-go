@@ -21,7 +21,7 @@ import (
 //
 // aggregateCursor.emitFinal emits its final group carrying
 // previousContinuationInGroup — a RETAINED EARLIER inner continuation
-// (streaming_cursors.go:393-401). So a token minted before the inner exhausted
+// (aggregate_cursor.go emitFinal). So a token minted before the inner exhausted
 // is still named by a row continuation the caller legitimately holds AFTER the
 // inner has ended. Retiring the entry when the exhausted cursor closed turned
 // that valid continuation into a hard "seen-set not held" error.

@@ -65,7 +65,7 @@ identical on both surfaces: `SetTransactionAutomaticIdempotency`.
 `SetReportConflictingKeys`, its database default `SetTransactionReportConflictingKeys`
 and `SetSpecialKeySpaceRelaxed` are honored: the conflicting ranges of a
 `not_committed` are readable under `\xff\xff/transaction/conflicting_keys/`, as in
-libfdb_c (`pkg/fdbgo/client/specialkeys.go`).
+libfdb_c (`internal/fdbgo/client/specialkeys.go`).
 
 ### Accepted but ignored — no-op (fails **safe**)
 
@@ -99,7 +99,7 @@ durability / strong consistency). They are accepted as no-ops:
 ## Cross-client compatibility
 
 Wire/data compatibility (the hard line) is enforced by the go-vs-cgo differential
-suite (`pkg/fdbgo/bench`) and the Java 4.11.1 interop tests: read/write, all 16
+suite (`bench/fdbgo`) and the Java 4.11.1 interop tests: read/write, all 16
 atomics, key-selector resolution, reverse ranges, versionstamps, conflicts,
 tenants, watches, and the directory layer all produce byte-identical persisted
 state to `libfdb_c`.

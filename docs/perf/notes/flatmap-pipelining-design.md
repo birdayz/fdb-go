@@ -20,7 +20,7 @@ Needed for parity (3 parts):
 Rejected: concurrent inner OnNext (ExecuteState/ScanLimiterState/buffers not goroutine-safe;
 internal/simfdb simTxn not goroutine-safe; breaks DST determinism; executor zero-goroutine invariant).
 Findings so far:
-- keyValueCursor.initIterator (key_value_cursor.go:819-930) depends only on construction-time state
+- keyValueCursor.initIterator (key_value_cursor.go) depends only on construction-time state
   (range, continuation, scanProperties, recordsRead=0), so building the iterator at construction is
   safe at the cursor level; the I/O eagerness must come from fdbgo.
 - fdbgo eager range: rywCache.getRange's no-write fast path = server read + cacheServerResult; an
@@ -31,10 +31,10 @@ Findings so far:
 - Optional-interface opt-in (RangeIterator prefetch) keeps simfdb/libfdbc/decorators lazy+serial.
 - C++ commit waits for ALL outstanding reads: ReadYourWrites.actor.cpp:1359 `wait(resetPromise || reading)`,
   every get/getRange does `reading.add(success(result))` (:1691,:1767). fdbgo Commit
-  (client/transaction.go ~1824-1841) drains only tx.pendingReads (PendingGets); a concurrent
+  (client/tx_commit.go drainCommitReads) drains only tx.pendingReads (PendingGets); a concurrent
   goroutine read (e.g. an async range prefetch) is NOT waited for, so its read-conflict range could
   miss the commit. Any async range read must register for this drain (or fix the gap generally:
   commit waits for in-flight read leases of the current incarnation, like `reading`).
 - RYW issue-time: decide no-overlap synchronously at issue; a write landing in the range between
   issue and the async server read must not be merged (C++ RYWIterator snapshots the write map).
-  Factor rywCache.getRange fast path (ryw.go:653+) into a server-only call for the async arm.
+  Factor rywCache.getRange fast path (ryw.go) into a server-only call for the async arm.

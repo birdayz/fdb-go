@@ -13,7 +13,7 @@ import (
 // TestGatedLegBox_FilterOverBoxIsTheBox pins that every seed-layout site
 // classifies a gated leg by the join beneath its filters: the builder places
 // a filter directly above an inner cluster when it folds that cluster's
-// ON-clause EXISTS in place under an OUTER join (embedded/on_exists_fold.go),
+// ON-clause EXISTS in place under an OUTER join (planner/on_exists_fold.go),
 // and the leg's row is still the cluster's concat. With the filter treated
 // as a leaf the seed declared the leg as one opaque run under the rightmost
 // leaf's name while the leg's own select flowed the cluster's buried legs —

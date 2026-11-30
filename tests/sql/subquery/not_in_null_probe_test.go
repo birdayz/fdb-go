@@ -4,7 +4,7 @@ package sqltest
 // never arises here because BOTH engines reject a NULL in the IN list at semantic
 // analysis: Java's SemanticAnalyzer.validateInListItems throws WRONG_OBJECT_TYPE
 // (42809, "NULL values are not allowed in the IN list") and Go ports that exactly
-// (eval_predicate.go / logical_predicate.go / walk.go). Pins (a) correct IN/NOT IN
+// (planner/logical_pred_where.go / query/expr/walk_in_column_list.go). Pins (a) correct IN/NOT IN
 // over a non-NULL list and (b) the conformant 42809 rejection of a NULL element.
 
 import (

@@ -232,7 +232,7 @@ func TestFDB_FloatSpecialParam_NaNBitsAreExactOrRefused(t *testing.T) {
 //     column change based on which NaN payload happened to be bound.
 //   - `CAST(? AS FLOAT)` collapsed into an identity cast and SUCCEEDED, while a
 //     genuine DOUBLE→FLOAT cast of a NaN must fail 22F3H. Go rejects it at
-//     functions/cast.go's float64 arm, matching CastValue.java:168-170
+//     cascades/values/value_cast_targets.go's float64 arm, matching CastValue.java:168-170
 //     ("Cannot cast NaN or Infinite to FLOAT") — so the leak did not merely
 //     mislabel a type, it skipped a Java-parity rejection.
 //

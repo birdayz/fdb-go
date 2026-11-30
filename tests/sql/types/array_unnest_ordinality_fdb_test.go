@@ -3824,7 +3824,7 @@ func TestFDB_ArrayUnnestOrdinality(t *testing.T) {
 		// These three shapes were the probe for that: they pass on BOTH sides of the
 		// switch to the shared decider, so the drift is LATENT here, and this is the
 		// committed record of that — the drift itself is pinned at the decider in
-		// internal/relational/embedded/having_pushdown_decider_test.go. If one of
+		// internal/relational/planner/having_pushdown_decider_test.go. If one of
 		// these ever reds, the drift has become reachable end-to-end.
 		//
 		// "Latent" is meant narrowly, and the narrow version was MEASURED rather
@@ -3839,7 +3839,7 @@ func TestFDB_ArrayUnnestOrdinality(t *testing.T) {
 		// a MULTI-SOURCE group-key HAVING moves the filter across the aggregate.
 		// That is pinned, with the mutation that proves it, by
 		// TestHavingPushdownDeciderMovesTheFilterAcrossTheAggregate in
-		// internal/relational/embedded/having_pushdown_decider_test.go.
+		// internal/relational/planner/having_pushdown_decider_test.go.
 		//
 		// GD.ARR flows 1,2,1,2 → groups V=1 (count 2) and V=2 (count 2).
 		// `V >= COUNT(*)` keeps only V=2. GW supplies the 42702 duplicate-name

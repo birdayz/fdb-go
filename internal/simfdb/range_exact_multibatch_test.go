@@ -76,11 +76,11 @@ func seedRows(t *testing.T, db *SimDB, prefix string, n int) {
 //
 // THE PROPERTY IS EMERGENT, NOT ENFORCED. Nothing in the source asserts "EXACT is
 // single-batch"; it falls out of several independent sites happening to agree. Each success
-// return in the client's rangeScanImpl gates the same way (readpath.go:697, :793, :852), the
-// RYW layer gates `more` on the budget being exactly consumed (client/ryw.go:691,701,757,768,790),
-// and this package's fetchRange does the same (txn.go:626,673). The unreadable-cap arm is the
-// nearest trigger: it ERRORS rather than returning the prefix it read (txn.go:667, mirroring
-// ryw.go:689,699), and relaxing that to return the partial prefix would make EXACT multi-fetch
+// return in the client's rangeScanImpl gates the same way (client/readpath_range.go), the
+// RYW layer gates `more` on the budget being exactly consumed (client/ryw.go),
+// and this package's fetchRange does the same (txn_reads.go fetchRange). The unreadable-cap arm is the
+// nearest trigger: it ERRORS rather than returning the prefix it read (txn_reads.go fetchRange, mirroring
+// client/ryw.go), and relaxing that to return the partial prefix would make EXACT multi-fetch
 // immediately. None of those sites is pinned, which is why this asserts the emergent property
 // directly rather than trusting it to hold.
 //

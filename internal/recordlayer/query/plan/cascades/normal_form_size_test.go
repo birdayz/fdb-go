@@ -16,7 +16,7 @@ import (
 // The cost model reads this number: Java's countNormalizedConjuncts
 // (NormalizedResidualPredicateProperty.java:81-90) is
 // getMetrics(p).getNormalFormFullSize(), consumed at PlanningCostModel.java:142-143
-// and RewritingCostModel.java:92-93. Go's designated_final.go and
+// and RewritingCostModel.java:92-93. Go's rewriting_cost_model.go and
 // planning_cost_model.go are the ports of those readers.
 //
 // The load-bearing row is NOT(a OR b) under CNF. Under negation the Or is sized
@@ -157,7 +157,7 @@ func TestNormalFormVariable_MatchesTheConcreteTypes(t *testing.T) {
 
 	// Population guard, stated against the ACTUAL population rather than a
 	// round number. The eleven concrete QueryPredicate implementations in
-	// pkg/.../cascades/predicates are: And, Or, Not, ComparisonPredicate,
+	// internal/.../cascades/predicates are: And, Or, Not, ComparisonPredicate,
 	// ConstantPredicate, ValuePredicate, Placeholder,
 	// PredicateWithValueAndRanges, DatabaseObjectDependenciesPredicate,
 	// CompatibleTypeEvolutionPredicate and ExistentialValuePredicate — every

@@ -24,7 +24,7 @@ func codeOf(err error) int {
 // transaction_cancelled(1025) after Cancel(), not just Get/GetKey/Commit.
 //
 // The client reaches 1025 on the range and version paths through ensureReadVersion, whose first
-// act is checkCancelled (client/transaction.go:662-665); the two metrics paths never fetch a read
+// act is checkCancelled (client/tx_errors.go); the two metrics paths never fetch a read
 // version, so libfdb_c gates them explicitly at op entry (client/metrics.go getEstimatedRangeSizeBytesImpl, getRangeSplitPointsImpl). A
 // sim that keeps answering reads on a cancelled handle lets a test "verify" post-cancel behaviour
 // that no real client exhibits — and SimFDB exists to stand in for a real client.
@@ -193,7 +193,7 @@ func TestInvertedWriteConflictRangeRejected(t *testing.T) {
 }
 
 // TestInvertedReadConflictRangeRejected is the read-side half of the same rule
-// (client/transaction.go:3103-3106).
+// (client/tx_conflicts.go stateAddReadConflictRange).
 //
 // The read side is NOT symmetric with the write side, and saying so is the point of this test.
 // An inverted read range was already INERT before this change: addFilteredReadConflict opens
@@ -243,7 +243,7 @@ func TestInvertedReadConflictRangeRejected(t *testing.T) {
 }
 
 // TestOversizedConflictRangeEndpointClamped pins the endpoint clamp
-// (client/transaction.go:3167-3175, :3115-3126): an endpoint longer than getMaxClearKeySize is
+// (client/tx_conflicts.go addReadConflictRangeRYW, addWriteConflictRangeRYW): an endpoint longer than getMaxClearKeySize is
 // TRUNCATED to maxSize+1 bytes rather than shipped whole, and a range the clamp collapses to
 // empty is DROPPED without recording a conflict.
 //

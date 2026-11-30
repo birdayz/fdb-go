@@ -3,7 +3,7 @@ package executor
 // RFC-128 §3.3 — unit tests for the LIMIT continuation envelope. These pin the
 // encode/decode round-trip and the cross-page resume semantics of
 // limitEnvelopeCursor in isolation (no FDB). The end-to-end SQL behavior is
-// pinned by the FDB tests in pkg/relational/sqldriver/derived_limit_rfc128_test.go.
+// pinned by the FDB tests in tests/sql/plan/derived_limit_rfc128_test.go.
 
 import (
 	"bytes"

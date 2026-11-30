@@ -12,13 +12,13 @@
 //
 // Relationship to the sibling harnesses — this is not a parallel pipeline:
 //
-//   - `conformance/plandiff` diffs Go against JAVA over its OWN in-code
+//   - `internal/relational/conformance/plandiff` diffs Go against JAVA over its OWN in-code
 //     corpus, and its Go side is the explain-only LOGICAL generator
 //     (embedded.NewExplainOnlyGeneratorWithSchema → buildLogicalPlanFor*).
 //     It answers "do the two engines agree?", never "did Go's physical plan
 //     shape move?", and cannot be retargeted at the physical planner without
 //     invalidating every golden in its corpus.
-//   - `conformance/yamsql` owns the corpus and its loader. This package
+//   - `internal/relational/conformance/yamsql` owns the corpus and its loader. This package
 //     consumes that loader — it never re-parses the YAML itself.
 //   - The planner entry point is `embedded.PlanPhysicalForTest`, the same
 //     no-FDB full-Cascades harness the planner's own tests and the RFC-182

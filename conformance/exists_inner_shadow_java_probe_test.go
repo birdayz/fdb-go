@@ -8,7 +8,7 @@ package conformance_test
 // outer-only conjunct beside a nested EXISTS, under NOT EXISTS or projected:
 // the conjunct stays inside the existential. OT holds a row for which the
 // outer-only conjuncts hold and one for which they do not.
-// (`sqldriver/exists_scope_shadow_fdb_test.go` holds the Go-only twins.)
+// (`tests/sql/subquery/exists_scope_shadow_fdb_test.go` holds the Go-only twins.)
 
 import (
 	"context"

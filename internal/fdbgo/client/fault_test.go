@@ -436,7 +436,7 @@ func TestWrongShardServer_FaultInjection(t *testing.T) {
 
 // TestWrongShardServer_GetKey covers the wrong-shard retry loop on the key-selector
 // read path (getKey), not just point Get. The 1001 rides the inline error of a
-// GetKeyReply — the faithful channel that parseGetKeyReply decodes (readpath.go:341,
+// GetKeyReply — the faithful channel that parseGetKeyReply decodes (readpath_getkey.go,
 // RFC-118 Gap 1); asserts GetKey still resolves correctly. RFC-010 #2.
 func TestWrongShardServer_GetKey(t *testing.T) {
 	t.Parallel()
@@ -477,7 +477,7 @@ func TestWrongShardServer_GetKey(t *testing.T) {
 
 // TestWrongShardServer_GetRange covers the wrong-shard retry loop on the range
 // read path (getRange). The 1001 rides the inline error of a GetKeyValuesReply —
-// the faithful channel parseGetKeyValuesReply decodes (readpath.go:948, RFC-118
+// the faithful channel parseGetKeyValuesReply decodes (readpath_range.go, RFC-118
 // Gap 1); asserts GetRange returns the full range. RFC-010 #2.
 func TestWrongShardServer_GetRange(t *testing.T) {
 	t.Parallel()

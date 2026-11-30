@@ -2,7 +2,7 @@
 
 # RFC (draft, post-launch): reply delivery without a reader handoff
 
-Status: draft for after launch. Owner: perf-lead. Scope: `pkg/fdbgo/transport` (Conn read path). No wire change.
+Status: draft for after launch. Owner: perf-lead. Scope: `internal/fdbgo/transport` (Conn read path). No wire change.
 
 ## Problem
 

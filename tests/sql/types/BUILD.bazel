@@ -187,7 +187,7 @@ go_test(
 )
 
 # This package's test sources, for the whole-corpus census and the
-# transaction-budget census (//pkg/relational/sqltest:corpus).
+# transaction-budget census (//tests/sql:corpus).
 filegroup(
     name = "corpus",
     srcs = glob(

@@ -19,7 +19,7 @@ package planner
 //   R1 — a SINGLE-source scope mints the SAME child shape for every spelling.
 //        `GROUP BY t.a` does not carry a QOV just because it was written
 //        qualified: needsQualification is len(scope.Sources()) > 1
-//        (expr.go:221), so on one source the QUALIFIED reference takes the same
+//        (query/expr/resolve_identifiers.go), so on one source the QUALIFIED reference takes the same
 //        bare arm the unqualified one takes and both come out CHILDLESS. The
 //        pair is therefore SYMMETRIC, semantic equality decides it, and the
 //        matcher is never consulted. This is the fact that refutes the obvious
@@ -27,7 +27,7 @@ package planner
 //        asymmetric shape.
 //
 //   R2 — a QOV child requires TWO OR MORE scope sources (or a parent-scope
-//        correlation, which is the same gate: expr.go:221-233). The matcher's
+//        correlation, which is the same gate: query/expr/resolve_identifiers.go). The matcher's
 //        asymmetric arm requires the opposite — exactly ONE inner source alias,
 //        and the QOV must NAME that source. A qualified reference minted under
 //        ≥2 sources fails the len(aliases) != 1 guard; one minted against a

@@ -206,7 +206,7 @@ func (wm *writeMap) conflictRanges(begin, end []byte) []keyRange {
 //
 // With read-your-writes DISABLED the read went straight to storage and the write map answered
 // nothing, so the full conflict is recorded — the same rywDisabled/else split the client makes
-// at every one of these sites (client/transaction.go addReadConflictForKeyRYW,
+// at every one of these sites (client/tx_conflicts.go addReadConflictForKeyRYW,
 // addGetKeyConflictRange, AddReadConflictRange). Filtering a bypassed write map would subtract
 // a segment the transaction really did read from the database and MISS a conflict.
 func (tx *simTxn) addFilteredReadConflictKey(key []byte) {

@@ -1,7 +1,7 @@
 # RFC: Schema Migration for the Relational Layer
 
 **Status:** Partially implemented — the tenant-fleet fan-out primitive has
-landed (`pkg/relational/core/fleet`, `fdb rl index build --all-schemas`,
+landed (`internal/relational/fleet`, `fdb rl index build --all-schemas`,
 `fdb rl meta catalog repair --all-schemas`). The `ALTER SCHEMA TEMPLATE` DDL
 surface (Phases 1–3 below) has not.
 **Author:** Johannes Bruederl
@@ -51,8 +51,8 @@ Out of scope (future RFCs):
 | `FormerIndex` tracking | `metadata.go:68` | Working, prevents subspace reuse |
 | `OnlineIndexer` (BY_RECORDS) | `online_indexer.go:206` | Working, tested |
 | `OnlineIndexer` (BY_INDEX) | `online_indexer.go:458` | Working |
-| `OnlineIndexer` (MULTI_TARGET) | `online_indexer.go:868` | Working |
-| `OnlineIndexer` (MUTUAL/concurrent) | `online_indexer.go:579` | Working |
+| `OnlineIndexer` (MULTI_TARGET) | `online_indexer.go` | Working |
+| `OnlineIndexer` (MUTUAL/concurrent) | `online_indexer.go` | Working |
 | Index state machine | `index_state.go:12` | Working: Disabled/WriteOnly/Readable/ReadableUniquePending |
 | `MarkIndexWriteOnly()` | `index_state.go:211` | Working |
 | `MarkIndexReadable()` | `index_state.go:122` | Working |
@@ -65,7 +65,7 @@ Out of scope (future RFCs):
 | `SchemaTemplateCatalog.CreateTemplate()` | `fdb_template_catalog.go` | Working, versioned storage |
 | `StoreCatalog.RepairSchema()` | `fdb_store_catalog.go:402` | **Working** — rebinds schema to latest template version |
 | `StoreCatalog.SaveSchema()` | `fdb_store_catalog.go` | Working |
-| `RelationalSchemaEvolutionValidator` | `schema_evolution_validator.go` | Working: no table drop, no column drop, no type change |
+| `RelationalSchemaEvolutionValidator` | `catalog/relational_evolution_validator.go` | Working: no table drop, no column drop, no type change |
 | ANTLR `ALTER` token | `RelationalLexer.g4` | Exists but unused |
 
 Key discovery: **`RepairSchema` already does catalog rebinding.** It loads
@@ -187,7 +187,7 @@ The same reasoning applies unchanged to the index-build fan-out, which is
 strictly larger: an `OnlineIndexer` run is already multi-transaction per
 tenant, so it could never have been folded into a catalog transaction at all.
 
-This is implemented in `pkg/relational/core/fleet`.
+This is implemented in `internal/relational/fleet`.
 
 ### Index Build Orchestration
 
@@ -325,15 +325,15 @@ against the amended per-schema-transaction design above. It is usable today
 without any `ALTER` grammar, because the operations it fans out
 (`SaveSchemaTemplate`, `RepairSchema`, `OnlineIndexer`) already exist.
 
-- `pkg/relational/core/fleet` — `ListTargets` / `FilterByTemplate`,
+- `internal/relational/fleet` — `ListTargets` / `FilterByTemplate`,
   `SaveTemplate`, `Migrate` / `MigrateTemplate` (migration mode),
   `PendingIndexes` / `BuildIndexes` / `BuildAll` (index-build mode).
   Per-schema transactions, per-tenant failure isolation, progress callback,
   `TEMPLATE_VERSION` resume skip, bounded concurrency, catalog guard.
 - CLI: `fdb rl index build --all-schemas [name]` and
   `fdb rl meta catalog repair --all-schemas`.
-- Tests: `pkg/relational/sqldriver/fleet_fanout_fdb_test.go` (real FDB,
-  multi-schema fixture) and `pkg/relational/core/fleet/*_test.go`.
+- Tests: `tests/sql/core/fleet_fanout_fdb_test.go` (real FDB,
+  multi-schema fixture) and `internal/relational/fleet/*_test.go`.
 
 Not yet done, and deliberately out of this phase: distributing one tenant's
 build across workers (`SetMutualIndexing`) — the fan-out parallelises ACROSS

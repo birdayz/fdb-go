@@ -1,7 +1,7 @@
 package executor
 
 // Differential proof that mergeSortCursor's heap-based leg selection
-// (executor_new_plans.go) is behaviorally IDENTICAL to the O(N)-per-row
+// (op_setop_merge_union.go) is behaviorally IDENTICAL to the O(N)-per-row
 // linear scan it replaced (Java UnionCursor.chooseStates, :101-131 — Java
 // itself never uses a heap here; see the mergeSortCursor doc comment for
 // why Go's InUnion legs can grow far past what Java's per-row rescan was

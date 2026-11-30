@@ -25,7 +25,7 @@ import (
 //
 // plan.go's package doc claimed the opposite — "physical and logical plan
 // trees live in different namespaces in Java" — and the whole
-// physical_*_wrapper.go layer, plus the nil-inner shell bug class, descends
+// cascades/physical_wrapper.go layer, plus the nil-inner shell bug class, descends
 // from that misreading. Java does keep plans in a separate PACKAGE (which
 // this package mirrors correctly); it does not keep them in a separate
 // HIERARCHY.

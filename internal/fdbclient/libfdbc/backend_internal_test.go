@@ -87,7 +87,7 @@ func TestConvErr_PlainCgoError(t *testing.T) {
 // watcher must NEVER cancel the transaction, even if the ctx is canceled immediately
 // afterward. Otherwise cgofdb's auto-commit — which runs after the callback returns —
 // could be aborted with transaction_cancelled, which the pure-Go backend never does
-// (it detaches the commit via context.WithoutCancel, client/transaction.go:1437).
+// (it detaches the native commit from the caller ctx, client/tx_commit.go).
 //
 // The race is inherent: close(stop) signals the watcher but a concurrently-firing
 // ctx.Done() could still win a naive select. The loop makes the regression

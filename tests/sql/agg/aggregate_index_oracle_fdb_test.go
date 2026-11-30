@@ -20,7 +20,7 @@ import (
 // compared as row-strings (sorted unless the query orders). The generative
 // rowdiff corpus has no aggregate indexes in its DDL, so this is the rows
 // net for that access path; the plan pins live in
-// embedded/aggregate_index_residual_test.go.
+// planner/aggregate_index_residual_test.go.
 func TestFDB_AggregateIndexOracle(t *testing.T) {
 	t.Parallel()
 	if testkit.ClusterFile() == "" {

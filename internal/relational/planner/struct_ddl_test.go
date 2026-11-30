@@ -300,7 +300,7 @@ func messageNames(fd protoreflect.FileDescriptor) []string {
 // binding was dropped at evaluation. A plan-only assertion cannot separate
 // right rows from wrong rows from no rows, so the ROW half lives in
 // TestFDB_UnnestMemberPredicateServesRows
-// (pkg/relational/sqldriver/unnest_member_predicate_rows_fdb_test.go) and runs
+// (tests/sql/types/unnest_member_predicate_rows_fdb_test.go) and runs
 // these same shapes against a real store. Neither half is sufficient alone;
 // if one moves, move the other.
 func TestStructDDL_UnnestStructArrayFieldAccess(t *testing.T) {

@@ -651,7 +651,7 @@ func (tt *TempTable) GetList() []QueryResult {
 // ReplaceList always hand tt.list a FRESH backing array rather than
 // truncating the existing one in place — so nothing this table does after a
 // Snapshot was taken can ever become visible through it. Same principle as
-// mergeSortCursor's per-child continuation snapshot (executor_new_plans.go):
+// mergeSortCursor's per-child continuation snapshot (op_setop_merge_union.go):
 // a held reference is safe because the type never mutates what it already
 // exposed, only replaces it wholesale.
 //

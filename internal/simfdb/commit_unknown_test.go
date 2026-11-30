@@ -123,7 +123,7 @@ func TestReCommitAfterAppliedCommitUnknownSelfConflicts(t *testing.T) {
 }
 
 // TestOnErrorPromotesWriteConflictsOnMaybeCommitted pins the client's MAYBE_COMMITTED
-// promotion (client/transaction.go:2382-2400, C++ FDB_ERROR_PREDICATE_MAYBE_COMMITTED): after
+// promotion (client/tx_retry.go OnError, C++ FDB_ERROR_PREDICATE_MAYBE_COMMITTED): after
 // 1021/1039 the retry carries the previous attempt's WRITE conflict ranges as READ conflict
 // ranges, so a commit that did land is detected as a conflict instead of being applied twice.
 // A plain Reset() drops them and the retry re-applies blind.

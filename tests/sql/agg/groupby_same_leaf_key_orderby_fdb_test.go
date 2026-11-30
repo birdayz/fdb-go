@@ -15,7 +15,7 @@ package sqltest
 // The queries below nonetheless sort correctly, and did before RFC-229 step 0
 // gave that arm a structural decider. The reason is that they never reach it:
 // the ORDER BY key arrives already bound to its own slot by the post-aggregate
-// binder in core/embedded/logical_predicate.go, which matches the reference
+// binder in planner/logical_pred_orderby.go, which matches the reference
 // against the grouping keys STRUCTURALLY and pins the loop index. Measured with
 // a probe at all three group-key name-map call sites, this test's queries reach
 // them ZERO times.

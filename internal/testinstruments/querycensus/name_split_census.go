@@ -40,7 +40,7 @@ import (
 // here because this census's zeros still say nothing about them — the two
 // instruments have disjoint populations and neither one's reading transfers:
 //
-//   - cascades_translator.go:9547, recursiveRemapValues. STRICTLY WORSE than
+//   - query/translate_cte_recursive.go, recursiveRemapValues. STRICTLY WORSE than
 //     SPLIT-QUALIFIED: it does not merely manufacture a qualifier STRING to look
 //     up in a leg table, it manufactures a CorrelationIdentifier directly out of
 //     the bytes before the first dot. Its own header (~:9515) admits the break
@@ -49,14 +49,14 @@ import (
 //     string".
 //   - planner/colref.go, parseColRef — a LAST-dot split with 27
 //     production call sites. Most are display or lookup; three MANUFACTURE a
-//     qualifier that then decides something: logical_predicate.go:10329 (inner-
-//     vs-outer scoping of a projection field), cascades_generator.go:6376 (a
-//     projected column's qualifier against the scan's name/alias) and :4476 (the
-//     display label, guarded by the parenthesis heuristic at colref.go:41-47 —
+//     qualifier that then decides something: logical_predicate.go (inner-
+//     vs-outer scoping of a projection field), cascades_generator.go (a
+//     projected column's qualifier against the scan's name/alias) and the display
+//     label, guarded by the parenthesis heuristic at colref.go:41-47 —
 //     a heuristic, not a parse).
-//   - cascades_translator.go:5016, splitQualifier — the EXISTS fold's LAST-dot
+//   - query/translate_exists_sort.go, splitQualifier — the EXISTS fold's LAST-dot
 //     split, whose own doc states it treats `A.B.C` as qualifier `A.B`.
-//   - derived_unnest.go:107 — a LAST-dot split of the unnest body's source
+//   - derived_unnest.go (since removed) — a LAST-dot split of the unnest body's source
 //     column, compared against the base scan's alias/table name.
 //
 // One near-sibling IS instrumented, by a DIFFERENT census, and is listed so it
@@ -147,10 +147,9 @@ import (
 // The consequence is stated because it is the honest one: a recorder dropped
 // from either SPLIT arm of legQOVSegmentsOf is invisible to this corpus — the
 // bucket is 0 either way. The Calls floor catches a recorder dropped from its
-// SEGMENTED arm (9 → 0) and nothing else. What covers the split arms is a UNIT
-// pin on the wiring, per arm and per class, in
-// query/name_split_recorder_wiring_test.go — not this floor, which over an empty
-// population could not carry that weight and does not claim to.
+// SEGMENTED arm (9 → 0) and nothing else. What would cover the split arms is a UNIT
+// pin on the wiring, per arm and per class (none is in the tree now) — not this
+// floor, which over an empty population could not carry that weight and does not claim to.
 //
 // The DIVERGENCE from the dotted-leg qualifier census's `flatColumnBake calls
 // 102` is not a contradiction and is worth stating so the two are not read as

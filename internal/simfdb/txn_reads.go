@@ -518,7 +518,7 @@ func (tx *simTxn) resolveRangeForRead(r fdb.Range) (begin, end []byte, err error
 	end = resolveRangeBound(nil, endSel.FDBKeySelector())
 
 	// The client's guard: an INVERTED requested range records no data conflict at all
-	// (client/transaction.go:1290-1293). Without it a degenerate or inverted [begin,end)
+	// (client/tx_reads.go getRangeDir). Without it a degenerate or inverted [begin,end)
 	// reaches the conflict list, where rangesOverlap can still match it against a real write
 	// range and abort a transaction that read nothing. Collapse it to an empty extent, which
 	// also makes every fetch over it return nothing.

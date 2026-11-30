@@ -200,7 +200,7 @@ func (t *cascadesTranslator) translateJoinBinary(tc translateCtx, j *logical.Log
 func (t *cascadesTranslator) translateJoinRedirect(tc translateCtx, j *logical.LogicalJoin, probe *enclosedGatherProbe) (unnestGather, bool) {
 	// An inner join's ON-clause EXISTS is a WHERE-EXISTS and the builder folds
 	// it into the block's filter before the plan leaves it
-	// (embedded/on_exists_fold.go); a join still carrying one is a builder
+	// (planner/on_exists_fold.go); a join still carrying one is a builder
 	// invariant broken, refused here rather than planned without its
 	// quantifier.
 	if len(j.OnExistsSubqueries) > 0 {
@@ -616,7 +616,7 @@ func (t *cascadesTranslator) existsFlattenExistentials(
 	// NULLs off a name Datum that never had the binding-keyed column.
 	// Every existential of the block is on the filter: an inner join's
 	// ON-clause EXISTS was folded into the WHERE by the builder
-	// (embedded/on_exists_fold.go), so a Select owning a marker always owns
+	// (planner/on_exists_fold.go), so a Select owning a marker always owns
 	// its quantifier; CheckBuriedExistentialPredicate refuses a dangling one
 	// (DanglingExistentialPredicateError) should a marker ever arrive alone.
 	sourceAliases := []string{leftAlias, rightAlias}
