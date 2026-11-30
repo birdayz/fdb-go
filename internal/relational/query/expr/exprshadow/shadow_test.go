@@ -22,7 +22,8 @@ func shadowOf(t *testing.T) ShadowReport {
 func TestShadowMatchesAPortedWalkAndTalliesItsFamilies(t *testing.T) {
 	withHarness(t)
 	r := newResolver(t)
-	if _, err := r.WalkPredicate(whereExpr(t, "SELECT id FROM users WHERE (id = 1 AND active) OR NOT active OR id IN (1, 2) AND [1, 2][0] + 1 = 3 AND (id, 2) IS NULL AND CAST(id AS BIGINT) = abs(id) AND COUNT(*) = 1 AND cardinality([1]) = 1 AND euclidean_distance(id, id) = 1")); err != nil {
+	r.SetSubqueryPlanner(&legacyPlanner{})
+	if _, err := r.WalkPredicate(whereExpr(t, "SELECT id FROM users WHERE (id = 1 AND active) OR NOT active OR id IN (1, 2) AND [1, 2][0] + 1 = 3 AND (id, 2) IS NULL AND CAST(id AS BIGINT) = abs(id) AND COUNT(*) = 1 AND cardinality([1]) = 1 AND euclidean_distance(id, id) = 1 AND CASE WHEN active THEN 1 END = 1 AND EXISTS (SELECT 1 FROM users)")); err != nil {
 		t.Fatal(err)
 	}
 	// A windowed value is refused in a WHERE clause only, so it walks in the
@@ -68,20 +69,19 @@ func TestShadowTellsTheASTWalkerAWhereClauseFromTheParent(t *testing.T) {
 	}
 }
 
+// The macro body walk is the one the AST walker has no entry point for yet.
 func TestShadowTalliesAnUnportedWalkAsSkippedNeverMatched(t *testing.T) {
 	withHarness(t)
 	r := newResolver(t)
-	for _, sql := range []string{"SELECT EXISTS (SELECT 1 FROM users) FROM users", "SELECT CASE WHEN active THEN 1 END FROM users"} {
-		// The ANTLR walk may fail for want of a subquery planner: the AST walk is
-		// skipped either way.
-		_, _ = r.WalkExpression(firstExpr(t, sql))
+	if _, err := r.WalkMacroBody(firstExpr(t, "SELECT id + 1 FROM users")); err != nil {
+		t.Fatal(err)
 	}
 	sh := shadowOf(t)
-	if sh.Compared[expr.WalkKindExpression] != 0 || sh.Matched[expr.WalkKindExpression] != 0 {
+	if sh.Compared[expr.WalkKindMacroBody] != 0 || sh.Matched[expr.WalkKindMacroBody] != 0 {
 		t.Errorf("an unported walk was counted: compared %v matched %v", sh.Compared, sh.Matched)
 	}
-	if sh.Skipped[SkipCell{expr.WalkKindExpression, "exists-subquery"}] != 1 || sh.Skipped[SkipCell{expr.WalkKindExpression, "case"}] != 1 {
-		t.Errorf("skipped %v, want one exists-subquery and one case", sh.Skipped)
+	if sh.Skipped[SkipCell{expr.WalkKindMacroBody, "macro-body"}] != 1 || sh.SkippedTotal() != 1 {
+		t.Errorf("skipped %v, want one macro-body", sh.Skipped)
 	}
 	if msg := Snapshot().FloorFailures(); msg != "" {
 		t.Errorf("a skipped call failed the floors: %s", msg)
@@ -148,6 +148,7 @@ func TestShadowComparesEveryArm(t *testing.T) {
 			l.Err, g.Err = errors.New("a"), errors.New("b")
 		}, []string{shadowError}},
 		{"counter", func(_ *expr.WalkResult, g *expr.ReplayResult) { g.Ordinal = 3 }, []string{shadowOrdinal}},
+		{"subquery calls", func(_ *expr.WalkResult, g *expr.ReplayResult) { g.SubqueryMismatch = "one call too many" }, []string{shadowSubqueries}},
 	}
 	for _, c := range cases {
 		l, g := eq()

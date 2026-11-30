@@ -40,7 +40,7 @@ func TestASTWalkerMatchesTheANTLRWalkerOnAnArrayOfAOneFieldRecord(t *testing.T) 
 		// A one-field record that is no array element, and the arrays no flatten touches.
 		"(id)", "[id] = [id]", "[(id, id)] = [(id, id)]", "[(id, id)]", "[id]", "[id][1] = 1", "NOT [id]", "[id] AND active", "active AND [(id, id)]", "([id])",
 		"active", "NOT active", "(id) = 1", "id = 1 AND active", "[id] IN ([id])", "active OR (id) = 1",
-		// A CASE condition and arm, which the AST walker does not port yet.
+		// A CASE condition and arm.
 		"CASE WHEN [(id)] THEN 1 END = 1", "CASE WHEN [(id)] = [(id)] THEN 1 END = 1", "CASE WHEN active THEN [(id)] END = [(id)]",
 		"CASE WHEN ([(id)]) THEN 1 END = 1", "CASE WHEN NOT [(id)] THEN 1 END = 1",
 	}
@@ -51,8 +51,7 @@ func TestASTWalkerMatchesTheANTLRWalkerOnAnArrayOfAOneFieldRecord(t *testing.T) 
 			t.Parallel()
 			check := func(where string, np []*expr.NotPortedError) {
 				for i, p := range np {
-					// Only a CASE is not ported, and only the walks that reach it stop there.
-					if p != nil && p.Family != "case" {
+					if p != nil {
 						t.Errorf("%s %q (%s): the AST walker stopped at an unported %s (%s)", where, sn, walkKinds[i], p.Family, p.Node)
 					}
 				}

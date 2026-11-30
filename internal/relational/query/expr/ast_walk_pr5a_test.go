@@ -223,9 +223,9 @@ func TestASTWalkerMatchesTheANTLRWalkerOnFunctionsCastsAndAggregates(t *testing.
 	}
 }
 
-// The node kinds a later PR ports stop the AST walker under a family of their
-// own, and the families of this PR are walked.
-func TestASTWalkerPR5aFamiliesAreWalkedAndTheRestAreTalliedApart(t *testing.T) {
+// The families of this PR are walked, and a CASE or an EXISTS below one of its
+// calls is too.
+func TestASTWalkerPR5aFamiliesAreWalked(t *testing.T) {
 	t.Parallel()
 	ported := map[string]bool{}
 	for _, f := range expr.PortedFamilies() {
@@ -236,26 +236,15 @@ func TestASTWalkerPR5aFamiliesAreWalkedAndTheRestAreTalliedApart(t *testing.T) {
 			t.Errorf("family %q is not ported", f)
 		}
 	}
-	for _, f := range []string{"case", "exists-subquery", "keyword"} {
-		if ported[f] {
-			t.Errorf("family %q is reported ported", f)
-		}
-	}
-	cases := []struct{ where, family string }{
-		{"cast(CASE WHEN active THEN 1 END AS STRING) = '1'", "case"},
-		{"abs(CASE WHEN active THEN 1 END) = 1", "case"},
-		{"count(EXISTS (SELECT 1 FROM users)) = 1", "exists-subquery"},
-	}
-	for _, c := range cases {
-		t.Run(c.where, func(t *testing.T) {
+	for _, where := range []string{
+		"cast(CASE WHEN active THEN 1 END AS STRING) = '1'", "abs(CASE WHEN active THEN 1 END) = 1",
+		"count(EXISTS (SELECT 1 FROM users)) = 1",
+	} {
+		t.Run(where, func(t *testing.T) {
 			t.Parallel()
-			for i, np := range whereBothIn(t, temporal(c.where), buildFunctionScope, nil) {
-				if np == nil {
-					// Only a walk that fails before the node is reached may not.
-					continue
-				}
-				if np.Family != c.family {
-					t.Errorf("%s walk of %q stopped at family %q (%s), want %q", walkKinds[i], c.where, np.Family, np.Node, c.family)
+			for i, np := range whereBothIn(t, temporal(where), buildFunctionScope, nil) {
+				if np != nil {
+					t.Errorf("%s walk of %q stopped at family %q (%s)", walkKinds[i], where, np.Family, np.Node)
 				}
 			}
 		})

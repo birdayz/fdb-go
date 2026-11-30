@@ -57,11 +57,17 @@ type WalkResult struct {
 // Before, when set, runs before the walk and returns state that Done finds in
 // res.Replay.State. Done runs after the walk, on the walking goroutine, and
 // must not change the result; res.Replay lets it run the AST walker on the
-// input of the walk. A recorder around the subquery planner is added here by
-// the PR that walks subqueries.
+// input of the walk. While the walk runs, the Resolver's subquery planner is
+// wrapped in a recorder, which Replay.Run replays to the AST walker.
+//
+// Pinned, when set, returns the positions the statement's bindings table has
+// pinned, for the state Before returned. A planner call pins the constants of the
+// query it plans as it goes, and the AST walk that replays the call plans nothing,
+// so the recorder notes what each call pins and the replay pins it again.
 type WalkObserver struct {
 	Before func(kind WalkKind, ctx antlrgen.IExpressionContext) any
 	Done   func(kind WalkKind, ctx antlrgen.IExpressionContext, res WalkResult)
+	Pinned func(state any) []int
 }
 
 func (o *WalkObserver) before(r *Resolver, kind WalkKind, ctx antlrgen.IExpressionContext) *Replay {
@@ -93,7 +99,9 @@ func (r *Resolver) observeValue(o *WalkObserver, kind WalkKind, ctx antlrgen.IEx
 		return walk(ctx)
 	}
 	rp := o.before(r, kind, ctx)
+	restore := r.recordSubqueries(rp, o)
 	v, err := walk(ctx)
+	restore()
 	rp.Ordinal = r.nextOrdinal
 	o.Done(kind, ctx, WalkResult{Value: v, Err: err, Replay: rp})
 	return v, err
@@ -106,7 +114,9 @@ func (r *Resolver) observePredicate(o *WalkObserver, ctx antlrgen.IExpressionCon
 	}
 	rp := o.before(r, WalkKindPredicate, ctx)
 	_, rp.where = ctx.GetParent().(antlrgen.IWhereExprContext)
+	restore := r.recordSubqueries(rp, o)
 	p, err := r.walkPredicateEntry(ctx)
+	restore()
 	rp.Ordinal = r.nextOrdinal
 	o.Done(WalkKindPredicate, ctx, WalkResult{Predicate: p, Err: err, Replay: rp})
 	return p, err

@@ -440,9 +440,9 @@ func TestASTWalkerPinsTheTextSearchConstantsItDecidesFrom(t *testing.T) {
 	}
 }
 
-// The families of PR5b are walked, and only the node kinds a later PR ports
-// (CASE, EXISTS and subqueries) stop the AST walker under a family of their own.
-func TestASTWalkerPR5bFamiliesAreWalkedAndTheRestAreTalliedApart(t *testing.T) {
+// The families of PR5b are walked, and a CASE, an EXISTS or a subquery below
+// one of their calls is too.
+func TestASTWalkerPR5bFamiliesAreWalked(t *testing.T) {
 	t.Parallel()
 	ported := map[string]bool{}
 	for _, f := range expr.PortedFamilies() {
@@ -453,36 +453,23 @@ func TestASTWalkerPR5bFamiliesAreWalkedAndTheRestAreTalliedApart(t *testing.T) {
 			t.Errorf("family %q is not ported", f)
 		}
 	}
-	for _, f := range []string{"case", "exists-subquery", "keyword"} {
-		if ported[f] {
-			t.Errorf("family %q is reported ported", f)
-		}
-	}
-	for _, c := range []struct{ where, family string }{
-		{"add2(id, CASE WHEN active THEN 1 END) = 1", "case"},
-		{"\"$SQL_FUNCTION_ARGUMENT\"(CASE WHEN active THEN 1 END, CAST(NULL AS INTEGER)) = 1", "case"},
-		{"cardinality([CASE WHEN active THEN 1 END]) = 1", "case"},
-		{"euclidean_distance(v, CASE WHEN active THEN v END) = 1", "case"},
-		{"row_number() OVER (ORDER BY CASE WHEN active THEN 1 END) <= 1", "case"},
-		{"text_contains_all(name, CASE WHEN active THEN 'a' END)", "case"},
-		{"add2(id, EXISTS (SELECT 1 FROM users)) = 1", "exists-subquery"},
-		{"row_number() OVER (ORDER BY EXISTS (SELECT 1 FROM users)) <= 1", "exists-subquery"},
-		{"add2(id, (SELECT 1)) = 1", "exists-subquery"},
+	for _, where := range []string{
+		"add2(id, CASE WHEN active THEN 1 END) = 1",
+		"\"$SQL_FUNCTION_ARGUMENT\"(CASE WHEN active THEN 1 END, CAST(NULL AS INTEGER)) = 1",
+		"cardinality([CASE WHEN active THEN 1 END]) = 1",
+		"euclidean_distance(v, CASE WHEN active THEN v END) = 1",
+		"row_number() OVER (ORDER BY CASE WHEN active THEN 1 END) <= 1",
+		"text_contains_all(name, CASE WHEN active THEN 'a' END)",
+		"add2(id, EXISTS (SELECT 1 FROM users)) = 1",
+		"row_number() OVER (ORDER BY EXISTS (SELECT 1 FROM users)) <= 1",
+		"add2(id, (SELECT 1)) = 1",
 	} {
-		t.Run(c.where, func(t *testing.T) {
+		t.Run(where, func(t *testing.T) {
 			t.Parallel()
-			stopped := 0
-			for i, np := range whereBothIn(t, c.where, buildMacroScope, nil) {
-				if np == nil {
-					continue
+			for i, np := range whereBothIn(t, where, buildMacroScope, nil) {
+				if np != nil {
+					t.Errorf("%s walk of %q stopped at family %q (%s)", walkKinds[i], where, np.Family, np.Node)
 				}
-				stopped++
-				if np.Family != c.family {
-					t.Errorf("%s walk of %q stopped at family %q (%s), want %q", walkKinds[i], c.where, np.Family, np.Node, c.family)
-				}
-			}
-			if stopped == 0 {
-				t.Errorf("no walk of %q stopped at an unported node", c.where)
 			}
 		})
 	}

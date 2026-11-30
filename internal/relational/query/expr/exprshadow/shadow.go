@@ -26,10 +26,15 @@ import (
 // before the walk: the AST walk then pins into the fork alone, not into the
 // planner's constraint set.
 //
+// Subqueries are not planned again: the legacy walk's planner is wrapped in a
+// recorder while it runs (expr.WalkObserver), and the AST walk is answered from
+// the recorded calls. The calls it makes must be the recorded ones, in order
+// and by the span of the query.
+//
 // Compared, exactly: the error (errorKey, with the shape of an unsupported
 // expression compared by type), the value or predicate (structurally), the
-// ExplainValue and the Type of a value, the counter after the walk, and the
-// pinned set after the walk. A walk that reaches a node kind the AST walker
+// ExplainValue and the Type of a value, the counter after the walk, the pinned
+// set after the walk, and the subquery planner calls. A walk that reaches a node kind the AST walker
 // does not walk fails with *expr.NotPortedError; the call is then skipped,
 // tallied per family, and never counted as matched.
 
@@ -41,6 +46,9 @@ const (
 	shadowExplain = "explain differs"
 	shadowOrdinal = "positional-parameter counter differs"
 	shadowPins    = "pinned set differs"
+	// shadowSubqueries is a difference in the calls to the subquery planner, which
+	// the AST walk replays: the calls it makes must be the legacy walk's.
+	shadowSubqueries = "subquery planner calls differ"
 )
 
 // shadowState is what the harness records before a walk.
@@ -60,6 +68,14 @@ func beforeWalk(_ expr.WalkKind, ctx antlrgen.IExpressionContext) any {
 		st.pinned = st.table.Pinned()
 	}
 	return st
+}
+
+// pinnedOf is the observer's Pinned: what the statement's table has pinned now.
+func pinnedOf(state any) []int {
+	if st, _ := state.(*shadowState); st != nil && st.table != nil {
+		return st.table.Pinned()
+	}
+	return nil
 }
 
 type hitKey struct {
@@ -97,7 +113,7 @@ func resetShadow() {
 }
 
 // shadowCall runs the AST walker for one paired call and tallies the result.
-func shadowCall(kind expr.WalkKind, e ast.Expr, text string, tokens *ast.Tokens, res expr.WalkResult) {
+func shadowCall(kind expr.WalkKind, e ast.Expr, text string, tokens *ast.Tokens, offsets *expr.TokenOffsets, res expr.WalkResult) {
 	if res.Replay == nil {
 		return
 	}
@@ -106,7 +122,7 @@ func shadowCall(kind expr.WalkKind, e ast.Expr, text string, tokens *ast.Tokens,
 	if st != nil && st.table != nil {
 		fork = st.table.Fork(st.pinned)
 	}
-	out := res.Replay.Run(kind, e, fork, tokens)
+	out := res.Replay.Run(kind, e, fork, tokens, offsets)
 	var np *expr.NotPortedError
 	if errors.As(out.Err, &np) {
 		shMu.Lock()
@@ -156,6 +172,9 @@ func compareWalk(kind expr.WalkKind, text string, legacy expr.WalkResult, got ex
 			add(shadowType, compareStrings(text, clause, typeString(legacy.Value), typeString(got.Value)))
 			add(shadowExplain, compareStrings(text, clause, explainString(legacy.Value), explainString(got.Value)))
 		}
+	}
+	if got.SubqueryMismatch != "" {
+		add(shadowSubqueries, &ShadowMismatchError{SQL: text, Clause: clause, Legacy: "the walk's recorded planner calls", AST: got.SubqueryMismatch})
 	}
 	if legacy.Replay.Ordinal != got.Ordinal {
 		add(shadowOrdinal, compareStrings(text, clause, fmt.Sprint(legacy.Replay.Ordinal), fmt.Sprint(got.Ordinal)))

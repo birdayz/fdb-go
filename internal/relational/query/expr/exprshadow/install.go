@@ -50,7 +50,7 @@ func Enabled() bool {
 // _test.go file.
 func Install() {
 	if Enabled() {
-		expr.SetWalkObserverForTesting(&expr.WalkObserver{Before: beforeWalk, Done: observe})
+		expr.SetWalkObserverForTesting(&expr.WalkObserver{Before: beforeWalk, Done: observe, Pinned: pinnedOf})
 		expr.SetBindingsObserverForTesting(&expr.BindingsObserver{Bound: bindingBound, Released: bindingReleased})
 	}
 }
@@ -152,7 +152,7 @@ func observe(kind expr.WalkKind, ctx antlrgen.IExpressionContext, res expr.WalkR
 		key.astKind = kindName(e)
 		if d := streamOf(ctx); d != nil {
 			checkCall(ctx, e, d.text)
-			shadowCall(kind, e, d.text, d.tokensOf(), res)
+			shadowCall(kind, e, d.text, d.tokensOf(), d.offsets(), res)
 		}
 	}
 	var ex *Example

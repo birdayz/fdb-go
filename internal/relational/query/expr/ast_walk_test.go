@@ -193,33 +193,9 @@ func TestASTWalkerMatchesTheANTLRWalkerOnThePortedFamilies(t *testing.T) {
 // later PR ports.
 func isExpectedUnported(string) bool { return false }
 
-// A node kind the AST walker does not walk fails with a *NotPortedError that
-// names its family, in each entry kind, never with a guess.
-func TestASTWalkerRefusesUnportedKindsWithTheirFamily(t *testing.T) {
-	t.Parallel()
-	cases := []struct{ where, family string }{
-		{"CASE WHEN active THEN TRUE ELSE FALSE END", "case"},
-		{"EXISTS (SELECT 1 FROM users)", "exists-subquery"},
-		{"id = (SELECT 1)", "exists-subquery"},
-	}
-	for _, c := range cases {
-		t.Run(c.where, func(t *testing.T) {
-			t.Parallel()
-			for i, np := range whereBoth(t, c.where, nil) {
-				if np == nil {
-					// Only a walk that fails before the node is reached may not.
-					continue
-				}
-				if np.Family != c.family {
-					t.Errorf("%s walk of %q stopped at family %q (%s), want %q", walkKinds[i], c.where, np.Family, np.Node, c.family)
-				}
-			}
-		})
-	}
-}
-
-// An EXISTS below a projection is rejected before anything else is walked, so
-// the AST walker must stop at it before it reports an error of an operand.
+// An EXISTS nested below a projection is rejected before anything else is
+// walked, so the AST walker must stop at it before it reports an error of an
+// operand, as the ANTLR walker does; a predicate-position walk does not.
 func TestASTWalkerProjectionExistsComesFirst(t *testing.T) {
 	t.Parallel()
 	a, s := buildScope(t)
@@ -227,12 +203,12 @@ func TestASTWalkerProjectionExistsComesFirst(t *testing.T) {
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE nosuch = 1 AND EXISTS (SELECT 1 FROM users)")
 	e, _ := exprshadow.Pair(ctx)
 	_, err := r.WalkExpressionForProjectionAST(e)
-	var np *expr.NotPortedError
-	if !errors.As(err, &np) || np.Family != "exists-subquery" {
-		t.Fatalf("got %v, want the unported EXISTS", err)
+	var nested *expr.NestedExistsProjectionError
+	if !errors.As(err, &nested) {
+		t.Fatalf("got %v, want the nested EXISTS", err)
 	}
-	if _, err := r.WalkExpressionAST(e); errors.As(err, &np) {
-		t.Fatalf("a predicate-position walk reached the EXISTS before the missing column: %v", err)
+	if _, err := r.WalkExpressionAST(e); errors.As(err, &nested) {
+		t.Fatalf("a predicate-position walk rejected the nested EXISTS: %v", err)
 	}
 }
 
