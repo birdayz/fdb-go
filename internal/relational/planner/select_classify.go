@@ -28,7 +28,6 @@ func classifySelectElements(simpleTable *antlrgen.SimpleTableContext, expandStar
 	selElems := simpleTable.SelectElements()
 	st := &selectClassifier{expandStar: expandStar}
 	st.slots = selectOutputSlots(simpleTable, expandStar)
-	st.selectCols, st.selectAliases = selectColsAndAliases(st.slots)
 	if selElems != nil {
 		if err := st.classifySelectList(); err != nil {
 			return nil, err
@@ -37,8 +36,6 @@ func classifySelectElements(simpleTable *antlrgen.SimpleTableContext, expandStar
 
 	cls := &selectClassification{
 		selectSlots:    st.slots,
-		selectCols:     st.selectCols,
-		selectAliases:  st.selectAliases,
 		projItems:      st.projItems,
 		projQualifier:  st.projQualifier,
 		countStar:      st.countStar,
@@ -113,8 +110,6 @@ func classifySelectElements(simpleTable *antlrgen.SimpleTableContext, expandStar
 type selectClassifier struct {
 	expandStar     starExpander
 	slots          []selectOutputSlot
-	selectCols     []string
-	selectAliases  []string
 	projItems      []projItem
 	countStar      bool
 	countStarAlias string
@@ -128,21 +123,16 @@ type selectClassifier struct {
 	cls                 *selectClassification
 }
 
-// selectColsAndAliases returns the SELECT output names and aliases, or nil
-// slices when the list contains a star.
-func selectColsAndAliases(slots []selectOutputSlot) (selectCols, selectAliases []string) {
-	selectCols, selectAliases = make([]string, len(slots)), make([]string, len(slots))
-	for i, slot := range slots {
+// namedSelectSlots returns slots when each one's output name is known, or nil
+// when the list contains an unexpanded star, whose width is not known here.
+func namedSelectSlots(slots []selectOutputSlot) []selectOutputSlot {
+	for _, slot := range slots {
 		if slot.column == nil {
 			switch slot.element.(type) {
 			case *antlrgen.SelectStarElementContext, *antlrgen.SelectQualifierStarElementContext:
-				selectCols, selectAliases = nil, nil
+				return nil
 			}
 		}
-		if selectCols == nil {
-			break
-		}
-		selectCols[i], selectAliases[i] = slot.name, slot.alias
 	}
-	return selectCols, selectAliases
+	return slots
 }

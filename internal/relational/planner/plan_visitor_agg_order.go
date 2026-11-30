@@ -198,19 +198,18 @@ func groupKeysEquivalent(a, b logical.GroupKey) bool {
 // references, expression ORDER BY, direction (ASC/DESC), NULLS
 // FIRST/LAST, and duplicate detection.
 //
-// selectCols/selectAliases are the pre-aggregate-classification
-// column names from the SELECT list, used for positional reference
+// selectSlots are the pre-aggregate-classification visible slots
+// of the SELECT list (nil when it holds an unexpanded star), used for positional reference
 // resolution. aggCols is the aggregate classification from
 // classifySelectElements, used as a fallback when the SELECT list
 // was reclassified (projItems nil, aggCols non-nil).
-func (v *PlanVisitor) visitOrderBy(op logical.LogicalOperator, simpleTable *antlrgen.SimpleTableContext, selectCols, selectAliases []string, aggCols []aggSelectCol, stripPrefix string, groupBy []string, groupByAliases map[string]int, postSortStrip []postSortStripSlot) logical.LogicalOperator {
+func (v *PlanVisitor) visitOrderBy(op logical.LogicalOperator, simpleTable *antlrgen.SimpleTableContext, selectSlots []selectOutputSlot, aggCols []aggSelectCol, stripPrefix string, groupBy []string, groupByAliases map[string]int, postSortStrip []postSortStripSlot) logical.LogicalOperator {
 	orderByCtx := simpleTable.OrderByClause()
 	if orderByCtx == nil {
 		return op
 	}
 	sc := orderBySortContext{
-		selectCols:     selectCols,
-		selectAliases:  selectAliases,
+		selectSlots:    selectSlots,
 		aggCols:        aggCols,
 		stripPrefix:    stripPrefix,
 		groupBy:        groupBy,
@@ -244,12 +243,12 @@ func (v *PlanVisitor) visitOrderBy(op logical.LogicalOperator, simpleTable *antl
 // orderBySortContext carries the SELECT-list and aggregate state ORDER BY keys
 // are resolved against.
 type orderBySortContext struct {
-	selectCols, selectAliases []string
-	aggCols                   []aggSelectCol
-	stripPrefix               string
-	groupBy                   []string
-	groupByAliases            map[string]int
-	postSortStrip             []postSortStripSlot
+	selectSlots    []selectOutputSlot
+	aggCols        []aggSelectCol
+	stripPrefix    string
+	groupBy        []string
+	groupByAliases map[string]int
+	postSortStrip  []postSortStripSlot
 }
 
 func (c orderBySortContext) strip(s string) string {
@@ -298,7 +297,7 @@ func (c orderBySortContext) sortKey(obExpr antlrgen.IOrderByExpressionContext) (
 	}
 
 	// Handle positional references `ORDER BY N`.
-	posName, pos, isPos, posErr := resolveSelectListPosition("ORDER BY", obExpr.Expression(), c.selectCols, c.selectAliases, c.aggCols, false)
+	posName, pos, isPos, posErr := resolveSelectListPosition("ORDER BY", obExpr.Expression(), c.selectSlots, c.aggCols, false)
 	if posErr != nil {
 		// Error during positional resolution — this was already
 		// validated by classifySelectElements, so this shouldn't
@@ -337,15 +336,15 @@ func (c orderBySortContext) positionalSortKey(posName string, pos int, dir logic
 	// The positional name is ALIAS-preferred but this sort sits
 	// BELOW the final projection, where the alias does not exist
 	// and may collide with a same-named SOURCE column. Rebase to
-	// the item's UNDERLYING text (selectCols) as the no-catalog
+	// the item's UNDERLYING text (selectSlots) as the no-catalog
 	// fallback. Pos is pure INFORMATION (the ordinal into THIS
 	// select's list): upgradeSortKeyValues resolves it into the
 	// OUTER projection's typed item Value (clearing Pos), and the
 	// translator bakes a surviving Pos only into a select-list-
 	// carrying input (aggregate reshaping projection or union).
 	expr := c.strip(posName)
-	if pos >= 1 && pos <= len(c.selectCols) && c.selectCols[pos-1] != "" {
-		expr = c.strip(c.selectCols[pos-1])
+	if pos >= 1 && pos <= len(c.selectSlots) && c.selectSlots[pos-1].name != "" {
+		expr = c.strip(c.selectSlots[pos-1].name)
 	}
 	return logical.SortKey{Expr: expr, Dir: dir, NullsFirst: nf, Pos: pos}
 }

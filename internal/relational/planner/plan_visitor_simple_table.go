@@ -217,13 +217,13 @@ func (v *PlanVisitor) visitSimpleTableClauses(op logical.LogicalOperator, simple
 	}
 
 	// Positional consumers share the classifier's expanded visible slots.
-	selectCols, selectAliases := cls.selectCols, cls.selectAliases
+	selectSlots := namedSelectSlots(cls.selectSlots)
 
 	// Step 4: ORDER BY → wrap with sort directly from ANTLR. Reads
 	// simpleTable.OrderByClause() and resolves positional references
 	// against the SELECT column list.
 	hasAggregate := cls.countStar || len(cls.aggCols) > 0
-	op = v.visitOrderBy(op, simpleTable, selectCols, selectAliases, cls.aggCols, stripPrefix, groupKeyRefDisplays(cls.groupBy), cls.groupByAliases, cls.postSortStrip)
+	op = v.visitOrderBy(op, simpleTable, selectSlots, cls.aggCols, stripPrefix, groupKeyRefDisplays(cls.groupBy), cls.groupByAliases, cls.postSortStrip)
 
 	// Post-sort strip projection: when hasSortOnly is true in the
 	// aggregate path, the visible-only projection is deferred past

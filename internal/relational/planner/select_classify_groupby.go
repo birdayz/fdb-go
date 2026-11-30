@@ -46,7 +46,7 @@ func (st *selectClassifier) parseOrderByItem(obExpr antlrgen.IOrderByExpressionC
 	// 1-indexed position into the SELECT list. Resolve to the
 	// matching output column's name so the downstream colIdx
 	// lookup in the sort path works uniformly.
-	posName, pos, isPos, posErr := resolveSelectListPosition("ORDER BY", obExpr.Expression(), st.selectCols, st.selectAliases, nil, false)
+	posName, pos, isPos, posErr := resolveSelectListPosition("ORDER BY", obExpr.Expression(), namedSelectSlots(st.slots), nil, false)
 	if posErr != nil {
 		return posErr
 	}
@@ -111,7 +111,7 @@ func (st *selectClassifier) parseGroupByItem(item antlrgen.IGroupByItemContext, 
 		}
 		seenAliases[aliasKey] = true
 	}
-	posName, position, isPos, posErr := resolveSelectListPosition("GROUP BY", item.Expression(), st.selectCols, st.selectAliases, nil, false)
+	posName, position, isPos, posErr := resolveSelectListPosition("GROUP BY", item.Expression(), namedSelectSlots(st.slots), nil, false)
 	if posErr != nil {
 		return posErr
 	}
