@@ -99,7 +99,7 @@ func TestDocsStateTheUnboundedContract(t *testing.T) {
 	for name, body := range docs {
 		if !strings.Contains(body, "ootstrap") {
 			t.Errorf("%s no longer documents the bootstrap bound — Go caps the initial coordinator "+
-				"connection at 60s (fdb/database.go:139-153) where libfdb_c waits forever. "+
+				"connection at 60s (fdb/database_open.go:11-28) where libfdb_c waits forever. "+
 				"That is the one place this client is STRICTER, and readers need it to know "+
 				"OpenDatabase does not hang.", name)
 		}

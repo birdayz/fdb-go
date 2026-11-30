@@ -3,9 +3,15 @@ load("@rules_go//go:def.bzl", "go_library", "go_test")
 go_library(
     name = "fdb",
     srcs = [
+        "apiversion.go",
         "backend.go",
         "check.go",
         "database.go",
+        "database_clusterfile.go",
+        "database_metrics.go",
+        "database_open.go",
+        "database_options.go",
+        "database_transact.go",
         "doc.go",
         "error.go",
         "future.go",

@@ -279,7 +279,7 @@ var (
 		"internal/fdbgo/client/span.go":         {"go.opentelemetry.io/otel/trace": true},
 		"internal/fdbgo/client/tx_lifecycle.go": {"go.opentelemetry.io/otel/trace": true},
 		"internal/fdbgo/client/tx_metrics.go":   {"go.opentelemetry.io/otel/trace": true},
-		"pkg/fdbgo/fdb/database.go":             {"go.opentelemetry.io/otel/trace": true},
+		"pkg/fdbgo/fdb/database_options.go":     {"go.opentelemetry.io/otel/trace": true},
 	}
 	// l0Allow freezes the single existing upward dependency from an L0 leaf.
 	l0Allow = map[string]map[string]bool{

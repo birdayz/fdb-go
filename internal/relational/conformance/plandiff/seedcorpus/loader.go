@@ -272,12 +272,15 @@ func (c *jsonCell) UnmarshalJSON(data []byte) error {
 	}
 }
 
+// taggedCell is the typed-wrapper object form of a cell.
+type taggedCell struct {
+	Type  *string         `json:"type"`
+	Value json.RawMessage `json:"value"`
+	Bits  *string         `json:"bits"`
+}
+
 func (c *jsonCell) unmarshalTaggedObject(trimmed []byte) error {
-	var raw struct {
-		Type  *string         `json:"type"`
-		Value json.RawMessage `json:"value"`
-		Bits  *string         `json:"bits"`
-	}
+	var raw taggedCell
 	dec := json.NewDecoder(bytes.NewReader(trimmed))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&raw); err != nil {
@@ -295,50 +298,11 @@ func (c *jsonCell) unmarshalTaggedObject(trimmed []byte) error {
 
 	switch typeName {
 	case "nil_slice":
-		if raw.Bits != nil {
-			return &CellCodecError{Type: typeName, Detail: `unexpected "bits" field`}
-		}
-		if hasValue {
-			return &CellCodecError{Type: typeName, Detail: `unexpected "value" field`}
-		}
-		c.Val = []any(nil)
-		return nil
+		return c.unmarshalNilSlice(raw, typeName, hasValue)
 	case "float64":
-		if raw.Bits != nil {
-			if hasValue {
-				return &CellCodecError{Type: typeName, Detail: `specify either "value" or "bits", not both`}
-			}
-			bits, err := parseHexBits(*raw.Bits, typeName, 64)
-			if err != nil {
-				return err
-			}
-			c.Val = math.Float64frombits(bits)
-			return nil
-		}
-		v, err := decodeStrictValue[float64](raw.Value, typeName)
-		if err != nil {
-			return err
-		}
-		c.Val = v
-		return nil
+		return c.unmarshalFloat64(raw, typeName, hasValue)
 	case "float32":
-		if raw.Bits != nil {
-			if hasValue {
-				return &CellCodecError{Type: typeName, Detail: `specify either "value" or "bits", not both`}
-			}
-			bits, err := parseHexBits(*raw.Bits, typeName, 32)
-			if err != nil {
-				return err
-			}
-			c.Val = math.Float32frombits(uint32(bits))
-			return nil
-		}
-		v, err := decodeStrictValue[float32](raw.Value, typeName)
-		if err != nil {
-			return err
-		}
-		c.Val = v
-		return nil
+		return c.unmarshalFloat32(raw, typeName, hasValue)
 	case "int64":
 		if raw.Bits != nil {
 			return &CellCodecError{Type: typeName, Detail: `unexpected "bits" field`}
@@ -390,33 +354,88 @@ func (c *jsonCell) unmarshalTaggedObject(trimmed []byte) error {
 		c.Val = v
 		return nil
 	case "bytes":
-		if raw.Bits != nil {
-			return &CellCodecError{Type: typeName, Detail: `unexpected "bits" field`}
-		}
-		trimmedVal := bytes.TrimSpace(raw.Value)
-		if len(trimmedVal) == 0 {
-			return &CellCodecError{Type: typeName, Detail: `missing "value" field`}
-		}
-		if bytes.Equal(trimmedVal, []byte("null")) {
-			c.Val = []byte(nil)
-			return nil
-		}
-		encoded, err := decodeStrictValue[string](trimmedVal, typeName)
-		if err != nil {
-			return err
-		}
-		decoded, err := base64.StdEncoding.DecodeString(encoded)
-		if err != nil {
-			return &CellCodecError{Type: typeName, Detail: "invalid base64 value", Err: err}
-		}
-		if decoded == nil {
-			decoded = []byte{}
-		}
-		c.Val = decoded
-		return nil
+		return c.unmarshalBytes(raw, typeName)
 	default:
 		return &CellCodecError{Type: typeName, Detail: "unknown typed cell type"}
 	}
+}
+
+func (c *jsonCell) unmarshalNilSlice(raw taggedCell, typeName string, hasValue bool) error {
+	if raw.Bits != nil {
+		return &CellCodecError{Type: typeName, Detail: `unexpected "bits" field`}
+	}
+	if hasValue {
+		return &CellCodecError{Type: typeName, Detail: `unexpected "value" field`}
+	}
+	c.Val = []any(nil)
+	return nil
+}
+
+func (c *jsonCell) unmarshalFloat64(raw taggedCell, typeName string, hasValue bool) error {
+	if raw.Bits != nil {
+		if hasValue {
+			return &CellCodecError{Type: typeName, Detail: `specify either "value" or "bits", not both`}
+		}
+		bits, err := parseHexBits(*raw.Bits, typeName, 64)
+		if err != nil {
+			return err
+		}
+		c.Val = math.Float64frombits(bits)
+		return nil
+	}
+	v, err := decodeStrictValue[float64](raw.Value, typeName)
+	if err != nil {
+		return err
+	}
+	c.Val = v
+	return nil
+}
+
+func (c *jsonCell) unmarshalFloat32(raw taggedCell, typeName string, hasValue bool) error {
+	if raw.Bits != nil {
+		if hasValue {
+			return &CellCodecError{Type: typeName, Detail: `specify either "value" or "bits", not both`}
+		}
+		bits, err := parseHexBits(*raw.Bits, typeName, 32)
+		if err != nil {
+			return err
+		}
+		c.Val = math.Float32frombits(uint32(bits))
+		return nil
+	}
+	v, err := decodeStrictValue[float32](raw.Value, typeName)
+	if err != nil {
+		return err
+	}
+	c.Val = v
+	return nil
+}
+
+func (c *jsonCell) unmarshalBytes(raw taggedCell, typeName string) error {
+	if raw.Bits != nil {
+		return &CellCodecError{Type: typeName, Detail: `unexpected "bits" field`}
+	}
+	trimmedVal := bytes.TrimSpace(raw.Value)
+	if len(trimmedVal) == 0 {
+		return &CellCodecError{Type: typeName, Detail: `missing "value" field`}
+	}
+	if bytes.Equal(trimmedVal, []byte("null")) {
+		c.Val = []byte(nil)
+		return nil
+	}
+	encoded, err := decodeStrictValue[string](trimmedVal, typeName)
+	if err != nil {
+		return err
+	}
+	decoded, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return &CellCodecError{Type: typeName, Detail: "invalid base64 value", Err: err}
+	}
+	if decoded == nil {
+		decoded = []byte{}
+	}
+	c.Val = decoded
+	return nil
 }
 
 func decodeStrictValue[T any](raw json.RawMessage, typeName string) (T, error) {
