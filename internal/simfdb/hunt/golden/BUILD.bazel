@@ -22,8 +22,12 @@ go_test(
     srcs = [
         "domain_registration_test.go",
         "golden_test.go",
+        "main_test.go",
     ],
     data = glob(["testdata/**"]),
     embed = [":golden"],
-    deps = ["//internal/relational/keyspace"],
+    deps = [
+        "//internal/relational/keyspace",
+        "//internal/relational/query/expr/exprshadow",
+    ],
 )

@@ -245,23 +245,22 @@ func (b *Bridge) SelectQuery(ctx antlr.ParserRuleContext) (*ast.SelectQuery, boo
 // stream of its first token (the stream keeps the original case; the lexer
 // folds case on lookahead only).
 func TextOf(ctx antlr.ParserRuleContext) (string, bool) {
-	start := ctx.GetStart()
-	if start == nil || start.GetInputStream() == nil {
+	d := streamOf(ctx)
+	if d == nil {
 		return "", false
 	}
-	in := start.GetInputStream()
-	return in.GetText(0, in.Size()-1), true
+	return d.text, true
 }
 
 // Pair finds the AST expression of ctx: the Bridge of the text ctx was parsed
 // from, then the outermost expression spanning ctx. The outcome says why there
 // is none when the expression is nil.
 func Pair(ctx antlr.ParserRuleContext) (ast.Expr, Outcome) {
-	text, ok := TextOf(ctx)
-	if !ok {
+	d := streamOf(ctx)
+	if d == nil {
 		return nil, NoSpanMatch
 	}
-	b := BridgeFor(text)
+	b := d.bridgeOf()
 	if b.Root == nil {
 		if b.Outcome == Fragment && isStatement(ctx) {
 			return nil, LowerFailed

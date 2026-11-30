@@ -50,6 +50,18 @@ func TestExprShadowPairsWalkerCallsOverYamsqlCorpus(t *testing.T) {
 			t.Errorf("no %v call paired over the corpus", k)
 		}
 	}
+
+	// The AST walker walks every PR3 family in every entry kind the corpus calls,
+	// and the comparison is not vacuous: most calls it could compare, it did.
+	if msg := rep.Shadow.FamilyFloorFailures(1); msg != "" {
+		t.Errorf("%s", msg)
+	}
+	const minMatched = 2000
+	sh := rep.Shadow
+	matched := sh.Matched[expr.WalkKindPredicate] + sh.Matched[expr.WalkKindExpression] + sh.Matched[expr.WalkKindProjection]
+	if matched < minMatched || sh.TotalMismatches() != 0 {
+		t.Errorf("%d walker calls matched the AST walker, %d mismatched (%v); want at least %d matched, none mismatched", matched, sh.TotalMismatches(), sh.Mismatches, minMatched)
+	}
 }
 
 // TestExprShadowBindingReplayOverBoundYamsqlCorpus plans the yamsql corpus as

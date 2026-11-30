@@ -11,13 +11,18 @@ import (
 	"time"
 
 	"fdb.dev/internal/relational/conformance/yamsql"
+	"fdb.dev/internal/relational/query/expr/exprshadow"
 	_ "fdb.dev/pkg/relational/sqldriver"
 	foundationdbtc "fdb.dev/pkg/testcontainers/foundationdb"
 )
 
 var clusterFilePath string
 
-func TestMain(m *testing.M) { os.Exit(runTests(m)) }
+// TestMain links the expr differential harness: every expression the corpus
+// plans is walked by the AST walker too, and the two walkers must agree.
+func TestMain(m *testing.M) {
+	os.Exit(exprshadow.Wrap("exprshadow_yamsql", 1, func() int { return runTests(m) }))
+}
 
 func runTests(m *testing.M) (code int) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)

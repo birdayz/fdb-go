@@ -18,6 +18,7 @@ import (
 	"fdb.dev/internal/testinstruments/querycensus"
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
+	"fdb.dev/internal/relational/query/expr/exprshadow"
 	_ "fdb.dev/pkg/relational/sqldriver"
 	foundationdbtc "fdb.dev/pkg/testcontainers/foundationdb"
 )
@@ -37,7 +38,12 @@ var clusterFilePath string
 // mechanism lives in
 // internal/recordlayer/query/plan/cascades/values/unresolved_reference_test.go.
 
-func Main(m *testing.M) { os.Exit(runTests(m)) }
+// Main is the TestMain of the SQL end-to-end suites. It links the expr
+// differential harness: every expression the suite plans is walked by the AST
+// walker too, and the two walkers must agree.
+func Main(m *testing.M) {
+	os.Exit(exprshadow.Wrap("exprshadow_sqltest", 0, func() int { return runTests(m) }))
+}
 
 func runTests(m *testing.M) (code int) {
 	checkRegistered()

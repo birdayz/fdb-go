@@ -29,6 +29,13 @@ func NewTokenOffsets(stream antlr.CharStream) *TokenOffsets {
 	return &TokenOffsets{text: stream.GetText(0, size-1), size: size}
 }
 
+// NewTokenOffsetsOfText returns the converter for a stream whose text and code
+// point count the caller already holds; it shares text, where NewTokenOffsets
+// copies it.
+func NewTokenOffsetsOfText(text string, size int) *TokenOffsets {
+	return &TokenOffsets{text: text, size: size}
+}
+
 // Text returns the stream's text, the string offsets are into.
 func (t *TokenOffsets) Text() string { return t.text }
 
