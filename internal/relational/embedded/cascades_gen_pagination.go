@@ -293,171 +293,12 @@ func (r *paginatingRows) fetchPage() error {
 	// transaction (Decision 3).
 	_, txErr := c.runPage(r.ctx, r.tx, r.options(), func(rctx *recordlayer.FDBRecordContext) (any, error) {
 		if attempts > 0 {
-			// Java's ThrottledRetryingIterator decreases work on every failed
-			// attempt. SQL pages use time rather than its scanned-row quota:
-			// reduce by 10%, retaining a positive budget and cleanup margin.
-			// A fast version clock can make FDB's MVCC window shorter than
-			// four wall-clock seconds. Retrying the same budget then repeats
-			// 1007 forever. Closure re-entry observes commit failures too,
-			// which happen outside this callback; it also conservatively
-			// reduces work for other retryable failures such as conflicts.
-			r.retryTimeLimit = max(time.Millisecond, r.pageTimeLimit()*9/10)
+			r.reduceRetryTimeLimit()
 		}
 		attempts++
-		// The driver budget governs an application's multi-statement explicit
-		// transaction. An internally owned auto-commit DML transaction may span
-		// pages, but its statement clock and FDB's own MVCC limit govern it; treating
-		// it as explicit makes a backend clock injection pre-empt setup/seed DML.
-		if r.tx != nil && !r.ownsTx {
-			if err := r.preflightTxBudget(rctx); err != nil {
-				return nil, err
-			}
-		}
-		r.buf = r.buf[:0]
-		r.bufPos = 0
-		r.execState.RestoreRecursionLevels(recursionAtPageStart)
-		// Fresh per-page scratch bookkeeping, for the same reason the recursion
-		// levels are restored above: this closure is the FDB retry loop's body
-		// and runs again from the UNCHANGED r.continuation after a retryable
-		// error, so a failed attempt's adoptions must not survive into its
-		// retry.
-		r.scratch.BeginPage()
-
-		// One store per subspace per transaction, reused by every page
-		// (RFC-198 Decision 10). In auto-commit a first page in the shared
-		// transaction reuses the store planning opened there
-		// (statement_read.go); any other page, its own transaction, builds a
-		// fresh one.
-		store, storeErr := c.storeIn(rctx, r.tx, r.ss)
-		if storeErr != nil {
-			return nil, storeErr
-		}
-		// The plan's index-state dependency is checked HERE, inside the page's
-		// own transaction and before any row is produced — Java's continuation
-		// plan constraint position (QueryPlan.java:667,726-735). Doing it per
-		// PAGE rather than once per statement is what makes a resumed page
-		// safe: an auto-commit statement's pages are separate transactions, so
-		// a transition between them would otherwise be invisible.
-		//
-		// Validated against the STORE's metadata, not the plan's: execution
-		// opens the store with the connection's current metadata, so this is
-		// where an index dropped or redefined since planning is observable.
-		//
-		// PeekIndexStates, the conflict-free read planning used: like Java's
-		// plan-constraint check (DatabaseObjectDependenciesPredicate.java:98),
-		// it adds no conflict. The scans this plan opens take a conflict key
-		// for each index they scan; an index the statement never touches can
-		// change state without aborting its transaction.
-		if stateErr := validatePlanIndexDependencies(
-			r.indexDependencies, store.GetRecordMetaData(), store.PeekIndexStates(),
-		); stateErr != nil {
-			return nil, stateErr
-		}
-
-		evalCtx := executor.EmptyEvaluationContext().
-			WithStatementTime(r.statementTime).
-			WithExecutionScratch(r.scratch)
-		if len(r.constants) != 0 {
-			evalCtx = evalCtx.WithConstants(queryConstantsAlias, r.constants)
-		}
-		// The statement-stable CURRENT_TIMESTAMP-family instant was stamped
-		// ONCE in Execute, from the session clock (Session.BeginStatement /
-		// StatementNow — the same authority the INSERT…VALUES fold reads),
-		// and is carried on paginatingRows: every row of every PAGE of the
-		// main plan AND of every subquery observes the same instant, per SQL.
-		// Never read the session clock here — lazy pages run after the
-		// driver call's deferred clock-restore.
-		// Compute the statement's execution props BEFORE evaluating scalar
-		// subqueries so the configured scan limits apply to them too
-		// (RFC-106a): an uncorrelated subquery must not scan past the statement
-		// cap while the outer plan would fail/paginate. (The statement timeout
-		// already reaches them via r.ctx.)
-		props := r.executeProps()
-		// RFC-211: charge this ATTEMPT's scan consumption to the statement's
-		// stats, as a DELTA rather than an absolute read.
-		//
-		// The delta is not defensive bookkeeping — the two lifetimes demand
-		// it. In auto-commit executeProps mints a fresh ScanLimiterState per
-		// call, so the entry counts are 0 and delta == absolute. Inside an
-		// explicit transaction it assigns the TRANSACTION-scoped state
-		// (RFC-198 Decision 5), which is cumulative across every page of every
-		// statement — reading the absolute counter per page there would
-		// re-charge all previous pages on each one.
-		//
-		// The defer is what makes the error path honest: it fires on EVERY
-		// exit from this attempt, including the 54F01 a scan limit raises and
-		// a retryable failure that discards the attempt. So a statement killed
-		// by EXECUTION_SCANNED_ROWS_LIMIT still reports what it consumed, and
-		// a retried page reports both attempts — the cluster served both. This
-		// is Java's guarantee too: the limiter object lives on the caller's
-		// ExecuteState and outlives ScanLimitReachedException, so
-		// getRecordsScanned() still reads after the trip (ExecuteState.java:114).
-		scanRecordsAtEntry := int64(props.ScanState.RecordsScanned())
-		scanBytesAtEntry := props.ScanState.BytesScanned()
-		defer func() {
-			r.execLog.addScanned(
-				int64(props.ScanState.RecordsScanned())-scanRecordsAtEntry,
-				props.ScanState.BytesScanned()-scanBytesAtEntry,
-			)
-		}()
-		if len(r.scalarSubqueries) > 0 {
-			scalarResults := make(map[values.CorrelationIdentifier]any, len(r.scalarSubqueries))
-			for _, ssq := range r.scalarSubqueries {
-				result, ssqErr := executor.EvaluateScalarSubquery(r.ctx, ssq.Plan, store, evalCtx, props)
-				if ssqErr != nil {
-					// Route the subquery error through the same translation as the
-					// outer plan so a subquery scan-limit/deadline hit surfaces as
-					// 54F01, not a raw *ScanLimitReachedError (RFC-106a).
-					return nil, translateExecErrorCtx(r.ctx, ssqErr)
-				}
-				scalarResults[ssq.Alias] = result
-			}
-			evalCtx = evalCtx.WithScalarSubqueries(scalarResults)
-		}
-		// Bound the MAIN plan's page to the remaining returned-row budget so a
-		// MAX_ROWS / SQL-LIMIT statement without a per-page scan limit does not
-		// materialize the entire underlying result into r.buf (RFC-106a).
-		// Applied ONLY here, not to the shared props the scalar subqueries use —
-		// a budget of 1 would otherwise cap a subquery at one row and defeat its
-		// >1-row cardinality check.
-		mainProps := props
-		if budget := r.pageRowBudget(); budget > 0 {
-			mainProps = props.WithReturnedRowLimit(budget)
-		}
-		cursor, execErr := executor.ExecutePlan(r.ctx, r.plan, store, evalCtx, r.continuation, mainProps)
-		if execErr != nil {
-			return nil, translateExecErrorCtx(r.ctx, execErr)
-		}
-
-		rs := resultset.NewRecordLayerResultSet(r.ctx, cursor, r.cols)
-		defer rs.Close()
-
-		for rs.Next() {
-			row, materializeErr := materializePageRow(rs, r.cols, r.isUpdate)
-			if materializeErr != nil {
-				return nil, materializeErr
-			}
-			r.buf = append(r.buf, row)
-		}
-		if err := rs.Err(); err != nil {
-			return nil, translateExecErrorCtx(r.ctx, err)
-		}
-
-		exhausted, contBytes, classifyErr := pageContinuationState(rs.GetContinuation(), rs.GetNoNextReason())
-		if classifyErr != nil {
-			return nil, classifyErr
-		}
-		// LIVENESS tripwire: a page that produced ZERO rows and did not
-		// advance its continuation would repeat forever — the per-page
-		// resume cost exceeded the page's own resource budget (e.g. a
-		// recursive DFS whose re-descent depth outweighs a tiny
-		// scanned-rows limit; the checkpoint stores pre-yield positions,
-		// so such a page cannot make progress). Correct-or-loud: surface
-		// the stall as the resource-limit error it is, never an infinite
-		// internal retry loop.
-		if len(r.buf) == 0 && !exhausted && contBytes != nil && bytes.Equal(contBytes, r.continuation) {
-			return nil, api.NewError(api.ErrCodeExecutionLimitReached,
-				"query cannot progress under the configured per-page resource limits (a page produced no rows and no continuation advance); raise the scan/row limits")
+		exhausted, contBytes, attemptErr := r.fetchPageAttempt(rctx, recursionAtPageStart)
+		if attemptErr != nil {
+			return nil, attemptErr
 		}
 		// Staged, NOT published: pageExhausted/pageCont are locals that the
 		// caller copies onto r only after the transaction succeeded. See the
@@ -469,6 +310,215 @@ func (r *paginatingRows) fetchPage() error {
 	// RFC-211: every closure entry past the first was a retry.
 	r.execLog.addRetries(attempts - 1)
 
+	return r.publishPage(txErr, pageExhausted, pageCont)
+}
+
+// reduceRetryTimeLimit shrinks the per-page time budget for the next attempt of
+// a page whose transaction closure is re-entered.
+func (r *paginatingRows) reduceRetryTimeLimit() {
+	// Java's ThrottledRetryingIterator decreases work on every failed
+	// attempt. SQL pages use time rather than its scanned-row quota:
+	// reduce by 10%, retaining a positive budget and cleanup margin.
+	// A fast version clock can make FDB's MVCC window shorter than
+	// four wall-clock seconds. Retrying the same budget then repeats
+	// 1007 forever. Closure re-entry observes commit failures too,
+	// which happen outside this callback; it also conservatively
+	// reduces work for other retryable failures such as conflicts.
+	r.retryTimeLimit = max(time.Millisecond, r.pageTimeLimit()*9/10)
+}
+
+// fetchPageAttempt is one execution of a page's transaction closure: it opens
+// the store, binds scalar subqueries, runs the plan's cursor and drains it into
+// r.buf. The page's outcome is returned for the caller to stage, never written
+// to r here.
+func (r *paginatingRows) fetchPageAttempt(rctx *recordlayer.FDBRecordContext, recursionAtPageStart map[any]int) (bool, []byte, error) {
+	store, beginErr := r.beginPageAttempt(rctx, recursionAtPageStart)
+	if beginErr != nil {
+		return false, nil, beginErr
+	}
+
+	evalCtx := executor.EmptyEvaluationContext().
+		WithStatementTime(r.statementTime).
+		WithExecutionScratch(r.scratch)
+	if len(r.constants) != 0 {
+		evalCtx = evalCtx.WithConstants(queryConstantsAlias, r.constants)
+	}
+	// The statement-stable CURRENT_TIMESTAMP-family instant was stamped
+	// ONCE in Execute, from the session clock (Session.BeginStatement /
+	// StatementNow — the same authority the INSERT…VALUES fold reads),
+	// and is carried on paginatingRows: every row of every PAGE of the
+	// main plan AND of every subquery observes the same instant, per SQL.
+	// Never read the session clock here — lazy pages run after the
+	// driver call's deferred clock-restore.
+	// Compute the statement's execution props BEFORE evaluating scalar
+	// subqueries so the configured scan limits apply to them too
+	// (RFC-106a): an uncorrelated subquery must not scan past the statement
+	// cap while the outer plan would fail/paginate. (The statement timeout
+	// already reaches them via r.ctx.)
+	props := r.executeProps()
+	// RFC-211: charge this ATTEMPT's scan consumption to the statement's
+	// stats, as a DELTA rather than an absolute read.
+	//
+	// The delta is not defensive bookkeeping — the two lifetimes demand
+	// it. In auto-commit executeProps mints a fresh ScanLimiterState per
+	// call, so the entry counts are 0 and delta == absolute. Inside an
+	// explicit transaction it assigns the TRANSACTION-scoped state
+	// (RFC-198 Decision 5), which is cumulative across every page of every
+	// statement — reading the absolute counter per page there would
+	// re-charge all previous pages on each one.
+	//
+	// The defer is what makes the error path honest: it fires on EVERY
+	// exit from this attempt, including the 54F01 a scan limit raises and
+	// a retryable failure that discards the attempt. So a statement killed
+	// by EXECUTION_SCANNED_ROWS_LIMIT still reports what it consumed, and
+	// a retried page reports both attempts — the cluster served both. This
+	// is Java's guarantee too: the limiter object lives on the caller's
+	// ExecuteState and outlives ScanLimitReachedException, so
+	// getRecordsScanned() still reads after the trip (ExecuteState.java:114).
+	scanRecordsAtEntry := int64(props.ScanState.RecordsScanned())
+	scanBytesAtEntry := props.ScanState.BytesScanned()
+	defer func() {
+		r.execLog.addScanned(
+			int64(props.ScanState.RecordsScanned())-scanRecordsAtEntry,
+			props.ScanState.BytesScanned()-scanBytesAtEntry,
+		)
+	}()
+	evalCtx, ssqErr := r.bindScalarSubqueries(store, evalCtx, props)
+	if ssqErr != nil {
+		return false, nil, ssqErr
+	}
+	// Bound the MAIN plan's page to the remaining returned-row budget so a
+	// MAX_ROWS / SQL-LIMIT statement without a per-page scan limit does not
+	// materialize the entire underlying result into r.buf (RFC-106a).
+	// Applied ONLY here, not to the shared props the scalar subqueries use —
+	// a budget of 1 would otherwise cap a subquery at one row and defeat its
+	// >1-row cardinality check.
+	mainProps := props
+	if budget := r.pageRowBudget(); budget > 0 {
+		mainProps = props.WithReturnedRowLimit(budget)
+	}
+	return r.drainPage(store, evalCtx, mainProps)
+}
+
+// beginPageAttempt resets the per-attempt state, enforces the transaction
+// budget, opens the store and validates the plan's index dependencies.
+func (r *paginatingRows) beginPageAttempt(rctx *recordlayer.FDBRecordContext, recursionAtPageStart map[any]int) (*recordlayer.FDBRecordStore, error) {
+	// The driver budget governs an application's multi-statement explicit
+	// transaction. An internally owned auto-commit DML transaction may span
+	// pages, but its statement clock and FDB's own MVCC limit govern it; treating
+	// it as explicit makes a backend clock injection pre-empt setup/seed DML.
+	if r.tx != nil && !r.ownsTx {
+		if err := r.preflightTxBudget(rctx); err != nil {
+			return nil, err
+		}
+	}
+	r.buf = r.buf[:0]
+	r.bufPos = 0
+	r.execState.RestoreRecursionLevels(recursionAtPageStart)
+	// Fresh per-page scratch bookkeeping, for the same reason the recursion
+	// levels are restored above: this closure is the FDB retry loop's body
+	// and runs again from the UNCHANGED r.continuation after a retryable
+	// error, so a failed attempt's adoptions must not survive into its
+	// retry.
+	r.scratch.BeginPage()
+
+	// One store per subspace per transaction, reused by every page
+	// (RFC-198 Decision 10). In auto-commit a first page in the shared
+	// transaction reuses the store planning opened there
+	// (statement_read.go); any other page, its own transaction, builds a
+	// fresh one.
+	store, storeErr := r.conn.storeIn(rctx, r.tx, r.ss)
+	if storeErr != nil {
+		return nil, storeErr
+	}
+	// The plan's index-state dependency is checked HERE, inside the page's
+	// own transaction and before any row is produced — Java's continuation
+	// plan constraint position (QueryPlan.java:667,726-735). Doing it per
+	// PAGE rather than once per statement is what makes a resumed page
+	// safe: an auto-commit statement's pages are separate transactions, so
+	// a transition between them would otherwise be invisible.
+	//
+	// Validated against the STORE's metadata, not the plan's: execution
+	// opens the store with the connection's current metadata, so this is
+	// where an index dropped or redefined since planning is observable.
+	//
+	// PeekIndexStates, the conflict-free read planning used: like Java's
+	// plan-constraint check (DatabaseObjectDependenciesPredicate.java:98),
+	// it adds no conflict. The scans this plan opens take a conflict key
+	// for each index they scan; an index the statement never touches can
+	// change state without aborting its transaction.
+	if stateErr := validatePlanIndexDependencies(
+		r.indexDependencies, store.GetRecordMetaData(), store.PeekIndexStates(),
+	); stateErr != nil {
+		return nil, stateErr
+	}
+	return store, nil
+}
+
+// bindScalarSubqueries evaluates the statement's scalar subqueries against the
+// page's store and binds their results into evalCtx.
+func (r *paginatingRows) bindScalarSubqueries(store *recordlayer.FDBRecordStore, evalCtx *executor.EvaluationContext, props recordlayer.ExecuteProperties) (*executor.EvaluationContext, error) {
+	if len(r.scalarSubqueries) > 0 {
+		scalarResults := make(map[values.CorrelationIdentifier]any, len(r.scalarSubqueries))
+		for _, ssq := range r.scalarSubqueries {
+			result, ssqErr := executor.EvaluateScalarSubquery(r.ctx, ssq.Plan, store, evalCtx, props)
+			if ssqErr != nil {
+				// Route the subquery error through the same translation as the
+				// outer plan so a subquery scan-limit/deadline hit surfaces as
+				// 54F01, not a raw *ScanLimitReachedError (RFC-106a).
+				return nil, translateExecErrorCtx(r.ctx, ssqErr)
+			}
+			scalarResults[ssq.Alias] = result
+		}
+		evalCtx = evalCtx.WithScalarSubqueries(scalarResults)
+	}
+	return evalCtx, nil
+}
+
+// drainPage executes the main plan, drains its cursor into r.buf and classifies
+// the page's terminal continuation.
+func (r *paginatingRows) drainPage(store *recordlayer.FDBRecordStore, evalCtx *executor.EvaluationContext, mainProps recordlayer.ExecuteProperties) (bool, []byte, error) {
+	cursor, execErr := executor.ExecutePlan(r.ctx, r.plan, store, evalCtx, r.continuation, mainProps)
+	if execErr != nil {
+		return false, nil, translateExecErrorCtx(r.ctx, execErr)
+	}
+
+	rs := resultset.NewRecordLayerResultSet(r.ctx, cursor, r.cols)
+	defer rs.Close()
+
+	for rs.Next() {
+		row, materializeErr := materializePageRow(rs, r.cols, r.isUpdate)
+		if materializeErr != nil {
+			return false, nil, materializeErr
+		}
+		r.buf = append(r.buf, row)
+	}
+	if err := rs.Err(); err != nil {
+		return false, nil, translateExecErrorCtx(r.ctx, err)
+	}
+
+	exhausted, contBytes, classifyErr := pageContinuationState(rs.GetContinuation(), rs.GetNoNextReason())
+	if classifyErr != nil {
+		return false, nil, classifyErr
+	}
+	// LIVENESS tripwire: a page that produced ZERO rows and did not
+	// advance its continuation would repeat forever — the per-page
+	// resume cost exceeded the page's own resource budget (e.g. a
+	// recursive DFS whose re-descent depth outweighs a tiny
+	// scanned-rows limit; the checkpoint stores pre-yield positions,
+	// so such a page cannot make progress). Correct-or-loud: surface
+	// the stall as the resource-limit error it is, never an infinite
+	// internal retry loop.
+	if len(r.buf) == 0 && !exhausted && contBytes != nil && bytes.Equal(contBytes, r.continuation) {
+		return false, nil, api.NewError(api.ErrCodeExecutionLimitReached,
+			"query cannot progress under the configured per-page resource limits (a page produced no rows and no continuation advance); raise the scan/row limits")
+	}
+	return exhausted, contBytes, nil
+}
+
+// publishPage settles a page after its transaction: on failure the buffered
+// rows are dropped, on success the result set's position advances.
+func (r *paginatingRows) publishPage(txErr error, pageExhausted bool, pageCont []byte) error {
 	if txErr != nil {
 		// The page did not happen, so its partial rows are not results. They are
 		// still sitting in r.buf with bufPos at 0, and nextRow SERVES THE BUFFER

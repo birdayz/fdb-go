@@ -21,6 +21,7 @@ import (
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/internal/relational/resultset"
 	"fdb.dev/internal/relational/rowstruct"
+	"fdb.dev/pkg/fdbgo/fdb/subspace"
 	"fdb.dev/pkg/fdbgo/fdb/tuple"
 	"fdb.dev/pkg/recordlayer"
 	"google.golang.org/protobuf/reflect/protoreflect"
@@ -126,18 +127,9 @@ func (p *cascadesPlan) Execute(ctx context.Context) (query.Result, error) {
 		return query.Result{}, ssErr
 	}
 
-	cols := resultColumns(p.physicalPlan)
-	if p.outputLabels != nil {
-		if len(p.outputLabels) != len(cols) {
-			return query.Result{}, api.NewErrorf(api.ErrCodeInternalError,
-				"result label width %d does not match physical row width %d", len(p.outputLabels), len(cols))
-		}
-		for i, label := range p.outputLabels {
-			if label == "" {
-				label = values.OrdinalFieldName(i)
-			}
-			cols[i].Label = label
-		}
+	cols, colsErr := p.labelledResultColumns()
+	if colsErr != nil {
+		return query.Result{}, colsErr
 	}
 
 	// RFC-211: start the execution-stats scope BEFORE the first page, so the
@@ -164,7 +156,73 @@ func (p *cascadesPlan) Execute(ctx context.Context) (query.Result, error) {
 	// No cursor persists across transactions — this matches Java's
 	// architecture.
 
-	pr := &paginatingRows{
+	pr := p.newPaginatingRows(ctx, cancel, ss, cols, execLog)
+
+	// SQL DML owns a single commit boundary, not one retrying transaction per
+	// page. The captured transaction and ownership are separate: a statement
+	// must never commit or abort an application's explicit transaction.
+	if pr.isUpdate && pr.tx == nil {
+		if err := c.beginOwnedTx(ctx, pr); err != nil {
+			return query.Result{}, err
+		}
+		defer pr.Close()
+		if err := c.ensureMetaData(ctx); err != nil {
+			pr.statsErr = err
+			return query.Result{}, err
+		}
+	}
+
+	// Eagerly fetch the first page so execution errors (type mismatches,
+	// plan failures) surface at QueryContext time, not during row iteration.
+	if err := pr.fetchPage(); err != nil {
+		// The statement is over and it FAILED; Close is the emission funnel,
+		// so the error has to reach it. A statement killed here by a scan
+		// limit still reports what it consumed — the counters were charged
+		// per attempt on the way out, not at a success-only checkpoint.
+		if pr.ownsTx && ctx.Err() != nil {
+			err = translateExecErrorCtx(ctx, ctx.Err())
+		}
+		pr.statsErr = err
+		pr.Close()
+		return query.Result{}, err
+	}
+
+	// DML (INSERT/UPDATE/DELETE) plans emit one row per affected record;
+	// the affected-row count is the JDBC update count, not a result set.
+	// Drain and count, matching Java's AbstractEmbeddedStatement.countUpdates.
+	// An owned transaction commits only after the complete drain succeeds.
+	if pr.isUpdate {
+		return finishDMLStatement(ctx, pr)
+	}
+
+	return query.Result{Rows: pr}, nil
+}
+
+// labelledResultColumns derives the result columns of the physical plan and
+// applies the SQL publication labels.
+func (p *cascadesPlan) labelledResultColumns() ([]resultset.ColumnDef, error) {
+	cols := resultColumns(p.physicalPlan)
+	if p.outputLabels != nil {
+		if len(p.outputLabels) != len(cols) {
+			return nil, api.NewErrorf(api.ErrCodeInternalError,
+				"result label width %d does not match physical row width %d", len(p.outputLabels), len(cols))
+		}
+		for i, label := range p.outputLabels {
+			if label == "" {
+				label = values.OrdinalFieldName(i)
+			}
+			cols[i].Label = label
+		}
+	}
+	return cols, nil
+}
+
+// newPaginatingRows builds the result set that pages through the plan; ctx is
+// the statement context (with the statement timeout applied) that cancel
+// belongs to.
+func (p *cascadesPlan) newPaginatingRows(ctx context.Context, cancel context.CancelFunc, ss subspace.Subspace, cols []resultset.ColumnDef, execLog *execLogScope) *paginatingRows {
+	c := p.conn
+	return &paginatingRows{
 		ctx:              ctx,
 		cancel:           cancel,
 		conn:             c,
@@ -218,75 +276,51 @@ func (p *cascadesPlan) Execute(ctx context.Context) (query.Result, error) {
 		// their lifetime.
 		scratch: executor.NewExecutionScratch(),
 	}
+}
 
-	// SQL DML owns a single commit boundary, not one retrying transaction per
-	// page. The captured transaction and ownership are separate: a statement
-	// must never commit or abort an application's explicit transaction.
-	if pr.isUpdate && pr.tx == nil {
-		tx, err := c.beginTransaction(ctx)
-		if err != nil {
-			pr.statsErr = err
-			pr.Close()
-			return query.Result{}, err
-		}
-		pr.tx, pr.ownsTx = tx, true
-		tx.bindContext(ctx)
-		defer pr.Close()
-		if err := c.ensureMetaData(ctx); err != nil {
-			pr.statsErr = err
-			return query.Result{}, err
-		}
+// beginOwnedTx opens the transaction an internally owned DML statement runs in
+// and binds it to ctx; on failure the statement's result set is already closed.
+func (c *EmbeddedConnection) beginOwnedTx(ctx context.Context, pr *paginatingRows) error {
+	tx, err := c.beginTransaction(ctx)
+	if err != nil {
+		pr.statsErr = err
+		pr.Close()
+		return err
 	}
+	pr.tx, pr.ownsTx = tx, true
+	tx.bindContext(ctx)
+	return nil
+}
 
-	// Eagerly fetch the first page so execution errors (type mismatches,
-	// plan failures) surface at QueryContext time, not during row iteration.
-	if err := pr.fetchPage(); err != nil {
-		// The statement is over and it FAILED; Close is the emission funnel,
-		// so the error has to reach it. A statement killed here by a scan
-		// limit still reports what it consumed — the counters were charged
-		// per attempt on the way out, not at a success-only checkpoint.
-		if pr.ownsTx && ctx.Err() != nil {
+// finishDMLStatement drains an INSERT/UPDATE/DELETE result set and publishes its
+// affected-row count.
+func finishDMLStatement(ctx context.Context, pr *paginatingRows) (query.Result, error) {
+	n, err := pr.countAll()
+	if pr.ownsTx {
+		pr.tx.detachContext() // a dispatched commit's outcome must not become ctx's error
+		if err != nil && ctx.Err() != nil {
 			err = translateExecErrorCtx(ctx, ctx.Err())
 		}
-		pr.statsErr = err
-		pr.Close()
+		if err == nil {
+			if ctx.Err() != nil {
+				err = translateExecErrorCtx(ctx, ctx.Err())
+			} else {
+				// Cancellation cannot cancel a dispatched commit: its actual
+				// result decides success/failure/ambiguity, not ctx.Err().
+				err = pr.tx.Commit()
+			}
+		}
+	}
+	// A failed statement cannot publish a successful affected-row count.
+	if err == nil {
+		pr.execLog.setRows(0, n)
+	}
+	pr.statsErr = err
+	pr.Close()
+	if err != nil {
 		return query.Result{}, err
 	}
-
-	// DML (INSERT/UPDATE/DELETE) plans emit one row per affected record;
-	// the affected-row count is the JDBC update count, not a result set.
-	// Drain and count, matching Java's AbstractEmbeddedStatement.countUpdates.
-	// An owned transaction commits only after the complete drain succeeds.
-	if pr.isUpdate {
-		n, err := pr.countAll()
-		if pr.ownsTx {
-			pr.tx.detachContext() // a dispatched commit's outcome must not become ctx's error
-			if err != nil && ctx.Err() != nil {
-				err = translateExecErrorCtx(ctx, ctx.Err())
-			}
-			if err == nil {
-				if ctx.Err() != nil {
-					err = translateExecErrorCtx(ctx, ctx.Err())
-				} else {
-					// Cancellation cannot cancel a dispatched commit: its actual
-					// result decides success/failure/ambiguity, not ctx.Err().
-					err = pr.tx.Commit()
-				}
-			}
-		}
-		// A failed statement cannot publish a successful affected-row count.
-		if err == nil {
-			pr.execLog.setRows(0, n)
-		}
-		pr.statsErr = err
-		pr.Close()
-		if err != nil {
-			return query.Result{}, err
-		}
-		return query.Result{RowsAffected: n}, nil
-	}
-
-	return query.Result{Rows: pr}, nil
+	return query.Result{RowsAffected: n}, nil
 }
 
 // materializeDriverValue converts the neutral in-engine representation of a

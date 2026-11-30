@@ -12,6 +12,7 @@ import (
 	"context"
 
 	cascades "fdb.dev/internal/recordlayer/query/plan/cascades"
+	"fdb.dev/internal/recordlayer/query/plan/cascades/expressions"
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
 	"fdb.dev/internal/recordlayer/query/plan/plans"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
@@ -146,6 +147,112 @@ func (g *cascadesGenerator) planSelectCascades(ctx context.Context, q antlrgen.I
 	}
 	defer func() { ls.finish(err) }()
 
+	popts, optsErr := g.selectPlannerOptions(ctx, md, so)
+	if optsErr != nil {
+		return nil, optsErr
+	}
+	// Plan-cache key parts: a VERBATIM schema+version+planner-options scope
+	// (case-sensitive) and the token-rendered query text.
+	bindings, releaseBindings, bindErr := normalizeQueryBindingsWith(q, md, g.programs)
+	if bindErr != nil {
+		return nil, bindErr
+	}
+	defer releaseBindings()
+	planKey, cacheable := g.planCacheKey(md, popts, bindings.text)
+	cacheTemplate := g.sessionTemplate()
+	cache := g.cache
+	if so.noCache || !cacheable {
+		cache = nil
+	}
+
+	if cache != nil {
+		if cached, ok := cache.lookup(cacheTemplate, planKey, bindings); ok {
+			ls.setPlan(cached.plan)
+			ls.setCache(PlanCacheHit)
+			return g.cachedSelectPlan(q, md, so, bindings, cached), nil
+		}
+	}
+
+	logicalOp, outputLabels, buildErr := g.buildSelectLogicalPlan(q, md)
+	if buildErr != nil {
+		return nil, buildErr
+	}
+
+	ref, scalarSubqueryPlans, translateErr := translateSelectToCascades(logicalOp, md)
+	if translateErr != nil {
+		return nil, translateErr
+	}
+
+	physPlan, scalarSubs, physErr := g.planSelectPhysical(ctx, md, popts, ref, scalarSubqueryPlans)
+	if physErr != nil {
+		return nil, physErr
+	}
+
+	ls.setPlan(physPlan)
+	// LIMIT/OFFSET queries are cacheable: the limit is now carried by the
+	// RecordQueryLimitPlan operator inside the cached physical plan (RFC-128),
+	// not applied post-execution, so the cached plan is complete.
+	if cache != nil {
+		ls.setCache(PlanCacheMiss)
+		cache.store(cacheTemplate, planKey, bindings, &planCacheEntry{plan: physPlan, scalarSubs: scalarSubs, outputLabels: outputLabels})
+	} else {
+		ls.setCache(PlanCacheSkip)
+	}
+	return g.newSelectPlan(q, md, so, bindings, outputLabels, physPlan, scalarSubs), nil
+}
+
+// cachedSelectPlan wraps a plan-cache hit in the executable plan.
+func (g *cascadesGenerator) cachedSelectPlan(q antlrgen.IQueryContext, md *recordlayer.RecordMetaData, so statementOptions, bindings queryBindings, cached *planCacheEntry) *cascadesPlan {
+	cachedPlan, cachedSubs, cachedLabels := cached.plan, cached.scalarSubs, cached.outputLabels
+	return &cascadesPlan{
+		snapshot:         so.snapshot,
+		conn:             g.c,
+		md:               md,
+		physicalPlan:     cachedPlan,
+		explain:          cachedPlan.Explain(),
+		scalarSubqueries: cachedSubs,
+		constants:        bindings.constants,
+		outputLabels:     cachedLabels,
+		sql:              g.c.execLogSQL(q),
+		// Dependencies are a function of the PLAN, so a cache hit derives
+		// them from the cached plan rather than carrying anything in the
+		// cache entry. A cached plan gets the same guarantee as a freshly
+		// planned one, which is what the cache exists to be transparent
+		// about.
+		indexDependencies: collectPlanIndexDependencies(md, cachedPlan, cachedSubs),
+	}
+}
+
+// newSelectPlan wraps a freshly planned physical plan in the executable plan.
+func (g *cascadesGenerator) newSelectPlan(q antlrgen.IQueryContext, md *recordlayer.RecordMetaData, so statementOptions, bindings queryBindings, outputLabels []string, physPlan plans.RecordQueryPlan, scalarSubs []PlannedScalarSubquery) *cascadesPlan {
+	return &cascadesPlan{
+		snapshot:         so.snapshot,
+		conn:             g.c,
+		md:               md,
+		physicalPlan:     physPlan,
+		explain:          physPlan.Explain(),
+		scalarSubqueries: scalarSubs,
+		constants:        bindings.constants,
+		outputLabels:     outputLabels,
+		sql:              g.c.execLogSQL(q),
+		// The fourth argument is the PROOF-ONLY dependency set: indexes whose
+		// metadata property licensed a transformation without the index being
+		// scanned. It is nil because no rule currently produces one — the only
+		// such proof this engine had, a secondary UNIQUE index licensing a
+		// DISTINCT elision, is declined outright today
+		// (rule_implement_distinct_final.go), and every other consumer of an
+		// index property reads it FOR the index plan it is building, which the
+		// leaf walk already collects. The seam is real and unit-tested rather
+		// than notional: whoever lifts that decline records the proving index
+		// here, and TestDistinctFinal_SecondaryUniqueIndexIsNeverAnEliminationProof
+		// is what fails if they lift it without doing so.
+		indexDependencies: collectPlanIndexDependencies(md, physPlan, scalarSubs),
+	}
+}
+
+// selectPlannerOptions derives the planner options for a SELECT, including the
+// readable-index view from one index-state snapshot.
+func (g *cascadesGenerator) selectPlannerOptions(ctx context.Context, md *recordlayer.RecordMetaData, so statementOptions) (plannerOptions, error) {
 	popts := plannerOptionsFrom(g.c.Options())
 	// ONE index-state read serves both the readable-index VIEW and the plan's
 	// index DEPENDENCIES, and it is taken before the cache key is built.
@@ -171,7 +278,7 @@ func (g *cascadesGenerator) planSelectCascades(ctx context.Context, q antlrgen.I
 	// fetchIndexStateSnapshot.
 	indexStateSnapshot, stateErr := g.fetchIndexStateSnapshot(ctx, md)
 	if stateErr != nil {
-		return nil, stateErr
+		return plannerOptions{}, stateErr
 	}
 	popts.config.ReadableIndexes = readableIndexesFrom(md, indexStateSnapshot)
 	if g.c.offlineAllIndexesReadable {
@@ -186,48 +293,15 @@ func (g *cascadesGenerator) planSelectCascades(ctx context.Context, q antlrgen.I
 	// value can move between pages and be emitted twice. See
 	// PlannerConfiguration.SingleReadVersion.
 	popts.config.SingleReadVersion = g.c.activeTx != nil
-	// Plan-cache key parts: a VERBATIM schema+version+planner-options scope
-	// (case-sensitive) and the token-rendered query text.
 	if so.rightDeep {
 		popts.config.ShouldJoinRightDeep = true
 	}
-	bindings, releaseBindings, bindErr := normalizeQueryBindingsWith(q, md, g.programs)
-	if bindErr != nil {
-		return nil, bindErr
-	}
-	defer releaseBindings()
-	planKey, cacheable := g.planCacheKey(md, popts, bindings.text)
-	cacheTemplate := g.sessionTemplate()
-	cache := g.cache
-	if so.noCache || !cacheable {
-		cache = nil
-	}
+	return popts, nil
+}
 
-	if cache != nil {
-		if cached, ok := cache.lookup(cacheTemplate, planKey, bindings); ok {
-			cachedPlan, cachedSubs, cachedLabels := cached.plan, cached.scalarSubs, cached.outputLabels
-			ls.setPlan(cachedPlan)
-			ls.setCache(PlanCacheHit)
-			return &cascadesPlan{
-				snapshot:         so.snapshot,
-				conn:             g.c,
-				md:               md,
-				physicalPlan:     cachedPlan,
-				explain:          cachedPlan.Explain(),
-				scalarSubqueries: cachedSubs,
-				constants:        bindings.constants,
-				outputLabels:     cachedLabels,
-				sql:              g.c.execLogSQL(q),
-				// Dependencies are a function of the PLAN, so a cache hit derives
-				// them from the cached plan rather than carrying anything in the
-				// cache entry. A cached plan gets the same guarantee as a freshly
-				// planned one, which is what the cache exists to be transparent
-				// about.
-				indexDependencies: collectPlanIndexDependencies(md, cachedPlan, cachedSubs),
-			}, nil
-		}
-	}
-
+// buildSelectLogicalPlan builds the SELECT's logical plan and runs the
+// pre-translation safety guards; outputLabels is its SQL publication contract.
+func (g *cascadesGenerator) buildSelectLogicalPlan(q antlrgen.IQueryContext, md *recordlayer.RecordMetaData) (logical.LogicalOperator, []string, error) {
 	// A windowed aggregate (`SUM(v) OVER (PARTITION BY g)`) is not supported. The
 	// aggregate planner ignores the OVER clause and computes a bare aggregate,
 	// which silently returns WRONG results, so reject it up front — a true
@@ -235,7 +309,7 @@ func (g *cascadesGenerator) planSelectCascades(ctx context.Context, q antlrgen.I
 	// on the parse tree because the OVER clause is dropped during lowering, so the
 	// logical plan provably cannot carry it (mirrors findAggregateInTree).
 	if err := rejectWindowedAggregate(q); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	visitor := NewPlanVisitorWithTemplate(md, g.sessionTemplate())
@@ -244,33 +318,33 @@ func (g *cascadesGenerator) planSelectCascades(ctx context.Context, q antlrgen.I
 		buildErr = rejectArrayAggOrderBy(q)
 	}
 	if buildErr != nil {
-		return nil, buildErr
+		return nil, nil, buildErr
 	}
 	if logicalOp == nil {
-		return nil, api.NewError(api.ErrCodeUnsupportedQuery, plannerUnableToPlanMessage)
+		return nil, nil, api.NewError(api.ErrCodeUnsupportedQuery, plannerUnableToPlanMessage)
 	}
 	if fn := query.FindUnsupportedFunction(logicalOp); fn != "" {
-		return nil, api.NewError(api.ErrCodeUnsupportedQuery,
+		return nil, nil, api.NewError(api.ErrCodeUnsupportedQuery,
 			"Unsupported operator "+fn)
 	}
 
 	if err := runFromResolutionPostPasses(logicalOp, g.sessionTemplate(), md, g.c.cachedMetaData()); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	outputLabels, labelErr := query.ExactLogicalOutputLabels(logicalOp, md, nil)
 	if labelErr != nil {
-		return nil, api.NewErrorf(api.ErrCodeUnsupportedQuery,
+		return nil, nil, api.NewErrorf(api.ErrCodeUnsupportedQuery,
 			"query has no exact output-label contract: %v", labelErr)
 	}
 
 	if msg := findDistinctAggregate(logicalOp); msg != "" {
 		// Java rejects DISTINCT aggregates with UNSUPPORTED_QUERY (0AF00) in
 		// ExpressionVisitor.visitAggregateWindowedFunction; match that SQLSTATE.
-		return nil, api.NewError(api.ErrCodeUnsupportedQuery, msg)
+		return nil, nil, api.NewError(api.ErrCodeUnsupportedQuery, msg)
 	}
 
 	if msg := findFullOuterWithExists(logicalOp); msg != "" {
-		return nil, api.NewError(api.ErrCodeUnsupportedOperation, msg)
+		return nil, nil, api.NewError(api.ErrCodeUnsupportedOperation, msg)
 	}
 
 	// RFC-141 §8 safety guard (logical half): a projected EXISTS in a shape the
@@ -279,26 +353,31 @@ func (g *cascadesGenerator) planSelectCascades(ctx context.Context, q antlrgen.I
 	// the post-translation guard below cannot see a value that no longer exists,
 	// so catch it here.
 	if msg := findUnfoldableProjectedExists(logicalOp); msg != "" {
-		return nil, api.NewError(api.ErrCodeUnsupportedQuery, msg)
+		return nil, nil, api.NewError(api.ErrCodeUnsupportedQuery, msg)
 	}
 
 	// Point-of-truth CTE alias arity over the WHOLE built tree — covers
 	// unused CTEs (whose bodies the translator registers lazily and never
 	// descends into) and CTEs nested inside another CTE's body.
 	if arityErr := query.ValidateCTEAliasArities(logicalOp); arityErr != nil {
-		return nil, arityErr
+		return nil, nil, arityErr
 	}
+	return logicalOp, outputLabels, nil
+}
 
+// translateSelectToCascades translates the logical plan and runs the EXISTS
+// safety guards over the translated reference.
+func translateSelectToCascades(logicalOp logical.LogicalOperator, md *recordlayer.RecordMetaData) (*expressions.Reference, []query.ScalarSubqueryPlan, error) {
 	ref, scalarSubqueryPlans, translateErr := query.TranslateToCascadesWithError(logicalOp, md)
 	if translateErr != nil {
 		// A translation error carrying a specific SQL error code (RFC-142:
 		// AT-ordinality on a non-array source → WRONG_OBJECT_TYPE) takes
 		// precedence over the generic "could not plan" so the user sees the
 		// faithful diagnostic.
-		return nil, translateErr
+		return nil, nil, translateErr
 	}
 	if ref == nil {
-		return nil, api.NewError(api.ErrCodeUnsupportedQuery, plannerUnableToPlanMessage)
+		return nil, nil, api.NewError(api.ErrCodeUnsupportedQuery, plannerUnableToPlanMessage)
 	}
 
 	// RFC-141 §8 safety guard: a projected ExistsValue is correct ONLY when it is
@@ -309,7 +388,7 @@ func (g *cascadesGenerator) planSelectCascades(ctx context.Context, q antlrgen.I
 	// where its binding is dead — ExistsValue.Evaluate would silently return
 	// false for every row. Reject such a plan cleanly rather than ship wrong rows.
 	if existsErr := query.CheckProjectedExistsFolded(ref); existsErr != nil {
-		return nil, api.NewError(api.ErrCodeUnsupportedQuery, existsErr.Error())
+		return nil, nil, api.NewError(api.ErrCodeUnsupportedQuery, existsErr.Error())
 	}
 
 	// RFC-141 R4 convergence backstop (P1a): a WHERE existential
@@ -320,9 +399,14 @@ func (g *cascadesGenerator) planSelectCascades(ctx context.Context, q antlrgen.I
 	// and every outer row silently passes. Detect any such buried existential
 	// structurally and reject cleanly rather than mis-evaluate it.
 	if buriedErr := query.CheckBuriedExistentialPredicate(ref); buriedErr != nil {
-		return nil, api.NewError(api.ErrCodeUnsupportedQuery, buriedErr.Error())
+		return nil, nil, api.NewError(api.ErrCodeUnsupportedQuery, buriedErr.Error())
 	}
+	return ref, scalarSubqueryPlans, nil
+}
 
+// planSelectPhysical plans the translated reference into its physical plan and
+// plans the statement's scalar subqueries.
+func (g *cascadesGenerator) planSelectPhysical(ctx context.Context, md *recordlayer.RecordMetaData, popts plannerOptions, ref *expressions.Reference, scalarSubqueryPlans []query.ScalarSubqueryPlan) (plans.RecordQueryPlan, []PlannedScalarSubquery, error) {
 	// COLLECTED statistics (RFC-236) take precedence when the connection opted in
 	// and every gate passes; otherwise the legacy record-count-key source, which
 	// is inert for SQL-created schemas since RFC-204 removed that key. Both are
@@ -339,10 +423,10 @@ func (g *cascadesGenerator) planSelectCascades(ctx context.Context, q antlrgen.I
 
 	bestExpr, _, planErr := planner.PlanWithContext(ctx, ref)
 	if planErr != nil {
-		return nil, translatePlannerError(planErr, plannerUnableToPlanMessage)
+		return nil, nil, translatePlannerError(planErr, plannerUnableToPlanMessage)
 	}
 	if bestExpr == nil {
-		return nil, api.NewError(api.ErrCodeUnsupportedQuery, plannerUnableToPlanMessage)
+		return nil, nil, api.NewError(api.ErrCodeUnsupportedQuery, plannerUnableToPlanMessage)
 	}
 
 	type planExtractor interface {
@@ -350,66 +434,33 @@ func (g *cascadesGenerator) planSelectCascades(ctx context.Context, q antlrgen.I
 	}
 	ph, ok := bestExpr.(planExtractor)
 	if !ok {
-		return nil, api.NewError(api.ErrCodeUnsupportedQuery, plannerUnableToPlanMessage)
+		return nil, nil, api.NewError(api.ErrCodeUnsupportedQuery, plannerUnableToPlanMessage)
 	}
 	physPlan := ph.GetRecordQueryPlan()
 	if physPlan == nil {
-		return nil, api.NewError(api.ErrCodeUnsupportedQuery, plannerUnableToPlanMessage)
+		return nil, nil, api.NewError(api.ErrCodeUnsupportedQuery, plannerUnableToPlanMessage)
 	}
 	// RFC-164 WS-2: structural plan invariants on the PRODUCTION path — a relink
 	// that dropped a child fails loudly here rather than executing to wrong/zero
 	// rows (the IN-LIMIT symptom).
 	if err := cascades.ValidatePlanInvariants(physPlan); err != nil {
-		return nil, api.NewError(api.ErrCodeInternalError, "malformed query plan: "+err.Error())
+		return nil, nil, api.NewError(api.ErrCodeInternalError, "malformed query plan: "+err.Error())
 	}
 	// RFC-204 §4.5.1: bake one type repository into the plan's record
 	// constructors. This is the plan-cache MISS path — the hit path above
 	// returns the same plan pointer to concurrent executions, so this is the
 	// only point at which stamping is not a data race.
 	if err := plans.FinalizePlan(physPlan); err != nil {
-		return nil, api.NewError(api.ErrCodeInternalError, "result descriptor: "+err.Error())
+		return nil, nil, api.NewError(api.ErrCodeInternalError, "result descriptor: "+err.Error())
 	}
 	// Plan scalar subqueries independently through the Cascades pipeline
 	// (planScalarSubqueryPlans — the one planning path, shared with the
 	// plan harness).
 	scalarSubs, subErr := planScalarSubqueryPlans(ctx, scalarSubqueryPlans, md, stats, popts)
 	if subErr != nil {
-		return nil, subErr
+		return nil, nil, subErr
 	}
-
-	ls.setPlan(physPlan)
-	// LIMIT/OFFSET queries are cacheable: the limit is now carried by the
-	// RecordQueryLimitPlan operator inside the cached physical plan (RFC-128),
-	// not applied post-execution, so the cached plan is complete.
-	if cache != nil {
-		ls.setCache(PlanCacheMiss)
-		cache.store(cacheTemplate, planKey, bindings, &planCacheEntry{plan: physPlan, scalarSubs: scalarSubs, outputLabels: outputLabels})
-	} else {
-		ls.setCache(PlanCacheSkip)
-	}
-	return &cascadesPlan{
-		snapshot:         so.snapshot,
-		conn:             g.c,
-		md:               md,
-		physicalPlan:     physPlan,
-		explain:          physPlan.Explain(),
-		scalarSubqueries: scalarSubs,
-		constants:        bindings.constants,
-		outputLabels:     outputLabels,
-		sql:              g.c.execLogSQL(q),
-		// The fourth argument is the PROOF-ONLY dependency set: indexes whose
-		// metadata property licensed a transformation without the index being
-		// scanned. It is nil because no rule currently produces one — the only
-		// such proof this engine had, a secondary UNIQUE index licensing a
-		// DISTINCT elision, is declined outright today
-		// (rule_implement_distinct_final.go), and every other consumer of an
-		// index property reads it FOR the index plan it is building, which the
-		// leaf walk already collects. The seam is real and unit-tested rather
-		// than notional: whoever lifts that decline records the proving index
-		// here, and TestDistinctFinal_SecondaryUniqueIndexIsNeverAnEliminationProof
-		// is what fails if they lift it without doing so.
-		indexDependencies: collectPlanIndexDependencies(md, physPlan, scalarSubs),
-	}, nil
+	return physPlan, scalarSubs, nil
 }
 
 func findDistinctAggregate(op logical.LogicalOperator) string {

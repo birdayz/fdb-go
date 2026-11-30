@@ -45,6 +45,30 @@ func translateExecError(err error) error {
 	if err == nil {
 		return nil
 	}
+	if translated := translateExecLimitError(err); translated != nil {
+		return translated
+	}
+	if translated := translateExecValueError(err); translated != nil {
+		return translated
+	}
+	// Java's RecordCoreException from checkValidRange: XXXXX, its message once.
+	var rangeErr *values.RangeBoundsError
+	if errors.As(err, &rangeErr) {
+		return api.WrapStatedError(api.ErrCodeUnknown, rangeErr.Message, err)
+	}
+	// FDB tail: page ≥ 2 errors reach the application through THIS function,
+	// not through the QueryContext/ExecContext translateFDBError wrap (which
+	// only sees the eagerly-fetched first page). An in-transaction page fetch
+	// has no DB.Run retry loop to absorb FDB codes, so 1020/1007/1025/1021
+	// would otherwise escape raw (RFC-198 criterion 9). translateFDBError is
+	// idempotent on *api.Error, so double translation is harmless.
+	return translateFDBError(err)
+}
+
+// translateExecLimitError maps the executor's type-mismatch, resource-limit and
+// unsupported-shape errors; nil when err is none of them. Its arms run before
+// translateExecValueError's.
+func translateExecLimitError(err error) error {
 	var typeMismatch *predicates.TypeMismatchError
 	if errors.As(err, &typeMismatch) {
 		return api.NewError(api.ErrCodeDatatypeMismatch,
@@ -106,6 +130,12 @@ func translateExecError(err error) error {
 	if errors.As(err, &filteredIndexPlan) {
 		return api.NewError(api.ErrCodeUnsupportedQuery, filteredIndexPlan.Error())
 	}
+	return nil
+}
+
+// translateExecValueError maps the value layer's and executor's value, cast,
+// arithmetic and execution errors; nil when err is none of them.
+func translateExecValueError(err error) error {
 	var rangeOverflow *executor.NumericRangeOverflowError
 	if errors.As(err, &rangeOverflow) {
 		return api.NewError(api.ErrCodeNumericValueOutOfRange, rangeOverflow.Error())
@@ -165,18 +195,7 @@ func translateExecError(err error) error {
 	if errors.As(err, &execErr) {
 		return api.NewError(executionErrorCode(execErr.Kind), execErr.Message)
 	}
-	// Java's RecordCoreException from checkValidRange: XXXXX, its message once.
-	var rangeErr *values.RangeBoundsError
-	if errors.As(err, &rangeErr) {
-		return api.WrapStatedError(api.ErrCodeUnknown, rangeErr.Message, err)
-	}
-	// FDB tail: page ≥ 2 errors reach the application through THIS function,
-	// not through the QueryContext/ExecContext translateFDBError wrap (which
-	// only sees the eagerly-fetched first page). An in-transaction page fetch
-	// has no DB.Run retry loop to absorb FDB codes, so 1020/1007/1025/1021
-	// would otherwise escape raw (RFC-198 criterion 9). translateFDBError is
-	// idempotent on *api.Error, so double translation is harmless.
-	return translateFDBError(err)
+	return nil
 }
 
 // executionErrorCode is an executor failure kind's SQLSTATE.
