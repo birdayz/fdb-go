@@ -1,0 +1,1137 @@
+SELECT * FROM t_rd WHERE (((s IS NOT NULL) AND (a=8) AND (e BETWEEN 3.0 AND 4.0)) OR ((d IN (2,5)) AND (COALESCE(a,8)<5))) AND EXISTS (SELECT 1 FROM t_rd AS r WHERE r.c<t_rd.c) ORDER BY c DESC NULLS FIRST,id
+----8<----
+CREATE SCHEMA TEMPLATE sw
+		create table docs(zone string, id bigint, t bigint, embedding vector(3, double), primary key (zone, id))
+		create view docsView as select embedding, zone, id from docs qualify row_number() over (partition by zone order by t) <= 2
+		create vector index docsIdx using hnsw on docsView(embedding) partition by(zone) options (metric = euclidean_metric)
+----8<----
+WITH "V" AS (SELECT "BID" AS "X" FROM LB) SELECT (WITH "V" AS (SELECT LB."BID" AS "X", LB."K" AS "X" FROM "V" LEFT JOIN LB ON "V"."X" = LB."BID") SELECT COUNT(*) FROM "V" WHERE "X" = 1) FROM LB LIMIT 1
+----8<----
+INSERT INTO T (id, name, doubled) VALUES
+		(1, 'alpha', 5 + 5),
+		(2, 'beta', 20 * 2),
+		(3, 'ab', CASE WHEN 1 < 2 THEN 42 ELSE 0 END)
+----8<----
+SELECT CAST(x AS STRING) FROM (SELECT CAST([1.0E20, NULL, -1.0E20] AS BIGINT ARRAY) AS a FROM cast_values WHERE id = 1) q, q.a x
+----8<----
+SELECT g, COUNT(*), SUM(v) FROM t WHERE v > 10 GROUP BY g HAVING COUNT(*) >= 2 ORDER BY SUM(v) DESC LIMIT 2 OFFSET 1
+----8<----
+SELECT [a.w], [b.v] FROM VALUES (STRUCT foo (1 AS p)) AS a(w(x)), VALUES (STRUCT foo (2 AS p, 3 AS q)) AS b(v(y, z))
+----8<----
+WITH RECURSIVE r AS (SELECT 0 AS x FROM adj WHERE me = 1 UNION ALL SELECT CAST(NULL AS INTEGER) AS x FROM r WHERE x = 0) SELECT x FROM r WHERE x IS NULL
+----8<----
+SELECT e.name, d.name,
+				CASE WHEN e.salary >= 100 THEN 'senior' ELSE 'junior' END AS level
+			FROM jwwc_emp e JOIN jwwc_dept d ON e.dept_id = d.id
+			WHERE d.name = 'eng'
+			ORDER BY e.salary DESC
+----8<----
+UPDATE t SET g = (CAST(3.0E38 AS FLOAT) * CAST(10.0 AS FLOAT)) + (CAST(3.0E38 AS FLOAT) * CAST(-10.0 AS FLOAT)) WHERE id = 70
+----8<----
+CREATE DATABASE /FRL/fdbnames;
+
+CREATE SCHEMA TEMPLATE fdbnames_tpl
+CREATE TABLE "MY$TABLE" (
+  id BIGINT,
+  "COL$X" STRING,
+  PRIMARY KEY ("COL$X")
+);
+
+CREATE SCHEMA /FRL/fdbnames/main WITH TEMPLATE fdbnames_tpl;
+----8<----
+SELECT h.id, x.v, y.w FROM H h, X x, Y y WHERE h.id = x.hid AND h.id = y.hid
+----8<----
+SELECT id FROM v QUALIFY ROW_NUMBER() OVER (ORDER BY euclidean_distance(emb, CAST([0.9, 0.1, 0.0] AS VECTOR(3, FLOAT))) DESC OPTIONS EF_SEARCH = 1, EF_SEARCH = 1) <= 3
+----8<----
+SELECT a, b, a+b, MAX(c), MIN(c), COUNT(c), AVG(c) FROM t GROUP BY a, b ORDER BY a, b
+----8<----
+EXPLAIN SELECT id FROM T WHERE COALESCE(NOT CAST(NULL AS BOOLEAN), TRUE, 1 / 0 = 1)
+----8<----
+WITH c AS (SELECT id, status, priority FROM T)
+		SELECT id FROM c WHERE CASE WHEN status = 'open' THEN priority < 3 ELSE priority > 50 END
+		ORDER BY id ASC
+----8<----
+SELECT "O"."ID" FROM ST AS "O" WHERE NOT EXISTS (SELECT 1 FROM MA AS "A" LEFT JOIN ST AS "B" ON "B"."C" = "O"."C" AND "B"."ID" = "A"."ID" - 10 WHERE "B"."ID" IS NULL AND "A"."ID" = 11)
+----8<----
+SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS AS c WHERE c.COLUMN_NAME = 'ID' AND CAST(c.ORDINAL_POSITION AS DOUBLE) = 1.0
+----8<----
+SELECT B64'YWJj' FROM Item WHERE item_id = 1 OPTIONS (LOG QUERY, ISOLATION LEVEL SNAPSHOT)
+----8<----
+SELECT "X", COUNT(*) FROM A FULL OUTER JOIN B ON A."AID" = B."BID", A."ARR" AS "X" WHERE A."K" > (SELECT MAX("M") FROM C) GROUP BY "X"
+----8<----
+CREATE SCHEMA TEMPLATE array_params_tpl
+		CREATE TABLE a (pk BIGINT, bigint_array BIGINT ARRAY, integer_array INTEGER ARRAY,
+			double_array DOUBLE ARRAY, float_array FLOAT ARRAY, string_array STRING ARRAY,
+			boolean_array BOOLEAN ARRAY, bytes_array BYTES ARRAY, PRIMARY KEY (pk))
+----8<----
+SELECT YEAR(d), MONTH(d), DAY(d) FROM Events WHERE id = 1
+----8<----
+SELECT id FROM q WHERE EXISTS (SELECT x.k FROM q.bs AS b AT o, (SELECT h.id FROM h WHERE h.f = b.k + 8) AS d, (SELECT q.bs AS arr FROM h WHERE h.id = d.id) AS e, e.arr AS x AT p WHERE p = d.id AND o = 2 AND x.k = b.k - 1)
+----8<----
+SELECT a.id, c.id FROM a JOIN c ON CASE WHEN a.x > 6 THEN c.y ELSE c.lo END = c.lo
+----8<----
+SELECT name,
+			COALESCE((SELECT status FROM orders o WHERE o.customer_id = c.id ORDER BY o.id ASC LIMIT 1), 'none')
+			FROM customers c ORDER BY name
+----8<----
+INSERT INTO D VALUES (1, CAST('2024-01-01' AS DATE), CAST('2024-01-01 10:00:00' AS TIMESTAMP)), (2, NULL, NULL)
+----8<----
+UPDATE a SET a2 = 42 WHERE a1 <= 2 RETURNING "new".a3 OPTIONS(DRY RUN)
+----8<----
+CREATE SCHEMA TEMPLATE x CREATE TABLE c(id bigint, country string, age integer, primary key(id))
+		create index mn as select min_ever(age) from c group by country
+		create index mx as select max_ever(age) from c group by country
+		create index mn2 as select min_ever(age) from c group by country with attributes legacy_extremum_ever
+----8<----
+SELECT bitmap_construct_agg(bitmap_bit_position(id)) as bitmap, bitmap_bucket_offset(id) as offset FROM t1 GROUP BY bitmap_bucket_offset(id)
+----8<----
+SELECT x.v, y.v FROM (SELECT DISTINCT v FROM t) x JOIN (SELECT DISTINCT v FROM t) y ON x.v = y.v
+----8<----
+SELECT t_rd.* FROM t_rd, (SELECT MIN(a) AS min_a FROM t_rd) AS m WHERE (((NOT (c = 7)) AND (d = 4.0) AND (b = 2)) OR ((NOT (a BETWEEN 1 AND 4)) AND (NOT (e > 0.1)) AND (c = 4 OR c = -4))) AND NOT EXISTS (SELECT 1 FROM t_rd AS r WHERE r.a < t_rd.a AND r.a > 9) AND c <= m.min_a
+----8<----
+SELECT (CASE WHEN id=1 THEN (1 AS A, 3 AS Z) ELSE (2 AS A, 4 AS Y) END) AS C FROM t
+----8<----
+SELECT CASE WHEN ? THEN id ELSE id * 10 END FROM T ORDER BY id
+----8<----
+SELECT ord.order_id, (SELECT d.cust_id FROM (SELECT order_id, cust_id FROM ord) AS d WHERE d.order_id = ord.order_id) FROM ord, ord AS other
+----8<----
+SELECT X.B1 FROM B AS X WHERE EXISTS (SELECT 1 FROM X AS Y WHERE Y.B2 = X.B2 AND Y.B1 <> X.B1)
+----8<----
+WITH c(id, x) AS (SELECT t.id, x FROM t, t.items x) SELECT CAST(y AS BIGINT) FROM c, c.x.n.vals y
+----8<----
+SELECT id FROM T WHERE LENGTH(TRIM(name)) > 3
+----8<----
+INSERT INTO t VALUES (1, 1, 2, 'SAD', 'JOYFUL', 'SAD', 'HAPPY', ('SAD', 7), ['HAPPY', 'SAD'], [('JOYFUL', 1), ('SAD', 2)], NULL, CAST(1.5 AS FLOAT), 2.5)
+----8<----
+SELECT name FROM customers
+			WHERE CASE WHEN region = 'WEST' THEN true ELSE false END = true
+			ORDER BY name
+----8<----
+SELECT HOUR(ts), MINUTE(ts), SECOND(ts) FROM Events WHERE id = 1
+----8<----
+SELECT Customer.name, Order.amount
+		FROM Customer
+		INNER JOIN Order ON Customer.id = Order.customer_id
+----8<----
+SELECT (SELECT SUM(o.amount) FROM orders o WHERE o.customer_id = c.id GROUP BY o.status ORDER BY SUM(o.amount) ASC NULLS LAST LIMIT 1) FROM customers c WHERE c.id = 1
+----8<----
+SELECT c1 + 1, max(c2) FROM flat GROUP BY c1 + 1 HAVING c1 + 1 > 200 AND max(c2) > 0
+----8<----
+SELECT id FROM T WHERE id IN (?, ?) AND n > ? ORDER BY id
+----8<----
+SELECT id FROM t WHERE id = ? OR id = ?x OR id = $x OR id = ?
+----8<----
+SELECT ARRAY_AGG(id), ARRAY_AGG(id IGNORE NULLS LIMIT 2) FROM T
+----8<----
+SELECT (x + y) * z, x + y * z FROM T_NEST
+----8<----
+SELECT st1_z(st1_d("Z" => 7, y => a)) FROM t
+----8<----
+SELECT id FROM T /*! WHERE id = 2 */ WHERE id = 1
+----8<----
+WITH RECURSIVE descendants AS (SELECT id, parent FROM t WHERE parent = -1 UNION ALL SELECT b.id, b.parent FROM descendants AS a, t AS b WHERE b.parent = a.id), leaves AS (SELECT id FROM descendants WHERE id NOT IN (SELECT parent FROM t WHERE parent IS NOT NULL)) SELECT id FROM leaves ORDER BY id
+----8<----
+SELECT P."K", "EL" FROM P, Q, P."ARR" AS "EL" ORDER BY Q."K" ASC, P."K" DESC, "EL" ASC
+----8<----
+SELECT last, SUM(score) / COUNT(*) AS avg_score FROM mciq_t GROUP BY last ORDER BY last
+----8<----
+CREATE SCHEMA TEMPLATE dsrv_tpl
+		CREATE TABLE aa (id BIGINT, y BIGINT, PRIMARY KEY (id))
+		CREATE TABLE bb (id BIGINT, z BIGINT, PRIMARY KEY (id))
+		WITH OPTIONS(store_row_versions=true)
+----8<----
+SELECT x FROM (SELECT COUNT(*)+1 AS x FROM a UNION ALL SELECT COUNT(*)+1 AS y FROM b) u ORDER BY x
+----8<----
+CREATE SCHEMA TEMPLATE tut CREATE TABLE t (id BIGINT, ts TIMESTAMP, d DATE, u UUID, PRIMARY KEY (id))
+----8<----
+SELECT x, FLOOR(x) IS TRUE FROM numbers
+----8<----
+SELECT owner, SUM(balance) FROM accounts WHERE owner = 'alice' GROUP BY owner
+----8<----
+SELECT id, priority, val
+			FROM scob_t
+			ORDER BY CASE priority WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, val DESC
+----8<----
+SELECT SUBSTRING(s FROM 2 FOR 3) FROM t WHERE id = 1
+----8<----
+SELECT id AS key, val AS value FROM swa_t ORDER BY key
+----8<----
+SELECT w.id, d.k FROM w, (SELECT h.f AS k FROM h GROUP BY h.f ORDER BY (COUNT(*) - w.f) * (COUNT(*) - w.f) LIMIT 1) AS d
+----8<----
+SELECT TRUE XOR TRUE, TRUE XOR FALSE FROM t WHERE id = 1
+----8<----
+SELECT id, GREATEST(qty, 3), LEAST(qty, 3) FROM items WHERE price IS NOT NULL ORDER BY id
+----8<----
+SELECT * FROM users WHERE name NOT LIKE 'a\%b' ESCAPE '\'
+----8<----
+SELECT UPPER(s) || '!' FROM t
+----8<----
+DROP TEMPORARY FUNCTION IF EXISTS twice
+----8<----
+SELECT a.y, SUM(b.val)
+			FROM jmc_a a JOIN jmc_b b ON a.x = b.x AND a.y = b.y
+			GROUP BY a.y ORDER BY a.y
+----8<----
+SELECT * FROM "INFORMATION_SCHEMA"."SCHEMATA" WHERE "SCHEMATA".CATALOG_NAME = '/FRL/TESTDB_IS_SCHEMATA_QREF' AND "SCHEMATA".SCHEMA_NAME = 'ALPHA'
+----8<----
+UPDATE t SET label = CASE WHEN v >= 20 THEN 'big' WHEN v IS NULL THEN 'unknown' ELSE 'small' END WHERE id IN (2, 3)
+----8<----
+SELECT e.name, d.name AS dept
+			 FROM emp e, dept d
+			 WHERE e.dept_id = d.id AND (d.name = 'Engineering' OR e.level = 'senior')
+			 ORDER BY e.name
+----8<----
+INSERT INTO t1 (pk, arr, arr_nn) VALUES (-1, NULL, []), (0, [], []), (1, [1], [1])
+----8<----
+SELECT id FROM T WHERE [1, NULL] = [1, 2] AND id = 1
+----8<----
+select * from ja join jb using(c1) join jd
+// using(c1)
+----8<----
+SELECT CONCAT(first, ' ', last) FROM Person WHERE id = 1
+----8<----
+INSERT INTO w SELECT id, [(x, y), (y, x)] FROM t WHERE id = 1
+----8<----
+SELECT id, width * height AS area FROM swaa_t ORDER BY area DESC
+----8<----
+SELECT *, 8 AS x, *, COUNT(*) AS n FROM wide_t GROUP BY 4, 5 ORDER BY 6
+----8<----
+SELECT year, SUM(total) AS grand_total FROM (
+				SELECT region, year, SUM(amount) AS total
+				FROM sales
+				GROUP BY region, year
+			) AS yearly
+			GROUP BY year
+			ORDER BY year
+----8<----
+SELECT TABLE_NAME FROM INFORMATION_SCHEMA."TABLES" AS q WHERE q.TABLE_NAME = 'T' AND CAST(1.0E20 AS INTEGER) = -1
+----8<----
+SELECT Order.order_id FROM Order INNER JOIN Customer ON Order.order_id = Customer.customer_id WHERE Order.price > 5
+----8<----
+SELECT 7 DIV 2, 7 MOD 3 FROM t WHERE id = 1
+----8<----
+CREATE SCHEMA TEMPLATE recin create type as struct fruit_type(name string, color string)
+----8<----
+DELETE FROM t WHERE a > 0 OPTIONS (NOCACHE, DRY RUN)
+----8<----
+SELECT id FROM t2 WHERE status > 'act' AND status LIKE '%zz%'
+----8<----
+WITH RECURSIVE reach(n) AS (SELECT src FROM edge WHERE src = 1 UNION SELECT e.dst FROM reach AS r, edge AS e WHERE e.src = r.n) TRAVERSAL ORDER pre_order SELECT n FROM reach ORDER BY n
+----8<----
+SELECT id FROM T WHERE id = 5 AND TRUE AND COALESCE(1 / 0, 5) IS NULL
+----8<----
+SELECT * FROM users WHERE id >= 18 AND (name IS NOT NULL OR active) AND 5 = 5
+----8<----
+SELECT /* x */ 'it''s', 'a  b' FROM foo
+----8<----
+SELECT id, CURRENT_TIMESTAMP FROM Item WHERE CURRENT_TIMESTAMP = CURRENT_TIMESTAMP
+----8<----
+SELECT val % 3, 10 % val FROM T WHERE id = 1
+----8<----
+SELECT v FROM w RIGHT JOIN w.arr AS v ON 1 = 1
+----8<----
+SELECT id FROM T WHERE (a > 3) IN (TRUE, FALSE)
+----8<----
+SELECT x.id FROM x WHERE x.h IS DISTINCT FROM x.o
+----8<----
+SELECT CASE x.h WHEN x.o THEN 1 ELSE 0 END FROM x
+----8<----
+SELECT po.id, pi.id, COUNT(*) FROM po, pi WHERE pi.po_id = po.id
+----8<----
+SHOW DATABASES WITH PREFIX B
+----8<----
+SELECT "e"."fname", "d"."name" FROM "emp" "e" LEFT JOIN "dept" "d" USING ("id")
+----8<----
+SELECT xj1.id, xj2.code FROM xj1, xj2 WHERE xj2.code > 15 ORDER BY xj1.id, xj2.code
+----8<----
+WITH x AS (SELECT STRUCT RECORD (1 AS lat, 2 AS lon) AS s FROM t) SELECT [x.s] FROM x
+----8<----
+SELECT ?, ROUND(?) FROM numbers WHERE id = 1
+----8<----
+DROP SCHEMA IF EXISTS /FRL/testdb_dsiec/real
+----8<----
+SELECT POSITION('l' IN s) FROM t WHERE id = 1
+----8<----
+SELECT y.h.f FROM y LEFT JOIN h ON y.id = h.id
+----8<----
+SELECT * FROM users WHERE CONVERT(name, INTEGER)
+----8<----
+UPDATE t SET sa = [(y AS b, x AS a)] WHERE id = 1
+----8<----
+SELECT COUNT(*) FROM T WHERE NOT n = NULL OR 1 = 0
+----8<----
+SELECT EXTRACT(YEAR FROM v) AS y FROM t WHERE id = 1
+----8<----
+SELECT CASE WHEN active = true THEN 'active' ELSE 'inactive' END, COUNT(*)
+			FROM customers
+			GROUP BY CASE WHEN active = true THEN 'active' ELSE 'inactive' END
+			ORDER BY COUNT(*) DESC
+----8<----
+SELECT "X" FROM MA, MA."ARR" AS "X" WHERE EXISTS (SELECT 1 FROM MA WHERE MA."C" < "X" AND EXISTS (SELECT 1 FROM ST WHERE ST."ID" < MA."ID" + 10))
+----8<----
+SELECT p.v, EXISTS (SELECT 1 FROM e JOIN f ON EXISTS (SELECT 1
+// FROM h WHERE h.hid = p.id)) FROM p
+----8<----
+SELECT a.id, c.id FROM a JOIN c ON NULLIF(a.x, 5) = c.y
+----8<----
+SELECT id FROM docs WHERE zone='z1' QUALIFY
+ ROW_NUMBER() OVER (PARTITION BY zone ORDER BY cosine_distance(embedding,[1.0,0.0,0.0])) <= 1 OR
+ ROW_NUMBER() OVER (PARTITION BY zone ORDER BY euclidean_distance(embedding,[0.5,0.5,0.5])) <= 1
+----8<----
+SELECT id FROM u WHERE 10 NOT BETWEEN lo AND hi ORDER BY id
+----8<----
+SELECT COUNT(*) FROM t1 WHERE NULL IS NOT DISTINCT FROM NULL
+----8<----
+SELECT B64'YWJj' FROM Item WHERE item_id = 1 OPTIONS (PLAN RIGHT DEEP)
+----8<----
+SELECT x.id FROM x LEFT JOIN y ON x.id = y.id LEFT JOIN h ON x.f = h.id
+----8<----
+SELECT id FROM test_cast WHERE CAST(num_col AS STRING) = CAST(123 AS STRING)
+----8<----
+UPDATE "foo.tableB" SET "foo.tableB.B3" = (100, 100) WHERE "foo.tableB.B1" = 1
+----8<----
+WITH c2(x) AS (
+		WITH Order AS (
+			SELECT a.order_id AS order_id
+			FROM Order AS a, Order AS b
+			WHERE a.order_id = b.order_id
+		)
+		SELECT order_id FROM Order WHERE order_id > 0 ORDER BY order_id
+	) SELECT x FROM c2 ORDER BY x
+----8<----
+SELECT SCHEMA_NAME, CATALOG_NAME FROM INFORMATION_SCHEMA.SCHEMATA ORDER BY SCHEMA_NAME
+----8<----
+SELECT MAX(x.x.f) FROM x GROUP BY x.id
+----8<----
+SELECT id, CASE WHEN val < 0 THEN val * -1 ELSE val END AS abs_val
+			FROM wn_t ORDER BY id
+----8<----
+SELECT id, d & 1 FROM T2 ORDER BY d & 1, id
+----8<----
+SELECT status, SUM(amount) FROM orders GROUP BY status HAVING SUM(Amount) > 200 ORDER BY status
+----8<----
+CREATE SCHEMA TEMPLATE ostw_on
+		CREATE TABLE T (id BIGINT, a BIGINT, b BIGINT, c BIGINT, PRIMARY KEY(id))
+		CREATE INDEX x ON T(a) INCLUDE (b, c)
+----8<----
+SELECT b AND TRUE, b OR FALSE FROM lb ORDER BY a
+----8<----
+SELECT id, v FROM t ORDER BY ABS(v - 3), id LIMIT 2
+----8<----
+SELECT * FROM users WHERE CONCAT_WS('-', name, name)
+----8<----
+SELECT id FROM t WHERE v BETWEEN -10 AND -1 ORDER BY id
+----8<----
+SELECT SUM(CASE WHEN (a = 1 AND b = 1) THEN 1 ELSE 0 END) FROM T
+----8<----
+SELECT id FROM T WHERE NOT COALESCE(FALSE, 1 / 0 = 1) ORDER BY id
+----8<----
+SELECT DISTINCT * FROM T WHERE ID > 0 AND CHARACTER_LENGTH(EMAIL) >= 0
+----8<----
+SELECT Customer.name, Ord.amount
+		FROM Customer FULL OUTER JOIN Ord ON Customer.id = Ord.customer_id
+		ORDER BY Ord.amount
+----8<----
+SELECT id FROM tb WHERE payload >= X'cafe' AND payload < X'feed' ORDER BY id
+----8<----
+SELECT dept, role, COUNT(*) FROM amgk_t GROUP BY dept, role ORDER BY dept, role
+----8<----
+SELECT [1] >= NULL FROM dummy
+----8<----
+SELECT x.w FROM (SELECT a.w FROM VALUES ([STRUCT foo (3 AS p, 4 AS q)]) AS a(w(x, y))) x
+----8<----
+SELECT /* trace /* nested */ */ AB
+FROM T
+----8<----
+SELECT id, 0 - (0 - a) FROM t ORDER BY id
+----8<----
+SELECT arr[1] + arr[2] FROM A WHERE id = 1
+----8<----
+SELECT CAST(? AS UUID) FROM U WHERE id = 0
+----8<----
+INSERT INTO logs VALUES ('e1', 't1', 's1', 110, 'one'), ('e2', 't1', 's1', 120, 'two'), ('e3', 't3', 's4', 410, 'three'), ('e4', 't2', NULL, 310, 'four')
+----8<----
+SELECT amt / 100 AS bucket FROM sales GROUP BY amt / 100 HAVING COUNT(*) >= 1 ORDER BY MAX(amt) DESC
+----8<----
+SELECT * FROM users WHERE NOT (admin IS TRUE)
+----8<----
+UPDATE orders SET status = CASE WHEN amount > 100 THEN 'premium' ELSE status END WHERE customer_id = 1
+----8<----
+UPDATE Item SET name = UPPER(name) WHERE id = 2
+----8<----
+SELECT d.* FROM (SELECT * UNION ALL SELECT *) d
+----8<----
+SELECT COALESCE(null, (1, 1.0, 'a', true)) FROM C
+----8<----
+SELECT MIN(qty) + MAX(qty), SUM(qty) - COUNT(*) FROM t
+----8<----
+SELECT x FROM (SELECT "q.q".*, x FROM (SELECT CAST(a AS BIGINT ARRAY) AS "a.b" FROM t) AS "q.q", "q.q"."a.b" x) d
+----8<----
+SELECT n.sk AS first, n.co AS second FROM t1 ORDER BY id
+----8<----
+SELECT id FROM ((SELECT id FROM t WHERE id<=3) UNION ALL (SELECT id FROM t2 WHERE id<=3)) AS u ORDER BY id LIMIT 3
+----8<----
+SELECT id FROM T WHERE s LIKE NULL ESCAPE 'ab' ORDER BY id
+----8<----
+SELECT x FROM E WHERE x IN (CAST(NULL AS BIGINT)) OR id > 0
+----8<----
+SELECT ROW_NUMBER() OVER (PARTITION BY name ORDER BY euclidean_distance(id, id) ASC OPTIONS ef_search = 50) FROM users
+----8<----
+CREATE SCHEMA TEMPLATE cn_tmpl CREATE TABLE Person (id BIGINT, first STRING, last STRING, score BIGINT, PRIMARY KEY (id))
+----8<----
+SELECT * FROM "INFORMATION_SCHEMA"."SCHEMATA" WHERE SCHEMA_NAME = (SELECT SCHEMA_NAME FROM "INFORMATION_SCHEMA"."SCHEMATA")
+----8<----
+SELECT "foo.tableA.A2" AS k, MAX("foo.tableA.A3") FROM "foo.tableA" GROUP BY "foo.tableA.A2" HAVING MAX("foo.tableA.A3") > 1
+----8<----
+EXPLAIN SELECT (1 / 0) + CAST(NULL AS INTEGER) FROM T WHERE id = 1
+----8<----
+SELECT "ID", "V", "AT" FROM T, T."ARR" AS "V" AT "AT" WHERE "V" > 201
+----8<----
+SELECT id FROM T WHERE (1 / 0 = 1) OR ((NOT FALSE) = TRUE) ORDER BY id
+----8<----
+SELECT v FROM t WHERE id = ? AND v = 3 AND v <> 'x' ORDER BY 1 LIMIT 5
+----8<----
+UPDATE C SET s = (11 AS a, 3.5 AS b, 'w' AS c, true AS d) WHERE id = 3
+----8<----
+SELECT ? + ? FROM t
+----8<----
+CREATE SCHEMA TEMPLATE cesj_tmpl
+		CREATE TABLE t (id BIGINT, status STRING, lbl STRING, v BIGINT, notes STRING, PRIMARY KEY (id))
+		CREATE INDEX idx_status ON t (status)
+		CREATE INDEX idx_v ON t (v)
+----8<----
+SELECT a.name, COALESCE(SUM(b.val), 0) AS total, COUNT(b.val) AS cnt
+			FROM ljchf_a a LEFT JOIN ljchf_b b ON a.id = b.aid
+			GROUP BY a.name
+			HAVING COALESCE(SUM(b.val), 0) > 0
+			ORDER BY total DESC
+----8<----
+SELECT id FROM wmlp_t WHERE name LIKE 'alice%' OR name LIKE 'charlie%' ORDER BY id
+----8<----
+SELECT id FROM T WHERE CASE WHEN id > 0 THEN 1 + 0 ELSE 1 / 0 END IS NULL ORDER BY id
+----8<----
+INSERT INTO begin VALUES (1)
+----8<----
+SELECT b, COUNT(*),
+				CASE WHEN SUM(COALESCE(c, 0)) > 500 THEN 'high' ELSE 'low' END
+			 FROM t1
+			 WHERE a IS NOT NULL
+			 GROUP BY b
+			 ORDER BY b
+----8<----
+SELECT x, POWER(x) FROM numbers
+----8<----
+DROP SCHEMA /FRL/foreign/victim
+----8<----
+SELECT DISTINCT CEIL(d), 1 FROM t
+----8<----
+SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'T' AND COLUMN_NAME = 'V'
+----8<----
+SELECT TABLE_CATALOG, TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME FROM "INFORMATION_SCHEMA"."COLUMNS"
+----8<----
+INSERT INTO y VALUES (1, (60, 'y'))
+----8<----
+INSERT INTO Events VALUES (?, ?, ?)
+----8<----
+SELECT id FROM users WHERE ROW_NUMBER() OVER (ORDER BY euclidean_distance(id, id) NULLS LAST) <= 1
+----8<----
+CREATE SCHEMA TEMPLATE gm
+		create table docs(id bigint, embedding vector(2, double), primary key (id))
+		create vector index docsIdx using guardiann on docs(embedding)
+		options (metric = euclidean_metric, primary_cluster_min = 2, primary_cluster_max = 10, collapse_min_duplicates = 5)
+----8<----
+INSERT INTO t (id, data) VALUES (1, ?)
+----8<----
+SELECT id FROM t WHERE v = 10 && id = 1
+----8<----
+SELECT * FROM users WHERE SUBSTR(name, 1)
+----8<----
+select x, sq.z, sq.m from a, (select a.x + 0 as z, max(idb) as m from b where q > a.x * 10 group by q) as sq
+----8<----
+SELECT arr.id, e, at FROM arr, arr.xs AS e AT at
+----8<----
+SELECT pk FROM t1 WHERE arr_nn = [] AND pk != -1
+----8<----
+SELECT 'abc' COLLATE utf8_bin FROM T WHERE id = 1
+----8<----
+SELECT id FROM t WHERE COALESCE(? / ?, ?) IS NULL
+----8<----
+SELECT * FROM users WHERE REPLACE(name, 'a', 'b')
+----8<----
+SELECT COUNT(*) FROM b WHERE 6L = coalesce(5L, 6L)
+----8<----
+SELECT o.order_id * 10 + other.order_id, EXISTS (SELECT o.order_id FROM (SELECT order_id FROM ord WHERE order_id = 1) AS d WHERE d.order_id = o.order_id) FROM ord AS o, ord AS other
+----8<----
+EXPLAIN INSERT INTO "foo.table$nested" VALUES (5, 6)
+----8<----
+SELECT COUNT(*) FROM t WHERE 2+2 BETWEEN 1+1 AND 3+3
+----8<----
+SELECT id FROM T WHERE (a > 3) BETWEEN FALSE AND TRUE
+----8<----
+SELECT COUNT(*) FROM Logs WHERE ts < CURRENT_TIMESTAMP
+----8<----
+INSERT INTO t VALUES (1, 1, TRUE, 'q'), (2, 3, FALSE, 'r'), (3, 7, TRUE, NULL), (4, NULL, NULL, 'q'), (5, 9, TRUE, 'z')
+----8<----
+WITH "U" AS (SELECT "AID" FROM LA "L2" JOIN (SELECT LB."BID" FROM LB) "D" ON "L2"."AID" = "D"."BID") SELECT "U"."AID", "C2"."CV" FROM "U" LEFT JOIN CC AS "C2" ON "U"."AID" = "C2"."CID"
+----8<----
+SELECT CURRENT_DATE IS NOT NULL AS c FROM t WHERE id = 1
+----8<----
+INSERT INTO one SELECT SUM(v) FROM src HAVING COUNT(*) > 1
+----8<----
+SELECT g, ARRAY_AGG(n RESPECT NULLS LIMIT 1) FROM T GROUP BY g
+----8<----
+INSERT INTO t (id, d, s, flag, bin) VALUES (1, 1.5, 'x', true, ?)
+----8<----
+SELECT d.id, c2.rank FROM emp e JOIN cat c2 ON c2.id = e.did RIGHT JOIN dept d ON e.did = d.id JOIN cat c ON c.id = d.cid ORDER BY d.id
+----8<----
+SELECT pk FROM t WHERE arr_nn = CAST([] AS INTEGER ARRAY) ORDER BY pk
+----8<----
+SELECT c.name FROM "Customer" c WHERE c.price > (SELECT o.price FROM "Order" o WHERE o.order_id = c.customer_id ORDER BY o.price LIMIT 1)
+----8<----
+SELECT first, score FROM mciq_t WHERE last = 'smith' ORDER BY score DESC
+----8<----
+SELECT "id" FROM "vt" WHERE "zone" = 1 QUALIFY ROW_NUMBER() OVER (PARTITION BY "zone" ORDER BY euclidean_distance("emb", [0.9, 0.1, 0.0])) <= 2
+----8<----
+SELECT id FROM t WHERE (EXISTS (SELECT id FROM t x WHERE x.id = t.id)) IS NOT NULL
+----8<----
+SELECT l, min(y), count(*), sum(y) FROM (SELECT y, b AS L FROM t1, t2) AS q GROUP BY l
+----8<----
+SELECT p.AID + 0 FROM s.LA p GROUP BY p.AID HAVING SUM(p.AID) > 0 ORDER BY p.AID + 0 DESC
+----8<----
+CREATE SCHEMA TEMPLATE de_dup CREATE TABLE t (id BIGINT, x BIGINT, x STRING, PRIMARY KEY (id))
+----8<----
+CREATE DATABASE /FRL/X/Y
+----8<----
+SELECT region, SUM(revenue) FROM sfg_t
+			WHERE year = 2024
+			GROUP BY region
+			ORDER BY region
+----8<----
+SELECT JAVA_CALL('x') FROM T
+----8<----
+SELECT AVG(DISTINCT n) FROM T
+----8<----
+SELECT i ^ 3 FROM T WHERE id = 2
+----8<----
+SELECT country, min_ever(age), max_ever(age), min_ever(age) FROM c WHERE country = 'USA' GROUP BY country
+----8<----
+UPDATE x SET x.f = 7 WHERE id = 1
+----8<----
+SELECT s || s FROM t WHERE id = 1
+----8<----
+SELECT c.id, e.id, y FROM a JOIN c ON c.a_id = a.id FULL JOIN e ON e.c_id = c.id, a.nest AS x, x.subs AS y
+----8<----
+SELECT * FROM users WHERE SQRT(id)
+----8<----
+SELECT COUNT(*) FROM a CROSS JOIN b
+----8<----
+SELECT * FROM users WHERE LEN(name)
+----8<----
+SELECT * FROM users WHERE POW(id, 2)
+----8<----
+SELECT COUNT(*) FROM a NATURAL JOIN b
+----8<----
+SELECT * FROM users WHERE LOWER(name)
+----8<----
+SELECT * FROM users WHERE CEILING(id)
+----8<----
+SELECT * FROM users WHERE LTRIM(name)
+----8<----
+SELECT * FROM users WHERE RTRIM(name)
+----8<----
+UPDATE t SET v = DEFAULT WHERE id = 1
+----8<----
+SELECT TRUE || FALSE FROM t WHERE id = 1
+----8<----
+SELECT id FROM t WHERE 'archived' = status
+----8<----
+SELECT UPPER(name), LENGTH(name) FROM users
+----8<----
+SELECT * FROM users WHERE CHAR_LENGTH(name)
+----8<----
+SELECT * FROM Order WHERE UPPER(price) = 'X'
+----8<----
+SELECT * FROM users WHERE OCTET_LENGTH(name)
+----8<----
+SELECT * FROM users WHERE CAST(name AS BYTES)
+----8<----
+CREATE SCHEMA TEMPLATE vg
+			CREATE TABLE t1(col1 bigint, primary key(col1))
+			CREATE INDEX mv1 AS SELECT "__ROW_VERSION" FROM t1 ORDER BY "__ROW_VERSION"
+			WITH OPTIONS(store_row_versions=false)
+----8<----
+SELECT id FROM t WHERE name = ? OR name = ?label
+----8<----
+SELECT a FROM lb WHERE b IN (X'cafe', X'deadbeef')
+----8<----
+SELECT * FROM users WHERE role IN ('admin', 'owner')
+----8<----
+SELECT 1+2, name, 'HI', (1+2)*4 FROM Item ORDER BY id
+----8<----
+SELECT name,
+			(SELECT o.status AS x, COUNT(*) AS x FROM orders o WHERE o.customer_id = c.id GROUP BY o.status)
+			FROM customers c
+----8<----
+SELECT YEAR(CURRENT_DATE) > 2000 AS c FROM t WHERE id = 1
+----8<----
+SELECT id, a - b FROM wwsub_t WHERE a - b < 0 ORDER BY id
+----8<----
+SELECT CASE WHEN f THEN NULL ELSE 1 END FROM t ORDER BY id
+----8<----
+SELECT doc_id FROM docs WHERE zone = 'z1'
+		QUALIFY 3 >= ROW_NUMBER() OVER (PARTITION BY zone ORDER BY euclidean_distance(embedding, embedding))
+----8<----
+SELECT id FROM D WHERE NOT (d < CAST(NULL AS TIMESTAMP)) ORDER BY id
+----8<----
+SELECT CATALOG_NAME, SCHEMA_NAME FROM "INFORMATION_SCHEMA"."SCHEMATA"
+----8<----
+SELECT l.id AS lid, m.id AS mid, r.id AS rid FROM t AS l, t AS m, t AS r
+----8<----
+INSERT INTO t (id, b, s, xs, ss) VALUES (99, 99, 'z', [null, 99], ['z'])
+----8<----
+SELECT id FROM t WHERE id BETWEEN 1 AND 5 AND name <> 'gamma' ORDER BY id
+----8<----
+WITH data AS (SELECT * FROM ctmu_t)
+			SELECT COUNT(*), SUM(val) FROM data
+----8<----
+SELECT x.c FROM (SELECT id-? AS c FROM T) x JOIN T b ON x.c=b.id ORDER BY x.c
+----8<----
+SELECT LA."K", (WITH "X" AS (SELECT LA."K" AS "AK" FROM LA LEFT JOIN LB ON LA."AID" = LB."BID"), "X" AS (SELECT "AID" FROM LA) SELECT COUNT(*) FROM "X") FROM LA
+----8<----
+SELECT a, s, b FROM t ORDER BY a NULLS LAST, s NULLS LAST, b NULLS LAST, pk1, pk2
+----8<----
+INSERT INTO items VALUES (9, 'other_schema');
+SELECT name FROM items WHERE id = 9;
+----8<----
+INSERT INTO t VALUES (1, [1.0E20, -1.0E20], CAST([1.0E20, -1.0E20] AS FLOAT ARRAY))
+----8<----
+SELECT s.trace_id, s.span_id, s.start_ns FROM spans AS s WHERE s.start_ns <= 400 AND (s.start_ns < 400 OR s.trace_id < 't3' OR (s.trace_id = 't3' AND s.span_id < 's4'))
+----8<----
+select !! 10
+----8<----
+CREATE SCHEMA TEMPLATE lj_tmpl
+		CREATE TABLE Customer (id BIGINT, name STRING, PRIMARY KEY (id))
+		CREATE TABLE Ord (id BIGINT, customer_id BIGINT, amount BIGINT, PRIMARY KEY (id))
+----8<----
+SELECT id FROM rp WHERE region = 'eu'
+		UNION ALL
+		SELECT id FROM rq WHERE region = 'eu'
+		LIMIT 2
+----8<----
+CREATE SCHEMA TEMPLATE x CREATE TABLE T3 ("id" BIGINT, "integers" INTEGER ARRAY, PRIMARY KEY ("id"))
+----8<----
+SELECT id FROM t1 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1
+----8<----
+UPDATE a SET a2 = CASE WHEN CASE WHEN a2 = 2222 THEN 8888 ELSE 2222 END > 4000 THEN 4444 ELSE 6666 END
+----8<----
+SELECT s.bin FROM t
+----8<----
+SELECT x.id FROM (SELECT id FROM t WHERE a=9 OR EXISTS (SELECT 1 FROM u WHERE u.k=t.id)) x ORDER BY x.id
+----8<----
+SELECT t.id,x,p FROM t,t.arr x AT p WHERE x=9 OR NOT EXISTS (SELECT 1 FROM v WHERE v.id=p) ORDER BY t.id,p
+----8<----
+SELECT [1] < [2] FROM dummy
+----8<----
+DELETE FROM a RETURNING a.a1
+----8<----
+INSERT INTO X VALUES (2,1,20)
+----8<----
+CREATE SCHEMA TEMPLATE ctc CREATE TABLE t (id BIGINT, n BIGINT, s STRING, flag BOOLEAN, d DOUBLE, PRIMARY KEY (id))
+----8<----
+SELECT [?] FROM T WHERE id = 1
+----8<----
+SELECT id FROM t WHERE data = ?
+----8<----
+SELECT COUNT((x.*)) FROM t1 AS x
+----8<----
+SELECT LN(1) FROM T WHERE id = 1
+----8<----
+SELECT * FROM tf(lo => 1, x => 2)
+----8<----
+SELECT EXP(0) FROM T WHERE id = 1
+----8<----
+WITH RECURSIVE c(v) AS (SELECT id AS x FROM t UNION ALL SELECT x + 1 AS v FROM c WHERE x < 5) SELECT * FROM c ORDER BY v
+----8<----
+SELECT * FROM "INFORMATION_SCHEMA"."SCHEMATA" WHERE CATALOG_NAME = '/FRL/TESTDB_IS_SCHEMATA_WHERE' AND SCHEMA_NAME = 'ALPHA'
+----8<----
+SELECT 'a' + 1.5f FROM T WHERE id = 1
+----8<----
+SELECT val << 2 FROM Num WHERE id = 1
+----8<----
+SELECT val >> 1 FROM Num WHERE id = 1
+----8<----
+SELECT REVERSE(s) FROM T WHERE id = 1
+----8<----
+SELECT * FROM t WHERE a = 1 XOR b = 1
+----8<----
+SELECT id FROM t WHERE FALSE OR a = 2
+----8<----
+SELECT "O"."ID" FROM ST AS "O" WHERE EXISTS (SELECT "A"."ID" FROM MA AS "A" JOIN ST AS "B" ON "B"."ID" = "A"."ID" - 10 AND "B"."C" = "O"."C" UNION ALL SELECT "B"."ID" FROM ST AS "B" WHERE "B"."C" = "O"."C" + 900)
+----8<----
+UPDATE n SET "a$b" = NULL WHERE id = 1
+----8<----
+INSERT INTO ord VALUES (1, 10), (2, 20)
+----8<----
+SELECT "ID" FROM Task WHERE ? = "STATE"
+----8<----
+SELECT d.price, j.order_id FROM (SELECT order_id, price FROM Order) AS d JOIN (SELECT order_id FROM Order) AS j USING (order_id)
+----8<----
+SELECT * FROM users WHERE admin IS FALSE
+----8<----
+SELECT (*) FROM VALUES (1, 2) AS X(A, B)
+----8<----
+SELECT id FROM t WHERE (v / z) <> (v / z)
+----8<----
+SELECT id FROM t WHERE 10 != n ORDER BY id
+----8<----
+UPDATE a SET a2 = a2 + 1 RETURNING COUNT(*)
+----8<----
+INSERT INTO tp (pid, owner) VALUES (401, 1)
+----8<----
+SELECT id FROM t WHERE (v = 10) XOR (id = 1)
+----8<----
+SELECT ([(1 AS A), (2.5 AS A)] AS CH) FROM t
+----8<----
+SELECT id FROM A WHERE arr = [m] ORDER BY id
+----8<----
+SELECT id FROM t WHERE ts = ? OR ts IN ?when
+----8<----
+SELECT id, RANK() OVER (ORDER BY val) FROM wf_t
+----8<----
+SELECT bitmap_bucket_number(i) FROM T WHERE id = 2
+----8<----
+SELECT MA."ID", NOT EXISTS (SELECT 1 FROM ST, MA AS "M2" WHERE OT."K" < 0 AND EXISTS (SELECT 1 FROM OT AS "OX" WHERE OX."K" > 0)) FROM MA, OT
+----8<----
+SELECT n FROM T WHERE id > ? GROUP BY n HAVING n > ?
+----8<----
+SELECT YEAR(CURRENT_TIMESTAMP) FROM Events WHERE id = 1
+----8<----
+WITH ignored AS (SELECT * FROM t1) SELECT COUNT(*) FROM t1
+----8<----
+INSERT INTO pi VALUES (5, 1, 100), (6, 1, 200), (7, 2, 300)
+----8<----
+SELECT "ID" FROM Task WHERE "STATE" IN (?, ?) ORDER BY "ID"
+----8<----
+SELECT id FROM t UNION ALL SELECT id FROM t LIMIT ? OFFSET 2
+----8<----
+SELECT id FROM t WHERE 10 IS NOT DISTINCT FROM 10 ORDER BY id
+----8<----
+SELECT id FROM t WHERE v BETWEEN (2+3) AND (10*2) ORDER BY id
+----8<----
+SELECT x FROM (SELECT id AS x, v AS y FROM t) sub WHERE y < 25
+----8<----
+INSERT INTO Order (id, customer_id, amount) VALUES (12, 2, 50)
+----8<----
+SELECT id FROM t WHERE d BETWEEN '2024-01-01' AND '2024-02-01'
+----8<----
+SELECT id FROM orders WHERE id = 1 OPTIONS (NOCACHE, LOG QUERY)
+----8<----
+CREATE SCHEMA /FRL/testdb_math_funcs/data WITH TEMPLATE mf_tmpl
+----8<----
+SELECT CASE WHEN f THEN a > 0 ELSE FALSE END FROM t ORDER BY id
+----8<----
+SELECT t FROM q JOIN q.bs ON bs.k = 1 JOIN bs.tags AS t ON t > 7
+----8<----
+SELECT CAST(a AS DOUBLE) / CAST(b AS DOUBLE) FROM t WHERE id = 1
+----8<----
+SELECT id, CASE WHEN id = 1 THEN s ELSE NULL END FROM t ORDER BY id
+----8<----
+SELECT id FROM fi WHERE a = 1 AND e > -2.0 ORDER BY e DESC, id DESC
+----8<----
+SELECT * FROM users WHERE (5 = 5 OR name IS NULL) AND id > 0 AND TRUE
+----8<----
+UPDATE a SET a2 = ? WHERE a1 = 1 RETURNING "new".a1, "new".a2 * 2 AS d
+----8<----
+SELECT CASE WHEN v < 10 THEN CAST(NULL AS BIGINT) ELSE 0 END FROM T_CTNB
+----8<----
+SELECT CASE WHEN v < 10 THEN 0 ELSE CAST(NULL AS BIGINT) END FROM T_CTNB
+----8<----
+SELECT f FROM x GROUP BY f HAVING EXISTS (SELECT 1 FROM y WHERE y.id = 1)
+----8<----
+SELECT a.id, b.id FROM a JOIN b ON TRUE WHERE a.id = b.n.co ORDER BY a.id
+----8<----
+EXPLAIN SELECT * FROM T3 WHERE col2 IS NOT DISTINCT FROM CAST(3 AS BIGINT)
+----8<----
+SELECT (CASE WHEN id=1 THEN (1 AS "$lead") ELSE (2 AS A) END AS CH) FROM t
+----8<----
+SELECT name,
+				CASE
+					WHEN active = true THEN
+						CASE WHEN region = 'WEST' THEN 'active-west'
+						     WHEN region = 'EAST' THEN 'active-east'
+						     ELSE 'active-other'
+						END
+					ELSE 'inactive'
+				END AS label
+			 FROM customers ORDER BY name
+----8<----
+SELECT s.name, l.event_id FROM spans AS s, logs AS l WHERE s.trace_id = X'01'
+----8<----
+CREATE SCHEMA TEMPLATE foo CREATE TABLE t (id BIGINT NOT NULL, PRIMARY KEY (id))
+----8<----
+SELECT BITMAP_BUCKET_OFFSET(id), BITMAP_BIT_POSITION(id) FROM t WHERE id = 45678
+----8<----
+SELECT CASE v WHEN 10 THEN 'ten' WHEN 20 THEN 'twenty' END AS c FROM t WHERE id = 1
+----8<----
+SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE COLUMNS.COLUMN_NAME = 'ID'
+----8<----
+SELECT id FROM orders WHERE status IN ('open', 'pending') AND total BETWEEN 10 AND 100
+----8<----
+SELECT d.did, u.uid FROM d LEFT JOIN u ON (u.ua = d.da OR u.ub = d.db2) AND u.pad = 'p'
+----8<----
+SELECT dept_id, SUM(salary) / COUNT(*) AS avg FROM emp GROUP BY dept_id ORDER BY dept_id
+----8<----
+WITH RECURSIVE c(id, parent) AS (SELECT id, parent FROM t1 WHERE id = 1 UNION ALL SELECT b.id, b.parent FROM t1 AS b, c WHERE b.parent = c.id) TRAVERSAL ORDER LEVEL_ORDER SELECT id FROM c
+----8<----
+SELECT "Y" FROM T4, T4."SARR" AS "X", "X"."SUB" AS "Y" WHERE T4."ID" > "Y" OR T4."SUB" = 1
+----8<----
+SELECT g, MIN(CASE WHEN flag = 1 THEN d ELSE 0 END), MAX(CASE WHEN flag = 1 THEN d ELSE 0 END)
+----8<----
+SELECT * FROM users WHERE GREATEST(CAST(NULL AS DATE), CAST('2024-01-01 00:00:00' AS TIMESTAMP))
+----8<----
+SELECT category = 'a', category = 'A', COUNT(*) FROM T_G1 GROUP BY category = 'a', category = 'A'
+----8<----
+SELECT [x.s], [x.q] FROM (SELECT STRUCT foo (1 AS p) AS s, STRUCT foo (2 AS p, 3 AS q) AS q FROM t) x
+----8<----
+SELECT "foo.tableA.A1" + "foo.tableA.A2" + "foo.tableA.A3" FROM "foo.tableA" WHERE "foo.tableA.A1" = 1
+----8<----
+WITH RECURSIVE ancestors AS (SELECT id, parent FROM t WHERE id = 250 UNION ALL SELECT b.id, b.parent FROM ancestors AS a, t AS b WHERE b.id = a.parent) TRAVERSAL ORDER post_order SELECT id FROM ancestors
+----8<----
+SELECT id FROM t WHERE id < 0 UNION ALL SELECT id FROM t WHERE id = (SELECT MAX(id) FROM t) QUALIFY 1 = 0
+----8<----
+SELECT X FROM ST, OT, ST."ARR" AS X WHERE EXISTS (SELECT 1 FROM OT, MA WHERE OT."K" > MA."C" AND MA."C" < X)
+----8<----
+SELECT d.x, d.y FROM (
+				SELECT id AS x, val AS y FROM nest_t
+			) AS d
+			WHERE d.y >= 30
+			ORDER BY d.x
+----8<----
+SELECT o.id,
+		(WITH c AS (SELECT o.id AS v FROM seed)
+		 SELECT MAX(d.x) FROM (
+			SELECT (SELECT MAX(v) FROM c) AS x FROM seed
+			UNION ALL SELECT 0.5 AS other FROM seed
+		 ) d)
+		FROM outer_t o ORDER BY o.id
+----8<----
+SELECT "S"."LA"."K" AS "AK", "S"."LB"."K" AS "BK" FROM "S"."LA" JOIN "S"."LB" ON "S"."LA"."AID" = "S"."LB"."BID"
+----8<----
+SELECT "A"."ID", "B"."ID" FROM T4 AS "A" FULL OUTER JOIN T4 AS "B" ON "A"."ID" + 10 = "B"."ID" WHERE "B"."SUB" = 50
+----8<----
+SELECT .5 FROM v
+----8<----
+SHOW SCHEMA TEMPLATES
+----8<----
+SELECT [1] > [] FROM dummy
+----8<----
+DESCRIBE SCHEMA WSE5_ABSENT
+----8<----
+SELECT MOD(7.0, 0.0) FROM t
+----8<----
+SELECT * FROM users WHERE PI()
+----8<----
+SELECT DISTINCT
+	// email_plain
+----8<----
+SELECT data FROM t WHERE id = ?
+----8<----
+SELECT LEFT(name, 3) FROM orders
+----8<----
+SELECT a + -1 FROM t WHERE id = 1
+----8<----
+SELECT RIGHT(name, 3) FROM orders
+----8<----
+INSERT INTO t VALUES (50, ABS(-7))
+----8<----
+SELECT id FROM t ORDER BY data ASC
+----8<----
+SELECT COUNT(*) x, SUM(id) y FROM t
+----8<----
+SELECT NULL + 1 FROM T WHERE id = 1
+----8<----
+SELECT b OR TRUE FROM lb ORDER BY a
+----8<----
+SELECT o.id FROM t i QUALIFY id > 0
+----8<----
+SELECT * FROM users WHERE FLOOR(id)
+----8<----
+SELECT * FROM users WHERE ROUND(id)
+----8<----
+SELECT BITMAP_BIT_POSITION() FROM t
+----8<----
+SELECT [CAST(NULL AS BIGINT)] FROM E
+----8<----
+SELECT LOG(2, 8) FROM T WHERE id = 1
+----8<----
+UPDATE w SET s.f = 'x' WHERE id = 999
+----8<----
+SELECT -0.0, FLOOR(-0.0) FROM numbers
+----8<----
+SELECT * FROM orders ORDER BY !amount
+----8<----
+SELECT id FROM Events ORDER BY ts ASC
+----8<----
+SELECT id FROM t WHERE TRUE AND a = 2
+----8<----
+SELECT X'cafe' = b FROM lb WHERE a = 2
+----8<----
+SELECT (a % b) + 1 FROM t WHERE id = 1
+----8<----
+SELECT * FROM users WHERE POWER(id, 2)
+----8<----
+SELECT id FROM t WHERE a = 1 || b = 99
+----8<----
+SELECT id + 1, d * 2.0, UPPER(s) FROM t
+----8<----
+SELECT POWER(0, -1) FROM T WHERE id = 1
+----8<----
+DROP SCHEMA TEMPLATE IF EXISTS ghosttmpl
+----8<----
+SELECT a+b FROM t
+							// GROUP BY a, b
+----8<----
+SELECT id FROM t WHERE 'b' < s ORDER BY id
+----8<----
+SELECT order_id AS x FROM Order ORDER BY x
+----8<----
+SELECT * FROM users WHERE active XOR admin
+----8<----
+SELECT * FROM t WHERE a BETWEEN NULL AND 2
+----8<----
+SELECT id FROM T WHERE 1 IN (n) ORDER BY id
+----8<----
+SELECT x, CEIL(x) FROM numbers WHERE id = 1
+----8<----
+select count(*) from "Q" where abs("v") > 0
+----8<----
+DROP DATABASE IF EXISTS /SNAPSHOT_ABSENT_DB
+----8<----
+SELECT id FROM t ORDER BY a * b ASC, id ASC
+----8<----
+SELECT (SELECT o.status AS chosen FROM orders o WHERE o.customer_id = c.id GROUP BY status ORDER BY o.status DESC LIMIT 1) FROM customers c WHERE c.id = 1
+----8<----
+SELECT GREATEST(1, NULL) FROM T WHERE id = 1
+----8<----
+INSERT INTO t VALUES (1, 100); DELETE FROM u
+----8<----
+SELECT [NULL] = [NULL] FROM T_AC WHERE id = 1
+----8<----
+SELECT IF(price, 1, 2) FROM item WHERE id = 1
+----8<----
+SELECT * FROM users WHERE CONCAT(name, '_v2')
+----8<----
+UPDATE T1 SET h = ((7, 8), null) WHERE id = 1
+----8<----
+UPDATE Order SET price = 10 WHERE order_id = 1
+----8<----
+SELECT * FROM users WHERE NULLIF(name, 'admin')
+----8<----
+SELECT * FROM users WHERE SUBSTRING(name, 1, 3)
+----8<----
+SELECT * FROM users WHERE CHARACTER_LENGTH(name)
+----8<----
+SELECT g FROM t GROUP BY g HAVING MIN(v) IS NULL
+----8<----
+SELECT id FROM T WHERE s LIKE 'a' '%' ORDER BY id
+----8<----
+SELECT * FROM p, p, x AS "Q$DUP1", y AS "Q$DUP1$"
+----8<----
+UPDATE t_big SET x = [10, 100, 1000] WHERE pk = 5
+----8<----
+INSERT INTO t VALUES (?); INSERT INTO t VALUES (?)
+----8<----
+SELECT FLOOR(x), FLOOR(x) FROM numbers WHERE id = 1
+----8<----
+SELECT id FROM t WHERE name IN (SELECT name FROM t)
+----8<----
+SELECT event_id FROM logs ORDER BY effective_ns DESC
+----8<----
+UPDATE a SET a2 = 42 WHERE a1 <= 2 RETURNING ("new".*)
+----8<----
+SELECT COUNT(*) FROM T WHERE n NOT BETWEEN 10 AND NULL
+----8<----
+SELECT id FROM tasks WHERE 'MIDDLE' > state ORDER BY id
+----8<----
+SELECT CAST([] AS STRING ARRAY) FROM t_int WHERE pk = 1
+----8<----
+SELECT COUNT(*) FROM t1 GROUP BY amount <> 1, amount != 1
+----8<----
+SELECT id FROM orders WHERE price > 100 OR status = 'open'
+----8<----
+UPDATE uca_t SET price = price * 2 WHERE status = 'active'
+----8<----
+SELECT A2, COUNT(*) FROM A GROUP BY A2 QUALIFY COUNT(*) > 1
+----8<----
+SELECT id, arr IS NULL, CARDINALITY(arr) FROM A ORDER BY id
+----8<----
+SELECT CAST(CAST('not a number' AS DOUBLE) AS BIGINT) FROM t
+----8<----
+SELECT a.id, c.id FROM a JOIN c ON a.x BETWEEN c.lo AND c.hi
+----8<----
+SELECT CURRENT_TIMESTAMP IS NOT NULL AS c FROM t WHERE id = 1
+----8<----
+SELECT COUNT(*) FROM t HAVING COUNT(*) > 0 AND COUNT(*) <= 10
+----8<----
+SELECT k, v, SUM(w) FROM t GROUP BY k, v HAVING k + SUM(w) > 5
+----8<----
+WITH c AS (SELECT id FROM t LIMIT 1 OFFSET ?) SELECT id FROM c
+----8<----
+SELECT tc.k, EXISTS (SELECT 1 FROM tp WHERE tp.owner = ta.aid)
+----8<----
+SELECT id, COALESCE(a, 0) + COALESCE(b, 0) FROM t1 ORDER BY id
+----8<----
+SELECT id, CASE WHEN NULL THEN 1 ELSE 0 END FROM t ORDER BY id
+----8<----
+UPDATE umc_t SET score = score + 5, active = false WHERE id = 1
+----8<----
+SELECT id FROM T WHERE CAST(NULL AS STRING) LIKE 'a%' ESCAPE 'ab'
+----8<----
+SELECT "id" FROM VALUES (1), (2) AS "values" ("id") ORDER BY "id"
+----8<----
+SELECT s, COUNT(*) FROM (SELECT CEIL(d) AS s FROM t) a GROUP BY s
+----8<----
+SELECT id FROM t ORDER BY CAST(d AS FLOAT), CAST(d AS DOUBLE) DESC
+----8<----
+WITH c AS (SELECT NOT flag AS x, id FROM A) SELECT id FROM c WHERE x
+----8<----
+SELECT price, SUM(quantity) FROM Order GROUP BY price ORDER BY price
+----8<----
+SELECT q."ID+1" FROM (SELECT id+1 x, COUNT(*) FROM t GROUP BY id+1) q
+----8<----
+SELECT id FROM t WHERE a = 7 AND (keep < -5 OR keep > 10) ORDER BY id
+----8<----
+SELECT ARRAY_AGG(100 / n LIMIT 1) FROM t WHERE g = 1 AND n IS NOT NULL
+----8<----
+SELECT CAST(NULL AS BIGINT) - CAST(NULL AS BIGINT) FROM t WHERE id = 1
+----8<----
+SELECT id, CASE WHEN a IS NULL THEN -777 ELSE a END FROM t ORDER BY id
+----8<----
+SELECT owner, SUM(balance) FROM accounts GROUP BY owner ORDER BY owner
+----8<----
+SELECT ID FROM T WHERE ID < 2 OR M IS DISTINCT FROM 'HAPPY' ORDER BY ID
+----8<----
+SELECT x.id FROM a AS x INNER JOIN a AS y ON x.id = y.id WHERE x.id = 1
+----8<----
+INSERT INTO Item VALUES (500, 'x', 1) OPTIONS (ISOLATION LEVEL SNAPSHOT)
+----8<----
+SELECT c1 + 1, max(c2) FROM flat GROUP BY c1 + 1 HAVING NOT (c1 + 1 > 120)
+----8<----
+SELECT region, SUM(amount) FROM orders WHERE region = status GROUP BY region
+----8<----
+SELECT x.col1 + x.col2 FROM (SELECT col1, col2 FROM t1) AS x GROUP BY x.col1
+----8<----
+SELECT name, COUNT(*), SUM(amount) FROM t GROUP BY name HAVING COUNT(*) >= 1
+----8<----
+INSERT INTO Person (id, first, last, score) VALUES (1, 'Alice', 'Smith', 100)
+----8<----
+SELECT A2, COUNT(*) FROM A GROUP BY A2 HAVING COUNT(*) > 0 QUALIFY MAX(A1) > 3
+----8<----
+SELECT d.did, u.uid FROM d LEFT JOIN u ON NOT (u.ua <> d.da AND u.ub <> d.db2)
+----8<----
+SELECT id FROM P WHERE CAST(s AS DATE) < CAST('2025-01-01' AS DATE) ORDER BY id
+----8<----
+SELECT * FROM Order JOIN Order ON Order.order_id = Order.order_id WHERE price > 5
+----8<----
+SELECT A."K", SUM(A."K" + B."K") AS "TOT" FROM A, B, A."ARR" AS "X" GROUP BY A."K"
+----8<----
+WITH RECURSIVE x AS (SELECT id, parent FROM t AS x WHERE id = 250) SELECT id FROM x
+----8<----
+CREATE SCHEMA TEMPLATE lvs CREATE TABLE t (id BIGINT, data STRING, PRIMARY KEY (id))
+----8<----
+SELECT id, NOT ((EXISTS (SELECT 1 FROM t2 WHERE t2.t1_id = t1.id))) AS no_t2 FROM t1
+----8<----
+SELECT (SELECT DISTINCT a.cust_id FROM ord a WHERE a.order_id = o.order_id) FROM ord o
+----8<----
+SELECT o.order_id, c.name FROM Order o, Customer c WHERE o.price = c.price ORDER BY c.name
+----8<----
+SELECT COUNT(*) FROM T_G1 GROUP BY EXISTS (SELECT 1 FROM T_G2), EXISTS (SELECT 1 FROM T_G2)
+----8<----
+WITH cte AS (SELECT id, name, qty FROM T)
+			SELECT LOWER(TRIM(name)) FROM cte WHERE id = 1
+----8<----
+SELECT m.role, m.content FROM message_traces AS mt, messages AS m WHERE mt.trace_id = X'02'
+----8<----
+CREATE SCHEMA TEMPLATE de_badtype CREATE TABLE t (id BIGINT, x FROBNICATE, PRIMARY KEY (id))
+----8<----
+SELECT name FROM (SELECT id, name FROM Product WHERE price > 100) AS expensive ORDER BY name ASC
+----8<----
+SELECT name FROM customers
+			UNION ALL
+			SELECT name FROM customers
+			ORDER BY name
+			LIMIT 3
+----8<----
+SELECT id FROM T WHERE id = 5 AND COALESCE(1 / 0, 5) IS NULL UNION ALL SELECT id FROM T WHERE id = 1
+----8<----
+SELECT TABLE_SCHEMA, COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS ORDER BY TABLE_SCHEMA, ORDINAL_POSITION
+----8<----
+SELECT B1 FROM B WHERE EXISTS (SELECT A2 FROM A WHERE A.A1 >= B.B1 GROUP BY A2 HAVING MAX(A1) > B.B2 / 10)
+----8<----
+SELECT id FROM docs QUALIFY row_number() OVER (ORDER BY euclidean_distance(embedding, [1.0, 0.0]) ASC) <= 2
+----8<----
+SELECT a.id FROM A a WHERE EXISTS (SELECT 1 FROM B b WHERE b.aid = a.id AND CURRENT_TIMESTAMP = CURRENT_TIMESTAMP)
+----8<----
+SELECT x.c, e.fname, e.lname FROM (SELECT COUNT(*) AS c FROM dept) x
+			LEFT OUTER JOIN emp e ON e.id >= x.c ORDER BY e.fname
+----8<----
+SELECT id, CASE WHEN col1 = 10 THEN 100
+			                WHEN col2 IN (6,7,8,9) THEN 200 END AS newcol
+			FROM mbcw ORDER BY id
+----8<----
+SELECT c.name, o.status FROM customers c, orders o
+			 WHERE c.id = o.customer_id AND o.status <> 'cancelled'
+			 ORDER BY c.name, o.id
+----8<----
+SELECT COALESCE(region, 'unknown'), SUM(amount)
+			FROM gbcc_t GROUP BY COALESCE(region, 'unknown')
+			ORDER BY COALESCE(region, 'unknown')
+----8<----
+SELECT name,
+			(SELECT COUNT(DISTINCT 1) FROM orders o WHERE o.customer_id = c.id GROUP BY o.customer_id HAVING COUNT(*) > 0)
+			FROM customers c
+----8<----
+CREATE SCHEMA TEMPLATE nofrom CREATE TABLE t (id BIGINT, PRIMARY KEY (id)) CREATE TABLE wide_t (id BIGINT, v BIGINT, PRIMARY KEY (id)) CREATE TABLE pair_t (id BIGINT, PRIMARY KEY (id)) CREATE TABLE pair_s (id STRING, PRIMARY KEY (id)) CREATE TABLE sort_t (id BIGINT, v BIGINT, PRIMARY KEY (id)) CREATE TYPE AS STRUCT item_type (sk BIGINT, co BIGINT) CREATE TABLE items_t (id BIGINT, items item_type ARRAY, PRIMARY KEY (id))
+----8<----
+SELECT x.field
+----8<----
+SELECT /*! 1 */ 2
+----8<----
+SELECT * GROUP BY 1
+----8<----
+SELECT ? / 2 FROM t
+----8<----
+SELECT doc_id FROM docs WHERE zone = 'z1'
+				QUALIFY ROW_NUMBER() OVER (PARTITION BY zone
+					ORDER BY euclidean_distance(embedding, [1.0,0.0,0.0]) DESC) <= 3
+----8<----
+SELECT (SELECT SUM(o.amount) FROM orders o WHERE o.customer_id = c.id GROUP BY o.status ORDER BY SUM(o.amount) ASC NULLS FIRST LIMIT 1) FROM customers c WHERE c.id = 1
+----8<----
+SELECT EXISTS(SELECT 1) AS e
+----8<----
+SELECT LEAST(1, 5, 3) FROM t
+----8<----
+SELECT SUM(MAX(val)) FROM t1
+----8<----
+SELECT SUM(a) - SUM(b) FROM t
+----8<----
+SELECT 5 % 2 FROM T WHERE id = 1
+----8<----
+SELECT i | 2 FROM T WHERE id = 2
+----8<----
+SELECT i & l FROM T WHERE id = 2
+----8<----
+SELECT a ^ b FROM t WHERE id = 1
+----8<----
+CREATE DATABASE /test/concurrent
+----8<----
+select min_ever(col3) from
+// t2
+----8<----
+SELECT id FROM A WHERE arr[2] = 8
+----8<----
+SELECT * FROM users WHERE SUM(id)
+----8<----
+SELECT * FROM users WHERE MIN(id)
+----8<----
+SELECT * FROM users WHERE MAX(id)

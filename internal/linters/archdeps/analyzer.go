@@ -1,5 +1,5 @@
 // Package archdeps is a nogo analyzer that enforces the repository's layered
-// dependency DAG (L0-L7) and architectural import rules (R1-R6) across pkg/,
+// dependency DAG (L0-L7) and architectural import rules (R1-R10) across pkg/,
 // internal/, and future top-level packages.
 //
 // Layer hierarchy (L0-L7, lower layers must not depend on higher layers):
@@ -61,6 +61,11 @@
 //     import embeddedEngineRoots (relational/embedded) or sqlDriverRoots (empty
 //     baseline: r9Allow). The embedded engine imports the planner, never the
 //     reverse; the planner reaches the connection through its Hooks.
+//   - R10 (SQL AST isolation): production files (!isTest) under
+//     internal/relational/ast must import no relational package beyond the AST
+//     itself, its parse subpackage, the ANTLR parser wrapper and relapi (never
+//     query, embedded, catalog, ...); the ast package proper must not import
+//     the parser, the generated parser or ANTLR at all (empty baseline).
 package archdeps
 
 import (
@@ -167,6 +172,22 @@ var (
 	}
 	// relationalHarnessRoots are test/conformance harness subtrees under
 	// internal/relational/ that are NOT L6 core runtime packages.
+	// sqlASTRoot is the immutable SQL AST package tree (R10). Only sqlASTPackage
+	// itself is kept free of the parser; sqlASTRoot/parse lowers parse trees.
+	sqlASTRoot    = "fdb.dev/internal/relational/ast"
+	sqlASTPackage = "fdb.dev/internal/relational/ast"
+	// sqlASTAllowedRelational are the only relational packages the AST tree's
+	// production code may import.
+	sqlASTAllowedRelational = []string{
+		"fdb.dev/internal/relational/ast",
+		"fdb.dev/internal/relational/parser",
+		"fdb.dev/internal/relational/relapi",
+	}
+	// sqlASTForbiddenInASTPackage is what the pure ast package must never import.
+	sqlASTForbiddenInASTPackage = []string{
+		"fdb.dev/internal/relational/parser",
+		"github.com/antlr4-go/antlr",
+	}
 	relationalHarnessRoots = []string{
 		"fdb.dev/internal/relational/conformance",
 		"fdb.dev/internal/relational/sqltest",
@@ -375,6 +396,7 @@ func run(pass *analysis.Pass) (any, error) {
 				report(pass, spec, "archdeps (L3): storage production package "+pkgPath+" must not import planner/executor package "+imp)
 			}
 			checkEmbeddedBoundaries(pass, spec, pkgPath, filename, imp)
+			checkSQLASTIsolation(pass, spec, pkgPath, imp, isTest)
 			if inL6 && !isTest && withinAny(imp, sqlDriverRoots) && !isFileImportAllowed(l6Allow, filename, imp) {
 				report(pass, spec, "archdeps (L6): relational core/api production package "+pkgPath+" must not import sqldriver package "+imp)
 			}
@@ -414,6 +436,21 @@ func checkEmbeddedBoundaries(pass *analysis.Pass, spec *ast.ImportSpec, pkgPath,
 		if withinAny(pkgPath, rule.roots) && !isFileImportAllowed(rule.allow, filename, imp) {
 			report(pass, spec, "archdeps ("+rule.id+"): "+rule.subject+" package "+pkgPath+" must not import embedded engine or sqldriver package "+imp)
 		}
+	}
+}
+
+// checkSQLASTIsolation enforces R10 on production files: the ast tree imports
+// only sqlASTAllowedRelational among relational packages, and the ast package
+// proper imports neither the parser nor ANTLR.
+func checkSQLASTIsolation(pass *analysis.Pass, spec *ast.ImportSpec, pkgPath, imp string, isTest bool) {
+	if isTest || !within(pkgPath, sqlASTRoot) {
+		return
+	}
+	if withinAny(imp, relationalRoots) && !withinAny(imp, sqlASTAllowedRelational) {
+		report(pass, spec, "archdeps (R10): SQL AST package "+pkgPath+" must not import relational package "+imp)
+	}
+	if pkgPath == sqlASTPackage && withinAny(imp, sqlASTForbiddenInASTPackage) {
+		report(pass, spec, "archdeps (R10): the ast package must stay free of parser and ANTLR imports, found "+imp)
 	}
 }
 

@@ -1,0 +1,34 @@
+# gazelle:default_visibility //:__subpackages__
+
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+package(default_visibility = ["//:__subpackages__"])
+
+go_library(
+    name = "ast",
+    srcs = [
+        "clone.go",
+        "ddl.go",
+        "ddl_access.go",
+        "expr.go",
+        "expr_access.go",
+        "format.go",
+        "ident.go",
+        "query.go",
+        "query_access.go",
+        "stmt.go",
+        "stmt_access.go",
+    ],
+    importpath = "fdb.dev/internal/relational/ast",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//internal/unicode15",
+    ],
+)
+
+go_test(
+    name = "ast_test",
+    srcs = ["ast_test.go"],
+    data = glob(["*.go"]),  # keep: TestAstPackageHasZeroANTLRImports parses ast/*.go
+    deps = [":ast"],
+)

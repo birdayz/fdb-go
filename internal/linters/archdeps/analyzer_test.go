@@ -803,6 +803,92 @@ func TestRules(t *testing.T) {
 			want:     0,
 		},
 
+		// R10: SQL AST isolation
+		{
+			name:     "R10 ast prod importing query fails",
+			pkgPath:  "fdb.dev/internal/relational/ast",
+			filename: "internal/relational/ast/expr.go",
+			src:      srcImporting("ast", "fdb.dev/internal/relational/query"),
+			want:     1,
+		},
+		{
+			name:     "R10 ast/parse prod importing catalog fails",
+			pkgPath:  "fdb.dev/internal/relational/ast/parse",
+			filename: "internal/relational/ast/parse/parse.go",
+			src:      srcImporting("parse", "fdb.dev/internal/relational/catalog"),
+			want:     1,
+		},
+		{
+			name:     "R10 ast/parse prod importing embedded fails",
+			pkgPath:  "fdb.dev/internal/relational/ast/parse",
+			filename: "internal/relational/ast/parse/parse.go",
+			src:      srcImporting("parse", "fdb.dev/internal/relational/embedded"),
+			want:     1,
+		},
+		{
+			name:     "R10 ast/parse prod importing parser passes",
+			pkgPath:  "fdb.dev/internal/relational/ast/parse",
+			filename: "internal/relational/ast/parse/parse.go",
+			src:      srcImporting("parse", "fdb.dev/internal/relational/parser"),
+			want:     0,
+		},
+		{
+			name:     "R10 ast/parse prod importing generated parser and ANTLR passes",
+			pkgPath:  "fdb.dev/internal/relational/ast/parse",
+			filename: "internal/relational/ast/parse/parse_expr.go",
+			src:      srcImporting("parse", "fdb.dev/internal/relational/parser/gen"),
+			want:     0,
+		},
+		{
+			name:     "R10 ast/parse prod importing ast and relapi passes",
+			pkgPath:  "fdb.dev/internal/relational/ast/parse",
+			filename: "internal/relational/ast/parse/parse.go",
+			src:      "package parse\n\nimport (\n\t_ \"fdb.dev/internal/relational/ast\"\n\t_ \"fdb.dev/internal/relational/relapi\"\n)\n",
+			want:     0,
+		},
+		{
+			name:     "R10 ast prod importing generated parser fails",
+			pkgPath:  "fdb.dev/internal/relational/ast",
+			filename: "internal/relational/ast/format.go",
+			src:      srcImporting("ast", "fdb.dev/internal/relational/parser/gen"),
+			want:     1,
+		},
+		{
+			name:     "R10 ast prod importing parser wrapper fails",
+			pkgPath:  "fdb.dev/internal/relational/ast",
+			filename: "internal/relational/ast/format.go",
+			src:      srcImporting("ast", "fdb.dev/internal/relational/parser"),
+			want:     1,
+		},
+		{
+			name:     "R10 ast prod importing ANTLR fails",
+			pkgPath:  "fdb.dev/internal/relational/ast",
+			filename: "internal/relational/ast/format.go",
+			src:      srcImporting("ast", "github.com/antlr4-go/antlr/v4"),
+			want:     1,
+		},
+		{
+			name:     "R10 ast/parse prod importing ANTLR passes",
+			pkgPath:  "fdb.dev/internal/relational/ast/parse",
+			filename: "internal/relational/ast/parse/parse.go",
+			src:      srcImporting("parse", "github.com/antlr4-go/antlr/v4"),
+			want:     0,
+		},
+		{
+			name:     "R10 ast test importing parse and parser passes",
+			pkgPath:  "fdb.dev/internal/relational/ast_test",
+			filename: "internal/relational/ast/ast_test.go",
+			src:      srcImporting("ast_test", "fdb.dev/internal/relational/query"),
+			want:     0,
+		},
+		{
+			name:     "R10 other relational package importing ast passes",
+			pkgPath:  "fdb.dev/internal/relational/query",
+			filename: "internal/relational/query/x.go",
+			src:      srcImporting("query", "fdb.dev/internal/relational/ast"),
+			want:     0,
+		},
+
 		// External files skipped
 		{
 			name:     "external dependency file skipped",
