@@ -54,7 +54,7 @@ func planScalarSubqueryPlans(
 		}
 		// Pass md so the scalar subquery's own join legs can anchor (RFC-077 7.6);
 		// nested scalar subqueries are not collected here, so any they contain are
-		// dropped — matching the previous behavior (TranslateToCascades discards
+		// dropped — matching the previous behavior (the subquery translation discards
 		// them too).
 		subRef, _, subTranslateErr := query.TranslateSubqueryToCascades(ssq.Plan, md)
 		if subTranslateErr != nil {

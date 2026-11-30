@@ -132,6 +132,7 @@ go_test(
         "scan_row_type_mapper_test.go",
         "sibling_reads_test.go",
         "sort_over_projection_decline_test.go",
+        "translate_safety_test.go",
         "unnest_alias_guard_test.go",
         "unnest_exists_test.go",
         "unnest_gather_test.go",

@@ -28,42 +28,24 @@ type ScalarSubqueryPlan struct {
 	Plan  logical.LogicalOperator
 }
 
-// TranslateToCascades converts a logical.LogicalOperator tree into a
-// cascades RelationalExpression tree rooted in a Reference. This is
-// the bridge between the SQL parser's logical plan and the Cascades
-// optimizer.
-//
-// Returns the root Reference suitable for passing to Planner.PlanWithContext().
-// Returns nil if the operator tree contains shapes that can't be
-// translated (unsupported operators fall through to nil).
-func TranslateToCascades(op logical.LogicalOperator) *expressions.Reference {
-	ref, _ := TranslateToCascadesWithSubqueries(op, nil)
-	return ref
-}
-
-// TranslateToCascadesWithSubqueries is like TranslateToCascades but
-// also returns any scalar subquery plans collected during translation.
-// These must be planned independently and pre-evaluated by the
-// executor before running the main plan.
+// TranslateToCascadesWithError converts a logical.LogicalOperator tree into a
+// cascades RelationalExpression tree rooted in a Reference, returning any
+// scalar subquery plans collected during translation plus an explicit error.
+// The plans must be planned independently and pre-evaluated by the executor
+// before running the main plan.
 //
 // md carries the record metadata used to source join-leg columns when building
-// the source-anchored join result value (RFC-077 7.6). Pass nil to keep the legacy
-// opaque-seed behavior — the no-md callers today are TranslateToCascades (used for
-// scalar-subquery translation, which has no md in scope) and DML translation.
-// (Tests pass real md where they exercise anchoring.) The scan leaf is NEVER typed
-// from md (it stays Type.AnyRecord/UnknownType, matching Java — see RFC-077 v3
-// amendment); md is consulted only to enumerate a leg's columns for the anchored
-// RecordConstructor.
-func TranslateToCascadesWithSubqueries(op logical.LogicalOperator, md *recordlayer.RecordMetaData) (*expressions.Reference, []ScalarSubqueryPlan) {
-	ref, subs, _ := TranslateToCascadesWithError(op, md)
-	return ref, subs
-}
-
-// TranslateToCascadesWithError is TranslateToCascadesWithSubqueries plus an
-// explicit translation error. A non-nil error carries a specific SQL error
-// code (e.g. ErrCodeWrongObjectType for AT-ordinality on a non-array source,
-// RFC-142) that a bare nil ref (untranslatable → UNSUPPORTED_QUERY) cannot.
-// The caller surfaces it verbatim instead of the generic "could not plan".
+// the source-anchored join result value (RFC-077 7.6). Pass nil only from
+// metadata-free unit tests; without md, join legs are not derivable and joins
+// are untranslatable.
+// The scan leaf is NEVER typed from md (it stays Type.AnyRecord/UnknownType,
+// matching Java — see RFC-077 v3 amendment); md is consulted only to enumerate
+// a leg's columns for the anchored RecordConstructor.
+//
+// A non-nil error carries a specific SQL error code (e.g.
+// ErrCodeWrongObjectType for AT-ordinality on a non-array source, RFC-142)
+// that a bare nil ref (untranslatable → UNSUPPORTED_QUERY) cannot. The caller
+// surfaces it verbatim instead of the generic "could not plan".
 func TranslateToCascadesWithError(op logical.LogicalOperator, md *recordlayer.RecordMetaData) (*expressions.Reference, []ScalarSubqueryPlan, error) {
 	return translateWithOwnedInputs(op, md, nil, translateQuery)
 }

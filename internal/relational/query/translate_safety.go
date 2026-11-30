@@ -14,42 +14,67 @@ import (
 	"fdb.dev/internal/relational/query/logical"
 )
 
-func valueContainsUnsafeScalarFunction(v values.Value) bool {
-	unsafe := false
+// firstUnsafeScalarFunction returns the name of the first ScalarFunctionValue
+// under v that the Cascades pipeline does not admit; found reports whether
+// there is one (its name may be empty).
+func firstUnsafeScalarFunction(v values.Value) (name string, found bool) {
 	values.WalkValue(v, func(node values.Value) bool {
 		if sf, ok := node.(*values.ScalarFunctionValue); ok {
 			if !values.IsCascadesSafeScalarFunction(sf.FuncName) {
-				unsafe = true
+				name, found = sf.FuncName, true
 				return false
 			}
 		}
 		return true
 	})
-	return unsafe
+	return name, found
 }
 
-func predicateContainsUnsafeFunction(p predicates.QueryPredicate) bool {
-	unsafe := false
+// firstUnsafeFunctionInPredicate walks p's comparison and value-predicate
+// operands for an unsafe scalar function. With namedOnly an unsafe function
+// with an empty name is skipped and the walk continues, so a "" result means
+// none was found.
+func firstUnsafeFunctionInPredicate(p predicates.QueryPredicate, namedOnly bool) (name string, found bool) {
+	hit := func(v values.Value) bool {
+		fn, ok := firstUnsafeScalarFunction(v)
+		if !ok || (namedOnly && fn == "") {
+			return false
+		}
+		name, found = fn, true
+		return true
+	}
 	predicates.WalkPredicate(p, func(qp predicates.QueryPredicate) bool {
 		switch pred := qp.(type) {
 		case *predicates.ComparisonPredicate:
-			if valueContainsUnsafeScalarFunction(pred.Operand) {
-				unsafe = true
+			if hit(pred.Operand) {
 				return false
 			}
-			if pred.Comparison.Operand != nil && valueContainsUnsafeScalarFunction(pred.Comparison.Operand) {
-				unsafe = true
+			if pred.Comparison.Operand != nil && hit(pred.Comparison.Operand) {
 				return false
 			}
 		case *predicates.ValuePredicate:
-			if valueContainsUnsafeScalarFunction(pred.Value) {
-				unsafe = true
+			if hit(pred.Value) {
 				return false
 			}
 		}
 		return true
 	})
-	return unsafe
+	return name, found
+}
+
+func predicateContainsUnsafeFunction(p predicates.QueryPredicate) bool {
+	_, found := firstUnsafeFunctionInPredicate(p, false)
+	return found
+}
+
+func findUnsafeFuncInValue(v values.Value) string {
+	name, _ := firstUnsafeScalarFunction(v)
+	return name
+}
+
+func findUnsafeFuncInPredicate(p predicates.QueryPredicate) string {
+	name, _ := firstUnsafeFunctionInPredicate(p, true)
+	return name
 }
 
 // FindUnsupportedFunction walks the logical plan tree and returns the
@@ -88,47 +113,4 @@ func FindUnsupportedFunction(op logical.LogicalOperator) string {
 		}
 	}
 	return ""
-}
-
-func findUnsafeFuncInValue(v values.Value) string {
-	if v == nil {
-		return ""
-	}
-	var found string
-	values.WalkValue(v, func(node values.Value) bool {
-		if sf, ok := node.(*values.ScalarFunctionValue); ok {
-			if !values.IsCascadesSafeScalarFunction(sf.FuncName) {
-				found = sf.FuncName
-				return false
-			}
-		}
-		return true
-	})
-	return found
-}
-
-func findUnsafeFuncInPredicate(p predicates.QueryPredicate) string {
-	var found string
-	predicates.WalkPredicate(p, func(qp predicates.QueryPredicate) bool {
-		switch pred := qp.(type) {
-		case *predicates.ComparisonPredicate:
-			if fn := findUnsafeFuncInValue(pred.Operand); fn != "" {
-				found = fn
-				return false
-			}
-			if pred.Comparison.Operand != nil {
-				if fn := findUnsafeFuncInValue(pred.Comparison.Operand); fn != "" {
-					found = fn
-					return false
-				}
-			}
-		case *predicates.ValuePredicate:
-			if fn := findUnsafeFuncInValue(pred.Value); fn != "" {
-				found = fn
-				return false
-			}
-		}
-		return true
-	})
-	return found
 }
