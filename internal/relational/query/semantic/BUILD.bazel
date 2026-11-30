@@ -18,6 +18,7 @@ go_library(
     importpath = "fdb.dev/internal/relational/query/semantic",
     visibility = ["//:__subpackages__"],
     deps = [
+        "//internal/relational/ast",
         "//internal/relational/parser/gen",
         "//internal/relational/query/logical",
         "//internal/unicode15",

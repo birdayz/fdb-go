@@ -10,8 +10,8 @@
 // copy, so neither the builder nor a reader can alias a node's storage. Child
 // nodes are themselves immutable and shared, never copied. Optional values that
 // are not nodes (*Ident, *bool) are exposed as (value, ok). The only exported
-// field structs are the pure-value leaves Position, Span and Ident, which hold
-// no references. A source-level guard in ast_test.go enforces this shape.
+// field structs are the pure-value leaves Position, Span, Ident and Token, which
+// hold no references. A source-level guard in ast_test.go enforces this shape.
 // Constructors do not validate: callers must supply every required child (the
 // parse package always does).
 //

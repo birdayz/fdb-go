@@ -104,8 +104,9 @@ func (r corpusReport) log(t *testing.T, name string) {
 		shown := r.failures[:min(n, 10)]
 		t.Fatalf("%s: %d statements failed (first %d):\n%s", name, n, len(shown), strings.Join(shown, "\n"))
 	}
-	if accepted := r.roundTripped + r.unsupported; r.roundTripped*100 < accepted*99 {
-		t.Fatalf("%s: round-tripped %d of %d parser-accepted statements (< 99%%)", name, r.roundTripped, accepted)
+	if r.unsupported != 0 {
+		t.Fatalf("%s: %d of %d parser-accepted statements have no AST lowering; the floor is 100%%",
+			name, r.unsupported, r.roundTripped+r.unsupported)
 	}
 }
 

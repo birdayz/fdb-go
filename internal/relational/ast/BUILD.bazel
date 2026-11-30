@@ -23,6 +23,7 @@ go_library(
         "query_access.go",
         "stmt.go",
         "stmt_access.go",
+        "tokens.go",
     ],
     importpath = "fdb.dev/internal/relational/ast",
     visibility = ["//:__subpackages__"],

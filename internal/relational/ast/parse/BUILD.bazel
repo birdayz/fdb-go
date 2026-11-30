@@ -15,6 +15,7 @@ go_library(
         "parse_func.go",
         "parse_query.go",
         "parse_stmt.go",
+        "tokens.go",
     ],
     importpath = "fdb.dev/internal/relational/ast/parse",
     visibility = ["//:__subpackages__"],
@@ -22,6 +23,7 @@ go_library(
         "//internal/relational/ast",
         "//internal/relational/parser",
         "//internal/relational/parser/gen",
+        "//internal/relational/relapi",
         "//internal/unicode15",
         "@com_github_antlr4_go_antlr_v4//:antlr",
     ],
@@ -30,12 +32,17 @@ go_library(
 go_test(
     name = "parse_test",
     srcs = [
+        "argform_test.go",
+        "corpus_conformance_test.go",
         "corpus_test.go",
         "followups_test.go",
+        "fragments_test.go",
+        "ident_bridge_test.go",
         "inspect_test.go",
         "kinds_test.go",
         "parse_test.go",
         "spans_test.go",
+        "tokenize_test.go",
         "tokens_fold_test.go",
         "tokens_test.go",
         "walk_test.go",
@@ -43,13 +50,17 @@ go_test(
     data = glob(["*.go"]) + [
         # keep: TestParseAPIHasNoANTLR parses the package sources
         "testdata/repo_sql_corpus.txt",
+        "//internal/relational/conformance/yamsql:testdata",  # keep
         "//third_party/apple/fdb-record-layer:yamsql_corpus",  # keep
     ],
     deps = [
         ":parse",
         "//internal/relational/ast",
         "//internal/relational/parser",
+        "//internal/relational/parser/gen",
+        "//internal/relational/query/semantic",
         "//internal/relational/relapi",
+        "@com_github_antlr4_go_antlr_v4//:antlr",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )

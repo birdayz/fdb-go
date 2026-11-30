@@ -181,6 +181,7 @@ go_test(
         "aggregate_output_slot_domain_test.go",
         "aggregate_output_slot_recorded_test.go",
         "aggregate_ungrouped_candidate_test.go",
+        "ast_text_diff_test.go",
         "block_select_access_test.go",
         "bound_admission_test.go",
         "bound_query_test.go",
@@ -630,6 +631,7 @@ go_test(
         "proj_item.go",
         "exprshadow_identity_corpus_test.go",
         "exprshadow_identity_test.go",
+        "ast_text_diff_test.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [
@@ -645,6 +647,7 @@ go_test(
         "//internal/recordlayer/query/plan/plans",
         "//internal/recordlayer/vectorcodec",
         "//internal/relational/ast",
+        "//internal/relational/ast/parse",
         "//internal/relational/conformance/coveringleaf",
         "//internal/relational/executor",
         "//internal/relational/metadata",

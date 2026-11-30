@@ -193,7 +193,7 @@ func TestAstPackageHasZeroANTLRImports(t *testing.T) {
 
 // exportedFieldFreeTypes are the pure-value leaves allowed to expose fields:
 // they hold only scalars and strings, so a copy can never alias tree storage.
-var exportedFieldFreeTypes = map[string]bool{"Position": true, "Span": true, "Ident": true}
+var exportedFieldFreeTypes = map[string]bool{"Position": true, "Span": true, "Ident": true, "Token": true}
 
 // TestNodeStructsAreImmutableByConstruction scans the package source and checks
 // that every struct type (other than the pure-value leaves and the *Params
@@ -260,8 +260,9 @@ func TestNodeStructsAreImmutableByConstruction(t *testing.T) {
 		if !funcs["New"+name] {
 			t.Errorf("%s has no New%s constructor", name, name)
 		}
-		// QualifiedName has the variadic NewQualifiedName(span, parts...) instead.
-		if _, ok := structs[name+"Params"]; !ok && name != "QualifiedName" {
+		// QualifiedName has the variadic NewQualifiedName(span, parts...) instead,
+		// and the Tokens table (not a node) NewTokens(src, tokens).
+		if _, ok := structs[name+"Params"]; !ok && name != "QualifiedName" && name != "Tokens" {
 			t.Errorf("%s has no %sParams input struct", name, name)
 		}
 	}
