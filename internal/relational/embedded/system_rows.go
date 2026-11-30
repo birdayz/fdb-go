@@ -152,6 +152,16 @@ func (emptyRows) Columns() []string           { return []string{} }
 func (emptyRows) Close() error                { return nil }
 func (emptyRows) Next(_ []driver.Value) error { return io.EOF }
 
+// rowsOrEmpty returns rows or a non-nil empty driver.Rows when rows
+// is nil. The driver layer expects a non-nil driver.Rows for Query-
+// shaped calls.
+func rowsOrEmpty(rows driver.Rows) driver.Rows {
+	if rows == nil {
+		return emptyRows{}
+	}
+	return rows
+}
+
 // projectSystemRows applies the SELECT-list projection, ORDER BY, and
 // LIMIT/OFFSET of `sq` to the rows returned by an INFORMATION_SCHEMA
 // handler. System-table handlers always emit every column; without a

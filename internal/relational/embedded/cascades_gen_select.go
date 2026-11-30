@@ -206,36 +206,36 @@ func (g *cascadesGenerator) planSelectCascades(ctx context.Context, q antlrgen.I
 func (g *cascadesGenerator) cachedSelectPlan(q antlrgen.IQueryContext, md *recordlayer.RecordMetaData, so statementOptions, bindings queryBindings, cached *planCacheEntry) *cascadesPlan {
 	cachedPlan, cachedSubs, cachedLabels := cached.plan, cached.scalarSubs, cached.outputLabels
 	return &cascadesPlan{
-		snapshot:         so.snapshot,
-		conn:             g.c,
-		md:               md,
-		physicalPlan:     cachedPlan,
-		explain:          cachedPlan.Explain(),
-		scalarSubqueries: cachedSubs,
-		constants:        bindings.constants,
-		outputLabels:     cachedLabels,
-		sql:              g.c.execLogSQL(q),
+		Snapshot:         so.snapshot,
+		Hooks:            g.c.execHooks(),
+		MD:               md,
+		PhysicalPlan:     cachedPlan,
+		ExplainText:      cachedPlan.Explain(),
+		ScalarSubqueries: cachedSubs,
+		Constants:        bindings.constants,
+		OutputLabels:     cachedLabels,
+		SQL:              g.c.execLogSQL(q),
 		// Dependencies are a function of the PLAN, so a cache hit derives
 		// them from the cached plan rather than carrying anything in the
 		// cache entry. A cached plan gets the same guarantee as a freshly
 		// planned one, which is what the cache exists to be transparent
 		// about.
-		indexDependencies: collectPlanIndexDependencies(md, cachedPlan, cachedSubs),
+		IndexDependencies: collectPlanIndexDependencies(md, cachedPlan, cachedSubs),
 	}
 }
 
 // newSelectPlan wraps a freshly planned physical plan in the executable plan.
 func (g *cascadesGenerator) newSelectPlan(q antlrgen.IQueryContext, md *recordlayer.RecordMetaData, so statementOptions, bindings queryBindings, outputLabels []string, physPlan plans.RecordQueryPlan, scalarSubs []PlannedScalarSubquery) *cascadesPlan {
 	return &cascadesPlan{
-		snapshot:         so.snapshot,
-		conn:             g.c,
-		md:               md,
-		physicalPlan:     physPlan,
-		explain:          physPlan.Explain(),
-		scalarSubqueries: scalarSubs,
-		constants:        bindings.constants,
-		outputLabels:     outputLabels,
-		sql:              g.c.execLogSQL(q),
+		Snapshot:         so.snapshot,
+		Hooks:            g.c.execHooks(),
+		MD:               md,
+		PhysicalPlan:     physPlan,
+		ExplainText:      physPlan.Explain(),
+		ScalarSubqueries: scalarSubs,
+		Constants:        bindings.constants,
+		OutputLabels:     outputLabels,
+		SQL:              g.c.execLogSQL(q),
 		// The fourth argument is the PROOF-ONLY dependency set: indexes whose
 		// metadata property licensed a transformation without the index being
 		// scanned. It is nil because no rule currently produces one — the only
@@ -247,7 +247,7 @@ func (g *cascadesGenerator) newSelectPlan(q antlrgen.IQueryContext, md *recordla
 		// than notional: whoever lifts that decline records the proving index
 		// here, and TestDistinctFinal_SecondaryUniqueIndexIsNeverAnEliminationProof
 		// is what fails if they lift it without doing so.
-		indexDependencies: collectPlanIndexDependencies(md, physPlan, scalarSubs),
+		IndexDependencies: collectPlanIndexDependencies(md, physPlan, scalarSubs),
 	}
 }
 

@@ -16,6 +16,7 @@ import (
 	fdb "fdb.dev/pkg/fdbgo/fdb"
 	"fdb.dev/pkg/fdbgo/fdb/subspace"
 
+	relexec "fdb.dev/internal/relational/executor"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/pkg/recordlayer"
 )
@@ -338,7 +339,7 @@ func (tx *embeddedTx) Commit() (err error) {
 		tx.rctx.Cancel()
 		return nil
 	}
-	return translateFDBError(tx.rctx.CommitWithHooks())
+	return relexec.TranslateFDBError(tx.rctx.CommitWithHooks())
 }
 
 // Rollback cancels the FDB transaction and releases it from the connection. An
@@ -414,7 +415,7 @@ func transactionConfigurer(opts *api.Options) recordlayer.TransactionConfigurer 
 		}
 		// FDBRecordContext: -1 (DEFAULT_TR_TIMEOUT_MILLIS) inherits the database's
 		// timeout, 0 disables it, and a positive value is the transaction's own.
-		if ms := optInt64(opts, api.OptTransactionTimeout, -1); ms != -1 {
+		if ms := relexec.OptInt64(opts, api.OptTransactionTimeout, -1); ms != -1 {
 			if err := o.SetTimeout(ms); err != nil {
 				return err
 			}

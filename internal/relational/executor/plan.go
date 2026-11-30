@@ -6,7 +6,7 @@
 // Copyright 2021-2026 Apple Inc. and the FoundationDB project authors
 // Licensed under the Apache License, Version 2.0; translated to Go and modified.
 
-package embedded
+package relexec
 
 import (
 	"context"
@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"fdb.dev/internal/recordlayer/query/executor"
+	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
 	"fdb.dev/internal/recordlayer/query/plan/plans"
 	"fdb.dev/internal/relational/query"
@@ -27,52 +28,67 @@ import (
 	"google.golang.org/protobuf/reflect/protoreflect"
 )
 
-// cascadesPlan wraps a Cascades-planned SELECT query with a pre-computed
+// QueryConstantsAlias is the correlation identifier under which bound SQL
+// literals and positional parameters are placed in the EvaluationContext.
+var QueryConstantsAlias = values.NamedCorrelationIdentifier("__sql_literals")
+
+// PlannedScalarSubquery pairs a scalar subquery's correlation alias with its
+// planned physical plan. The executor pre-runs each plan
+// (executor.EvaluateScalarSubquery) and binds the scalar result under the
+// alias (EvaluationContext.WithScalarSubqueries) before running the outer
+// plan — executing the outer plan without the binding fails loudly with
+// values.UnboundScalarSubqueryError.
+type PlannedScalarSubquery struct {
+	Alias values.CorrelationIdentifier
+	Plan  plans.RecordQueryPlan
+}
+
+// CascadesPlan wraps a Cascades-planned SELECT query with a pre-computed
 // physical plan. Planning happens at Plan-time; Execute only runs the plan.
-type cascadesPlan struct {
-	conn             *EmbeddedConnection
-	md               *recordlayer.RecordMetaData
-	physicalPlan     plans.RecordQueryPlan
-	explain          string
-	scalarSubqueries []PlannedScalarSubquery
-	constants        map[string]any
-	// outputLabels is the top-level SQL publication contract. It is parallel to
+type CascadesPlan struct {
+	Hooks            *Hooks
+	MD               *recordlayer.RecordMetaData
+	PhysicalPlan     plans.RecordQueryPlan
+	ExplainText      string
+	ScalarSubqueries []PlannedScalarSubquery
+	Constants        map[string]any
+	// OutputLabels is the top-level SQL publication contract. It is parallel to
 	// the physical result row but intentionally not the same as its protobuf-safe,
 	// deduplicated field names (for example [G,G] over physical [G,G_2]).
-	outputLabels []string
+	OutputLabels []string
 
 	// The indexes this plan depends on, revalidated inside every execution
 	// transaction — including cache hits and every continuation page. Java's
 	// continuation plan constraint (QueryPlan.java:726-735) does the same job;
 	// see index_state_planning.go.
-	indexDependencies planIndexDependencies
+	IndexDependencies []predicates.UsedIndex
 
-	// sql is the canonical whitespace-preserved query text, carried from
+	// SQL is the canonical whitespace-preserved query text, carried from
 	// planning to execution so an ExecutionStats record can name its statement
 	// (RFC-211). It is "" whenever no execution-stats logger is installed —
 	// execLogSQL gates the substring materialization, so the disabled path
 	// pays nothing. Never GetText(): that concatenates tokens without
 	// separators.
-	sql string
+	SQL string
 
-	// dryRun carries the statement's merged DRY RUN (its OPTIONS clause or the
-	// connection's DRY_RUN) from planDML to execution: one cascadesPlan per
-	// statement → paginatingRows.dryRun → ExecuteProperties.DryRun, so the DML
+	// DryRun carries the statement's merged DRY RUN (its OPTIONS clause or the
+	// connection's DRY_RUN) from planDML to execution: one CascadesPlan per
+	// statement → PaginatingRows.dryRun → ExecuteProperties.DryRun, so the DML
 	// executor previews via the store DryRun* primitives instead of mutating.
-	dryRun bool
-	// snapshot is the statement-scoped OPTIONS (ISOLATION LEVEL SNAPSHOT) flag:
+	DryRun bool
+	// Snapshot is the statement-scoped OPTIONS (ISOLATION LEVEL SNAPSHOT) flag:
 	// the statement's reads take no read-conflict ranges.
-	snapshot bool
+	Snapshot bool
 }
 
 // IsUpdate reports whether this is a DML plan (INSERT/UPDATE/DELETE),
 // derived from the physical plan type rather than a stored flag —
 // matching Java's QueryPlan.isUpdatePlan() (an instanceof check), so
 // update-ness can never drift from the plan shape (DIVERGENCES Principle
-// 10). cascadesPlan is only built for real execution (planDMLExplainOnly
+// 10). CascadesPlan is only built for real execution (planDMLExplainOnly
 // handles EXPLAIN separately), so there is no explain-mode case here.
-func (p *cascadesPlan) IsUpdate() bool {
-	switch p.physicalPlan.(type) {
+func (p *CascadesPlan) IsUpdate() bool {
+	switch p.PhysicalPlan.(type) {
 	case *plans.RecordQueryInsertPlan, *plans.RecordQueryUpdatePlan, *plans.RecordQueryDeletePlan:
 		return true
 	default:
@@ -80,11 +96,11 @@ func (p *cascadesPlan) IsUpdate() bool {
 	}
 }
 
-func (p *cascadesPlan) Explain() string {
-	if p.physicalPlan != nil {
-		return p.physicalPlan.Explain()
+func (p *CascadesPlan) Explain() string {
+	if p.PhysicalPlan != nil {
+		return p.PhysicalPlan.Explain()
 	}
-	return p.explain
+	return p.ExplainText
 }
 
 // txPageTimeLimit is the per-transaction time budget for SQL query
@@ -99,7 +115,7 @@ const txPageTimeLimit = 4 * time.Second
 //     the whole-statement ctx is wrapped in context.WithTimeout. Every
 //     cursor gates on ctx.Err() (CollectAllBounded, the sort/hash buffers),
 //     so the deadline bounds the work with no per-operator plumbing. The
-//     cancel func is tied to the RESULT-SET lifetime (paginatingRows.Close),
+//     cancel func is tied to the RESULT-SET lifetime (PaginatingRows.Close),
 //     not this function's return, because the ctx must stay live for the
 //     whole iteration across pages.
 //
@@ -108,8 +124,8 @@ const txPageTimeLimit = 4 * time.Second
 //     new plan) starts a fresh deadline — there is no cross-continuation
 //     wall-clock, matching Java's per-ExecuteState TimeScanLimiter (reset on
 //     every resume). The per-tx FDB timeout is unaffected.
-func (p *cascadesPlan) Execute(ctx context.Context) (query.Result, error) {
-	c := p.conn
+func (p *CascadesPlan) Execute(ctx context.Context) (query.Result, error) {
+	h := p.Hooks
 	// Go SQL statement tokens are ENGINE-PRIVATE (no ContinuationProto
 	// envelope, no version/plan/binding hashes, no resume entry point) —
 	// paging is internal to one statement execution. Until a real resume
@@ -118,11 +134,11 @@ func (p *cascadesPlan) Execute(ctx context.Context) (query.Result, error) {
 	// while the caller believes they resumed (duplicate rows), and a
 	// JAVA-minted token could never be honored here anyway (its envelope
 	// binds to Java's plan serialization hashes).
-	if c.Options().Get(api.OptContinuation) != nil {
+	if h.Options().Get(api.OptContinuation) != nil {
 		return query.Result{}, api.NewError(api.ErrCodeUnsupportedOperation,
 			"statement continuations are not supported: Go SQL tokens are engine-private and no resume entry point exists")
 	}
-	ss, ssErr := c.sessionSchemaSubspace(ctx)
+	ss, ssErr := h.SessionSchemaSubspace(ctx)
 	if ssErr != nil {
 		return query.Result{}, ssErr
 	}
@@ -134,20 +150,20 @@ func (p *cascadesPlan) Execute(ctx context.Context) (query.Result, error) {
 
 	// RFC-211: start the execution-stats scope BEFORE the first page, so the
 	// duration spans the work rather than reporting on it afterwards. nil when
-	// no logger is installed. It is handed to the paginatingRows below, whose
+	// no logger is installed. It is handed to the PaginatingRows below, whose
 	// Close is the single emission funnel every path reaches.
-	execLog := c.beginExecLog(ctx, p.sql, p.physicalPlan)
+	execLog := beginExecLog(ctx, h, p.SQL, p.PhysicalPlan)
 
 	// Statement timeout: bound this whole Execute (all its pages). cancel
-	// is carried on the paginatingRows so it fires on Close (the result-set
+	// is carried on the PaginatingRows so it fires on Close (the result-set
 	// lifetime), not when Execute returns.
 	var cancel context.CancelFunc
-	if c.statementTimeout > 0 {
+	if statementTimeout := h.StatementTimeout(); statementTimeout > 0 {
 		// Tag the internal deadline with errStatementTimeout as its cause so the error
 		// translator can tell THIS timeout (→ 54F01) apart from a caller-supplied
 		// QueryContext/ExecContext deadline (which must keep propagating as
 		// context.DeadlineExceeded so errors.Is(err, context.DeadlineExceeded) holds).
-		ctx, cancel = context.WithTimeoutCause(ctx, c.statementTimeout, errStatementTimeout)
+		ctx, cancel = context.WithTimeoutCause(ctx, statementTimeout, errStatementTimeout)
 	}
 
 	// Each fetchPage creates a fresh cursor hierarchy from the plan +
@@ -162,11 +178,11 @@ func (p *cascadesPlan) Execute(ctx context.Context) (query.Result, error) {
 	// page. The captured transaction and ownership are separate: a statement
 	// must never commit or abort an application's explicit transaction.
 	if pr.isUpdate && pr.tx == nil {
-		if err := c.beginOwnedTx(ctx, pr); err != nil {
+		if err := beginOwnedTx(ctx, h, pr); err != nil {
 			return query.Result{}, err
 		}
 		defer pr.Close()
-		if err := c.ensureMetaData(ctx); err != nil {
+		if err := h.EnsureMetaData(ctx); err != nil {
 			pr.statsErr = err
 			return query.Result{}, err
 		}
@@ -200,14 +216,14 @@ func (p *cascadesPlan) Execute(ctx context.Context) (query.Result, error) {
 
 // labelledResultColumns derives the result columns of the physical plan and
 // applies the SQL publication labels.
-func (p *cascadesPlan) labelledResultColumns() ([]resultset.ColumnDef, error) {
-	cols := resultColumns(p.physicalPlan)
-	if p.outputLabels != nil {
-		if len(p.outputLabels) != len(cols) {
+func (p *CascadesPlan) labelledResultColumns() ([]resultset.ColumnDef, error) {
+	cols := ResultColumns(p.PhysicalPlan)
+	if p.OutputLabels != nil {
+		if len(p.OutputLabels) != len(cols) {
 			return nil, api.NewErrorf(api.ErrCodeInternalError,
-				"result label width %d does not match physical row width %d", len(p.outputLabels), len(cols))
+				"result label width %d does not match physical row width %d", len(p.OutputLabels), len(cols))
 		}
-		for i, label := range p.outputLabels {
+		for i, label := range p.OutputLabels {
 			if label == "" {
 				label = values.OrdinalFieldName(i)
 			}
@@ -220,29 +236,29 @@ func (p *cascadesPlan) labelledResultColumns() ([]resultset.ColumnDef, error) {
 // newPaginatingRows builds the result set that pages through the plan; ctx is
 // the statement context (with the statement timeout applied) that cancel
 // belongs to.
-func (p *cascadesPlan) newPaginatingRows(ctx context.Context, cancel context.CancelFunc, ss subspace.Subspace, cols []resultset.ColumnDef, execLog *execLogScope) *paginatingRows {
-	c := p.conn
-	return &paginatingRows{
+func (p *CascadesPlan) newPaginatingRows(ctx context.Context, cancel context.CancelFunc, ss subspace.Subspace, cols []resultset.ColumnDef, execLog *execLogScope) *PaginatingRows {
+	h := p.Hooks
+	return &PaginatingRows{
 		ctx:              ctx,
 		cancel:           cancel,
-		conn:             c,
-		opts:             c.Options(),
+		hooks:            h,
+		opts:             h.Options(),
 		execLog:          execLog,
 		ss:               ss,
-		plan:             p.physicalPlan,
-		md:               p.md,
-		scalarSubqueries: p.scalarSubqueries,
-		constants:        p.constants,
+		plan:             p.PhysicalPlan,
+		md:               p.MD,
+		scalarSubqueries: p.ScalarSubqueries,
+		constants:        p.Constants,
 
-		indexDependencies: p.indexDependencies,
+		indexDependencies: p.IndexDependencies,
 
-		maxRows:        optInt64(c.Options(), api.OptMaxRows, math.MaxInt32),
-		maxResultBytes: c.maxResultBytes,
+		maxRows:        OptInt64(h.Options(), api.OptMaxRows, math.MaxInt32),
+		maxResultBytes: h.MaxResultBytes(),
 		cols:           cols,
-		tx:             c.activeTx,
+		tx:             h.ActiveTx(),
 		isUpdate:       p.IsUpdate(),
-		dryRun:         p.dryRun,
-		snapshot:       p.snapshot,
+		dryRun:         p.DryRun,
+		snapshot:       p.Snapshot,
 		// The statement-stable CURRENT_TIMESTAMP-family instant is stamped
 		// ONCE here, while the statement is in flight (the driver entry
 		// point's session-clock stamp is still live). It must be captured on
@@ -253,17 +269,17 @@ func (p *cascadesPlan) newPaginatingRows(ctx context.Context, cancel context.Can
 		// clock and drift across page boundaries. Internal page resume
 		// therefore carries the ORIGINAL stamp; an external continuation
 		// resume is rejected before this point and stamps afresh by design.
-		statementTime: c.statementNow(),
+		statementTime: h.StatementNow(),
 		// RFC-130: mint the statement-wide ExecuteState ONCE here (never nil),
 		// with the memory byte budget from OptMaxStatementMemoryBytes (0/unset
-		// → unlimited). It is held on paginatingRows so it survives across the
+		// → unlimited). It is held on PaginatingRows so it survives across the
 		// per-page cursor hierarchies (each fetchPage rebuilds the cursors but
 		// shares this one counter) and is assigned into every page's
 		// ExecuteProperties in executeProps(). The "no budget" case is
 		// memLimit<=0, not a nil state, so a missed accumulation site charges
 		// an unlimited counter rather than silently no-oping.
 		execState: recordlayer.NewExecuteState(
-			optInt64(c.Options(), api.OptMaxStatementMemoryBytes, 0),
+			OptInt64(h.Options(), api.OptMaxStatementMemoryBytes, 0),
 		),
 		// The statement-scoped scratch, minted ONCE for the same reason
 		// execState is: each page rebuilds the cursor hierarchy, and an
@@ -272,7 +288,7 @@ func (p *cascadesPlan) newPaginatingRows(ctx context.Context, cancel context.Can
 		// page instead of serializing it into every page's continuation, which
 		// costs O(pages^2) to write and re-parse. These continuations never
 		// leave the statement (statement continuations are rejected outright,
-		// see cascadesPlan's continuation check), so the scratch has exactly
+		// see CascadesPlan's continuation check), so the scratch has exactly
 		// their lifetime.
 		scratch: executor.NewExecutionScratch(),
 	}
@@ -280,24 +296,24 @@ func (p *cascadesPlan) newPaginatingRows(ctx context.Context, cancel context.Can
 
 // beginOwnedTx opens the transaction an internally owned DML statement runs in
 // and binds it to ctx; on failure the statement's result set is already closed.
-func (c *EmbeddedConnection) beginOwnedTx(ctx context.Context, pr *paginatingRows) error {
-	tx, err := c.beginTransaction(ctx)
+func beginOwnedTx(ctx context.Context, h *Hooks, pr *PaginatingRows) error {
+	tx, err := h.BeginTransaction(ctx)
 	if err != nil {
 		pr.statsErr = err
 		pr.Close()
 		return err
 	}
 	pr.tx, pr.ownsTx = tx, true
-	tx.bindContext(ctx)
+	tx.BindContext(ctx)
 	return nil
 }
 
 // finishDMLStatement drains an INSERT/UPDATE/DELETE result set and publishes its
 // affected-row count.
-func finishDMLStatement(ctx context.Context, pr *paginatingRows) (query.Result, error) {
+func finishDMLStatement(ctx context.Context, pr *PaginatingRows) (query.Result, error) {
 	n, err := pr.countAll()
 	if pr.ownsTx {
-		pr.tx.detachContext() // a dispatched commit's outcome must not become ctx's error
+		pr.tx.DetachContext() // a dispatched commit's outcome must not become ctx's error
 		if err != nil && ctx.Err() != nil {
 			err = translateExecErrorCtx(ctx, ctx.Err())
 		}
@@ -433,10 +449,10 @@ func enumValuesAsNames(v any, t values.Type) any {
 	return v
 }
 
-// resultColumns are the columns Java reports for a plan: the fields of its
+// ResultColumns are the columns Java reports for a plan: the fields of its
 // result row type (QueryPlan.getResultType). The SQL labels come from the
 // logical output row and are applied by Execute.
-func resultColumns(plan plans.RecordQueryPlan) []resultset.ColumnDef {
+func ResultColumns(plan plans.RecordQueryPlan) []resultset.ColumnDef {
 	switch t := plan.GetResultType().(type) {
 	case *values.RecordType:
 		return columnsOfRowType(t)

@@ -1,4 +1,4 @@
-package embedded
+package relexec
 
 import (
 	"math"
@@ -19,11 +19,11 @@ import (
 func TestPageRowBudgetKeysOnStatementKindNotRouting(t *testing.T) {
 	t.Parallel()
 
-	inTx := &embeddedTx{}
+	var inTx Tx = stubTx{}
 
 	cases := []struct {
 		name string
-		r    paginatingRows
+		r    PaginatingRows
 		want int
 	}{
 		{
@@ -31,32 +31,32 @@ func TestPageRowBudgetKeysOnStatementKindNotRouting(t *testing.T) {
 			// keeps its page bound even though it now routes through the
 			// explicit transaction.
 			name: "in-tx SELECT with MAX_ROWS keeps its page bound",
-			r:    paginatingRows{tx: inTx, isUpdate: false, maxRows: 5},
+			r:    PaginatingRows{tx: inTx, isUpdate: false, maxRows: 5},
 			want: 5,
 		},
 		{
 			name: "in-tx DML is never scan-bounded by the returned-row cap",
-			r:    paginatingRows{tx: inTx, isUpdate: true, maxRows: 5},
+			r:    PaginatingRows{tx: inTx, isUpdate: true, maxRows: 5},
 			want: 0,
 		},
 		{
 			name: "auto-commit DML is never scan-bounded either",
-			r:    paginatingRows{tx: nil, isUpdate: true, maxRows: 5},
+			r:    PaginatingRows{tx: nil, isUpdate: true, maxRows: 5},
 			want: 0,
 		},
 		{
 			name: "auto-commit SELECT with MAX_ROWS keeps its page bound",
-			r:    paginatingRows{tx: nil, isUpdate: false, maxRows: 5},
+			r:    PaginatingRows{tx: nil, isUpdate: false, maxRows: 5},
 			want: 5,
 		},
 		{
 			name: "in-tx SELECT budget shrinks by rows already emitted",
-			r:    paginatingRows{tx: inTx, isUpdate: false, maxRows: 5, emitted: 3},
+			r:    PaginatingRows{tx: inTx, isUpdate: false, maxRows: 5, emitted: 3},
 			want: 2,
 		},
 		{
 			name: "no cap leaves the page unbounded",
-			r:    paginatingRows{tx: inTx, isUpdate: false, maxRows: math.MaxInt32},
+			r:    PaginatingRows{tx: inTx, isUpdate: false, maxRows: math.MaxInt32},
 			want: 0,
 		},
 	}

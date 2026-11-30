@@ -1,4 +1,4 @@
-package embedded
+package relexec
 
 import (
 	"reflect"
@@ -25,7 +25,7 @@ func TestPaginatingRows_ColumnTypeScanType(t *testing.T) {
 		"TIMESTAMP": reflect.TypeFor[string](),
 		"UUID":      reflect.TypeFor[any](),
 	}
-	var r paginatingRows
+	var r PaginatingRows
 	var names []string
 	for name := range want {
 		r.cols = append(r.cols, resultset.ColumnDef{TypeName: name})

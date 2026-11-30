@@ -17,6 +17,7 @@ import (
 
 	"fdb.dev/internal/pb/demopb"
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
+	relexec "fdb.dev/internal/relational/executor"
 	"fdb.dev/internal/relational/parser"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/expr"
@@ -347,7 +348,7 @@ func referenceQueryBindings(tree antlr.ParseTree, runtimeTop bool) (queryBinding
 		writeLengthPrefixed(&equivalence, id)
 		old, _ := expr.BoundParameter(token)
 		replaced = append(replaced, replacement{token: token, value: old})
-		ref := values.NewConstantObjectValue(queryConstantsAlias, id, v.Type())
+		ref := values.NewConstantObjectValue(relexec.QueryConstantsAlias, id, v.Type())
 		refs = append(refs, ref)
 		pins := result.pins
 		expr.BindSpecializableParameter(token, ref, v, func() { pins[position] = true })

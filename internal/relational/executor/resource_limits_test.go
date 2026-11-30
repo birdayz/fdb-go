@@ -1,7 +1,7 @@
-package embedded
+package relexec
 
 // RFC-106a per-statement resource governance — white-box unit tests that
-// reach the unexported wiring (executeProps, translateExecError) directly.
+// reach the unexported wiring (executeProps, TranslateExecError) directly.
 // The FDB end-to-end coverage lives in
 // pkg/relational/sqldriver/resource_limits_fdb_test.go.
 
@@ -16,7 +16,6 @@ import (
 	"fdb.dev/internal/dst"
 	"fdb.dev/internal/recordlayer/query/executor"
 	"fdb.dev/internal/relational/relapi"
-	"fdb.dev/internal/relational/session"
 	"fdb.dev/pkg/recordlayer"
 )
 
@@ -29,7 +28,7 @@ import (
 // wiring is inert with no options set.
 func TestRFC106a_DefaultSafety(t *testing.T) {
 	t.Parallel()
-	pr := &paginatingRows{conn: &EmbeddedConnection{}}
+	pr := &PaginatingRows{hooks: stubHooks(nil)}
 	props := pr.executeProps()
 	if props.ScannedRecordsLimit != 0 {
 		t.Fatalf("default ScannedRecordsLimit = %d, want 0 (no limit)", props.ScannedRecordsLimit)
@@ -49,14 +48,13 @@ func TestRFC106a_DefaultSafety(t *testing.T) {
 // flow through to ExecuteProperties when set (per-page, Java semantics).
 func TestRFC106a_ExecutePropsWiring(t *testing.T) {
 	t.Parallel()
-	conn := &EmbeddedConnection{}
-	conn.SetOptions(api.NewOptionsBuilder().
+	conn := stubHooks(api.NewOptionsBuilder().
 		Set(api.OptExecutionScannedRowsLimit, 7).
 		Set(api.OptExecutionScannedBytesLimit, int64(4096)).
 		Set(api.OptExecutionTimeLimit, int64(50)). // 50ms — below the tx floor
 		Build())
-	conn.SetFailOnScanLimitReached(true)
-	props := (&paginatingRows{conn: conn}).executeProps()
+	conn.FailOnScanLimitReached = func() bool { return true }
+	props := (&PaginatingRows{hooks: conn}).executeProps()
 
 	if props.ScannedRecordsLimit != 7 {
 		t.Fatalf("ScannedRecordsLimit = %d, want 7", props.ScannedRecordsLimit)
@@ -73,24 +71,22 @@ func TestRFC106a_ExecutePropsWiring(t *testing.T) {
 
 	// A user time limit ABOVE the tx floor must NOT raise the per-page
 	// limit beyond the floor (the FDB 5s wall must hold).
-	conn2 := &EmbeddedConnection{}
-	conn2.SetOptions(api.NewOptionsBuilder().
+	conn2 := stubHooks(api.NewOptionsBuilder().
 		Set(api.OptExecutionTimeLimit, int64(60_000)). // 60s
 		Build())
-	if got := (&paginatingRows{conn: conn2}).executeProps().TimeLimit; got != txPageTimeLimit {
+	if got := (&PaginatingRows{hooks: conn2}).executeProps().TimeLimit; got != txPageTimeLimit {
 		t.Fatalf("TimeLimit with 60s user limit = %v, want clamped to tx floor %v", got, txPageTimeLimit)
 	}
 
 	// MaxInt32 sentinel for scanned-rows must remain "no limit" (0).
-	conn3 := &EmbeddedConnection{}
-	conn3.SetOptions(api.NewOptionsBuilder().
+	conn3 := stubHooks(api.NewOptionsBuilder().
 		Set(api.OptExecutionScannedRowsLimit, math.MaxInt32).Build())
-	if got := (&paginatingRows{conn: conn3}).executeProps().ScannedRecordsLimit; got != 0 {
+	if got := (&PaginatingRows{hooks: conn3}).executeProps().ScannedRecordsLimit; got != 0 {
 		t.Fatalf("ScannedRecordsLimit with MaxInt32 sentinel = %d, want 0 (no limit)", got)
 	}
 }
 
-// TestRFC106a_SQLSTATEMap proves the translateExecError arms added for the
+// TestRFC106a_SQLSTATEMap proves the TranslateExecError arms added for the
 // eager-buffer caps + the scan-limit fail surface 54F01 — and revert-proves the
 // arms are load-bearing (an unmapped error passes through untranslated).
 func TestRFC106a_SQLSTATEMap(t *testing.T) {
@@ -108,7 +104,7 @@ func TestRFC106a_SQLSTATEMap(t *testing.T) {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got := translateExecError(tc.err)
+			got := TranslateExecError(tc.err)
 			var apiErr *api.Error
 			if !errors.As(got, &apiErr) {
 				t.Fatalf("%s: want *api.Error, got %T (%v)", tc.name, got, got)
@@ -122,7 +118,7 @@ func TestRFC106a_SQLSTATEMap(t *testing.T) {
 	// RFC-180 WS-A: a resume attempt on a cursor shape with no continuation
 	// support declines typed — 0A000, not 54F01 and never a generic error.
 	{
-		got := translateExecError(&executor.UnsupportedContinuationError{Shape: "nested loop join FULL OUTER (does not resume)"})
+		got := TranslateExecError(&executor.UnsupportedContinuationError{Shape: "nested loop join FULL OUTER (does not resume)"})
 		var apiErr *api.Error
 		if !errors.As(got, &apiErr) || apiErr.Code != api.ErrCodeUnsupportedOperation {
 			t.Fatalf("UnsupportedContinuationError → %v, want *api.Error 0A000", got)
@@ -132,24 +128,24 @@ func TestRFC106a_SQLSTATEMap(t *testing.T) {
 	// A hand-built/stale plan over a sparse index is a clean unsupported
 	// query, never a generic executor failure and never silently incomplete.
 	{
-		got := translateExecError(&executor.FilteredIndexPlanError{IndexName: "IDX_SPARSE"})
+		got := TranslateExecError(&executor.FilteredIndexPlanError{IndexName: "IDX_SPARSE"})
 		var apiErr *api.Error
 		if !errors.As(got, &apiErr) || apiErr.Code != api.ErrCodeUnsupportedQuery {
 			t.Fatalf("FilteredIndexPlanError → %v, want *api.Error 0AF00", got)
 		}
 	}
 
-	// A bare deadline is NO LONGER mapped by translateExecError on its own — the
+	// A bare deadline is NO LONGER mapped by TranslateExecError on its own — the
 	// statement-timeout→54F01 mapping is gated on the internal-timeout context cause
 	// (translateExecErrorCtx) so a caller deadline can survive (see below).
-	if out := translateExecError(context.DeadlineExceeded); !errors.Is(out, context.DeadlineExceeded) {
-		t.Fatalf("translateExecError(deadline) = %v, want the bare deadline to pass through", out)
+	if out := TranslateExecError(context.DeadlineExceeded); !errors.Is(out, context.DeadlineExceeded) {
+		t.Fatalf("TranslateExecError(deadline) = %v, want the bare deadline to pass through", out)
 	}
 
 	// Revert-prove: an UNMAPPED error passes through untranslated, proving
 	// the arms (not a catch-all) did the work.
 	plain := errors.New("some other internal failure")
-	if out := translateExecError(plain); out != plain {
+	if out := TranslateExecError(plain); out != plain {
 		t.Fatalf("unmapped error rewritten to %v, want pass-through", out)
 	}
 }
@@ -211,10 +207,9 @@ func TestPageBudgetAnchorsOnTheDatabaseEnvClock(t *testing.T) {
 
 	clock := dst.NewSimClock(dst.Epoch)
 	env := &recordlayer.Env{Clock: clock}
-	conn := &EmbeddedConnection{sess: &session.Session{
-		DB: (&recordlayer.FDBDatabase{}).SetEnv(env),
-	}}
-	state := (&paginatingRows{conn: conn}).executeProps().ScanState
+	conn := stubHooks(nil)
+	conn.Env = func() *recordlayer.Env { return env }
+	state := (&PaginatingRows{hooks: conn}).executeProps().ScanState
 	if state == nil {
 		t.Fatal("executeProps produced no ScanState; the page budget has nothing to charge against")
 	}
@@ -228,9 +223,9 @@ func TestPageBudgetAnchorsOnTheDatabaseEnvClock(t *testing.T) {
 		t.Fatalf("elapsed after advancing the sim clock 2s = %v, want 2s", got)
 	}
 
-	// A connection with no session/database is production: wall clock, unchanged. The unit
+	// A connection with no database environment is production: wall clock, unchanged. The unit
 	// tests above construct exactly that shape, so this arm also pins that they keep working.
-	prod := (&paginatingRows{conn: &EmbeddedConnection{}}).executeProps().ScanState
+	prod := (&PaginatingRows{hooks: stubHooks(nil)}).executeProps().ScanState
 	if prod == nil {
 		t.Fatal("env-less connection produced no ScanState")
 	}
@@ -256,9 +251,8 @@ func TestAdaptivePageTimeLimitClampsUserBudget(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			conn := &EmbeddedConnection{}
-			conn.SetOptions(api.NewOptionsBuilder().Set(api.OptExecutionTimeLimit, tc.user).Build())
-			rows := &paginatingRows{conn: conn, retryTimeLimit: tc.retry}
+			conn := stubHooks(api.NewOptionsBuilder().Set(api.OptExecutionTimeLimit, tc.user).Build())
+			rows := &PaginatingRows{hooks: conn, retryTimeLimit: tc.retry}
 			if got := rows.executeProps().TimeLimit; got != tc.want {
 				t.Fatalf("page budget = %v, want %v", got, tc.want)
 			}

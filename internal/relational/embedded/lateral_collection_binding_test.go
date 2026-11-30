@@ -8,6 +8,7 @@ import (
 
 	"fdb.dev/internal/recordlayer/protoname"
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
+	relexec "fdb.dev/internal/relational/executor"
 	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/logical"
 	"fdb.dev/internal/relational/query/semantic"
@@ -517,7 +518,7 @@ func TestEnumErrorClassification(t *testing.T) {
 	t.Parallel()
 	for _, cause := range []error{&values.InvalidEnumValueError{Value: "PURPLE"}, &values.InvalidUUIDValueError{Value: "PURPLE"}} {
 		wrapped := fmt.Errorf("walk: %w", cause)
-		for _, mapped := range []error{mapPredicateWalkError(wrapped), translateExecError(wrapped)} {
+		for _, mapped := range []error{mapPredicateWalkError(wrapped), relexec.TranslateExecError(wrapped)} {
 			var sqlErr *api.Error
 			if !errors.As(mapped, &sqlErr) || sqlErr.Code != api.ErrCodeInternalError || !errors.Is(mapped, cause) {
 				t.Fatalf("classification or cause lost: %v", mapped)

@@ -1,4 +1,4 @@
-package embedded
+package relexec
 
 import (
 	"errors"
@@ -10,10 +10,10 @@ import (
 	fdb "fdb.dev/pkg/fdbgo/fdb"
 )
 
-// translateExecError's FDB tail is the last thing standing between a raw FDB
+// TranslateExecError's FDB tail is the last thing standing between a raw FDB
 // code and the application on a page fetch. Pages after the first are fetched
 // from Rows.Next, long after QueryContext returned, so they never pass through
-// the QueryContext/ExecContext translateFDBError wrap — that one only ever sees
+// the QueryContext/ExecContext TranslateFDBError wrap — that one only ever sees
 // the eagerly-fetched first page. Inside an explicit transaction there is also
 // no DB.Run retry loop to absorb anything. So whatever this tail does not
 // translate escapes untranslated, with no SQLSTATE at all.
@@ -74,16 +74,16 @@ func TestTranslateExecErrorTranslatesFDBCodes(t *testing.T) {
 				fmt.Errorf("page fetch: %w", &wire.FDBError{Code: tc.code}),
 				fmt.Errorf("page fetch: %w", fdb.Error{Code: tc.code}),
 			} {
-				got := translateExecError(in)
+				got := TranslateExecError(in)
 				var apiErr *api.Error
 				if !errors.As(got, &apiErr) {
-					t.Fatalf("translateExecError(%T code %d) = %v (%T), want *api.Error %s: "+
+					t.Fatalf("TranslateExecError(%T code %d) = %v (%T), want *api.Error %s: "+
 						"the FDB tail is not translating, so a page-fetch error reaches the "+
 						"application with no SQLSTATE at all",
 						in, tc.code, got, got, tc.want)
 				}
 				if apiErr.Code != tc.want {
-					t.Fatalf("translateExecError(%T code %d) = %s, want %s",
+					t.Fatalf("TranslateExecError(%T code %d) = %s, want %s",
 						in, tc.code, apiErr.Code, tc.want)
 				}
 			}
@@ -93,20 +93,20 @@ func TestTranslateExecErrorTranslatesFDBCodes(t *testing.T) {
 
 // An already-translated error must survive the tail unchanged. The tail runs on
 // every execution error, including the many that earlier lanes in
-// translateExecError already turned into an *api.Error, so a tail that
+// TranslateExecError already turned into an *api.Error, so a tail that
 // re-wrapped would relabel unrelated failures with an FDB code they never had.
 func TestTranslateExecErrorLeavesTranslatedErrorsAlone(t *testing.T) {
 	t.Parallel()
 
 	in := api.NewError(api.ErrCodeUndefinedColumn, "no such column: nope")
-	got := translateExecError(in)
+	got := TranslateExecError(in)
 
 	var apiErr *api.Error
 	if !errors.As(got, &apiErr) {
-		t.Fatalf("translateExecError(*api.Error) = %v (%T), want the *api.Error back", got, got)
+		t.Fatalf("TranslateExecError(*api.Error) = %v (%T), want the *api.Error back", got, got)
 	}
 	if apiErr.Code != api.ErrCodeUndefinedColumn {
-		t.Fatalf("translateExecError relabelled an already-translated error %s → %s: "+
+		t.Fatalf("TranslateExecError relabelled an already-translated error %s → %s: "+
 			"the tail is not idempotent, so every non-FDB execution error now reports "+
 			"whatever code the FDB lanes happen to fall through to",
 			api.ErrCodeUndefinedColumn, apiErr.Code)

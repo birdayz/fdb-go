@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"fdb.dev/internal/relational/catalog"
+	relexec "fdb.dev/internal/relational/executor"
 	"fdb.dev/internal/relational/keyspace"
 	"fdb.dev/internal/relational/session"
 
@@ -58,6 +59,9 @@ type EmbeddedConnection struct {
 	sess *session.Session
 
 	closed atomic.Bool
+
+	// execHooksCache is the connection's executor callbacks (exec_hooks.go).
+	execHooksCache atomic.Pointer[relexec.Hooks]
 
 	// activeTx is non-nil when an explicit transaction is open (BeginTx called).
 	// nil means auto-commit mode.
@@ -137,7 +141,7 @@ type EmbeddedConnection struct {
 	// extension stored as a connection-local config rather than an
 	// api.OptionName (api.OptionName mirrors Java's enum exactly; Java has
 	// no such option). PER-REQUEST: one Execute is bounded; a continuation
-	// resumed by a NEW request starts fresh (see cascadesPlan.Execute).
+	// resumed by a NEW request starts fresh (see relexec.CascadesPlan.Execute).
 	statementTimeout time.Duration
 
 	// maxResultBytes caps the cumulative tuple-encoded size of returned

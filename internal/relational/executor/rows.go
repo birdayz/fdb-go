@@ -6,7 +6,7 @@
 // Copyright 2021-2026 Apple Inc. and the FoundationDB project authors
 // Licensed under the Apache License, Version 2.0; translated to Go and modified.
 
-package embedded
+package relexec
 
 import (
 	"context"
@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"fdb.dev/internal/recordlayer/query/executor"
+	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
 	"fdb.dev/internal/recordlayer/query/plan/plans"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/internal/relational/resultset"
@@ -30,7 +31,7 @@ import (
 // caller wants the count rather than the rows. nextRow drives
 // cross-page fetching; LIMIT/OFFSET never apply to DML so counting the
 // raw row stream is correct.
-func (r *paginatingRows) countAll() (int64, error) {
+func (r *PaginatingRows) countAll() (int64, error) {
 	var n int64
 	for {
 		_, err := r.nextRow()
@@ -44,15 +45,15 @@ func (r *paginatingRows) countAll() (int64, error) {
 	}
 }
 
-// paginatingRows implements driver.Rows with cross-transaction pagination.
+// PaginatingRows implements driver.Rows with cross-transaction pagination.
 // Each fetchPage creates a fresh cursor hierarchy from the plan +
 // continuation. The continuation carries all intermediate state
 // (aggregate accumulators, sort buffers) serialized as protobuf. No
 // cursor persists across transactions — this matches Java's architecture.
-type paginatingRows struct {
+type PaginatingRows struct {
 	ctx    context.Context
 	cancel context.CancelFunc // statement-timeout cancel; nil when no timeout
-	conn   *EmbeddedConnection
+	hooks  *Hooks
 	// opts is the connection's option set captured when the statement
 	// executed; every page reads it, so a SetOption between two pages of one
 	// result does not change the rest of it (RFC-257 WS-E 6.2).
@@ -63,9 +64,9 @@ type paginatingRows struct {
 	scalarSubqueries []PlannedScalarSubquery
 	cols             []resultset.ColumnDef
 
-	// Carried from cascadesPlan; revalidated at the top of every page's
+	// Carried from CascadesPlan; revalidated at the top of every page's
 	// transaction. Empty means the plan depends on no index.
-	indexDependencies planIndexDependencies
+	indexDependencies []predicates.UsedIndex
 
 	// execLog accumulates this statement's execution record (RFC-211) and is
 	// emitted from Close, the one funnel every completion path reaches. nil
@@ -103,9 +104,9 @@ type paginatingRows struct {
 	maxResultBytes int64
 	resultBytes    int64
 
-	// dryRun is the statement's merged DRY RUN, propagated from the cascadesPlan
+	// dryRun is the statement's merged DRY RUN, propagated from the CascadesPlan
 	// at construction and read in executeProps() into ExecuteProperties.DryRun.
-	// A fresh paginatingRows per statement keeps it to that statement.
+	// A fresh PaginatingRows per statement keeps it to that statement.
 	dryRun bool
 	// snapshot is the statement-scoped OPTIONS (ISOLATION LEVEL SNAPSHOT) flag:
 	// the statement's reads take no read-conflict ranges.
@@ -159,7 +160,7 @@ type paginatingRows struct {
 	// loop is not in this path, so a conflict reaches the application, which
 	// re-runs the transaction — the driver cannot, because it does not hold
 	// the statements the application has not issued yet.
-	tx *embeddedTx
+	tx Tx
 
 	// ownsTx marks a directly-created statement transaction. It commits once
 	// after the complete DML drain; ambiguity is reported, never replayed.
@@ -175,7 +176,7 @@ type paginatingRows struct {
 	isUpdate bool
 }
 
-func (r *paginatingRows) Columns() []string {
+func (r *PaginatingRows) Columns() []string {
 	cols := make([]string, len(r.cols))
 	for i, c := range r.cols {
 		if c.Label != "" {
@@ -187,8 +188,8 @@ func (r *paginatingRows) Columns() []string {
 	return cols
 }
 
-func (r *paginatingRows) Close() (err error) {
-	defer r.conn.recoverInto(&err)
+func (r *PaginatingRows) Close() (err error) {
+	defer r.hooks.RecoverInto(&err)
 	if r.closed {
 		return nil
 	}
@@ -196,7 +197,7 @@ func (r *paginatingRows) Close() (err error) {
 	if r.tx != nil && !r.ownsTx && !r.finished && r.ctx.Err() != nil {
 		// database/sql closes the rows of an ended context itself, so no later
 		// page reaches runInCapturedTx; end the transaction here instead.
-		r.tx.abort(r.ctx)
+		r.tx.Abort(r.ctx)
 	}
 	if r.ownsTx {
 		// Aborts it before commit; afterwards only releases it.
@@ -226,20 +227,20 @@ func (r *paginatingRows) Close() (err error) {
 	return nil
 }
 
-// metaData is the result set's metadata (api.WithResultSetMetaDataObserver):
+// MetaData is the result set's metadata (api.WithResultSetMetaDataObserver):
 // the labelled columns with their full types.
-func (r *paginatingRows) metaData() api.ResultSetMetaData {
+func (r *PaginatingRows) MetaData() api.ResultSetMetaData {
 	return resultset.NewResultSetMetaData(r.cols)
 }
 
-func (r *paginatingRows) ColumnTypeDatabaseTypeName(index int) string {
+func (r *PaginatingRows) ColumnTypeDatabaseTypeName(index int) string {
 	if index < 0 || index >= len(r.cols) {
 		return ""
 	}
 	return r.cols[index].TypeName
 }
 
-func (r *paginatingRows) ColumnTypeScanType(index int) reflect.Type {
+func (r *PaginatingRows) ColumnTypeScanType(index int) reflect.Type {
 	switch r.ColumnTypeDatabaseTypeName(index) {
 	case "BIGINT":
 		return reflect.TypeOf((*int64)(nil)).Elem()
@@ -261,14 +262,14 @@ func (r *paginatingRows) ColumnTypeScanType(index int) reflect.Type {
 	}
 }
 
-func (r *paginatingRows) ColumnTypeNullable(index int) (nullable, ok bool) {
+func (r *PaginatingRows) ColumnTypeNullable(index int) (nullable, ok bool) {
 	if index < 0 || index >= len(r.cols) {
 		return true, true
 	}
 	return r.cols[index].Nullable != api.ColumnNoNulls, true
 }
 
-func (r *paginatingRows) ColumnTypeLength(index int) (length int64, ok bool) {
+func (r *PaginatingRows) ColumnTypeLength(index int) (length int64, ok bool) {
 	switch r.ColumnTypeDatabaseTypeName(index) {
 	case "STRING", "BYTES", "BINARY":
 		return math.MaxInt64, true
@@ -280,11 +281,11 @@ func (r *paginatingRows) ColumnTypeLength(index int) (length int64, ok bool) {
 	return 0, false
 }
 
-func (r *paginatingRows) ColumnTypePrecisionScale(index int) (precision, scale int64, ok bool) {
+func (r *PaginatingRows) ColumnTypePrecisionScale(index int) (precision, scale int64, ok bool) {
 	return 0, 0, false
 }
 
-func (r *paginatingRows) Next(dest []driver.Value) (err error) {
+func (r *PaginatingRows) Next(dest []driver.Value) (err error) {
 	// RFC-091 / P0.2: pages iterate AFTER QueryContext/ExecContext have returned, so
 	// this sits OUTSIDE their boundary recover. A panic during later-page planning or
 	// execution (an invariant trip, or any residual eval panic) must become an error
@@ -297,7 +298,7 @@ func (r *paginatingRows) Next(dest []driver.Value) (err error) {
 			r.statsErr = err
 		}
 	}()
-	defer r.conn.recoverInto(&err)
+	defer r.hooks.RecoverInto(&err)
 	if r.closed {
 		return io.EOF
 	}
@@ -361,7 +362,7 @@ func estimateRowBytes(row []driver.Value) int64 {
 	return n
 }
 
-func (r *paginatingRows) nextRow() ([]driver.Value, error) {
+func (r *PaginatingRows) nextRow() ([]driver.Value, error) {
 	if r.closed {
 		return nil, io.EOF
 	}
@@ -405,12 +406,8 @@ func (r *paginatingRows) nextRow() ([]driver.Value, error) {
 	return row, nil
 }
 
-// rowsOrEmpty returns rows or a non-nil empty driver.Rows when rows
-// is nil. The driver layer expects a non-nil driver.Rows for Query-
-// shaped calls.
-func rowsOrEmpty(rows driver.Rows) driver.Rows {
-	if rows == nil {
-		return emptyRows{}
-	}
-	return rows
-}
+// Scratch is the statement-wide scratch every page's EvaluationContext carries.
+func (r *PaginatingRows) Scratch() *executor.ExecutionScratch { return r.scratch }
+
+// ExecState is the statement-wide ExecuteState every page's properties carry.
+func (r *PaginatingRows) ExecState() *recordlayer.ExecuteState { return r.execState }

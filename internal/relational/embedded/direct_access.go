@@ -15,6 +15,7 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
+	relexec "fdb.dev/internal/relational/executor"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/pkg/fdbgo/fdb/tuple"
 	"fdb.dev/pkg/recordlayer"
@@ -83,7 +84,7 @@ func (s *directAccessStatement) run(ctx context.Context, tableName string, opts 
 	tx, own := c.activeTx, false
 	if tx == nil {
 		if tx, err = c.beginTransaction(ctx); err != nil {
-			return nil, translateFDBError(err)
+			return nil, relexec.TranslateFDBError(err)
 		}
 		own = true
 	}
@@ -112,7 +113,7 @@ func (s *directAccessStatement) run(ctx context.Context, tableName string, opts 
 		}
 	}
 	if err != nil {
-		return nil, translateFDBError(err)
+		return nil, relexec.TranslateFDBError(err)
 	}
 	return result, nil
 }

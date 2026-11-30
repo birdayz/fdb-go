@@ -22,6 +22,7 @@ import (
 	"io"
 	"testing"
 
+	relexec "fdb.dev/internal/relational/executor"
 	"fdb.dev/internal/relational/relapi"
 )
 
@@ -42,15 +43,15 @@ func TestExecuteStateIsStatementScopedInTx(t *testing.T) {
 		t.Fatalf("begin: %v", err)
 	}
 
-	runSorted := func(stmt int) *paginatingRows {
+	runSorted := func(stmt int) *relexec.PaginatingRows {
 		t.Helper()
 		rows, err := c.QueryContext(ctx, "SELECT id FROM t ORDER BY v, id", nil)
 		if err != nil {
 			t.Fatalf("statement %d: %v", stmt, err)
 		}
-		pr, ok := rows.(*paginatingRows)
+		pr, ok := rows.(*relexec.PaginatingRows)
 		if !ok {
-			t.Fatalf("statement %d returned %T, want *paginatingRows", stmt, rows)
+			t.Fatalf("statement %d returned %T, want *relexec.PaginatingRows", stmt, rows)
 		}
 		dest := make([]driver.Value, 1)
 		for {
@@ -75,7 +76,7 @@ func TestExecuteStateIsStatementScopedInTx(t *testing.T) {
 	// stops being merely structural and becomes load-bearing at the SQL
 	// level, and the e2e companion in sqldriver/sim_sql_tx_budget_test.go
 	// needs a real cross-statement failure case.
-	if used := pr1.execState.MemUsed(); used != 0 {
+	if used := pr1.ExecState().MemUsed(); used != 0 {
 		t.Fatalf("statement 1 finished with %d bytes still charged: an operator now holds "+
 			"RFC-130 memory past its page, so a shared ExecuteState is no longer silent — "+
 			"re-arm the cross-statement memory tests (RFC-198 Decision 5)", used)
@@ -86,7 +87,7 @@ func TestExecuteStateIsStatementScopedInTx(t *testing.T) {
 	// The structural split: each statement in the transaction mints its own
 	// ExecuteState. Dragging props.State onto the embeddedTx the way
 	// ScanState is held makes these the same pointer.
-	if pr1.execState == pr2.execState {
+	if pr1.ExecState() == pr2.ExecState() {
 		t.Fatalf("two statements in one explicit transaction share one ExecuteState: " +
 			"the RFC-130 memory budget must stay STATEMENT-scoped while the scan budget " +
 			"is transaction-scoped (RFC-198 Decision 5)")

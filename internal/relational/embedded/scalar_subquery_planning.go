@@ -9,23 +9,11 @@ import (
 
 	cascades "fdb.dev/internal/recordlayer/query/plan/cascades"
 	"fdb.dev/internal/recordlayer/query/plan/cascades/properties"
-	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
 	"fdb.dev/internal/recordlayer/query/plan/plans"
 	"fdb.dev/internal/relational/query"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/pkg/recordlayer"
 )
-
-// PlannedScalarSubquery pairs a scalar subquery's correlation alias with its
-// planned physical plan. The executor pre-runs each plan
-// (executor.EvaluateScalarSubquery) and binds the scalar result under the
-// alias (EvaluationContext.WithScalarSubqueries) before running the outer
-// plan — executing the outer plan without the binding fails loudly with
-// values.UnboundScalarSubqueryError.
-type PlannedScalarSubquery struct {
-	Alias values.CorrelationIdentifier
-	Plan  plans.RecordQueryPlan
-}
 
 // planScalarSubqueryPlans plans each translator-collected scalar subquery
 // through its own Cascades pipeline — the ONE planning path for scalar
@@ -94,7 +82,7 @@ func planScalarSubqueryPlans(
 		}
 		// A scalar subquery is planned into its OWN plan and cached alongside
 		// the outer one, so it needs its own bake — the outer FinalizePlan
-		// walk cannot reach it (it hangs off the cascadesPlan, not off the
+		// walk cannot reach it (it hangs off the CascadesPlan, not off the
 		// outer plan's child edges).
 		if err := plans.FinalizePlan(subPlan); err != nil {
 			return nil, api.NewError(api.ErrCodeInternalError, "scalar-subquery result descriptor: "+err.Error())

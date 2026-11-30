@@ -997,7 +997,7 @@ Two-tier simplification matching Java's value rule sets:
 
 **Why Go keeps it.** The exclusion reads as an omission, not a design: the rule is generic over `RecordQueryInJoinPlan` and needs no change to run for comparands; the comparand class arrived nine months after the two registrations and every other visitor of the InJoin trio handles all three; nothing in the Java source justifies it. Both shapes do the same N bounded index reads and one fetch per row, and the IN-union's merge is degenerate here (leg i emits only `a = v_i`, legs visited in order). Measured on real FDB with `BenchmarkFDB_InFetch_*` (5 rows per value, 4-6 interleaved pairs per N, 2026-10-04): N=3 InUnion 0.8% faster (4/4 pairs, sign test p≈0.06), N=10 InUnion 0.6% faster (3/4), N=100 InJoin 0.8% faster (6/6, p≈0.016) — no N at which the IN-union is significantly better. Those runs predate the IN-union size check: a relational IN-union now refuses more than 24 values ("too many IN values"), so past 24 Java's choice fails where Go's InJoin answers, and the N=100 pair is now N=24.
 
-**Wire compatibility.** A read-path plan choice only. Continuation content differs between the two plans, but a continuation never crosses engines: Go refuses a caller-supplied statement continuation outright (`cascades_generator.go`, the `OptContinuation` check in `cascadesPlan`), and the executor dispatches a continuation only to the plan shape that minted it (`UnsupportedContinuationError` on a mismatch).
+**Wire compatibility.** A read-path plan choice only. Continuation content differs between the two plans, but a continuation never crosses engines: Go refuses a caller-supplied statement continuation outright (`internal/relational/executor/plan.go`, the `OptContinuation` check in `CascadesPlan.Execute`), and the executor dispatches a continuation only to the plan shape that minted it (`UnsupportedContinuationError` on a mismatch).
 
 **Reversal.** Registering `PushInJoinThroughFetchRule` for `RecordQueryInComparandJoinPlan` in Java closes this entry. Evidence that the exclusion is deliberate, or an `InFetch` benchmark where the IN-union wins at some N, flips Go to Java's choice.
 
@@ -2029,7 +2029,7 @@ Java's fdb-relational wraps SQL continuations in a ContinuationProto
 envelope (version + plan_hash + binding_hash + execution_state) and
 gates resumes through PlanValidator. Go has no envelope and NO SQL
 resume entry point at all — statement paging is internal to one
-execution (`paginatingRows`), and tokens never cross the API boundary.
+execution (`PaginatingRows`), and tokens never cross the API boundary.
 
 The RECORD-LAYER continuation framing below the SQL layer is
 byte-identical and conformance-proven for the LEAF/structural cursors —
@@ -2063,7 +2063,7 @@ now fail loud on any foreign shape rather than corrupting silently.
 Decision: Go SQL tokens are ENGINE-PRIVATE until a real resume surface
 exists. The boundary is loud, not silent: supplying api.OptContinuation
 fails the statement with ErrCodeUnsupportedOperation
-(cascadesPlan.Execute; pinned by TestOptContinuation_RejectsLoudly) —
+(CascadesPlan.Execute; pinned by TestOptContinuation_RejectsLoudly) —
 never silently ignored, which would replay from row 1 while the caller
 believes they resumed. Adopting the ContinuationProto envelope +
 PlanValidator hashes is the follow-up arc if/when a resume surface

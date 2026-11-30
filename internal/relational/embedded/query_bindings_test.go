@@ -90,12 +90,12 @@ func TestQueryBindingsDuplicateConstraintsAreImplications(t *testing.T) {
 				t.Fatal(err)
 			}
 			p := plan.(*cascadesPlan)
-			if p.constants["0"] != args[0] || p.constants["1"] != args[1] {
-				t.Fatalf("engineWide=%v: stable input positions lost: %v", engineWide, p.constants)
+			if p.Constants["0"] != args[0] || p.Constants["1"] != args[1] {
+				t.Fatalf("engineWide=%v: stable input positions lost: %v", engineWide, p.Constants)
 			}
 			if first == nil {
 				first = p
-			} else if p.physicalPlan != first.physicalPlan || logger.events[len(logger.events)-1].Cache != PlanCacheHit {
+			} else if p.PhysicalPlan != first.PhysicalPlan || logger.events[len(logger.events)-1].Cache != PlanCacheHit {
 				t.Fatalf("engineWide=%v args=%v: a plan without duplicate equalities must accept equal and unequal values", engineWide, args)
 			}
 		}
@@ -173,12 +173,12 @@ func TestQueryBindingsReusesPlanNotExecutionPool(t *testing.T) {
 			t.Fatal(err)
 		}
 		p := plan.(*cascadesPlan)
-		if p.constants["0"] != int64(7+i) {
-			t.Fatalf("execution %d carries %v", i, p.constants)
+		if p.Constants["0"] != int64(7+i) {
+			t.Fatalf("execution %d carries %v", i, p.Constants)
 		}
 		if first == nil {
 			first = p
-		} else if first.physicalPlan != p.physicalPlan || first.constants["0"] != int64(7) {
+		} else if first.PhysicalPlan != p.PhysicalPlan || first.Constants["0"] != int64(7) {
 			t.Fatal("cache did not reuse the immutable plan with independent execution bindings")
 		}
 	}
@@ -199,8 +199,8 @@ func TestQueryBindingsAggregateLiteralReuse(t *testing.T) {
 		p := plan.(*cascadesPlan)
 		// Unaliased computed columns publish positional labels, not the
 		// aggregate's internal COUNT(1) row field name.
-		if len(p.outputLabels) != 1 || p.outputLabels[0] != "" {
-			t.Fatalf("query %d labels=%v, want one positional label", i, p.outputLabels)
+		if len(p.OutputLabels) != 1 || p.OutputLabels[0] != "" {
+			t.Fatalf("query %d labels=%v, want one positional label", i, p.OutputLabels)
 		}
 		if i == 1 && logger.events[i].Cache != PlanCacheHit {
 			t.Fatal("literal-independent COUNT did not reuse its plan")

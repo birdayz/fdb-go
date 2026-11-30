@@ -7,6 +7,7 @@ import (
 	cascades "fdb.dev/internal/recordlayer/query/plan/cascades"
 	"fdb.dev/internal/recordlayer/query/plan/cascades/properties"
 	"fdb.dev/internal/recordlayer/query/plan/plans"
+	relexec "fdb.dev/internal/relational/executor"
 	"fdb.dev/internal/relational/parser"
 	"fdb.dev/internal/relational/query"
 	"fdb.dev/internal/relational/query/logical"
@@ -319,7 +320,7 @@ func ResultColumnLabelsForQuery(sql string, md *recordlayer.RecordMetaData) ([]s
 // ResultColumnTypesForPlan returns the SQL type name of each result column,
 // from the plan's result row type as Execute reports it.
 func ResultColumnTypesForPlan(plan plans.RecordQueryPlan) []string {
-	cols := resultColumns(plan)
+	cols := relexec.ResultColumns(plan)
 	types := make([]string, len(cols))
 	for i, c := range cols {
 		types[i] = unicode15.ToUpperString(c.TypeName)
@@ -330,7 +331,7 @@ func ResultColumnTypesForPlan(plan plans.RecordQueryPlan) []string {
 // ResultColumnNullabilityForPlan returns the JDBC nullability of each result
 // column, from the plan's result row type as Execute reports it.
 func ResultColumnNullabilityForPlan(plan plans.RecordQueryPlan) []int {
-	cols := resultColumns(plan)
+	cols := relexec.ResultColumns(plan)
 	nulls := make([]int, len(cols))
 	for i, c := range cols {
 		nulls[i] = c.Nullable
@@ -341,7 +342,7 @@ func ResultColumnNullabilityForPlan(plan plans.RecordQueryPlan) []int {
 // ResultColumnDefsForPlan returns the columns Execute hands to
 // NewRecordLayerResultSet before applying the query's labels.
 func ResultColumnDefsForPlan(plan plans.RecordQueryPlan) []resultset.ColumnDef {
-	return resultColumns(plan)
+	return relexec.ResultColumns(plan)
 }
 
 // harnessTaskBudget backstops the drivers that plan generated SQL through this

@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	relexec "fdb.dev/internal/relational/executor"
 	"fdb.dev/internal/relational/relapi"
 )
 
@@ -38,7 +39,7 @@ func TestFromlessSelect_ResultMetadata(t *testing.T) {
 			if err != nil {
 				t.Fatalf("plan %q: %v", test.sql, err)
 			}
-			columns := resultColumns(planned.(*cascadesPlan).physicalPlan)
+			columns := relexec.ResultColumns(planned.(*cascadesPlan).PhysicalPlan)
 			if len(columns) != 1 || columns[0].TypeName != test.typeName || columns[0].Nullable != test.nullable {
 				t.Fatalf("%s: columns = %+v, want one %s with nullability %v", test.sql, columns, test.typeName, test.nullable)
 			}

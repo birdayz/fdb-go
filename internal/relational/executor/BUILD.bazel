@@ -1,0 +1,69 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+# gazelle:default_visibility //internal/relational/embedded:__pkg__
+
+package(default_visibility = ["//internal/relational/embedded:__pkg__"])
+
+go_library(
+    name = "executor",
+    srcs = [
+        "doc.go",
+        "errors.go",
+        "hooks.go",
+        "index_deps.go",
+        "logging.go",
+        "pagination.go",
+        "plan.go",
+        "rows.go",
+    ],
+    importpath = "fdb.dev/internal/relational/executor",
+    deps = [
+        "//internal/recordlayer/query/executor",
+        "//internal/recordlayer/query/plan/cascades/predicates",
+        "//internal/recordlayer/query/plan/cascades/values",
+        "//internal/recordlayer/query/plan/plans",
+        "//internal/relational/exceptionutil",
+        "//internal/relational/query",
+        "//internal/relational/relapi",
+        "//internal/relational/resultset",
+        "//internal/relational/rowstruct",
+        "//pkg/fdbgo/fdb",
+        "//pkg/fdbgo/fdb/subspace",
+        "//pkg/fdbgo/fdb/tuple",
+        "//pkg/recordlayer",
+        "@org_golang_google_protobuf//reflect/protoreflect",
+    ],
+)
+
+go_test(
+    name = "executor_test",
+    srcs = [
+        "cascades_generator_pagination_test.go",
+        "dml_private_echo_count_test.go",
+        "driver_value_struct_test.go",
+        "errors_test.go",
+        "execution_error_sqlstate_test.go",
+        "hooks_test.go",
+        "options_scope_test.go",
+        "record_core_exception_sqlstate_test.go",
+        "resource_limits_test.go",
+        "scan_type_test.go",
+        "tx_exec_error_fdb_tail_test.go",
+        "tx_page_row_budget_test.go",
+        "tx_time_limit_marker_test.go",
+    ],
+    embed = [":executor"],
+    deps = [
+        "//internal/dst",
+        "//internal/fdbwire",
+        "//internal/recordlayer/query/executor",
+        "//internal/recordlayer/query/plan/cascades",
+        "//internal/recordlayer/query/plan/cascades/values",
+        "//internal/relational/relapi",
+        "//internal/relational/resultset",
+        "//pkg/fdbgo/fdb",
+        "//pkg/fdbgo/fdb/tuple",
+        "//pkg/recordlayer",
+        "//pkg/recordlayer/vectorindex",
+    ],
+)

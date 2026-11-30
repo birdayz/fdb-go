@@ -17,6 +17,7 @@ import (
 	"github.com/antlr4-go/antlr/v4"
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
+	relexec "fdb.dev/internal/relational/executor"
 	"fdb.dev/internal/relational/functions"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query"
@@ -232,7 +233,7 @@ func evalInsertValueCell(s insertValueSlot, resolver *expr.Resolver, clock stmtC
 	}
 	val, evalErr := cell.Evaluate(clock)
 	if evalErr != nil {
-		return values.RecordConstructorField{}, translateExecError(evalErr)
+		return values.RecordConstructorField{}, relexec.TranslateExecError(evalErr)
 	}
 	if val == nil && fieldTypeIsNotNullable(fd) {
 		return values.RecordConstructorField{}, api.NewErrorf(api.ErrCodeNotNullViolation,

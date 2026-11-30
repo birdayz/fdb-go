@@ -15,6 +15,7 @@ import (
 	"weak"
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
+	relexec "fdb.dev/internal/relational/executor"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/unicode15"
@@ -22,8 +23,6 @@ import (
 	"fdb.dev/pkg/recordlayer/metadatapb"
 	"github.com/antlr4-go/antlr/v4"
 )
-
-var queryConstantsAlias = values.NamedCorrelationIdentifier("__sql_literals")
 
 // Execution pools stay outside cached plans; constraints protect every
 // compile-time alias or literal-dependent specialization.
@@ -268,7 +267,7 @@ func normalizeQueryBindingsWith(tree antlr.ParseTree, md *recordlayer.RecordMeta
 		writeLengthPrefixed(&equivalence, id)
 		old, _ := expr.BoundParameter(token)
 		replaced = append(replaced, replacement{token: token, value: old})
-		ref := values.NewConstantObjectValue(queryConstantsAlias, id, v.Type())
+		ref := values.NewConstantObjectValue(relexec.QueryConstantsAlias, id, v.Type())
 		refs = append(refs, ref)
 		pins := result.pins
 		expr.BindSpecializableParameter(token, ref, v, func() { pins[position] = true })

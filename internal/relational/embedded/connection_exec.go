@@ -10,15 +10,12 @@ package embedded
 import (
 	"context"
 	"database/sql/driver"
-	"errors"
 
+	relexec "fdb.dev/internal/relational/executor"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query"
 
-	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
-	"fdb.dev/internal/relational/exceptionutil"
 	"fdb.dev/internal/relational/relapi"
-	"fdb.dev/pkg/recordlayer"
 )
 
 // ExecContext executes SQL (DDL/DML/transaction) and returns the row-
@@ -39,7 +36,7 @@ func (c *EmbeddedConnection) ExecContext(ctx context.Context, sql string, args [
 	gen.args = args
 	plan, err := gen.Plan(ctx, sql)
 	if err != nil {
-		return nil, translateFDBError(err)
+		return nil, relexec.TranslateFDBError(err)
 	}
 	// A result set belongs on Query: Java's executeUpdate refuses it with
 	// EXECUTE_UPDATE_RETURNED_RESULT_SET (after running the statement; Go
@@ -50,7 +47,7 @@ func (c *EmbeddedConnection) ExecContext(ctx context.Context, sql string, args [
 	}
 	result, err := plan.Execute(ctx)
 	if err != nil {
-		return nil, translateFDBError(err)
+		return nil, relexec.TranslateFDBError(err)
 	}
 	return driver.RowsAffected(result.RowsAffected), nil
 }
@@ -88,7 +85,7 @@ func (c *EmbeddedConnection) QueryContext(ctx context.Context, sql string, args 
 	gen.args = args
 	plan, err := gen.Plan(ctx, sql)
 	if err != nil {
-		return nil, translateFDBError(err)
+		return nil, relexec.TranslateFDBError(err)
 	}
 	// QueryContext expects a Rows-returning plan. A multi-statement
 	// batch (MultiPlan) is always an update plan under today's
@@ -108,12 +105,12 @@ func (c *EmbeddedConnection) QueryContext(ctx context.Context, sql string, args 
 	}
 	result, err := plan.Execute(ctx)
 	if err != nil {
-		return nil, translateFDBError(err)
+		return nil, relexec.TranslateFDBError(err)
 	}
 	rows = rowsOrEmpty(result.Rows)
 	if observe := api.ResultSetMetaDataObserver(ctx); observe != nil {
-		if withMeta, ok := rows.(interface{ metaData() api.ResultSetMetaData }); ok {
-			observe(withMeta.metaData())
+		if withMeta, ok := rows.(interface{ MetaData() api.ResultSetMetaData }); ok {
+			observe(withMeta.MetaData())
 		}
 	}
 	statementOK = true
@@ -211,93 +208,4 @@ func (c *EmbeddedConnection) releaseStatementParams() {
 		release()
 	}
 	c.releaseParams = nil
-}
-
-// translateFDBError maps known FDB wire errors to SQLSTATE error codes.
-// Mirrors Java's ExceptionUtil.translateException for FDB-specific errors.
-func translateFDBError(err error) error {
-	if err == nil {
-		return nil
-	}
-	var apiErr *api.Error
-	if errors.As(err, &apiErr) {
-		return err
-	}
-	// Java's recordCoreToRelationalException (ExceptionUtil.java:58-80) in its
-	// order: a deserialization failure and a uniqueness violation before a
-	// MetaDataException, which it tests on the exception thrown and not on its
-	// causes (IsMetaDataException), so a MetaDataError that only caused
-	// another error is not a 42000.
-	//
-	// The deserialization and already-exists arms match anywhere in the chain,
-	// where Java tests the exception and its direct cause only (:68-70), so
-	// the two differ when such an exception sits two or more exception layers
-	// down (a RecordCoreError whose Cause wraps one, say). A chain depth
-	// cannot express Java's rule: fmt.Errorf("...: %w") context links are not
-	// exceptions, and a MetaDataError's first unwrap is its superclass
-	// (errors.go), not its cause. Porting it exactly needs each Java-shaped
-	// error's cause read as Java's getCause() reads it.
-	var deserErr *recordlayer.RecordDeserializationError
-	if errors.As(err, &deserErr) {
-		return api.WrapError(api.ErrCodeDeserializationFailure, deserErr.Error(), err)
-	}
-	// A NULL for a field that cannot hold it, found as a row is transformed:
-	// Java's SemanticException NULL_ASSIGNMENT (MessageHelpers.coerceObject),
-	// XX000 with its message (measured).
-	var nullAssignment *values.NullAssignmentError
-	if errors.As(err, &nullAssignment) {
-		return api.WrapError(api.ErrCodeInternalError,
-			"A null value cannot be assigned to a variable that is of a non-nullable type.", err)
-	}
-	// Go-only: a save refusing a string that is not valid UTF-8, such as an
-	// UPDATE of a row an older Go writer stored with one.
-	var invalidUTF8 *recordlayer.InvalidUTF8StringError
-	if errors.As(err, &invalidUTF8) {
-		return api.WrapError(api.ErrCodeCharacterNotInRepertoire, invalidUTF8.Error(), err)
-	}
-	var existsErr *recordlayer.RecordAlreadyExistsError
-	if errors.As(err, &existsErr) {
-		return api.WrapError(api.ErrCodeUniqueConstraintViolation, existsErr.Error(), err)
-	}
-	// Secondary UNIQUE index violation (distinct from a duplicate primary
-	// key) must also surface SQLSTATE 23505 — the deleted naive path mapped
-	// this; the Cascades executor returns the raw record-layer error.
-	var uniqErr *recordlayer.RecordIndexUniquenessViolationError
-	if errors.As(err, &uniqErr) {
-		return api.WrapErrorf(err, api.ErrCodeUniqueConstraintViolation,
-			"unique index %q violated: value %v already exists", uniqErr.IndexName, uniqErr.IndexKey)
-	}
-	if recordlayer.IsMetaDataException(err) {
-		return api.WrapError(api.ErrCodeSyntaxOrAccessViolation, recordlayer.OutermostJavaError(err).Error(), err)
-	}
-	// Execution-time "no record at this key" — most commonly UPDATE of a PK
-	// column, whose save targets the new (nonexistent) key. This is Java's
-	// exact path and code: Java has no plan-time PK guard; the in-place save
-	// throws RecordDoesNotExistException, which ExceptionUtil does NOT map,
-	// so it surfaces as ErrorCode.UNKNOWN. (The deleted Go naive path's
-	// plan-time ErrCodeUnsupportedOperation reject was a Go-only divergence —
-	// do not reintroduce it.)
-	var notExistErr *recordlayer.RecordDoesNotExistError
-	if errors.As(err, &notExistErr) {
-		return api.WrapError(api.ErrCodeUnknown, "record does not exist", err)
-	}
-	if _, ok := exceptionutil.FDBErrorCode(err); ok {
-		return exceptionutil.TranslateFDBError(err)
-	}
-	// ExceptionUtil's default: a RecordCoreException no arm above claims is
-	// ErrorCode.UNKNOWN, and so is a non-RecordCore Java exception
-	// (Query.InvalidExpressionException is an IllegalStateException).
-	var recordCore recordlayer.RecordCoreException
-	if errors.As(err, &recordCore) {
-		return api.WrapError(api.ErrCodeUnknown, recordCore.Error(), err)
-	}
-	var invalidExpression *recordlayer.QueryInvalidExpressionError
-	if errors.As(err, &invalidExpression) {
-		return api.WrapError(api.ErrCodeUnknown, invalidExpression.Error(), err)
-	}
-	// No string fallback: every in-tree producer wraps FDB errors with %w,
-	// so the typed errors.As lanes above are exhaustive (RFC-180 F-4). A
-	// wrap that severs the chain is a bug at the wrap site — fix it there,
-	// never by matching rendered text here.
-	return err
 }

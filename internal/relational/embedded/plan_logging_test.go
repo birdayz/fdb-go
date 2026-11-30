@@ -8,6 +8,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	cascadesvalues "fdb.dev/internal/recordlayer/query/plan/cascades/values"
+	relexec "fdb.dev/internal/relational/executor"
 
 	"fdb.dev/internal/relational/queryfixtures"
 	"fdb.dev/internal/relational/relapi"
@@ -290,11 +291,11 @@ func TestPlanLogging_ExplainDoesNotLog(t *testing.T) {
 func TestTruncateSQL(t *testing.T) {
 	t.Parallel()
 	short := "SELECT 1"
-	if got := truncateSQL(short); got != short {
+	if got := relexec.TruncateSQL(short); got != short {
 		t.Errorf("short SQL changed: %q", got)
 	}
 	long := strings.Repeat("x", MaxLoggedSQLLength+100)
-	got := truncateSQL(long)
+	got := relexec.TruncateSQL(long)
 	if !strings.HasSuffix(got, "…(truncated)") {
 		t.Errorf("long SQL not marked truncated: ...%q", got[len(got)-20:])
 	}
@@ -303,7 +304,7 @@ func TestTruncateSQL(t *testing.T) {
 	}
 	// Rune-safe: multi-byte runes must not be split.
 	multi := strings.Repeat("世", MaxLoggedSQLLength+10)
-	gotMulti := truncateSQL(multi)
+	gotMulti := relexec.TruncateSQL(multi)
 	if !strings.HasSuffix(gotMulti, "…(truncated)") {
 		t.Errorf("multibyte SQL not truncated")
 	}
@@ -323,9 +324,9 @@ FROM p AS a, q AS a ORDER BY a.qid DESC`)
 		t.Fatal(err)
 	}
 	plan := planned.(*cascadesPlan)
-	t.Logf("physical plan: %s", plan.physicalPlan.Explain())
+	t.Logf("physical plan: %s", plan.PhysicalPlan.Explain())
 	var computedJoin bool
-	plans.Walk(plan.physicalPlan, func(node plans.RecordQueryPlan) bool {
+	plans.Walk(plan.PhysicalPlan, func(node plans.RecordQueryPlan) bool {
 		if join, ok := node.(*plans.RecordQueryNestedLoopJoinPlan); ok {
 			cascadesvalues.WalkValue(join.GetResultValue(), func(value cascadesvalues.Value) bool {
 				if _, ok := value.(*cascadesvalues.ExistsValue); ok {
@@ -340,7 +341,7 @@ FROM p AS a, q AS a ORDER BY a.qid DESC`)
 		t.Fatal("fixture did not select a nested-loop join with a computed EXISTS result")
 	}
 	// EXISTS is a nullable BOOLEAN, as Java's ExistsValue (a BooleanValue).
-	columns := resultColumns(plan.physicalPlan)
+	columns := relexec.ResultColumns(plan.PhysicalPlan)
 	if len(columns) != 2 || columns[0].TypeName != "BIGINT" || columns[1].TypeName != "BOOLEAN" || columns[1].Nullable != api.ColumnNullable {
 		t.Fatalf("computed result metadata = %+v, want BIGINT and nullable BOOLEAN", columns)
 	}
@@ -393,12 +394,12 @@ func TestNestedDerivedArithmetic_TypeSurvivesUnmergedProjectionSpine(t *testing.
 			if !ok {
 				t.Fatalf("plan is %T, want *cascadesPlan", p)
 			}
-			t.Logf("physical plan: %s", cp.physicalPlan.Explain())
+			t.Logf("physical plan: %s", cp.PhysicalPlan.Explain())
 			// Implementation also reuses exact identity rows independently of
 			// rewrite rules. Renaming the middle row prevents that reuse; with
 			// composition disabled, the inheritance boundary must survive.
 			projectionCount := 0
-			plans.Walk(cp.physicalPlan, func(plan plans.RecordQueryPlan) bool {
+			plans.Walk(cp.PhysicalPlan, func(plan plans.RecordQueryPlan) bool {
 				if _, ok := plan.(*plans.RecordQueryMapPlan); ok {
 					projectionCount++
 				}
@@ -407,7 +408,7 @@ func TestNestedDerivedArithmetic_TypeSurvivesUnmergedProjectionSpine(t *testing.
 			if projectionCount < tc.minProjections {
 				t.Fatalf("physical plan has %d projection node(s), want at least %d", projectionCount, tc.minProjections)
 			}
-			cols := resultColumns(cp.physicalPlan)
+			cols := relexec.ResultColumns(cp.PhysicalPlan)
 			doubledIdx := -1
 			for i := range cols {
 				if strings.EqualFold(cols[i].Label, "DOUBLED") || strings.EqualFold(cols[i].Name, "DOUBLED") {
@@ -446,7 +447,7 @@ func TestJoinDerivedAggregate_LegOrdinalNeverIndexesFlattenedColumns(t *testing.
 	if !ok {
 		t.Fatalf("plan is %T, want *cascadesPlan", p)
 	}
-	cols := resultColumns(cp.physicalPlan)
+	cols := relexec.ResultColumns(cp.PhysicalPlan)
 	for _, c := range cols {
 		if strings.EqualFold(c.Label, "TOTAL") || strings.EqualFold(c.Name, "TOTAL") {
 			// EXACT type, not merely "not the other leg's": permitting
@@ -478,7 +479,7 @@ func TestJoinDerivedCTE_QOVColumnsTypeThroughQualifiedKeys(t *testing.T) {
 	if !ok {
 		t.Fatalf("plan is %T, want *cascadesPlan", p)
 	}
-	cols := resultColumns(cp.physicalPlan)
+	cols := relexec.ResultColumns(cp.PhysicalPlan)
 	want := map[string]string{"FOO": "BIGINT", "BAR": "BIGINT"}
 	for _, c := range cols {
 		for col, typ := range want {
@@ -518,7 +519,7 @@ func TestJoinDerivedDupName_SlotIdentitySurvivesCollision(t *testing.T) {
 	if !ok {
 		t.Fatalf("plan is %T, want *cascadesPlan", p)
 	}
-	cols := resultColumns(cp.physicalPlan)
+	cols := relexec.ResultColumns(cp.PhysicalPlan)
 	for _, c := range cols {
 		if strings.EqualFold(c.Label, "FOO") || strings.EqualFold(parseColRef(c.Name).bare(), "FOO") {
 			if c.TypeName != "BIGINT" {
@@ -553,7 +554,7 @@ func TestLeftJoinDerived_InheritanceNeverUnNullExtends(t *testing.T) {
 	if !ok {
 		t.Fatalf("plan is %T, want *cascadesPlan", p)
 	}
-	cols := resultColumns(cp.physicalPlan)
+	cols := relexec.ResultColumns(cp.PhysicalPlan)
 	for _, c := range cols {
 		if strings.EqualFold(c.Label, "FOO") || strings.EqualFold(parseColRef(c.Name).bare(), "FOO") {
 			if c.Nullable != api.ColumnNullable {
@@ -584,7 +585,7 @@ func TestCrossJoinDerivedNotNull_KeepsNoNulls(t *testing.T) {
 	if !ok {
 		t.Fatalf("plan is %T, want *cascadesPlan", p)
 	}
-	for _, c := range resultColumns(cp.physicalPlan) {
+	for _, c := range relexec.ResultColumns(cp.PhysicalPlan) {
 		if strings.EqualFold(c.Label, "FOO") || strings.EqualFold(parseColRef(c.Name).bare(), "FOO") {
 			if c.Nullable != api.ColumnNoNulls {
 				t.Fatalf("NOT NULL COALESCE over a CROSS join must stay NoNulls (no null extension exists); got %v", c.Nullable)
@@ -614,7 +615,7 @@ func TestJoinDerivedDottedName_OrdinalUnshifted(t *testing.T) {
 	if !ok {
 		t.Fatalf("plan is %T, want *cascadesPlan", p)
 	}
-	for _, c := range resultColumns(cp.physicalPlan) {
+	for _, c := range relexec.ResultColumns(cp.PhysicalPlan) {
 		if strings.EqualFold(c.Label, "FOO") || strings.EqualFold(parseColRef(c.Name).bare(), "FOO") {
 			if c.TypeName != "BIGINT" {
 				t.Fatalf("d.foo typed %q, want BIGINT — a dotted quoted identifier shifted the leg ordinal", c.TypeName)
@@ -645,7 +646,7 @@ func TestNestedFullOuter_AncestorNullExtensionReachesLeg(t *testing.T) {
 	if !ok {
 		t.Fatalf("plan is %T, want *cascadesPlan", p)
 	}
-	for _, c := range resultColumns(cp.physicalPlan) {
+	for _, c := range relexec.ResultColumns(cp.PhysicalPlan) {
 		if strings.EqualFold(c.Label, "FOO") || strings.EqualFold(parseColRef(c.Name).bare(), "FOO") {
 			if c.Nullable != api.ColumnNullable {
 				t.Fatalf("d.foo under an enclosing FULL OUTER must report NULLABLE (ancestor null extension); got %v", c.Nullable)

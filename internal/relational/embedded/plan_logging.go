@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"fdb.dev/internal/recordlayer/query/plan/plans"
+	relexec "fdb.dev/internal/relational/executor"
 )
 
 // PlanCacheEvent classifies how the plan cache participated in a single
@@ -46,7 +47,7 @@ func (e PlanCacheEvent) String() string {
 
 // MaxLoggedSQLLength bounds the SQL text carried in a PlanGenerationInfo so a
 // pathological query can't blow up a log line.
-const MaxLoggedSQLLength = 1024
+const MaxLoggedSQLLength = relexec.MaxLoggedSQLLength
 
 // PlanGenerationInfo is the diagnostic record emitted once per Plan() call.
 // The field set mirrors the keys Java adds to its KeyValueLogMessage in
@@ -89,21 +90,6 @@ type PlanGenerationInfo struct {
 // and any sampling live outside the planner.)
 type PlanGenerationLogger interface {
 	LogPlanGeneration(ctx context.Context, info PlanGenerationInfo)
-}
-
-// truncateSQL returns sql truncated to at most MaxLoggedSQLLength runes,
-// appending a marker when truncation occurred. Rune-safe: never splits a
-// multi-byte UTF-8 sequence.
-func truncateSQL(sql string) string {
-	if len(sql) <= MaxLoggedSQLLength {
-		// Fast path: byte length already within bound implies rune count is too.
-		return sql
-	}
-	runes := []rune(sql)
-	if len(runes) <= MaxLoggedSQLLength {
-		return sql
-	}
-	return string(runes[:MaxLoggedSQLLength]) + "…(truncated)"
 }
 
 // planLogScope accumulates the diagnostic record for one planning call and
@@ -165,7 +151,7 @@ func (s *planLogScope) finish(err error) {
 		return
 	}
 	info := PlanGenerationInfo{
-		SQL:              truncateSQL(s.sql),
+		SQL:              relexec.TruncateSQL(s.sql),
 		PlanningDuration: time.Since(s.start),
 		Cache:            s.cache,
 		LogQuery:         s.logQuery,

@@ -39,7 +39,7 @@ func TestFullTextLiteralMetadataPinsCachedPlans(t *testing.T) {
 		if hit := logger.events[i].Cache == PlanCacheHit; hit != tc.hit {
 			t.Fatalf("case %d hit=%v want=%v", i, hit, tc.hit)
 		}
-		if previous != nil && (previous.physicalPlan == current.physicalPlan) != tc.hit {
+		if previous != nil && (previous.PhysicalPlan == current.PhysicalPlan) != tc.hit {
 			t.Fatalf("case %d reused wrong metadata-specialized plan", i)
 		}
 		previous = current

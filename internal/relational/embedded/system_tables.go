@@ -13,6 +13,7 @@ import (
 	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
 	"fdb.dev/internal/relational/catalog"
+	relexec "fdb.dev/internal/relational/executor"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/semantic"
@@ -201,7 +202,7 @@ func filterSysRows(ctx context.Context, conn *EmbeddedConnection, rows [][]drive
 		evalCtx.Positional = systemOrdinalRow(row)
 		result, err := predicate.Eval(evalCtx)
 		if err != nil {
-			return nil, translateExecError(recordlayer.TranslateTextCmpError(err))
+			return nil, relexec.TranslateExecError(recordlayer.TranslateTextCmpError(err))
 		}
 		if result == predicates.TriTrue {
 			out = append(out, row)

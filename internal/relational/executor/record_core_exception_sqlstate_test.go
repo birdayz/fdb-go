@@ -1,4 +1,4 @@
-package embedded
+package relexec
 
 import (
 	"errors"
@@ -85,7 +85,7 @@ func TestRecordCoreExceptionsMapAsJavasExceptionUtil(t *testing.T) {
 		name := fmt.Sprintf("%T", c.err)
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			got := translateFDBError(fmt.Errorf("context: %w", c.err))
+			got := TranslateFDBError(fmt.Errorf("context: %w", c.err))
 			var apiErr *api.Error
 			if !errors.As(got, &apiErr) || apiErr.Code != c.want {
 				t.Fatalf("%s: got %v, want %s", name, got, c.want)
@@ -97,7 +97,7 @@ func TestRecordCoreExceptionsMapAsJavasExceptionUtil(t *testing.T) {
 	}
 	// An error that ports no Java exception keeps passing through unchanged.
 	plain := errors.New("plain")
-	if got := translateFDBError(plain); got != plain {
+	if got := TranslateFDBError(plain); got != plain {
 		t.Fatalf("plain error: got %v", got)
 	}
 }

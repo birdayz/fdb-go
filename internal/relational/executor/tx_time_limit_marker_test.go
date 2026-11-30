@@ -1,9 +1,9 @@
-package embedded
+package relexec
 
 // The two producers of "this transaction outlived FDB's 5-second MVCC window",
 // pinned where they are RAISED rather than where they are consumed.
 //
-// The condition has exactly two guards: paginatingRows.preflightTxBudget, which
+// The condition has exactly two guards: PaginatingRows.preflightTxBudget, which
 // pre-empts at 4 s, and exceptionutil.TranslateFDBError's 1007 arm, which relays FDB's own wall
 // at 5 s. Both map to SQLSTATE 40001 — and so does 1020, a genuine read/write
 // conflict, which is a completely different problem with the opposite remedy.
@@ -59,7 +59,7 @@ func TestTranslateFDBError_SeparatesALostWindowFromAConflict(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got := translateFDBError(tc.err)
+			got := TranslateFDBError(tc.err)
 			if api.IsTransactionTimeLimit(got) != tc.wantTimeLimit {
 				t.Fatalf("IsTransactionTimeLimit(%s) = %v, want %v — %s.\n"+
 					"1007 and 1020 both map to SQLSTATE 40001, so the code cannot "+

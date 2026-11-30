@@ -8,6 +8,7 @@ import (
 	"fdb.dev/internal/recordlayer/query/executor"
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
 	"fdb.dev/internal/recordlayer/query/plan/plans"
+	relexec "fdb.dev/internal/relational/executor"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/internal/relational/resultset"
 	"fdb.dev/pkg/recordlayer"
@@ -179,7 +180,7 @@ func TestProjectionlessExplodeColumnsUseFrozenExactRecordType(t *testing.T) {
 			DataType: api.NewStructType("NESTED", []api.StructField{api.NewStructField("N", api.NewIntegerType(false), 0)}, true),
 		},
 	}
-	if got := resultColumns(explode); !reflect.DeepEqual(got, want) {
+	if got := relexec.ResultColumns(explode); !reflect.DeepEqual(got, want) {
 		t.Fatalf("projection-less Explode columns = %#v, want %#v", got, want)
 	}
 
@@ -191,7 +192,7 @@ func TestProjectionlessExplodeColumnsUseFrozenExactRecordType(t *testing.T) {
 	collection.Typ = values.NewArrayType(false, values.NewRecordType("", false, []values.Field{{
 		Name: "FOREIGN", FieldType: values.NotNullDouble,
 	}}))
-	if got := resultColumns(explode); !reflect.DeepEqual(got, want) {
+	if got := relexec.ResultColumns(explode); !reflect.DeepEqual(got, want) {
 		t.Fatalf("mutated collection changed frozen Explode columns = %#v, want %#v", got, want)
 	}
 
@@ -201,7 +202,7 @@ func TestProjectionlessExplodeColumnsUseFrozenExactRecordType(t *testing.T) {
 	if err != nil {
 		t.Fatalf("construct scalar Explode control: %v", err)
 	}
-	if got := resultColumns(scalar); got != nil {
+	if got := relexec.ResultColumns(scalar); got != nil {
 		t.Fatalf("scalar Explode invented projection-less record columns: %#v", got)
 	}
 
@@ -223,7 +224,7 @@ func TestProjectionlessExplodeColumnsUseFrozenExactRecordType(t *testing.T) {
 		},
 		{Name: "_1", TypeName: "INTEGER", Nullable: api.ColumnNoNulls, DataType: api.NewIntegerType(false)},
 	}
-	if got := resultColumns(ordinal); !reflect.DeepEqual(got, wantBox) {
+	if got := relexec.ResultColumns(ordinal); !reflect.DeepEqual(got, wantBox) {
 		t.Fatalf("ordinality box columns = %#v, want %#v", got, wantBox)
 	}
 }

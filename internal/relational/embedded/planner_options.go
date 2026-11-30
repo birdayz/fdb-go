@@ -17,6 +17,7 @@ import (
 	"fdb.dev/internal/recordlayer/indexfetch"
 	cascades "fdb.dev/internal/recordlayer/query/plan/cascades"
 	"fdb.dev/internal/recordlayer/query/plan/cascades/properties"
+	relexec "fdb.dev/internal/relational/executor"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/pkg/recordlayer"
 )
@@ -155,9 +156,9 @@ func plannerOptionsFrom(o *api.Options) plannerOptions {
 		po.config.VectorIndexEnginePreference = "GUARDIANN"
 	}
 	po.useCollectedStatistics = optBool(o, api.OptPlannerStatistics, false)
-	po.maxTaskQueueSize = int(optInt64(o, api.OptMaxTaskQueueSize, 0))
-	po.maxTotalTaskCount = int(optInt64(o, api.OptMaxTotalTaskCount, 0))
-	po.maxNumMatchesPerRuleCall = int(optInt64(o, api.OptMaxNumMatchesPerRuleCall, 0))
+	po.maxTaskQueueSize = int(relexec.OptInt64(o, api.OptMaxTaskQueueSize, 0))
+	po.maxTotalTaskCount = int(relexec.OptInt64(o, api.OptMaxTotalTaskCount, 0))
+	po.maxNumMatchesPerRuleCall = int(relexec.OptInt64(o, api.OptMaxNumMatchesPerRuleCall, 0))
 	return po
 }
 

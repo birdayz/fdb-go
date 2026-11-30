@@ -6,6 +6,7 @@ import (
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
 	"fdb.dev/internal/recordlayer/query/plan/plans"
+	relexec "fdb.dev/internal/relational/executor"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/pkg/recordlayer"
 )
@@ -57,10 +58,10 @@ func TestValidatePlanIndexDependenciesIgnoresUnrelatedIndexes(t *testing.T) {
 	states["IDX_STATUS"] = recordlayer.IndexStateWriteOnly
 	states["IDX_AMOUNT"] = recordlayer.IndexStateDisabled
 
-	if err := validatePlanIndexDependencies(depsOn(t, md, "IDX_CUSTOMER"), md, states); err != nil {
+	if err := relexec.ValidateIndexDependencies(depsOn(t, md, "IDX_CUSTOMER"), md, states); err != nil {
 		t.Fatalf("unrelated index states invalidated the plan: %v", err)
 	}
-	if err := validatePlanIndexDependencies(nil, md, states); err != nil {
+	if err := relexec.ValidateIndexDependencies(nil, md, states); err != nil {
 		t.Fatalf("a plan with no index dependencies was invalidated: %v", err)
 	}
 }
@@ -75,7 +76,7 @@ func TestValidatePlanIndexDependenciesIsDirectional(t *testing.T) {
 	md := depsMetaData(t)
 	// IDX_STATUS was non-readable at planning, so it is not a dependency; it is
 	// readable now. Nothing to invalidate.
-	if err := validatePlanIndexDependencies(
+	if err := relexec.ValidateIndexDependencies(
 		depsOn(t, md, "IDX_CUSTOMER"), md, allReadable(md),
 	); err != nil {
 		t.Fatalf("an index becoming readable invalidated a plan that never used it: %v", err)
@@ -84,7 +85,7 @@ func TestValidatePlanIndexDependenciesIsDirectional(t *testing.T) {
 	// by a check that never fires at all.
 	states := allReadable(md)
 	states["IDX_CUSTOMER"] = recordlayer.IndexStateWriteOnly
-	err := validatePlanIndexDependencies(depsOn(t, md, "IDX_CUSTOMER"), md, states)
+	err := relexec.ValidateIndexDependencies(depsOn(t, md, "IDX_CUSTOMER"), md, states)
 	if err == nil {
 		t.Fatal("a dependency going WRITE_ONLY did not invalidate the plan")
 	}
@@ -103,7 +104,7 @@ func TestValidatePlanIndexDependenciesRejectsUniquePending(t *testing.T) {
 	md := depsMetaData(t)
 	states := allReadable(md)
 	states["IDX_CUSTOMER"] = recordlayer.IndexStateReadableUniquePending
-	if err := validatePlanIndexDependencies(
+	if err := relexec.ValidateIndexDependencies(
 		depsOn(t, md, "IDX_CUSTOMER"), md, states,
 	); err == nil {
 		t.Fatal("READABLE_UNIQUE_PENDING was accepted for a plan that depends on the index")
@@ -117,7 +118,7 @@ func TestValidatePlanIndexDependenciesRejectsDroppedIndex(t *testing.T) {
 	md := depsMetaData(t)
 	states := allReadable(md)
 	delete(states, "IDX_CUSTOMER")
-	if err := validatePlanIndexDependencies(
+	if err := relexec.ValidateIndexDependencies(
 		depsOn(t, md, "IDX_CUSTOMER"), md, states,
 	); err == nil {
 		t.Fatal("a dependency the store no longer names was accepted")
@@ -132,7 +133,7 @@ func TestValidatePlanIndexDependenciesRejectsRedefinedIndex(t *testing.T) {
 	md := depsMetaData(t)
 	deps := depsOn(t, md, "IDX_CUSTOMER")
 	deps[0].LastModifiedVersion++
-	if err := validatePlanIndexDependencies(deps, md, allReadable(md)); err == nil {
+	if err := relexec.ValidateIndexDependencies(deps, md, allReadable(md)); err == nil {
 		t.Fatal("a redefined index was accepted under its old identity")
 	}
 }

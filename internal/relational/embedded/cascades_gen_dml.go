@@ -126,7 +126,7 @@ func (g *cascadesGenerator) planDML(ctx context.Context, dml antlrgen.IDmlStatem
 	// dryRunSave/DeleteRecordAsync. The flag is the statement's typed OPTIONS clause
 	// merged with the connection's DRY_RUN (Java's PlanGenerator merge, :170), decided
 	// here per statement (it is not part of a cached plan) and carried on the cascadesPlan →
-	// paginatingRows.dryRun → ExecuteProperties.DryRun, where executeInsert/Update/Delete
+	// PaginatingRows.dryRun → ExecuteProperties.DryRun, where executeInsert/Update/Delete
 	// branch onto the store DryRun* primitives. A connection DRY_RUN set through SetOption
 	// lasts one pool borrow: ResetSession restores the connector's options, so the next
 	// borrower's plain DML never silently no-ops. NOCACHE/LOG
@@ -216,17 +216,17 @@ func (g *cascadesGenerator) dmlQueryBindings(dml antlrgen.IDmlStatementContext, 
 // executable plan, whether freshly planned or served from the plan cache.
 func (g *cascadesGenerator) newDMLCascadesPlan(md *recordlayer.RecordMetaData, dml antlrgen.IDmlStatementContext, lowered loweredDML, bindings queryBindings, dryRun bool, physPlan plans.RecordQueryPlan, subs []PlannedScalarSubquery) *cascadesPlan {
 	return &cascadesPlan{
-		conn:             g.c,
-		md:               md,
-		physicalPlan:     physPlan,
-		explain:          lowered.logicalOp.Explain(""),
-		scalarSubqueries: subs,
-		constants:        bindings.constants,
-		sql:              g.c.execLogSQL(dml),
+		Hooks:            g.c.execHooks(),
+		MD:               md,
+		PhysicalPlan:     physPlan,
+		ExplainText:      lowered.logicalOp.Explain(""),
+		ScalarSubqueries: subs,
+		Constants:        bindings.constants,
+		SQL:              g.c.execLogSQL(dml),
 
-		indexDependencies: collectPlanIndexDependencies(md, physPlan, subs),
-		dryRun:            dryRun,
-		outputLabels:      lowered.outputLabels,
+		IndexDependencies: collectPlanIndexDependencies(md, physPlan, subs),
+		DryRun:            dryRun,
+		OutputLabels:      lowered.outputLabels,
 	}
 }
 

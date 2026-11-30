@@ -51,6 +51,11 @@
 //     embeddedEngineRoots (relational/embedded) or sqlDriverRoots (empty
 //     baseline: r7Allow). The embedded engine imports the compiler, never the
 //     reverse; the compiler reaches the planner through its Hooks.
+//   - R8 (Statement Executor _|_ Embedded Orchestrator): all files (prod and
+//     _test.go) under statementExecutorRoots (relational/executor) must not
+//     import embeddedEngineRoots (relational/embedded) or sqlDriverRoots (empty
+//     baseline: r8Allow). The embedded engine imports the executor, never the
+//     reverse; the executor reaches the connection through its Hooks.
 package archdeps
 
 import (
@@ -96,6 +101,9 @@ var (
 	}
 	ddlCompilerRoots = []string{
 		"fdb.dev/internal/relational/ddl/compiler",
+	}
+	statementExecutorRoots = []string{
+		"fdb.dev/internal/relational/executor",
 	}
 	embeddedEngineRoots = []string{
 		"fdb.dev/internal/relational/embedded",
@@ -299,6 +307,7 @@ var (
 	l3Allow = map[string]map[string]bool{}
 	l6Allow = map[string]map[string]bool{}
 	r7Allow = map[string]map[string]bool{}
+	r8Allow = map[string]map[string]bool{}
 )
 
 func run(pass *analysis.Pass) (any, error) {
@@ -317,6 +326,7 @@ func run(pass *analysis.Pass) (any, error) {
 	inL0 := withinAny(pkgPath, r2AllowedLeaves)
 	inL3 := inR1 && !inL0 && !inR2 && !withinAny(pkgPath, executorRoots)
 	inR7 := withinAny(pkgPath, ddlCompilerRoots)
+	inR8 := withinAny(pkgPath, statementExecutorRoots)
 	inL6 := withinAny(pkgPath, relationalCoreAPIRoots) && !withinAny(pkgPath, sqlDriverRoots) && !withinAny(pkgPath, relationalHarnessRoots)
 
 	for _, file := range pass.Files {
@@ -401,6 +411,14 @@ func run(pass *analysis.Pass) (any, error) {
 					Pos:     spec.Pos(),
 					End:     spec.End(),
 					Message: "archdeps (R7): DDL compiler package " + pkgPath + " must not import embedded engine or sqldriver package " + imp,
+				})
+			}
+
+			if inR8 && (withinAny(imp, embeddedEngineRoots) || withinAny(imp, sqlDriverRoots)) && !isFileImportAllowed(r8Allow, filename, imp) {
+				pass.Report(analysis.Diagnostic{
+					Pos:     spec.Pos(),
+					End:     spec.End(),
+					Message: "archdeps (R8): statement executor package " + pkgPath + " must not import embedded engine or sqldriver package " + imp,
 				})
 			}
 

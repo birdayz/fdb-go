@@ -15,6 +15,7 @@ import (
 
 	"fdb.dev/internal/relational/catalog"
 	"fdb.dev/internal/relational/ddl/compiler"
+	relexec "fdb.dev/internal/relational/executor"
 	"fdb.dev/internal/relational/functions"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/relapi"
@@ -253,7 +254,7 @@ func (c *EmbeddedConnection) ApplyMetadataOperation(ctx context.Context, op func
 	_, err = c.sess.DB.RunWithMaxAttempts(ctx, 1, configured(c.Options(), func(rctx *recordlayer.FDBRecordContext) (any, error) {
 		return nil, op(c.sess.Factory, catalog.NewFDBTransaction(rctx))
 	}))
-	return translateFDBError(err)
+	return relexec.TranslateFDBError(err)
 }
 
 // checkDDLDatabaseScope rejects a DDL statement whose resolved database path

@@ -687,6 +687,64 @@ func TestRules(t *testing.T) {
 			want:     0,
 		},
 
+		// R8: statement executor _|_ embedded engine and SQL driver
+		{
+			name:     "R8 prod executor importing embedded fails",
+			pkgPath:  "fdb.dev/internal/relational/executor",
+			filename: "internal/relational/executor/plan.go",
+			src:      srcImporting("relexec", "fdb.dev/internal/relational/embedded"),
+			want:     1,
+		},
+		{
+			name:     "R8 executor test importing embedded fails",
+			pkgPath:  "fdb.dev/internal/relational/executor",
+			filename: "internal/relational/executor/resource_limits_test.go",
+			src:      srcImporting("relexec", "fdb.dev/internal/relational/embedded"),
+			want:     1,
+		},
+		{
+			name:     "R8 executor test importing sqldriver fails",
+			pkgPath:  "fdb.dev/internal/relational/executor",
+			filename: "internal/relational/executor/rows_test.go",
+			src:      srcImporting("relexec", "fdb.dev/pkg/relational/sqldriver"),
+			want:     1,
+		},
+		{
+			name:     "R8 prod executor importing sqldriver fails both R8 and L6",
+			pkgPath:  "fdb.dev/internal/relational/executor",
+			filename: "internal/relational/executor/rows.go",
+			src:      srcImporting("relexec", "fdb.dev/pkg/relational/sqldriver"),
+			want:     2,
+		},
+		{
+			name:     "R8 external executor test importing embedded fails",
+			pkgPath:  "fdb.dev/internal/relational/executor_test",
+			filename: "internal/relational/executor/x_test.go",
+			src:      srcImporting("relexec_test", "fdb.dev/internal/relational/embedded"),
+			want:     1,
+		},
+		{
+			name:     "R8 executor importing relational leaves passes",
+			pkgPath:  "fdb.dev/internal/relational/executor",
+			filename: "internal/relational/executor/errors.go",
+			src:      srcImporting("relexec", "fdb.dev/internal/relational/exceptionutil"),
+			want:     0,
+		},
+		{
+			name:     "R8 embedded importing executor passes",
+			pkgPath:  "fdb.dev/internal/relational/embedded",
+			filename: "internal/relational/embedded/exec_hooks.go",
+			src:      srcImporting("embedded", "fdb.dev/internal/relational/executor"),
+			want:     0,
+		},
+		{
+			name:     "R8 name-prefix sibling is not the executor",
+			pkgPath:  "fdb.dev/internal/relational/executorx",
+			filename: "internal/relational/executorx/x.go",
+			src:      srcImporting("executorx", "fdb.dev/internal/relational/embedded"),
+			want:     0,
+		},
+
 		// External files skipped
 		{
 			name:     "external dependency file skipped",

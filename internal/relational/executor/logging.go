@@ -5,7 +5,7 @@
 // Copyright 2021-2025 Apple Inc. and the FoundationDB project authors
 // Licensed under the Apache License, Version 2.0; translated to Go and modified.
 
-package embedded
+package relexec
 
 import (
 	"context"
@@ -108,8 +108,8 @@ type ExecutionStatsLogger interface {
 // default) costs nothing beyond a nil compare in each method — the same
 // zero-overhead shape planLogScope has.
 type execLogScope struct {
-	c   *EmbeddedConnection
-	ctx context.Context
+	hooks *Hooks
+	ctx   context.Context
 
 	sql      string
 	planHash uint64
@@ -128,32 +128,41 @@ type execLogScope struct {
 	done bool
 }
 
+// MaxLoggedSQLLength bounds the SQL text carried in a PlanGenerationInfo or an
+// ExecutionStats so a pathological query can't blow up a log line.
+const MaxLoggedSQLLength = 1024
+
+// TruncateSQL returns sql truncated to at most MaxLoggedSQLLength runes,
+// appending a marker when truncation occurred. Rune-safe: never splits a
+// multi-byte UTF-8 sequence.
+func TruncateSQL(sql string) string {
+	if len(sql) <= MaxLoggedSQLLength {
+		// Fast path: byte length already within bound implies rune count is too.
+		return sql
+	}
+	runes := []rune(sql)
+	if len(runes) <= MaxLoggedSQLLength {
+		return sql
+	}
+	return string(runes[:MaxLoggedSQLLength]) + "…(truncated)"
+}
+
 // beginExecLog starts an execution-stats scope, or returns nil when no logger
 // is configured (logging disabled -> zero work beyond the nil compare).
-func (c *EmbeddedConnection) beginExecLog(ctx context.Context, sql string, plan plans.RecordQueryPlan) *execLogScope {
-	if c == nil || c.execStatsLogger == nil {
+func beginExecLog(ctx context.Context, hooks *Hooks, sql string, plan plans.RecordQueryPlan) *execLogScope {
+	if hooks == nil || hooks.ExecStatsLogger() == nil {
 		return nil
 	}
 	s := &execLogScope{
-		c:     c,
+		hooks: hooks,
 		ctx:   ctx,
-		sql:   truncateSQL(sql),
+		sql:   TruncateSQL(sql),
 		start: time.Now(),
 	}
 	if plan != nil {
 		s.planHash = plans.PlanHash(plan)
 	}
 	return s
-}
-
-// execLogSQL returns the canonical query text for an execution record, or ""
-// when execution logging is disabled. Gating here is what keeps the disabled
-// path free of the substring allocation canonicalTextOf performs.
-func (c *EmbeddedConnection) execLogSQL(parseCtx any) string {
-	if c == nil || c.execStatsLogger == nil {
-		return ""
-	}
-	return canonicalTextOf(parseCtx)
 }
 
 // addScanned charges one execution attempt's scan consumption.
@@ -210,8 +219,8 @@ func (s *execLogScope) finish(err error) {
 		Retries:           s.retries,
 		Err:               err,
 	}
-	if thresh := s.c.slowQueryThresholdMicros; thresh > 0 {
+	if thresh := s.hooks.SlowQueryThresholdMicros(); thresh > 0 {
 		stats.SlowQuery = stats.ExecutionDuration.Microseconds() > thresh
 	}
-	s.c.execStatsLogger.LogExecutionStats(s.ctx, stats)
+	s.hooks.ExecStatsLogger().LogExecutionStats(s.ctx, stats)
 }

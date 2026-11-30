@@ -6,7 +6,7 @@
 // Copyright 2021-2026 Apple Inc. and the FoundationDB project authors
 // Licensed under the Apache License, Version 2.0; translated to Go and modified.
 
-package embedded
+package relexec
 
 import (
 	"context"
@@ -15,6 +15,7 @@ import (
 	"fdb.dev/internal/recordlayer/query/executor"
 	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
+	"fdb.dev/internal/relational/exceptionutil"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/pkg/recordlayer"
 )
@@ -24,11 +25,11 @@ import (
 // that timeout to 54F01, leaving a caller's own context deadline to propagate.
 var errStatementTimeout = errors.New("statement timeout")
 
-// translateExecErrorCtx is translateExecError plus statement-timeout awareness. ctx is
+// translateExecErrorCtx is TranslateExecError plus statement-timeout awareness. ctx is
 // the statement-scoped context (Execute's, possibly WithTimeoutCause-wrapped). A deadline
 // error is mapped to 54F01 ONLY when it came from the INTERNAL statement timeout
 // (context.Cause(ctx) == errStatementTimeout); a caller-supplied QueryContext/ExecContext
-// deadline falls through to translateExecError, which returns it unchanged so that
+// deadline falls through to TranslateExecError, which returns it unchanged so that
 // errors.Is(err, context.DeadlineExceeded) keeps working and a client cancellation is not
 // misreported as a Go-local statement timeout (RFC-106a, PR #291).
 func translateExecErrorCtx(ctx context.Context, err error) error {
@@ -38,10 +39,10 @@ func translateExecErrorCtx(ctx context.Context, err error) error {
 	if errors.Is(err, context.DeadlineExceeded) && errors.Is(context.Cause(ctx), errStatementTimeout) {
 		return api.NewError(api.ErrCodeExecutionLimitReached, "statement timeout")
 	}
-	return translateExecError(err)
+	return TranslateExecError(err)
 }
 
-func translateExecError(err error) error {
+func TranslateExecError(err error) error {
 	if err == nil {
 		return nil
 	}
@@ -57,12 +58,12 @@ func translateExecError(err error) error {
 		return api.WrapStatedError(api.ErrCodeUnknown, rangeErr.Message, err)
 	}
 	// FDB tail: page ≥ 2 errors reach the application through THIS function,
-	// not through the QueryContext/ExecContext translateFDBError wrap (which
+	// not through the QueryContext/ExecContext TranslateFDBError wrap (which
 	// only sees the eagerly-fetched first page). An in-transaction page fetch
 	// has no DB.Run retry loop to absorb FDB codes, so 1020/1007/1025/1021
-	// would otherwise escape raw (RFC-198 criterion 9). translateFDBError is
+	// would otherwise escape raw (RFC-198 criterion 9). TranslateFDBError is
 	// idempotent on *api.Error, so double translation is harmless.
-	return translateFDBError(err)
+	return TranslateFDBError(err)
 }
 
 // translateExecLimitError maps the executor's type-mismatch, resource-limit and
@@ -223,4 +224,93 @@ func likeErrorCode(kind values.LikeErrorKind) api.ErrorCode {
 		return api.ErrCodeInvalidEscapeSequence
 	}
 	return api.ErrCodeInvalidArgumentForFunction
+}
+
+// TranslateFDBError maps known FDB wire errors to SQLSTATE error codes.
+// Mirrors Java's ExceptionUtil.translateException for FDB-specific errors.
+func TranslateFDBError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var apiErr *api.Error
+	if errors.As(err, &apiErr) {
+		return err
+	}
+	// Java's recordCoreToRelationalException (ExceptionUtil.java:58-80) in its
+	// order: a deserialization failure and a uniqueness violation before a
+	// MetaDataException, which it tests on the exception thrown and not on its
+	// causes (IsMetaDataException), so a MetaDataError that only caused
+	// another error is not a 42000.
+	//
+	// The deserialization and already-exists arms match anywhere in the chain,
+	// where Java tests the exception and its direct cause only (:68-70), so
+	// the two differ when such an exception sits two or more exception layers
+	// down (a RecordCoreError whose Cause wraps one, say). A chain depth
+	// cannot express Java's rule: fmt.Errorf("...: %w") context links are not
+	// exceptions, and a MetaDataError's first unwrap is its superclass
+	// (errors.go), not its cause. Porting it exactly needs each Java-shaped
+	// error's cause read as Java's getCause() reads it.
+	var deserErr *recordlayer.RecordDeserializationError
+	if errors.As(err, &deserErr) {
+		return api.WrapError(api.ErrCodeDeserializationFailure, deserErr.Error(), err)
+	}
+	// A NULL for a field that cannot hold it, found as a row is transformed:
+	// Java's SemanticException NULL_ASSIGNMENT (MessageHelpers.coerceObject),
+	// XX000 with its message (measured).
+	var nullAssignment *values.NullAssignmentError
+	if errors.As(err, &nullAssignment) {
+		return api.WrapError(api.ErrCodeInternalError,
+			"A null value cannot be assigned to a variable that is of a non-nullable type.", err)
+	}
+	// Go-only: a save refusing a string that is not valid UTF-8, such as an
+	// UPDATE of a row an older Go writer stored with one.
+	var invalidUTF8 *recordlayer.InvalidUTF8StringError
+	if errors.As(err, &invalidUTF8) {
+		return api.WrapError(api.ErrCodeCharacterNotInRepertoire, invalidUTF8.Error(), err)
+	}
+	var existsErr *recordlayer.RecordAlreadyExistsError
+	if errors.As(err, &existsErr) {
+		return api.WrapError(api.ErrCodeUniqueConstraintViolation, existsErr.Error(), err)
+	}
+	// Secondary UNIQUE index violation (distinct from a duplicate primary
+	// key) must also surface SQLSTATE 23505 — the deleted naive path mapped
+	// this; the Cascades executor returns the raw record-layer error.
+	var uniqErr *recordlayer.RecordIndexUniquenessViolationError
+	if errors.As(err, &uniqErr) {
+		return api.WrapErrorf(err, api.ErrCodeUniqueConstraintViolation,
+			"unique index %q violated: value %v already exists", uniqErr.IndexName, uniqErr.IndexKey)
+	}
+	if recordlayer.IsMetaDataException(err) {
+		return api.WrapError(api.ErrCodeSyntaxOrAccessViolation, recordlayer.OutermostJavaError(err).Error(), err)
+	}
+	// Execution-time "no record at this key" — most commonly UPDATE of a PK
+	// column, whose save targets the new (nonexistent) key. This is Java's
+	// exact path and code: Java has no plan-time PK guard; the in-place save
+	// throws RecordDoesNotExistException, which ExceptionUtil does NOT map,
+	// so it surfaces as ErrorCode.UNKNOWN. (The deleted Go naive path's
+	// plan-time ErrCodeUnsupportedOperation reject was a Go-only divergence —
+	// do not reintroduce it.)
+	var notExistErr *recordlayer.RecordDoesNotExistError
+	if errors.As(err, &notExistErr) {
+		return api.WrapError(api.ErrCodeUnknown, "record does not exist", err)
+	}
+	if _, ok := exceptionutil.FDBErrorCode(err); ok {
+		return exceptionutil.TranslateFDBError(err)
+	}
+	// ExceptionUtil's default: a RecordCoreException no arm above claims is
+	// ErrorCode.UNKNOWN, and so is a non-RecordCore Java exception
+	// (Query.InvalidExpressionException is an IllegalStateException).
+	var recordCore recordlayer.RecordCoreException
+	if errors.As(err, &recordCore) {
+		return api.WrapError(api.ErrCodeUnknown, recordCore.Error(), err)
+	}
+	var invalidExpression *recordlayer.QueryInvalidExpressionError
+	if errors.As(err, &invalidExpression) {
+		return api.WrapError(api.ErrCodeUnknown, invalidExpression.Error(), err)
+	}
+	// No string fallback: every in-tree producer wraps FDB errors with %w,
+	// so the typed errors.As lanes above are exhaustive (RFC-180 F-4). A
+	// wrap that severs the chain is a bug at the wrap site — fix it there,
+	// never by matching rendered text here.
+	return err
 }

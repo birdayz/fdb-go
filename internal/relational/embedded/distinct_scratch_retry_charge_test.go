@@ -22,6 +22,7 @@ import (
 	"fdb.dev/internal/recordlayer/chaos"
 	"fdb.dev/internal/relational/catalog"
 	"fdb.dev/internal/relational/ddl"
+	relexec "fdb.dev/internal/relational/executor"
 	"fdb.dev/internal/relational/keyspace"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/internal/simfdb"
@@ -135,9 +136,9 @@ func TestPagedDistinctUnderAmbiguousCommitsHoldsSteady(t *testing.T) {
 		if err != nil {
 			t.Fatalf("query (faulted=%v): %v", faulted, err)
 		}
-		pr, ok := result.(*paginatingRows)
+		pr, ok := result.(*relexec.PaginatingRows)
 		if !ok {
-			t.Fatalf("query returned %T, want *paginatingRows", result)
+			t.Fatalf("query returned %T, want *relexec.PaginatingRows", result)
 		}
 		defer pr.Close() //nolint:errcheck
 
@@ -152,7 +153,7 @@ func TestPagedDistinctUnderAmbiguousCommitsHoldsSteady(t *testing.T) {
 			}
 			values[dest[0].(int64)]++
 		}
-		if minted := pr.scratch.MintedDistinctSets(); minted < 2 {
+		if minted := pr.Scratch().MintedDistinctSets(); minted < 2 {
 			t.Fatalf("statement parked %d seen-sets; the shape must actually page", minted)
 		}
 		var ambiguous int
@@ -164,7 +165,7 @@ func TestPagedDistinctUnderAmbiguousCommitsHoldsSteady(t *testing.T) {
 		if faulted && ambiguous < 2 || !faulted && ambiguous != 0 {
 			t.Fatalf("faulted=%v: %d ambiguous commits observed; require multiple faulted pages and an unfaulted control", faulted, ambiguous)
 		}
-		return values, pr.scratch.PeakDistinctSets(), pr.execState.MemUsed()
+		return values, pr.Scratch().PeakDistinctSets(), pr.ExecState().MemUsed()
 	}
 
 	cleanValues, cleanPeak, cleanMem := drain(false)

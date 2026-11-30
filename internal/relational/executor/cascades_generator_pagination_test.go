@@ -1,4 +1,4 @@
-package embedded
+package relexec
 
 import (
 	"errors"
@@ -8,7 +8,7 @@ import (
 )
 
 // pageContinuationState is the load-bearing decision behind the RFC-127 (audit P0) fix: the SQL
-// internal drain (paginatingRows) must decide exhaustion from IsEnd() (≡ NoNextReason.SourceExhausted),
+// internal drain (PaginatingRows) must decide exhaustion from IsEnd() (≡ NoNextReason.SourceExhausted),
 // NEVER from ToBytes()==nil. A non-terminal StartContinuation has ToBytes()==nil, byte-identical to an
 // EndContinuation; the old code treated that nil as exhaustion and silently truncated the result set.
 // These cases pin the full decision table deterministically (no DB).

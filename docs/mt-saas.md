@@ -292,9 +292,9 @@ other way: a 4-second per-page cap is armed unconditionally whether or not the o
 the option can only *narrow* it, never raise it —
 
 ```go
-// pkg/relational/core/embedded/cascades_generator.go, paginatingRows
+// internal/relational/executor/pagination.go, PaginatingRows
 timeLimit := txPageTimeLimit                                            // 4s
-if userMillis := optInt64(opts, api.OptExecutionTimeLimit, 0); userMillis > 0 {
+if userMillis := OptInt64(opts, api.OptExecutionTimeLimit, 0); userMillis > 0 {
 	if ut := time.Duration(userMillis) * time.Millisecond; ut < timeLimit {
 		timeLimit = ut
 	}
@@ -310,14 +310,14 @@ transaction-wide deadline across pages when a transaction timeout is configured.
 What happens on breach differs per limit, and two of them do **not** produce an error:
 
 - **`MAX_ROWS` truncates cleanly.** `io.EOF`, JDBC `setMaxRows` semantics, no error
-  (`paginatingRows.Next`). It is an egress cap, not a quota — the work is still done.
+  (`PaginatingRows.Next`). It is an egress cap, not a quota — the work is still done.
 - **The scanned-rows / scanned-bytes limits paginate by default.** They only raise
   `ScanLimitReachedError` (SQLSTATE `54F01`, `pkg/relational/api/errcode.go:137`) when
   `SetFailOnScanLimitReached(true)` is also set (`EmbeddedConnection.failOnScanLimitReached`).
   **Arming a scan limit without that flag is not a quota** — the statement silently pages on
   instead of failing, which is the opposite of what you wanted.
 - **The time and memory limits do error.** Time → `54F01`; memory →
-  `*recordlayer.MemoryLimitExceededError` mapped to `54F01` (both in `translateExecError`).
+  `*recordlayer.MemoryLimitExceededError` mapped to `54F01` (both in `TranslateExecError`).
 
 ### Setting them: `EngineConfig.Limits` / `WithResourceLimits`, or `conn.Raw` per borrow
 
@@ -409,7 +409,7 @@ auto-commit SELECT pagination that creates fresh backend transactions. The 4-sec
 alone does not bound that statement's total duration; explicit transactions and atomic DML can
 also be bounded across pages by their shared transaction deadline. Breach surfaces as `54F01`,
 distinguished from a caller's own context deadline by a cause tag
-(`errStatementTimeout`, `translateExecErrorCtx`).
+(`errStatementTimeout`, `translateExecErrorCtx`, in `internal/relational/executor/errors.go`).
 
 Note the semantics honestly: it is **per request, not per connection lifetime**. A continuation
 resumed by a new request starts a fresh deadline (`EmbeddedConnection.statementTimeout`).
@@ -426,7 +426,7 @@ An auto-commit SELECT's catalog read, planning and first page share one transact
 budget, when the first page starts within 250 ms of the statement's first read
 (`pkg/relational/core/embedded/statement_read.go`); a 1031 there is not retried. Explicit
 transactions share one budget across statements and pages; atomic auto-commit DML also reuses one
-transaction across its pages (`cascades_generator.go`, `paginatingRows.tx`). Retain the statement
+transaction across its pages (`internal/relational/executor/rows.go`, `PaginatingRows.tx`). Retain the statement
 timeout for a bound spanning fresh page transactions. See also
 [`operations.md` §2](operations.md#2-transactions-retries-timeouts-cancellation).
 
@@ -612,7 +612,7 @@ Sampling and log volume are the handler's problem: the engine always emits
 
 `sqldriver.WithExecStatsHook` on `engine.OpenDB` (or `EngineConfig.ExecStatsHook`) is the
 post-execution counterpart, surviving `ResetSession`; for single-borrow overrides use `conn.Raw` →
-`SetExecutionStatsLogger` on `*embedded.EmbeddedConnection` (`pkg/relational/core/embedded/execution_logging.go`). It is a **separate** interface from `PlanGenerationLogger`, not a second
+`SetExecutionStatsLogger` on `*embedded.EmbeddedConnection` (`internal/relational/executor/logging.go`). It is a **separate** interface from `PlanGenerationLogger`, not a second
 method on it, because a cached plan is planned once and executed many times: the two records do not
 pair up 1:1, and `PlanHash` is the join key between them.
 

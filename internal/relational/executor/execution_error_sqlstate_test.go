@@ -1,4 +1,4 @@
-package embedded
+package relexec
 
 import (
 	"errors"
@@ -29,13 +29,13 @@ func TestTranslateExecErrorMapsExecutorFailures(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("%T/%s", c.err, c.wantCode), func(t *testing.T) {
 			t.Parallel()
-			got := translateExecError(fmt.Errorf("executor: converting update value for %q: %w", "COL", c.err))
+			got := TranslateExecError(fmt.Errorf("executor: converting update value for %q: %w", "COL", c.err))
 			var apiErr *api.Error
 			if !errors.As(got, &apiErr) || apiErr.Code != c.wantCode || apiErr.Message != c.wantMessage {
-				t.Fatalf("translateExecError = %v, want %s %q", got, c.wantCode, c.wantMessage)
+				t.Fatalf("TranslateExecError = %v, want %s %q", got, c.wantCode, c.wantMessage)
 			}
 			if got.Error() != string(c.wantCode)+": "+c.wantMessage {
-				t.Fatalf("translateExecError renders %q, want the message once", got.Error())
+				t.Fatalf("TranslateExecError renders %q, want the message once", got.Error())
 			}
 		})
 	}

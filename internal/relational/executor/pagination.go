@@ -6,7 +6,7 @@
 // Copyright 2021-2026 Apple Inc. and the FoundationDB project authors
 // Licensed under the Apache License, Version 2.0; translated to Go and modified.
 
-package embedded
+package relexec
 
 import (
 	"bytes"
@@ -21,11 +21,11 @@ import (
 	"fdb.dev/pkg/recordlayer"
 )
 
-// optInt64 reads an option as an int64, accepting either an int or an
+// OptInt64 reads an option as an int64, accepting either an int or an
 // int64 stored value (the option-default map uses both — MAX_ROWS /
 // scanned-rows are int, scanned-bytes / time are int64). Returns fallback
 // when the option is absent or of an unexpected type.
-func optInt64(opts *api.Options, name api.OptionName, fallback int64) int64 {
+func OptInt64(opts *api.Options, name api.OptionName, fallback int64) int64 {
 	switch v := opts.Get(name).(type) {
 	case int64:
 		return v
@@ -49,7 +49,7 @@ func optInt64(opts *api.Options, name api.OptionName, fallback int64) int64 {
 // LIMIT is carried by the RecordQueryLimitPlan operator's ReturnedRowLimit =
 // offset+limit (executor.go executeLimit). DML plans report an affected-row
 // count, not a result set, so the cap must NOT bound their scan.
-func (r *paginatingRows) pageRowBudget() int {
+func (r *PaginatingRows) pageRowBudget() int {
 	if r.isUpdate { // DML (INSERT/UPDATE/DELETE): never bound the scan
 		return 0
 	}
@@ -72,19 +72,19 @@ func (r *paginatingRows) pageRowBudget() int {
 
 // options is the option set captured when the statement executed (the
 // connection's, for a result set built without one).
-func (r *paginatingRows) options() *api.Options {
+func (r *PaginatingRows) options() *api.Options {
 	if r.opts != nil {
 		return r.opts
 	}
-	return r.conn.Options()
+	return r.hooks.Options()
 }
 
-func (r *paginatingRows) pageTimeLimit() time.Duration {
+func (r *PaginatingRows) pageTimeLimit() time.Duration {
 	limit := txPageTimeLimit
 	if r.retryTimeLimit > 0 && r.retryTimeLimit < limit {
 		limit = r.retryTimeLimit
 	}
-	if millis := optInt64(r.options(), api.OptExecutionTimeLimit, 0); millis > 0 && millis <= txPageTimeLimit.Milliseconds() {
+	if millis := OptInt64(r.options(), api.OptExecutionTimeLimit, 0); millis > 0 && millis <= txPageTimeLimit.Milliseconds() {
 		limit = min(limit, time.Duration(millis)*time.Millisecond)
 	}
 	return limit
@@ -95,14 +95,14 @@ func (r *paginatingRows) pageTimeLimit() time.Duration {
 // (a fresh cursor + transaction per page), matching Java's
 // ExecuteProperties.setScannedRecordsLimit / setScannedBytesLimit /
 // setTimeLimit. The statement-wide MAX_ROWS cap and the result-size byte
-// cap are NOT here — they are enforced across pages in paginatingRows.Next.
+// cap are NOT here — they are enforced across pages in PaginatingRows.Next.
 //
 // Defaults are inert: with no options set, OptExecutionScannedRowsLimit
 // defaults to MaxInt32 and OptExecutionScannedBytesLimit to MaxInt64 — both
 // sentinels that mean "no limit", so the produced ScannedRecordsLimit /
 // ScannedBytesLimit are left 0 (the recordlayer "unlimited" value). This
 // keeps the no-option path identical to the pre-RFC behavior.
-func (r *paginatingRows) executeProps() recordlayer.ExecuteProperties {
+func (r *PaginatingRows) executeProps() recordlayer.ExecuteProperties {
 	// Anchor the scan/time budget on the database's env clock. This path ALWAYS arms a time
 	// limit (txPageTimeLimit below), and that limit decides where a page ends and therefore
 	// which continuation the caller gets — so a wall-clock anchor would make a simulated run
@@ -110,8 +110,8 @@ func (r *paginatingRows) executeProps() recordlayer.ExecuteProperties {
 	// wall clock, unchanged.
 	props := recordlayer.DefaultExecutePropertiesIn(r.env())
 
-	// DRY RUN is the statement's merged flag (carried on paginatingRows from
-	// the cascadesPlan), read from the field so a later change of the
+	// DRY RUN is the statement's merged flag (carried on PaginatingRows from
+	// the CascadesPlan), read from the field so a later change of the
 	// connection's DRY_RUN cannot change a statement already executing.
 	props = props.WithDryRun(r.dryRun)
 	if r.snapshot {
@@ -129,19 +129,19 @@ func (r *paginatingRows) executeProps() recordlayer.ExecuteProperties {
 
 	// Per-page scanned-records limit. MaxInt32 is the "no limit" sentinel
 	// (api default) — only wire a real (smaller) limit through.
-	if rows := optInt64(opts, api.OptExecutionScannedRowsLimit, math.MaxInt32); rows > 0 && rows < math.MaxInt32 {
+	if rows := OptInt64(opts, api.OptExecutionScannedRowsLimit, math.MaxInt32); rows > 0 && rows < math.MaxInt32 {
 		props = props.WithScannedRecordsLimit(int(rows))
 	}
 
 	// Per-page scanned-bytes limit. MaxInt64 is the "no limit" sentinel.
-	if bytesLimit := optInt64(opts, api.OptExecutionScannedBytesLimit, math.MaxInt64); bytesLimit > 0 && bytesLimit < math.MaxInt64 {
+	if bytesLimit := OptInt64(opts, api.OptExecutionScannedBytesLimit, math.MaxInt64); bytesLimit > 0 && bytesLimit < math.MaxInt64 {
 		props = props.WithScannedBytesLimit(bytesLimit)
 	}
 
 	// FailOnScanLimitReached: when set, a leaf cursor that hits its scan /
 	// byte limit errors (54F01) instead of paginating (Java's
 	// setFailOnScanLimitReached(true)). Default off.
-	props.FailOnScanLimitReached = r.conn.failOnScanLimitReached
+	props.FailOnScanLimitReached = r.hooks.FailOnScanLimitReached()
 
 	// Inside an explicit transaction the scan/time/byte counters are
 	// TRANSACTION-scoped (RFC-198 Decision 5): every page of every statement
@@ -156,7 +156,7 @@ func (r *paginatingRows) executeProps() recordlayer.ExecuteProperties {
 	// whole-transaction tightening reaches only callers who armed them
 	// (Decision 5a).
 	if r.tx != nil {
-		props.ScanState = r.tx.scanStateIn(r.env())
+		props.ScanState = r.tx.ScanStateIn(r.env())
 	}
 
 	// RFC-130: thread the statement-wide ExecuteState into this page's props so
@@ -170,10 +170,10 @@ func (r *paginatingRows) executeProps() recordlayer.ExecuteProperties {
 }
 
 // pageContinuationState decides, from a drained page's terminal continuation + NoNextReason, whether the
-// paginatingRows internal drain is (a) exhausted, (b) has a resumable byte continuation, or (c) must
+// PaginatingRows internal drain is (a) exhausted, (b) has a resumable byte continuation, or (c) must
 // surface ScanLimitReachedError (→ 54F01). It is the PAGINATING counterpart to errIfDrainTruncated
 // (recordlayer/cursor_util.go): the value-only drains there discard the continuation so they need only
-// the IsOutOfBand() check; paginatingRows additionally consumes the resumable bytes.
+// the IsOutOfBand() check; PaginatingRows additionally consumes the resumable bytes.
 //
 // Exhaustion is decided by IsEnd() (≡ NoNextReason.SourceExhausted) — NEVER by ToBytes()==nil (RFC-127).
 // A non-end StartContinuation has ToBytes()==nil, byte-identical to an EndContinuation; treating its nil
@@ -215,9 +215,7 @@ func pageContinuationState(cont recordlayer.RecordCursorContinuation, reason rec
 // cursor hierarchy from the plan + continuation. The continuation
 // carries ALL intermediate state (aggregate accumulators, sort buffers)
 // serialized as protobuf. No cursor persists across transactions.
-func (r *paginatingRows) fetchPage() error {
-	c := r.conn
-
+func (r *PaginatingRows) fetchPage() error {
 	// RFC-211 page/retry accounting. attempts counts CLOSURE ENTRIES, which is
 	// what DB.Run's retry loop re-executes; everything past the first is a
 	// retry. runInCapturedTx calls the closure directly for an explicit
@@ -291,7 +289,7 @@ func (r *paginatingRows) fetchPage() error {
 	// other page runs in its own auto-commit transaction via DB.Run. A captured
 	// transaction that has since ended is a loud 25F01, never a silent fresh
 	// transaction (Decision 3).
-	_, txErr := c.runPage(r.ctx, r.tx, r.options(), func(rctx *recordlayer.FDBRecordContext) (any, error) {
+	_, txErr := r.hooks.RunPage(r.ctx, r.tx, r.options(), func(rctx *recordlayer.FDBRecordContext) (any, error) {
 		if attempts > 0 {
 			r.reduceRetryTimeLimit()
 		}
@@ -315,7 +313,7 @@ func (r *paginatingRows) fetchPage() error {
 
 // reduceRetryTimeLimit shrinks the per-page time budget for the next attempt of
 // a page whose transaction closure is re-entered.
-func (r *paginatingRows) reduceRetryTimeLimit() {
+func (r *PaginatingRows) reduceRetryTimeLimit() {
 	// Java's ThrottledRetryingIterator decreases work on every failed
 	// attempt. SQL pages use time rather than its scanned-row quota:
 	// reduce by 10%, retaining a positive budget and cleanup margin.
@@ -331,7 +329,7 @@ func (r *paginatingRows) reduceRetryTimeLimit() {
 // the store, binds scalar subqueries, runs the plan's cursor and drains it into
 // r.buf. The page's outcome is returned for the caller to stage, never written
 // to r here.
-func (r *paginatingRows) fetchPageAttempt(rctx *recordlayer.FDBRecordContext, recursionAtPageStart map[any]int) (bool, []byte, error) {
+func (r *PaginatingRows) fetchPageAttempt(rctx *recordlayer.FDBRecordContext, recursionAtPageStart map[any]int) (bool, []byte, error) {
 	store, beginErr := r.beginPageAttempt(rctx, recursionAtPageStart)
 	if beginErr != nil {
 		return false, nil, beginErr
@@ -341,12 +339,12 @@ func (r *paginatingRows) fetchPageAttempt(rctx *recordlayer.FDBRecordContext, re
 		WithStatementTime(r.statementTime).
 		WithExecutionScratch(r.scratch)
 	if len(r.constants) != 0 {
-		evalCtx = evalCtx.WithConstants(queryConstantsAlias, r.constants)
+		evalCtx = evalCtx.WithConstants(QueryConstantsAlias, r.constants)
 	}
 	// The statement-stable CURRENT_TIMESTAMP-family instant was stamped
 	// ONCE in Execute, from the session clock (Session.BeginStatement /
 	// StatementNow — the same authority the INSERT…VALUES fold reads),
-	// and is carried on paginatingRows: every row of every PAGE of the
+	// and is carried on PaginatingRows: every row of every PAGE of the
 	// main plan AND of every subquery observes the same instant, per SQL.
 	// Never read the session clock here — lazy pages run after the
 	// driver call's deferred clock-restore.
@@ -402,7 +400,7 @@ func (r *paginatingRows) fetchPageAttempt(rctx *recordlayer.FDBRecordContext, re
 
 // beginPageAttempt resets the per-attempt state, enforces the transaction
 // budget, opens the store and validates the plan's index dependencies.
-func (r *paginatingRows) beginPageAttempt(rctx *recordlayer.FDBRecordContext, recursionAtPageStart map[any]int) (*recordlayer.FDBRecordStore, error) {
+func (r *PaginatingRows) beginPageAttempt(rctx *recordlayer.FDBRecordContext, recursionAtPageStart map[any]int) (*recordlayer.FDBRecordStore, error) {
 	// The driver budget governs an application's multi-statement explicit
 	// transaction. An internally owned auto-commit DML transaction may span
 	// pages, but its statement clock and FDB's own MVCC limit govern it; treating
@@ -427,7 +425,7 @@ func (r *paginatingRows) beginPageAttempt(rctx *recordlayer.FDBRecordContext, re
 	// transaction reuses the store planning opened there
 	// (statement_read.go); any other page, its own transaction, builds a
 	// fresh one.
-	store, storeErr := r.conn.storeIn(rctx, r.tx, r.ss)
+	store, storeErr := r.hooks.StoreIn(rctx, r.tx, r.ss)
 	if storeErr != nil {
 		return nil, storeErr
 	}
@@ -447,7 +445,7 @@ func (r *paginatingRows) beginPageAttempt(rctx *recordlayer.FDBRecordContext, re
 	// it adds no conflict. The scans this plan opens take a conflict key
 	// for each index they scan; an index the statement never touches can
 	// change state without aborting its transaction.
-	if stateErr := validatePlanIndexDependencies(
+	if stateErr := ValidateIndexDependencies(
 		r.indexDependencies, store.GetRecordMetaData(), store.PeekIndexStates(),
 	); stateErr != nil {
 		return nil, stateErr
@@ -457,7 +455,7 @@ func (r *paginatingRows) beginPageAttempt(rctx *recordlayer.FDBRecordContext, re
 
 // bindScalarSubqueries evaluates the statement's scalar subqueries against the
 // page's store and binds their results into evalCtx.
-func (r *paginatingRows) bindScalarSubqueries(store *recordlayer.FDBRecordStore, evalCtx *executor.EvaluationContext, props recordlayer.ExecuteProperties) (*executor.EvaluationContext, error) {
+func (r *PaginatingRows) bindScalarSubqueries(store *recordlayer.FDBRecordStore, evalCtx *executor.EvaluationContext, props recordlayer.ExecuteProperties) (*executor.EvaluationContext, error) {
 	if len(r.scalarSubqueries) > 0 {
 		scalarResults := make(map[values.CorrelationIdentifier]any, len(r.scalarSubqueries))
 		for _, ssq := range r.scalarSubqueries {
@@ -477,7 +475,7 @@ func (r *paginatingRows) bindScalarSubqueries(store *recordlayer.FDBRecordStore,
 
 // drainPage executes the main plan, drains its cursor into r.buf and classifies
 // the page's terminal continuation.
-func (r *paginatingRows) drainPage(store *recordlayer.FDBRecordStore, evalCtx *executor.EvaluationContext, mainProps recordlayer.ExecuteProperties) (bool, []byte, error) {
+func (r *PaginatingRows) drainPage(store *recordlayer.FDBRecordStore, evalCtx *executor.EvaluationContext, mainProps recordlayer.ExecuteProperties) (bool, []byte, error) {
 	cursor, execErr := executor.ExecutePlan(r.ctx, r.plan, store, evalCtx, r.continuation, mainProps)
 	if execErr != nil {
 		return false, nil, translateExecErrorCtx(r.ctx, execErr)
@@ -518,7 +516,7 @@ func (r *paginatingRows) drainPage(store *recordlayer.FDBRecordStore, evalCtx *e
 
 // publishPage settles a page after its transaction: on failure the buffered
 // rows are dropped, on success the result set's position advances.
-func (r *paginatingRows) publishPage(txErr error, pageExhausted bool, pageCont []byte) error {
+func (r *PaginatingRows) publishPage(txErr error, pageExhausted bool, pageCont []byte) error {
 	if txErr != nil {
 		// The page did not happen, so its partial rows are not results. They are
 		// still sitting in r.buf with bufPos at 0, and nextRow SERVES THE BUFFER
@@ -589,7 +587,7 @@ func (r *paginatingRows) publishPage(txErr error, pageExhausted bool, pageCont [
 // surface (OptContinuation is still rejected at this head). The stated
 // retirement condition: when RFC-203's G12a/G12b land, this error becomes a
 // boundary and the test written for it is rewritten, not deleted.
-func (r *paginatingRows) preflightTxBudget(rctx *recordlayer.FDBRecordContext) error {
+func (r *PaginatingRows) preflightTxBudget(rctx *recordlayer.FDBRecordContext) error {
 	rep, ok := rctx.Transaction().(fdb.ReadVersionInstantReporter)
 	if !ok {
 		return nil
@@ -599,7 +597,7 @@ func (r *paginatingRows) preflightTxBudget(rctx *recordlayer.FDBRecordContext) e
 		return nil
 	}
 	env := r.env()
-	r.tx.scanStateIn(env).AnchorAt(instant)
+	r.tx.ScanStateIn(env).AnchorAt(instant)
 	if elapsed := env.Since(instant); elapsed >= txPageTimeLimit {
 		return api.NewTransactionTimeLimitError(elapsed, txPageTimeLimit)
 	}
@@ -609,9 +607,9 @@ func (r *paginatingRows) preflightTxBudget(rctx *recordlayer.FDBRecordContext) e
 // env returns the simulation environment of the database this page reads from, or nil when the
 // connection has no session/database (a construction the resource-limit unit tests use). nil is
 // production: wall clock, unchanged behaviour.
-func (r *paginatingRows) env() *recordlayer.Env {
-	if r.conn == nil || r.conn.sess == nil || r.conn.sess.DB == nil {
+func (r *PaginatingRows) env() *recordlayer.Env {
+	if r.hooks == nil {
 		return nil
 	}
-	return r.conn.sess.DB.Env()
+	return r.hooks.Env()
 }

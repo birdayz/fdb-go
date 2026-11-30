@@ -47,23 +47,6 @@ func TestSetOption_MergesAndLastsOneBorrow(t *testing.T) {
 	}
 }
 
-// A statement reads the options it executed with on every page: a SetOption
-// between two pages does not change the rest of the result.
-func TestPaginatingRows_OptionsCapturedAtExecution(t *testing.T) {
-	t.Parallel()
-	c := &EmbeddedConnection{sess: &session.Session{}}
-	if err := c.SetOption(api.OptExecutionScannedRowsLimit, 7); err != nil {
-		t.Fatal(err)
-	}
-	rows := &paginatingRows{conn: c, opts: c.Options()}
-	if err := c.SetOption(api.OptExecutionScannedRowsLimit, 9); err != nil {
-		t.Fatal(err)
-	}
-	if got := rows.executeProps().ScannedRecordsLimit; got != 7 {
-		t.Fatalf("page scan limit %d, want the executed statement's 7", got)
-	}
-}
-
 // The planner budgets go through their 0..MaxInt32 contract and, once set,
 // reach the planner options.
 func TestSetOption_PlannerBudgetsValidated(t *testing.T) {
