@@ -223,79 +223,7 @@ func resolveProjectionValues(op logical.LogicalOperator, sq *selectQuery, md *re
 	// Post-aggregation projections: walk through the Resolver using base
 	// table scope, then rewrite AggregateValues to FieldValue references.
 	if len(sq.postAggExprs) > 0 {
-		resolver := buildProjectionResolverWithCTEScopes(sq, md, templateName, cteScopes)
-		if resolver == nil {
-			return nil
-		}
-		if subqPlanner != nil {
-			resolver.SetSubqueryPlanner(subqPlanner)
-		}
-		vals := make([]values.Value, len(proj.Projections))
-		copy(vals, proj.ProjectedValues)
-		agg := findAggregate(op)
-		if agg == nil || len(proj.AggregateOutputOrdinals) != len(proj.Projections) {
-			return api.NewError(api.ErrCodeUnsupportedQuery,
-				"post-aggregate projection has no complete native output-slot layout")
-		}
-		aggSlots := make([]bool, len(proj.Projections))
-		for i, ordinal := range proj.AggregateOutputOrdinals {
-			aggSlots[i] = ordinal >= len(agg.GroupKeys)
-			if ordinal >= 0 {
-				// A native output slot is metadata until translateProject has
-				// constructed the quantifier that actually owns the aggregate row.
-				// Publishing a childless/current-root FieldValue here would erase
-				// precisely that ownership. The translator resolves this ordinal
-				// against its real input quantifier.
-				vals[i] = nil
-			}
-		}
-		for i, e := range sq.postAggExprs {
-			if i >= len(vals) || e == nil {
-				continue
-			}
-			v, err := resolver.WalkExpression(e)
-			if err != nil {
-				// Propagate real semantic errors (e.g. 42703 undefined
-				// column from a correlated scalar subquery). Only
-				// UnsupportedExpressionShapeError should be swallowed.
-				var apiErr *api.Error
-				if errors.As(err, &apiErr) {
-					return err
-				}
-				continue
-			}
-			aggSlots[i] = containsAggregate(v) // pre-rewrite: aggregate nodes still present
-			if err = validatePostAggregateValueDraft(v, agg); err != nil {
-				return err
-			}
-			vals[i] = v
-		}
-		proj.ProjectedValues = vals
-		proj.AggregateSlots = aggSlots
-		// ORDER BY and aggregate-index DDL need the SELECT output instances,
-		// including direct group/aggregate slots. They cannot be published as
-		// owner-bound FieldValues yet, but the exact logical draft Values are
-		// stable identity tokens for this pre-translation contract. The
-		// translator still binds the parallel AggregateOutputOrdinals onto its
-		// real quantifier; these pointers never escape as runtime reads.
-		for i, ordinal := range proj.AggregateOutputOrdinals {
-			if i >= len(proj.ProjectedValues) || proj.ProjectedValues[i] != nil || ordinal < 0 {
-				continue
-			}
-			if ordinal < len(agg.GroupKeys) {
-				proj.ProjectedValues[i] = agg.GroupKeys[ordinal].Value
-				continue
-			}
-			call := ordinal - len(agg.GroupKeys)
-			if call >= 0 && call < len(agg.Calls) {
-				var operand values.Value
-				if call < len(agg.AggregateOperands) {
-					operand = agg.AggregateOperands[call]
-				}
-				proj.ProjectedValues[i] = aggregateCallDraftValue(agg.Calls[call], operand)
-			}
-		}
-		return nil
+		return resolvePostAggregateProjection(op, proj, sq, md, templateName, cteScopes, subqPlanner)
 	}
 
 	// Regular projections.
@@ -303,6 +231,97 @@ func resolveProjectionValues(op logical.LogicalOperator, sq *selectQuery, md *re
 	if len(exprs) == 0 {
 		return nil
 	}
+	return resolveRegularProjection(proj, sq, md, templateName, cteScopes, subqPlanner)
+}
+
+// resolvePostAggregateProjection resolves the post-aggregation projection
+// expressions and publishes the native aggregate draft Values.
+func resolvePostAggregateProjection(op logical.LogicalOperator, proj *logical.LogicalProject, sq *selectQuery, md *recordlayer.RecordMetaData, templateName string, cteScopes map[string]semantic.ScopeSource, subqPlanner *subqueryClause) error {
+	resolver := buildProjectionResolverWithCTEScopes(sq, md, templateName, cteScopes)
+	if resolver == nil {
+		return nil
+	}
+	if subqPlanner != nil {
+		resolver.SetSubqueryPlanner(subqPlanner)
+	}
+	vals := make([]values.Value, len(proj.Projections))
+	copy(vals, proj.ProjectedValues)
+	agg := findAggregate(op)
+	if agg == nil || len(proj.AggregateOutputOrdinals) != len(proj.Projections) {
+		return api.NewError(api.ErrCodeUnsupportedQuery,
+			"post-aggregate projection has no complete native output-slot layout")
+	}
+	aggSlots := make([]bool, len(proj.Projections))
+	for i, ordinal := range proj.AggregateOutputOrdinals {
+		aggSlots[i] = ordinal >= len(agg.GroupKeys)
+		if ordinal >= 0 {
+			// A native output slot is metadata until translateProject has
+			// constructed the quantifier that actually owns the aggregate row.
+			// Publishing a childless/current-root FieldValue here would erase
+			// precisely that ownership. The translator resolves this ordinal
+			// against its real input quantifier.
+			vals[i] = nil
+		}
+	}
+	for i, e := range sq.postAggExprs {
+		if i >= len(vals) || e == nil {
+			continue
+		}
+		v, err := resolver.WalkExpression(e)
+		if err != nil {
+			// Propagate real semantic errors (e.g. 42703 undefined
+			// column from a correlated scalar subquery). Only
+			// UnsupportedExpressionShapeError should be swallowed.
+			var apiErr *api.Error
+			if errors.As(err, &apiErr) {
+				return err
+			}
+			continue
+		}
+		aggSlots[i] = containsAggregate(v) // pre-rewrite: aggregate nodes still present
+		if err = validatePostAggregateValueDraft(v, agg); err != nil {
+			return err
+		}
+		vals[i] = v
+	}
+	proj.ProjectedValues = vals
+	proj.AggregateSlots = aggSlots
+	publishAggregateDraftValues(proj, agg)
+	return nil
+}
+
+// publishAggregateDraftValues publishes the exact logical draft Values of the
+// direct group/aggregate slots.
+func publishAggregateDraftValues(proj *logical.LogicalProject, agg *logical.LogicalAggregate) {
+	// ORDER BY and aggregate-index DDL need the SELECT output instances,
+	// including direct group/aggregate slots. They cannot be published as
+	// owner-bound FieldValues yet, but the exact logical draft Values are
+	// stable identity tokens for this pre-translation contract. The
+	// translator still binds the parallel AggregateOutputOrdinals onto its
+	// real quantifier; these pointers never escape as runtime reads.
+	for i, ordinal := range proj.AggregateOutputOrdinals {
+		if i >= len(proj.ProjectedValues) || proj.ProjectedValues[i] != nil || ordinal < 0 {
+			continue
+		}
+		if ordinal < len(agg.GroupKeys) {
+			proj.ProjectedValues[i] = agg.GroupKeys[ordinal].Value
+			continue
+		}
+		call := ordinal - len(agg.GroupKeys)
+		if call >= 0 && call < len(agg.Calls) {
+			var operand values.Value
+			if call < len(agg.AggregateOperands) {
+				operand = agg.AggregateOperands[call]
+			}
+			proj.ProjectedValues[i] = aggregateCallDraftValue(agg.Calls[call], operand)
+		}
+	}
+}
+
+// resolveRegularProjection resolves the regular (non-aggregate) projection
+// expressions into proj's slots.
+func resolveRegularProjection(proj *logical.LogicalProject, sq *selectQuery, md *recordlayer.RecordMetaData, templateName string, cteScopes map[string]semantic.ScopeSource, subqPlanner *subqueryClause) error {
+	exprs := sq.projExprs
 	resolver := buildProjectionResolverWithCTEScopes(sq, md, templateName, cteScopes)
 	if resolver == nil {
 		return nil
@@ -318,47 +337,13 @@ func resolveProjectionValues(op logical.LogicalOperator, sq *selectQuery, md *re
 			break
 		}
 		if e == nil {
-			// A bare name that is no column but a FROM source is the row.
-			if i < len(sq.projCols) && !sq.projCols[i].star && sq.projCols[i].bound == nil && !sq.projCols[i].qualified {
-				if v, err := resolver.ResolveIdentifier(semantic.Identifier{}, semantic.FromNormalized(sq.projCols[i].bare)); err == nil {
-					if row, ok := v.(*values.RecordConstructorValue); ok {
-						vals[i] = row
-						if i < len(proj.IsComputed) {
-							proj.IsComputed[i] = true
-						}
-					}
-				}
-			}
+			bindProjectionSourceRow(resolver, proj, sq, vals, i)
 			continue
 		}
 		v, err := resolver.WalkExpressionForProjection(e)
 		if err != nil {
-			var apiErr *api.Error
-			if errors.As(err, &apiErr) {
+			if err := classifyProjectionWalkError(err); err != nil {
 				return err
-			}
-			var corrErr *CorrelatedExistsError
-			if errors.As(err, &corrErr) {
-				// Route through the SAME classifier the WHERE-EXISTS path uses so a
-				// GENUINE resolution failure in the ON (missing column/source) reports
-				// 42703/42702 and only a DELIBERATE Unsupported decline reports 0A000 —
-				// the projected and WHERE forms then agree on the SQLSTATE.
-				if mapped := mapPredicateWalkError(err); mapped != nil {
-					return mapped
-				}
-				return api.NewError(api.ErrCodeUnsupportedOperation, corrErr.Error())
-			}
-			// RFC-141 R4 (P1b): a SELECT item with a NESTED EXISTS is not
-			// foldable; reject cleanly rather than fall through to the text path
-			// (which would evaluate the ExistsValue with a dead binding → wrong).
-			var nestedExists *expr.NestedExistsProjectionError
-			if errors.As(err, &nestedExists) {
-				return api.NewError(api.ErrCodeUnsupportedQuery, nestedExists.Error())
-			}
-			// A resolved expression's semantic failure is not an unsupported
-			// syntax decline. Preserve it instead of leaving an empty value slot.
-			if mapped := mapPredicateWalkError(err); mapped != nil {
-				return mapped
 			}
 			continue
 		}
@@ -381,6 +366,55 @@ func resolveProjectionValues(op logical.LogicalOperator, sq *selectQuery, md *re
 	}
 	proj.ProjectedValues = vals
 	proj.AggregateSlots = aggSlots
+	return nil
+}
+
+// bindProjectionSourceRow binds a bare name that is no column but a FROM
+// source to the row.
+func bindProjectionSourceRow(resolver *expr.Resolver, proj *logical.LogicalProject, sq *selectQuery, vals []values.Value, i int) {
+	// A bare name that is no column but a FROM source is the row.
+	if i < len(sq.projCols) && !sq.projCols[i].star && sq.projCols[i].bound == nil && !sq.projCols[i].qualified {
+		if v, err := resolver.ResolveIdentifier(semantic.Identifier{}, semantic.FromNormalized(sq.projCols[i].bare)); err == nil {
+			if row, ok := v.(*values.RecordConstructorValue); ok {
+				vals[i] = row
+				if i < len(proj.IsComputed) {
+					proj.IsComputed[i] = true
+				}
+			}
+		}
+	}
+}
+
+// classifyProjectionWalkError returns the error a failed projection walk
+// surfaces, or nil when the slot is left unresolved.
+func classifyProjectionWalkError(err error) error {
+	var apiErr *api.Error
+	if errors.As(err, &apiErr) {
+		return err
+	}
+	var corrErr *CorrelatedExistsError
+	if errors.As(err, &corrErr) {
+		// Route through the SAME classifier the WHERE-EXISTS path uses so a
+		// GENUINE resolution failure in the ON (missing column/source) reports
+		// 42703/42702 and only a DELIBERATE Unsupported decline reports 0A000 —
+		// the projected and WHERE forms then agree on the SQLSTATE.
+		if mapped := mapPredicateWalkError(err); mapped != nil {
+			return mapped
+		}
+		return api.NewError(api.ErrCodeUnsupportedOperation, corrErr.Error())
+	}
+	// RFC-141 R4 (P1b): a SELECT item with a NESTED EXISTS is not
+	// foldable; reject cleanly rather than fall through to the text path
+	// (which would evaluate the ExistsValue with a dead binding → wrong).
+	var nestedExists *expr.NestedExistsProjectionError
+	if errors.As(err, &nestedExists) {
+		return api.NewError(api.ErrCodeUnsupportedQuery, nestedExists.Error())
+	}
+	// A resolved expression's semantic failure is not an unsupported
+	// syntax decline. Preserve it instead of leaving an empty value slot.
+	if mapped := mapPredicateWalkError(err); mapped != nil {
+		return mapped
+	}
 	return nil
 }
 

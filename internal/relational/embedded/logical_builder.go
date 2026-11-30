@@ -201,6 +201,39 @@ func buildLogicalPlanForSelect(sq *selectQuery) logical.LogicalOperator {
 		return nil
 	}
 
+	op, ok := buildSelectFromSource(sq)
+	if !ok {
+		return nil
+	}
+
+	// JOINs chain left-to-right from the primary scan. Each join wraps
+	// the current op as Left and scans the joined table as Right.
+	// Produces `InnerJoin(on ...) → LeftScan → RightScan` nested as
+	// the logical operator tree expects.
+	for _, j := range sq.joins {
+		right, ok := buildJoinRightSource(sq, j)
+		if !ok {
+			return nil
+		}
+		onText := ""
+		if j.onExpr != nil {
+			onText = canonicalTextOf(j.onExpr)
+		}
+		op = logical.NewJoin(op, right, logicalJoinKind(j), onText)
+	}
+
+	if sq.whereExpr != nil {
+		// Carry the canonical WHERE text — renders in Explain as
+		// `Filter(<text>)`. Future: translate to QueryPredicate tree.
+		op = logical.NewFilter(op, canonicalTextOf(sq.whereExpr))
+	}
+
+	return buildSelectShell(op, sq, "")
+}
+
+// buildSelectFromSource builds the FROM-source subtree of a select; ok is false
+// when a source cannot be built.
+func buildSelectFromSource(sq *selectQuery) (op logical.LogicalOperator, ok bool) {
 	// Build the FROM-source subtree. Either a plain table scan or a
 	// derived table (subquery in FROM). For derived tables we
 	// recursively build the inner logical plan and wrap it as a CTE
@@ -211,14 +244,13 @@ func buildLogicalPlanForSelect(sq *selectQuery) logical.LogicalOperator {
 	// underlying table name. Without this, column qualification in
 	// mergeRows uses the wrong qualifier and projections like
 	// "sq1.x" resolve to NULL.
-	var op logical.LogicalOperator
 	if sq.tableName == "" && sq.derivedQuery == nil && sq.inlineValues == nil {
 		op = logical.NewSingleton()
 	} else if sq.inlineValues != nil {
 		var err error
 		op, err = buildInlineValuesLogical(sq.inlineValues, sq.tableAlias, sq.bindingID, nil)
 		if err != nil {
-			return nil
+			return nil, false
 		}
 	} else if sq.derivedQuery != nil {
 		// The catalog-aware inner plan when one was pre-built, exactly as the
@@ -234,7 +266,7 @@ func buildLogicalPlanForSelect(sq *selectQuery) logical.LogicalOperator {
 		if innerOp == nil {
 			// Derived query is out of the inner builder's scope — bail
 			// rather than emit a misleading partial tree.
-			return nil
+			return nil, false
 		}
 		// Wrap as CTE so the alias surfaces in the logical tree — for
 		// the no-joins case too: the wrapper is the tree's one alias
@@ -261,81 +293,72 @@ func buildLogicalPlanForSelect(sq *selectQuery) logical.LogicalOperator {
 		scan.Binding = sq.bindingID
 		op = scan
 	}
+	return op, true
+}
 
-	// JOINs chain left-to-right from the primary scan. Each join wraps
-	// the current op as Left and scans the joined table as Right.
-	// Produces `InnerJoin(on ...) → LeftScan → RightScan` nested as
-	// the logical operator tree expects.
-	for _, j := range sq.joins {
-		var right logical.LogicalOperator
-		if j.inlineValues != nil {
-			var err error
-			right, err = buildInlineValuesLogical(j.inlineValues, j.alias, j.bindingID, nil)
-			if err != nil {
-				return nil
-			}
-		} else if j.catalogAwareInnerPlan != nil {
-			// catalogAwareInnerPlan is the inner plan built through the
-			// catalog-aware path. Wrap it in a CTE so the join alias
-			// is preserved (same logic as the primary source above).
-			if j.alias != "" {
-				right = derivedSourceCarrier(j.alias, j.bindingID, j.catalogAwareInnerPlan)
-			} else {
-				right = j.catalogAwareInnerPlan
-			}
-		} else if j.derivedQuery != nil {
-			var innerRight logical.LogicalOperator
-			if sq.enclosingScope == nil {
-				innerRight = buildLogicalPlanForQuery(j.derivedQuery)
-			}
-			if innerRight == nil {
-				return nil
-			}
-			// Wrap as CTE so the alias surfaces in sourceAlias.
-			if j.alias != "" {
-				right = derivedSourceCarrier(j.alias, j.bindingID, innerRight)
-			} else {
-				right = innerRight
-			}
-		} else if u := lateralUnnestCandidate(j, sq.resolvesToTable); u != nil {
-			// A comma source that may be a lateral array unnest
-			// (`FROM t, t.arr AS x [AT ord]`); the translator classifies it
-			// against the scope. This metadata-less path cannot run Java's
-			// table-first check (nil resolver); a template-qualified table
-			// mis-classified here is demoted to a scan by
-			// demoteQualifiedTableUnnest once metadata is in scope. RFC-142.
-			right = u
+// buildJoinRightSource builds the right-hand source of one join leg.
+func buildJoinRightSource(sq *selectQuery, j joinClause) (logical.LogicalOperator, bool) {
+	var right logical.LogicalOperator
+	if j.inlineValues != nil {
+		var err error
+		right, err = buildInlineValuesLogical(j.inlineValues, j.alias, j.bindingID, nil)
+		if err != nil {
+			return nil, false
+		}
+	} else if j.catalogAwareInnerPlan != nil {
+		// catalogAwareInnerPlan is the inner plan built through the
+		// catalog-aware path. Wrap it in a CTE so the join alias
+		// is preserved (same logic as the primary source above).
+		if j.alias != "" {
+			right = derivedSourceCarrier(j.alias, j.bindingID, j.catalogAwareInnerPlan)
 		} else {
-			sc := logical.NewScan(j.tableName, j.alias, j.segments...)
-			sc.Source = j.resolvedSource
-			sc.Binding = j.bindingID
-			right = sc
+			right = j.catalogAwareInnerPlan
 		}
-		var kind logical.JoinKind
-		switch j.joinType {
-		case joinTypeLeft:
-			kind = logical.JoinLeft
-		case joinTypeRight:
-			kind = logical.JoinRight
-		case joinTypeFull:
-			kind = logical.JoinFull
-		default:
-			kind = logical.JoinInner
+	} else if j.derivedQuery != nil {
+		var innerRight logical.LogicalOperator
+		if sq.enclosingScope == nil {
+			innerRight = buildLogicalPlanForQuery(j.derivedQuery)
 		}
-		onText := ""
-		if j.onExpr != nil {
-			onText = canonicalTextOf(j.onExpr)
+		if innerRight == nil {
+			return nil, false
 		}
-		op = logical.NewJoin(op, right, kind, onText)
+		// Wrap as CTE so the alias surfaces in sourceAlias.
+		if j.alias != "" {
+			right = derivedSourceCarrier(j.alias, j.bindingID, innerRight)
+		} else {
+			right = innerRight
+		}
+	} else if u := lateralUnnestCandidate(j, sq.resolvesToTable); u != nil {
+		// A comma source that may be a lateral array unnest
+		// (`FROM t, t.arr AS x [AT ord]`); the translator classifies it
+		// against the scope. This metadata-less path cannot run Java's
+		// table-first check (nil resolver); a template-qualified table
+		// mis-classified here is demoted to a scan by
+		// demoteQualifiedTableUnnest once metadata is in scope. RFC-142.
+		right = u
+	} else {
+		sc := logical.NewScan(j.tableName, j.alias, j.segments...)
+		sc.Source = j.resolvedSource
+		sc.Binding = j.bindingID
+		right = sc
 	}
+	return right, true
+}
 
-	if sq.whereExpr != nil {
-		// Carry the canonical WHERE text — renders in Explain as
-		// `Filter(<text>)`. Future: translate to QueryPredicate tree.
-		op = logical.NewFilter(op, canonicalTextOf(sq.whereExpr))
+// logicalJoinKind maps the parsed join type to the logical join kind.
+func logicalJoinKind(j joinClause) logical.JoinKind {
+	var kind logical.JoinKind
+	switch j.joinType {
+	case joinTypeLeft:
+		kind = logical.JoinLeft
+	case joinTypeRight:
+		kind = logical.JoinRight
+	case joinTypeFull:
+		kind = logical.JoinFull
+	default:
+		kind = logical.JoinInner
 	}
-
-	return buildSelectShell(op, sq, "")
+	return kind
 }
 
 // buildPostAggregateProjection builds the LogicalProject that sits on top of a
@@ -430,117 +453,12 @@ func buildSelectShell(op logical.LogicalOperator, sq *selectQuery, stripPrefix s
 		return s
 	}
 
-	// Aggregate / GROUP BY. Three shapes collapse here:
-	//   - Bare COUNT(*): no group keys, single COUNT(*) aggregate.
-	//   - GROUP BY without aggregates: just the group keys.
-	//   - Mixed: aggCols carries both group-col and agg-function
-	//     entries with outName.
 	if sq.countStar || len(sq.aggCols) > 0 || len(sq.groupBy) > 0 {
-		keys := logicalGroupKeys(sq.groupBy)
-		for i := range keys {
-			stripped := strip(keys[i].Display)
-			if stripped != keys[i].Display {
-				keys[i] = stripGroupKeyLeadingSegments(keys[i], stripped)
-			}
-		}
-		aggCalls, aggProvenance, hasDistinct := logicalAggregateCalls(sq.aggCols, sq.countStar, strip)
-		outputAggCols := visibleAggregateOutputColumns(sq.aggCols, sq.countStar, sq.countStarAlias)
-		aggAliases := make([]string, len(aggCalls))
-		aggOp := logical.NewAggregate(op, keys, aggCalls, aggAliases, sq.havingExpr != nil)
-		aggOp.OuterCorrelations = aggregateOuterCorrelations(sq.enclosingScope, op)
-		aggOp.CallProvenance = aggProvenance
-		aggOp.HasCallProvenance = true
-		aggOp.CallProvenanceCols = len(sq.aggCols)
-		aggOp.HasDistinctAggregate = hasDistinct
-		aggOp.OutputSlots = buildAggregateOutputSlots(keys, outputAggCols, strip)
-		op = aggOp
-
-		// Every SQL aggregate has one public output boundary. It stays above
-		// ORDER BY so hidden accumulators remain available on the private
-		// canonical [keys..., calls...] row.
-		if proj, antlr, slotCols := buildPostAggregateProjection(op, outputAggCols, strip); proj != nil {
-			sq.postAggSlotCols = slotCols
-			sq.postSortStripProj = append([]string(nil), proj.Projections...)
-			sq.postSortStripAliases = append([]string(nil), proj.Aliases...)
-			sq.postSortAggregateOutputOrdinals = append([]int(nil), proj.AggregateOutputOrdinals...)
-			sq.postSortIsComputed = append([]bool(nil), proj.IsComputed...)
-			sq.postSortSQLNames = append([]string(nil), proj.SQLNames...)
-			sq.postAggExprs = antlr
-		}
+		op = buildShellAggregate(op, sq, strip)
 	}
 
 	if len(sq.orderBy) > 0 {
-		keys := make([]logical.SortKey, 0, len(sq.orderBy))
-		for _, ob := range sq.orderBy {
-			outputPos := ob.pos
-			if len(sq.postSortStripProj) > 0 {
-				if outputPos == 0 {
-					outputPos, _ = selectOutputAliasPosition(ob.rawExpr, sq.postSortSQLNames)
-				}
-				if outputPos >= 1 && outputPos <= len(sq.postSortStripProj) {
-					ob.colName = sq.postSortStripProj[outputPos-1]
-					ob.bare, ob.qualifier, ob.qualified, ob.segs = ob.colName, "", false, nil
-				}
-			}
-			// Keep selected-output ownership in the key, not in the parser's
-			// numeric-syntax position. Rebased text must never bind another alias.
-			dir := logical.SortAsc
-			if !ob.ascending {
-				dir = logical.SortDesc
-			}
-			expr := strip(ob.colName)
-			if expr == "" && ob.rawExpr != nil {
-				expr = canonicalTextOf(ob.rawExpr)
-			}
-			// A POSITIONAL key's resolved name is ALIAS-preferred
-			// (resolveSelectListPosition), but this sort sits BELOW the
-			// projection: the alias does not exist there and may collide
-			// with a same-named SOURCE column (`SELECT id AS score …
-			// ORDER BY 1` must sort by id, never the SCORE column).
-			// Rebase to the item's UNDERLYING text; Pos still rides along
-			// for output-slot baking where the input IS a projection.
-			if ob.pos >= 1 && ob.pos <= len(sq.projCols) && sq.projCols[ob.pos-1].name != "" {
-				expr = strip(sq.projCols[ob.pos-1].name)
-				// Rebased to the underlying projection text — segments
-				// follow the same internal-name rule.
-				ob.bare, ob.qualifier, ob.qualified, ob.segs = expr, "", false, nil
-			}
-			nullsFirst := ob.ascending
-			if ob.nullsFirst != nil {
-				nullsFirst = *ob.nullsFirst
-			}
-			// Pos is pure INFORMATION (the ordinal into THIS select's
-			// list), never a bake directive: upgradeSortKeyValues resolves
-			// it into the OUTER projection's typed item Value (clearing
-			// Pos), and the translator bakes a surviving Pos only into a
-			// select-list-carrying input (the aggregate reshaping
-			// projection or a union) — never a derived source's slots.
-			sk := logical.SortKey{
-				Expr:       expr,
-				Dir:        dir,
-				NullsFirst: nullsFirst,
-				Pos:        outputPos,
-				BareRef:    ob.bareRef,
-				Bare:       ob.bare,
-				Qualifier:  ob.qualifier,
-				Qualified:  ob.qualified,
-				Segs:       append([]string(nil), ob.segs...),
-			}
-			if outputPos >= 1 && outputPos <= len(sq.postSortAggregateOutputOrdinals) &&
-				sq.postSortAggregateOutputOrdinals[outputPos-1] >= 0 {
-				sk.AggregateOutputOrdinal = sq.postSortAggregateOutputOrdinals[outputPos-1]
-				sk.HasAggregateOutputOrdinal = true
-			}
-			if ob.bare != "" && expr != ob.colName {
-				// A COLUMN key stripped/rebased to an internal name — bare
-				// from here on (the group-key strip rule). Expression keys
-				// keep zero segments: their Expr is a rendering, never a
-				// reference.
-				sk.Bare, sk.Qualifier, sk.Qualified, sk.Segs = expr, "", false, nil
-			}
-			keys = append(keys, sk)
-		}
-		op = logical.NewSort(op, keys)
+		op = buildShellSort(op, sq, strip)
 	}
 
 	if len(sq.postSortStripProj) > 0 {
@@ -554,26 +472,7 @@ func buildSelectShell(op logical.LogicalOperator, sq *selectQuery, stripPrefix s
 	// Projection: skip when the projection is SELECT * (projCols is
 	// nil per the selectQuery doc).
 	if sq.projCols != nil {
-		projs := make([]string, len(sq.projCols))
-		aliases := make([]string, len(sq.projCols))
-		computed := make([]bool, len(sq.projCols))
-		refs := make([]logical.ColumnRef, len(sq.projCols))
-		for i, col := range sq.projCols {
-			projs[i] = strip(col.name)
-			refs[i] = projColRef(col, projs[i])
-			if sq.projExprs != nil && i < len(sq.projExprs) && sq.projExprs[i] != nil {
-				projs[i] = strings.TrimSpace(canonicalTextOf(sq.projExprs[i]))
-				computed[i] = true
-				refs[i] = logical.ColumnRef{}
-			}
-			if sq.projAliases != nil && i < len(sq.projAliases) {
-				aliases[i] = sq.projAliases[i]
-			}
-		}
-		proj := logical.NewProject(op, projs, aliases)
-		proj.IsComputed = computed
-		proj.ProjectionRefs = refs
-		op = proj
+		op = buildShellProjection(op, sq, strip)
 	}
 
 	if sq.distinct {
@@ -588,6 +487,153 @@ func buildSelectShell(op logical.LogicalOperator, sq *selectQuery, stripPrefix s
 		op = logical.NewLimit(op, sq.limit, sq.offset)
 	}
 
+	return op
+}
+
+// buildShellAggregate wraps op in the Aggregate (and its post-aggregate
+// projection) for a GROUP BY / aggregate select.
+func buildShellAggregate(op logical.LogicalOperator, sq *selectQuery, strip func(string) string) logical.LogicalOperator {
+	// Aggregate / GROUP BY. Three shapes collapse here:
+	//   - Bare COUNT(*): no group keys, single COUNT(*) aggregate.
+	//   - GROUP BY without aggregates: just the group keys.
+	//   - Mixed: aggCols carries both group-col and agg-function
+	//     entries with outName.
+	keys := logicalGroupKeys(sq.groupBy)
+	for i := range keys {
+		stripped := strip(keys[i].Display)
+		if stripped != keys[i].Display {
+			keys[i] = stripGroupKeyLeadingSegments(keys[i], stripped)
+		}
+	}
+	aggCalls, aggProvenance, hasDistinct := logicalAggregateCalls(sq.aggCols, sq.countStar, strip)
+	outputAggCols := visibleAggregateOutputColumns(sq.aggCols, sq.countStar, sq.countStarAlias)
+	aggAliases := make([]string, len(aggCalls))
+	aggOp := logical.NewAggregate(op, keys, aggCalls, aggAliases, sq.havingExpr != nil)
+	aggOp.OuterCorrelations = aggregateOuterCorrelations(sq.enclosingScope, op)
+	aggOp.CallProvenance = aggProvenance
+	aggOp.HasCallProvenance = true
+	aggOp.CallProvenanceCols = len(sq.aggCols)
+	aggOp.HasDistinctAggregate = hasDistinct
+	aggOp.OutputSlots = buildAggregateOutputSlots(keys, outputAggCols, strip)
+	op = aggOp
+
+	// Every SQL aggregate has one public output boundary. It stays above
+	// ORDER BY so hidden accumulators remain available on the private
+	// canonical [keys..., calls...] row.
+	if proj, antlr, slotCols := buildPostAggregateProjection(op, outputAggCols, strip); proj != nil {
+		sq.postAggSlotCols = slotCols
+		sq.postSortStripProj = append([]string(nil), proj.Projections...)
+		sq.postSortStripAliases = append([]string(nil), proj.Aliases...)
+		sq.postSortAggregateOutputOrdinals = append([]int(nil), proj.AggregateOutputOrdinals...)
+		sq.postSortIsComputed = append([]bool(nil), proj.IsComputed...)
+		sq.postSortSQLNames = append([]string(nil), proj.SQLNames...)
+		sq.postAggExprs = antlr
+	}
+	return op
+}
+
+// buildShellSort wraps op in the LogicalSort for the select's ORDER BY.
+func buildShellSort(op logical.LogicalOperator, sq *selectQuery, strip func(string) string) logical.LogicalOperator {
+	keys := make([]logical.SortKey, 0, len(sq.orderBy))
+	for _, ob := range sq.orderBy {
+		keys = append(keys, shellSortKey(ob, sq, strip))
+	}
+	return logical.NewSort(op, keys)
+}
+
+// shellSortKey builds the sort key of one ORDER BY item.
+func shellSortKey(ob orderByClause, sq *selectQuery, strip func(string) string) logical.SortKey {
+	outputPos := ob.pos
+	if len(sq.postSortStripProj) > 0 {
+		if outputPos == 0 {
+			outputPos, _ = selectOutputAliasPosition(ob.rawExpr, sq.postSortSQLNames)
+		}
+		if outputPos >= 1 && outputPos <= len(sq.postSortStripProj) {
+			ob.colName = sq.postSortStripProj[outputPos-1]
+			ob.bare, ob.qualifier, ob.qualified, ob.segs = ob.colName, "", false, nil
+		}
+	}
+	// Keep selected-output ownership in the key, not in the parser's
+	// numeric-syntax position. Rebased text must never bind another alias.
+	dir := logical.SortAsc
+	if !ob.ascending {
+		dir = logical.SortDesc
+	}
+	expr := strip(ob.colName)
+	if expr == "" && ob.rawExpr != nil {
+		expr = canonicalTextOf(ob.rawExpr)
+	}
+	// A POSITIONAL key's resolved name is ALIAS-preferred
+	// (resolveSelectListPosition), but this sort sits BELOW the
+	// projection: the alias does not exist there and may collide
+	// with a same-named SOURCE column (`SELECT id AS score …
+	// ORDER BY 1` must sort by id, never the SCORE column).
+	// Rebase to the item's UNDERLYING text; Pos still rides along
+	// for output-slot baking where the input IS a projection.
+	if ob.pos >= 1 && ob.pos <= len(sq.projCols) && sq.projCols[ob.pos-1].name != "" {
+		expr = strip(sq.projCols[ob.pos-1].name)
+		// Rebased to the underlying projection text — segments
+		// follow the same internal-name rule.
+		ob.bare, ob.qualifier, ob.qualified, ob.segs = expr, "", false, nil
+	}
+	nullsFirst := ob.ascending
+	if ob.nullsFirst != nil {
+		nullsFirst = *ob.nullsFirst
+	}
+	// Pos is pure INFORMATION (the ordinal into THIS select's
+	// list), never a bake directive: upgradeSortKeyValues resolves
+	// it into the OUTER projection's typed item Value (clearing
+	// Pos), and the translator bakes a surviving Pos only into a
+	// select-list-carrying input (the aggregate reshaping
+	// projection or a union) — never a derived source's slots.
+	sk := logical.SortKey{
+		Expr:       expr,
+		Dir:        dir,
+		NullsFirst: nullsFirst,
+		Pos:        outputPos,
+		BareRef:    ob.bareRef,
+		Bare:       ob.bare,
+		Qualifier:  ob.qualifier,
+		Qualified:  ob.qualified,
+		Segs:       append([]string(nil), ob.segs...),
+	}
+	if outputPos >= 1 && outputPos <= len(sq.postSortAggregateOutputOrdinals) &&
+		sq.postSortAggregateOutputOrdinals[outputPos-1] >= 0 {
+		sk.AggregateOutputOrdinal = sq.postSortAggregateOutputOrdinals[outputPos-1]
+		sk.HasAggregateOutputOrdinal = true
+	}
+	if ob.bare != "" && expr != ob.colName {
+		// A COLUMN key stripped/rebased to an internal name — bare
+		// from here on (the group-key strip rule). Expression keys
+		// keep zero segments: their Expr is a rendering, never a
+		// reference.
+		sk.Bare, sk.Qualifier, sk.Qualified, sk.Segs = expr, "", false, nil
+	}
+	return sk
+}
+
+// buildShellProjection wraps op in the select-list LogicalProject.
+func buildShellProjection(op logical.LogicalOperator, sq *selectQuery, strip func(string) string) logical.LogicalOperator {
+	projs := make([]string, len(sq.projCols))
+	aliases := make([]string, len(sq.projCols))
+	computed := make([]bool, len(sq.projCols))
+	refs := make([]logical.ColumnRef, len(sq.projCols))
+	for i, col := range sq.projCols {
+		projs[i] = strip(col.name)
+		refs[i] = projColRef(col, projs[i])
+		if sq.projExprs != nil && i < len(sq.projExprs) && sq.projExprs[i] != nil {
+			projs[i] = strings.TrimSpace(canonicalTextOf(sq.projExprs[i]))
+			computed[i] = true
+			refs[i] = logical.ColumnRef{}
+		}
+		if sq.projAliases != nil && i < len(sq.projAliases) {
+			aliases[i] = sq.projAliases[i]
+		}
+	}
+	proj := logical.NewProject(op, projs, aliases)
+	proj.IsComputed = computed
+	proj.ProjectionRefs = refs
+	op = proj
 	return op
 }
 

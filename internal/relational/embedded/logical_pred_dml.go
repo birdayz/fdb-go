@@ -272,6 +272,26 @@ func buildLogicalPlanForUpdateWithCatalog(
 	// the 42F01 to be the answer.
 	rt := md.GetRecordType(bare)
 
+	if err := upgradeUpdateWhere(op, upd, md, bare, tablePath, templateName); err != nil {
+		return nil, err
+	}
+	if err := resolveUpdateSetElements(updOp, upd, rt, md, bare, tablePath, templateName); err != nil {
+		return nil, err
+	}
+
+	// One field assigned twice: Java collects the SET elements into an
+	// ImmutableMap keyed by the resolved FieldPath (QueryVisitor), whose
+	// build() refuses a repeated key (IllegalArgumentException, XXXXX). The
+	// FieldPath's equality is its ordinals'.
+	if err := rejectDuplicateUpdateSets(updOp); err != nil {
+		return nil, err
+	}
+
+	return op, nil
+}
+
+// upgradeUpdateWhere upgrades the UPDATE's WHERE filter with catalog support.
+func upgradeUpdateWhere(op logical.LogicalOperator, upd antlrgen.IUpdateStatementContext, md *recordlayer.RecordMetaData, bare string, tablePath []string, templateName string) error {
 	// The WHERE first: Java's QueryVisitor visits an UPDATE's WHERE before its
 	// SET list (visitUpdateStatement), so a fault either WHERE builder below
 	// reports is the statement's answer over a SET one (measured: `SET f = 1,
@@ -286,20 +306,26 @@ func buildLogicalPlanForUpdateWithCatalog(
 	if w := upd.WhereExpr(); w != nil {
 		if ok, carried := upgradeDMLWhereWithCatalog(op, md, bare, tablePath, w, templateName); !ok {
 			if carried != nil {
-				return nil, carried
+				return carried
 			}
 			pred, ok, werr := buildWherePredicateForTableE(md, bare, bare, []string{bare}, w)
 			if werr != nil {
 				// e.g. 42804 from a bare non-boolean UPDATE WHERE — surface it.
-				return nil, werr
+				return werr
 			}
 			if ok {
 				if installErr := installFirstWherePredicate(op, pred); installErr != nil {
-					return nil, installErr
+					return installErr
 				}
 			}
 		}
 	}
+	return nil
+}
+
+// resolveUpdateSetElements resolves each SET element's target field and value
+// in statement order.
+func resolveUpdateSetElements(updOp *logical.LogicalUpdate, upd antlrgen.IUpdateStatementContext, rt *recordlayer.RecordType, md *recordlayer.RecordMetaData, bare string, tablePath []string, templateName string) error {
 	// Each SET element in order, its column and then its value, as Java's
 	// QueryVisitor visits them (visitUpdatedElement per element), so the first
 	// element's fault is the statement's answer.
@@ -337,71 +363,78 @@ func buildLogicalPlanForUpdateWithCatalog(
 		}
 		set := &updOp.Sets[idx]
 		idx++
-		if rt != nil && rt.Descriptor != nil {
-			name := dmlTargetNamePath(tablePath)
-			if name == nil {
-				name = []string{bare}
-			}
-			ordinals, names, hits := resolveUpdateColumn(rt.Descriptor, name, set.Segments)
-			switch {
-			case hits == 0:
-				return nil, api.NewErrorf(api.ErrCodeUndefinedColumn,
-					"Attempting to query non existing column %s", set.Column)
-			case hits > 1:
-				return nil, api.NewErrorf(api.ErrCodeAmbiguousColumn,
-					"Ambiguous reference %s", set.Column)
-			}
-			set.FieldOrdinals, set.FieldNames = ordinals, names
-		}
-		if resolver == nil || rt == nil {
-			continue
-		}
-		// A STRUCT target takes the same target-type push-down the INSERT
-		// path uses, so `SET s = (100, 100)` acquires the column's field names
-		// and types instead of dying as an untyped multi-element record
-		// constructor. Java reaches the same typed result from the other side —
-		// it builds an ANONYMOUS record here (visitUpdatedElement,
-		// ExpressionVisitor.java:1085-1090, with no target type in state) and
-		// coerces it into the target descriptor when the transform is applied
-		// (MessageHelpers.deepCopyMessageIfNeeded, keyed by field number =
-		// position). Pushing the type down is the same information applied
-		// earlier, and it is what lets a mistyped literal fail at plan time
-		// rather than at write.
-		var v values.Value
-		var err error
-		if fd := structSetTargetField(rt, set.FieldOrdinals); fd != nil {
-			v, err = parseUpdateSetValue(fd, el.Expression(), resolver)
-			if err != nil {
-				return nil, err
-			}
-		} else {
-			v, err = resolver.WalkExpression(el.Expression())
-		}
-		if err != nil {
-			if mapped := mapPredicateWalkError(err); mapped != nil {
-				return nil, mapped
-			}
-			continue
-		}
-		if v != nil {
-			set.Value = v
+		if err := resolveUpdateSetElement(set, el, rt, resolver, bare, tablePath); err != nil {
+			return err
 		}
 	}
+	return nil
+}
 
-	// One field assigned twice: Java collects the SET elements into an
-	// ImmutableMap keyed by the resolved FieldPath (QueryVisitor), whose
-	// build() refuses a repeated key (IllegalArgumentException, XXXXX). The
-	// FieldPath's equality is its ordinals'.
+// resolveUpdateSetElement resolves one SET element's column ordinals and value.
+func resolveUpdateSetElement(set *logical.Assignment, el antlrgen.IUpdatedElementContext, rt *recordlayer.RecordType, resolver *expr.Resolver, bare string, tablePath []string) error {
+	if rt != nil && rt.Descriptor != nil {
+		name := dmlTargetNamePath(tablePath)
+		if name == nil {
+			name = []string{bare}
+		}
+		ordinals, names, hits := resolveUpdateColumn(rt.Descriptor, name, set.Segments)
+		switch {
+		case hits == 0:
+			return api.NewErrorf(api.ErrCodeUndefinedColumn,
+				"Attempting to query non existing column %s", set.Column)
+		case hits > 1:
+			return api.NewErrorf(api.ErrCodeAmbiguousColumn,
+				"Ambiguous reference %s", set.Column)
+		}
+		set.FieldOrdinals, set.FieldNames = ordinals, names
+	}
+	if resolver == nil || rt == nil {
+		return nil
+	}
+	// A STRUCT target takes the same target-type push-down the INSERT
+	// path uses, so `SET s = (100, 100)` acquires the column's field names
+	// and types instead of dying as an untyped multi-element record
+	// constructor. Java reaches the same typed result from the other side —
+	// it builds an ANONYMOUS record here (visitUpdatedElement,
+	// ExpressionVisitor.java:1085-1090, with no target type in state) and
+	// coerces it into the target descriptor when the transform is applied
+	// (MessageHelpers.deepCopyMessageIfNeeded, keyed by field number =
+	// position). Pushing the type down is the same information applied
+	// earlier, and it is what lets a mistyped literal fail at plan time
+	// rather than at write.
+	var v values.Value
+	var err error
+	if fd := structSetTargetField(rt, set.FieldOrdinals); fd != nil {
+		v, err = parseUpdateSetValue(fd, el.Expression(), resolver)
+		if err != nil {
+			return err
+		}
+	} else {
+		v, err = resolver.WalkExpression(el.Expression())
+	}
+	if err != nil {
+		if mapped := mapPredicateWalkError(err); mapped != nil {
+			return mapped
+		}
+		return nil
+	}
+	if v != nil {
+		set.Value = v
+	}
+	return nil
+}
+
+// rejectDuplicateUpdateSets refuses a field assigned twice.
+func rejectDuplicateUpdateSets(updOp *logical.LogicalUpdate) error {
 	for i := range updOp.Sets {
 		for j := 0; j < i; j++ {
 			if updOp.Sets[i].FieldOrdinals != nil && slices.Equal(updOp.Sets[i].FieldOrdinals, updOp.Sets[j].FieldOrdinals) {
-				return nil, api.NewErrorf(api.ErrCodeUnknown,
+				return api.NewErrorf(api.ErrCodeUnknown,
 					"Multiple entries with same key: %s", strings.Join(updOp.Sets[i].FieldNames, "."))
 			}
 		}
 	}
-
-	return op, nil
+	return nil
 }
 
 // buildLogicalPlanForInsertWithCatalog is the catalog-aware variant

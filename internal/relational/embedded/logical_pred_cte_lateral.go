@@ -60,6 +60,44 @@ func buildCTEColumnSource(
 	if md == nil || cteName == "" || cteQuery == nil {
 		return semantic.ScopeSource{}, false, nil
 	}
+	priorCTEs, err := withScopedNestedCTEs(md, templateName, cteQuery, priorCTEs)
+	if err != nil {
+		return semantic.ScopeSource{}, false, err
+	}
+	// The CTE body is either a simple QueryTermDefault (non-recursive) or a
+	// SetQuery / UNION ALL (recursive). For recursive CTEs, derive the column
+	// schema from the seed (left) branch of the UNION.
+	body, ok := cteSeedQueryTerm(cteQuery)
+	if !ok {
+		return semantic.ScopeSource{}, false, nil
+	}
+	innerSQ, err := extractFromQueryTerm(body)
+	if err != nil || innerSQ == nil {
+		return semantic.ScopeSource{}, false, nil
+	}
+	// Join and UNNEST bodies publish their final projected row. Star expansion
+	// has already separated SQL attributes from internal seed slots, so the
+	// exact body schema also preserves ambiguous duplicate output labels.
+	if innerSQ.derivedQuery != nil ||
+		len(innerSQ.joins) > 0 ||
+		innerSQ.tableName == "" {
+		return exactRowCTESource(md, templateName, cteName, innerSQ, priorCTEs)
+	}
+	if len(innerSQ.aggCols) > 0 || innerSQ.countStar {
+		return aggregateCTESource(md, templateName, cteName, innerSQ, priorCTEs)
+	}
+	// A simple SELECT owns a new output row too: repeated references,
+	// renames, and stars over earlier CTEs need the same exact publication as
+	// joined/computed bodies. Copying only the input's SQL columns loses the
+	// physical field names and binds consumers to a row no plan emits.
+	return buildExactScopeSourceOrBodyError(
+		md, templateName, cteName, innerSQ, priorCTEs, projectionOutputNames(innerSQ),
+	)
+}
+
+// withScopedNestedCTEs extends priorCTEs with the schemas of the body's own
+// nested WITH, in declaration order.
+func withScopedNestedCTEs(md *recordlayer.RecordMetaData, templateName string, cteQuery antlrgen.IQueryContext, priorCTEs map[string]semantic.ScopeSource) (map[string]semantic.ScopeSource, error) {
 	// A NESTED WITH on the body (`c2 AS (WITH c3 … SELECT … FROM c3)`): the
 	// body's FROM names resolve against the nested CTEs FIRST (lexical
 	// scoping — the same shadowing the plan build applies via
@@ -76,7 +114,7 @@ func buildCTEColumnSource(
 		for _, nq := range ctes.AllNamedQuery() {
 			nname := functions.FullIdToName(nq.GetName())
 			if src, ok, nestedErr := buildCTEColumnSource(md, templateName, nname, nq.Query(), scoped); nestedErr != nil {
-				return semantic.ScopeSource{}, false, nestedErr
+				return nil, nestedErr
 			} else if ok {
 				scoped[unicode15.ToUpperString(nname)] = applyCTEColumnAliases(src, nq.GetColumnAliases())
 			} else {
@@ -94,9 +132,12 @@ func buildCTEColumnSource(
 		}
 		priorCTEs = scoped
 	}
-	// The CTE body is either a simple QueryTermDefault (non-recursive) or a
-	// SetQuery / UNION ALL (recursive). For recursive CTEs, derive the column
-	// schema from the seed (left) branch of the UNION.
+	return priorCTEs, nil
+}
+
+// cteSeedQueryTerm returns the query term a CTE body derives its schema from:
+// the body itself, or the seed (left) branch of a UNION.
+func cteSeedQueryTerm(cteQuery antlrgen.IQueryContext) (*antlrgen.QueryTermDefaultContext, bool) {
 	var body *antlrgen.QueryTermDefaultContext
 	switch b := cteQuery.QueryExpressionBody().(type) {
 	case *antlrgen.QueryTermDefaultContext:
@@ -104,103 +145,93 @@ func buildCTEColumnSource(
 	case *antlrgen.SetQueryContext:
 		seed, ok := b.GetLeft().(*antlrgen.QueryTermDefaultContext)
 		if !ok {
-			return semantic.ScopeSource{}, false, nil
+			return nil, false
 		}
 		body = seed
 	default:
+		return nil, false
+	}
+	return body, true
+}
+
+// exactRowCTESource publishes the exact row of a join/derived/unnest-legged body.
+func exactRowCTESource(md *recordlayer.RecordMetaData, templateName, cteName string, innerSQ *selectQuery, priorCTEs map[string]semantic.ScopeSource) (semantic.ScopeSource, bool, error) {
+	// A JOIN/derived/lateral-unnest-legged body has no schema a NAME-keyed
+	// walk of its FROM legs can derive: such a walk advertises a PARTIAL
+	// row, and a partial row turns an ambiguous reference into a silent
+	// bind. Build the body instead and publish its EXACT result type — the
+	// same row execution flows, so every admitted name binds the ordinal
+	// the body really emits and there is no partial schema to mis-bind
+	// against. Repeated output names included: a row with two columns
+	// named G is published with both, and the reader's own ambiguity
+	// check answers 42702 for either spelling of the body. The uniqueness
+	// gate this arm once had was the silent bind it claimed to prevent:
+	// the declined CTE fell to the ON-only class, and u.g then bound one
+	// duplicate in SELECT and the other in ORDER BY. A body whose row has
+	// a shape semantic.Column cannot carry losslessly declines: the
+	// enclosing join's ON clause then reads the separate cteOnScopes marker
+	// and goes LOUD on drop risk, never a silent
+	// ON drop. A body that does not BUILD raises its OWN error instead —
+	// the mistake is inside the CTE, and reporting it as the reader's
+	// generic drop-risk names the wrong query.
+	//
+	// The parsed projection is the output-NAME authority, exactly as it is
+	// for the derived-table spelling of the same body: the exact derivation
+	// labels a qualified reference by its datum key (`ga.g` is GA.G there),
+	// and under that label the row `SELECT ga.g, c.id AS g` carried GA.G and
+	// G — two distinct names for what SQL calls G twice, so u.g bound the
+	// second and never met the ambiguity check. A star body spells no
+	// projection and keeps the derivation's labels.
+	src, ok, bodyErr := buildExactScopeSourceOrBodyError(md, templateName, cteName, innerSQ, priorCTEs, projectionOutputNames(innerSQ))
+	if bodyErr != nil {
+		return semantic.ScopeSource{}, false, bodyErr
+	}
+	if !ok || exactStarRowCarriesAnEphemeral(innerSQ, src) {
 		return semantic.ScopeSource{}, false, nil
 	}
-	innerSQ, err := extractFromQueryTerm(body)
-	if err != nil || innerSQ == nil {
+	return src, true, nil
+}
+
+// aggregateCTESource publishes the exact row of an aggregate body, falling back
+// to the parse-tree derivation.
+func aggregateCTESource(md *recordlayer.RecordMetaData, templateName, cteName string, innerSQ *selectQuery, priorCTEs map[string]semantic.ScopeSource) (semantic.ScopeSource, bool, error) {
+	// Recursive CTE schema preparation first tries the body's exact row;
+	// the aggregate-column derivation remains for an unresolved recursive body.
+	// The parse-tree derivation types an aggregate from its argument's
+	// CATALOG column, so an expression argument (`SUM(v * 2) AS s`) came out
+	// UNKNOWN, and a reader binding `u.s` by plan-time ordinal then found a
+	// source that could not state its row — a CTE that failed as a join leg
+	// while the identical body worked as a derived table. A body that does
+	// not build raises its own error, exactly as the join-bodied arm above.
+	// aggOutputCols supplies SQL output names here, so a grouping key spelled
+	// `ga.g` is published as G, independently of the physical row's names.
+	aggColumns := aggOutputCols(innerSQ, md, templateName)
+	aggNames := make([]string, len(aggColumns))
+	for i, column := range aggColumns {
+		aggNames[i] = column.name
+	}
+	src, ok, bodyErr := buildExactScopeSourceOrBodyError(md, templateName, cteName, innerSQ, priorCTEs, aggNames)
+	if bodyErr != nil {
+		return semantic.ScopeSource{}, false, bodyErr
+	}
+	if ok {
+		// Published as the exact derivation states it, repeated output
+		// names included: a reader that names a repeated column meets the
+		// row's own ambiguity check and reports 42702, Java's
+		// AMBIGUOUS_COLUMN — measured, and the same answer the derived-table
+		// form of the body gives. A registration-time decline never made the
+		// reader loud: measured on the join-bodied arm before it published
+		// its row, the declined CTE bound one duplicate in SELECT and the
+		// other in ORDER BY. The parse-tree fallback below is reached only for
+		// a row the exact derivation could not carry, never for one it
+		// published.
+		return src, true, nil
+	}
+	src, ok = buildDerivedTableSourceFromAgg(cteName, innerSQ, md, templateName)
+	if !ok {
 		return semantic.ScopeSource{}, false, nil
 	}
-	// Join and UNNEST bodies publish their final projected row. Star expansion
-	// has already separated SQL attributes from internal seed slots, so the
-	// exact body schema also preserves ambiguous duplicate output labels.
-	if innerSQ.derivedQuery != nil ||
-		len(innerSQ.joins) > 0 ||
-		innerSQ.tableName == "" {
-		// A JOIN/derived/lateral-unnest-legged body has no schema a NAME-keyed
-		// walk of its FROM legs can derive: such a walk advertises a PARTIAL
-		// row, and a partial row turns an ambiguous reference into a silent
-		// bind. Build the body instead and publish its EXACT result type — the
-		// same row execution flows, so every admitted name binds the ordinal
-		// the body really emits and there is no partial schema to mis-bind
-		// against. Repeated output names included: a row with two columns
-		// named G is published with both, and the reader's own ambiguity
-		// check answers 42702 for either spelling of the body. The uniqueness
-		// gate this arm once had was the silent bind it claimed to prevent:
-		// the declined CTE fell to the ON-only class, and u.g then bound one
-		// duplicate in SELECT and the other in ORDER BY. A body whose row has
-		// a shape semantic.Column cannot carry losslessly declines: the
-		// enclosing join's ON clause then reads the separate cteOnScopes marker
-		// and goes LOUD on drop risk, never a silent
-		// ON drop. A body that does not BUILD raises its OWN error instead —
-		// the mistake is inside the CTE, and reporting it as the reader's
-		// generic drop-risk names the wrong query.
-		//
-		// The parsed projection is the output-NAME authority, exactly as it is
-		// for the derived-table spelling of the same body: the exact derivation
-		// labels a qualified reference by its datum key (`ga.g` is GA.G there),
-		// and under that label the row `SELECT ga.g, c.id AS g` carried GA.G and
-		// G — two distinct names for what SQL calls G twice, so u.g bound the
-		// second and never met the ambiguity check. A star body spells no
-		// projection and keeps the derivation's labels.
-		src, ok, bodyErr := buildExactScopeSourceOrBodyError(md, templateName, cteName, innerSQ, priorCTEs, projectionOutputNames(innerSQ))
-		if bodyErr != nil {
-			return semantic.ScopeSource{}, false, bodyErr
-		}
-		if !ok || exactStarRowCarriesAnEphemeral(innerSQ, src) {
-			return semantic.ScopeSource{}, false, nil
-		}
-		return src, true, nil
-	}
-	if len(innerSQ.aggCols) > 0 || innerSQ.countStar {
-		// Recursive CTE schema preparation first tries the body's exact row;
-		// the aggregate-column derivation remains for an unresolved recursive body.
-		// The parse-tree derivation types an aggregate from its argument's
-		// CATALOG column, so an expression argument (`SUM(v * 2) AS s`) came out
-		// UNKNOWN, and a reader binding `u.s` by plan-time ordinal then found a
-		// source that could not state its row — a CTE that failed as a join leg
-		// while the identical body worked as a derived table. A body that does
-		// not build raises its own error, exactly as the join-bodied arm above.
-		// aggOutputCols supplies SQL output names here, so a grouping key spelled
-		// `ga.g` is published as G, independently of the physical row's names.
-		aggColumns := aggOutputCols(innerSQ, md, templateName)
-		aggNames := make([]string, len(aggColumns))
-		for i, column := range aggColumns {
-			aggNames[i] = column.name
-		}
-		src, ok, bodyErr := buildExactScopeSourceOrBodyError(md, templateName, cteName, innerSQ, priorCTEs, aggNames)
-		if bodyErr != nil {
-			return semantic.ScopeSource{}, false, bodyErr
-		}
-		if ok {
-			// Published as the exact derivation states it, repeated output
-			// names included: a reader that names a repeated column meets the
-			// row's own ambiguity check and reports 42702, Java's
-			// AMBIGUOUS_COLUMN — measured, and the same answer the derived-table
-			// form of the body gives. A registration-time decline never made the
-			// reader loud: measured on the join-bodied arm before it published
-			// its row, the declined CTE bound one duplicate in SELECT and the
-			// other in ORDER BY. The parse-tree fallback below is reached only for
-			// a row the exact derivation could not carry, never for one it
-			// published.
-			return src, true, nil
-		}
-		src, ok = buildDerivedTableSourceFromAgg(cteName, innerSQ, md, templateName)
-		if !ok {
-			return semantic.ScopeSource{}, false, nil
-		}
-		return src, true, nil
-	}
-	// A simple SELECT owns a new output row too: repeated references,
-	// renames, and stars over earlier CTEs need the same exact publication as
-	// joined/computed bodies. Copying only the input's SQL columns loses the
-	// physical field names and binds consumers to a row no plan emits.
-	return buildExactScopeSourceOrBodyError(
-		md, templateName, cteName, innerSQ, priorCTEs, projectionOutputNames(innerSQ),
-	)
+	return src, true, nil
 }
 
 // applyCTEColumnAliases renames the columns of a CTE ScopeSource

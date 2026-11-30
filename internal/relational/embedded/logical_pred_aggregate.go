@@ -238,6 +238,41 @@ func upgradeAggregateOperands(op logical.LogicalOperator, sq *selectQuery, md *r
 	if resolver == nil {
 		return nil
 	}
+	operands, err := resolveAggregateCallOperands(resolver, agg, sq)
+	if err != nil {
+		return err
+	}
+	agg.AggregateOperands = operands
+
+	// Resolve GROUP BY key Values. Two sources:
+	//   - COMPUTED keys (`GROUP BY x.col1 + x.col2`) carry a parse expr in
+	//     sq.groupByExprs[i] → resolve via WalkExpressionForProjection.
+	//   - SIMPLE column keys (`GROUP BY V`) do NOT populate groupByExprs, so they
+	//     fall through to the translator's bare FieldValue{V} fallback. For a bare
+	//     key that binds to a lateral-unnest SHADOWING source (`FROM t, t.arr AS V,
+	//     u` where a LATER FROM item u also has a column V), that bare FieldValue
+	//     reads the merged row's bare `V` key — which mergeRows overwrites
+	//     last-leg-wins with u.V — so grouping happens on the LATER table's column,
+	//     not the shadowing unnest element (P2a, silent-wrong
+	//     grouping). Route the simple key through ResolveColumnShadowingQualified —
+	//     the SAME helper the projection (buildSelectShell) and ORDER-BY
+	//     (qualifyShadowedSortKeys) paths use — so a key that binds to the unnest
+	//     resolves to the QUALIFIED `V.V` (which mergeRows preserves verbatim),
+	//     grouping on the unnest element. An explicitly-qualified `u.V` key binds to
+	//     u's real source (not Shadowing) → ok=false → left for the bare fallback,
+	//     so the control (group by the later column) is unaffected. RFC-142.
+	if err := resolveAggregateGroupKeyValues(resolver, agg, sq); err != nil {
+		return err
+	}
+	if err := groupByOutputConstructionPullUp(agg); err != nil {
+		return err
+	}
+	return validateGroupColumnCoverage(sq, agg)
+}
+
+// resolveAggregateCallOperands resolves each aggregate column's operand Value
+// into the calls it produced.
+func resolveAggregateCallOperands(resolver *expr.Resolver, agg *logical.LogicalAggregate, sq *selectQuery) ([]values.Value, error) {
 	operands := make([]values.Value, len(agg.Calls))
 	for aggColIdx, ac := range sq.aggCols {
 		// A PLAIN-column aggregate arg (`MIN(pid)`, `MIN(c2.pid)`) carries
@@ -268,72 +303,76 @@ func upgradeAggregateOperands(op logical.LogicalOperator, sq *selectQuery, md *r
 		if len(idxs) == 0 {
 			continue
 		}
-		var v values.Value
-		if ac.aggExpr != nil {
-			walked, err := resolver.WalkExpression(ac.aggExpr)
-			if err != nil {
-				if mapped := mapPredicateWalkError(err); mapped != nil {
-					return mapped
-				}
-				continue
-			}
-			v = walked
-		} else {
-			// Plain-column arg: resolve through the semantic scope
-			// (ResolveIdentifier — the same resolution a WHERE reference gets),
-			// so a qualified `c2.pid` binds against its FROM source instead of
-			// surviving as opaque dotted text. Unresolvable → fall through to
-			// the text path (fail-soft).
-			bareArg := ac.aggArgBare
-			if bareArg == "" {
-				bareArg = ac.aggArg
-			}
-			qv, rerr := resolver.ResolveIdentifierPath(
-				colRefIdentifiers(bareArg, ac.aggArgQualifier, ac.aggArgQualified, ac.aggArgSegs),
-			)
-			if rerr != nil || qv == nil {
-				var unresArg *expr.UnresolvableOrdinalError
-				if errors.As(rerr, &unresArg) {
-					return unresArg
-				}
-				continue
-			}
-			v = qv
+		v, ok, err := aggColOperandValue(resolver, ac)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			continue
 		}
 		for _, idx := range idxs {
 			operands[idx] = v
 		}
 		if len(ac.aggOrderBy) > 0 {
-			for _, ob := range ac.aggOrderBy {
-				if _, err := resolver.WalkExpression(ob); err != nil {
-					if mapped := mapPredicateWalkError(err); mapped != nil {
-						return mapped
-					}
-					return err
-				}
-			}
-			return api.NewError(api.ErrCodeUnsupportedQuery, "an ORDER BY clause is not supported for ARRAY_AGG()")
+			return nil, aggOrderByError(resolver, ac)
 		}
 	}
-	agg.AggregateOperands = operands
+	return operands, nil
+}
 
-	// Resolve GROUP BY key Values. Two sources:
-	//   - COMPUTED keys (`GROUP BY x.col1 + x.col2`) carry a parse expr in
-	//     sq.groupByExprs[i] → resolve via WalkExpressionForProjection.
-	//   - SIMPLE column keys (`GROUP BY V`) do NOT populate groupByExprs, so they
-	//     fall through to the translator's bare FieldValue{V} fallback. For a bare
-	//     key that binds to a lateral-unnest SHADOWING source (`FROM t, t.arr AS V,
-	//     u` where a LATER FROM item u also has a column V), that bare FieldValue
-	//     reads the merged row's bare `V` key — which mergeRows overwrites
-	//     last-leg-wins with u.V — so grouping happens on the LATER table's column,
-	//     not the shadowing unnest element (P2a, silent-wrong
-	//     grouping). Route the simple key through ResolveColumnShadowingQualified —
-	//     the SAME helper the projection (buildSelectShell) and ORDER-BY
-	//     (qualifyShadowedSortKeys) paths use — so a key that binds to the unnest
-	//     resolves to the QUALIFIED `V.V` (which mergeRows preserves verbatim),
-	//     grouping on the unnest element. An explicitly-qualified `u.V` key binds to
-	//     u's real source (not Shadowing) → ok=false → left for the bare fallback,
-	//     so the control (group by the later column) is unaffected. RFC-142.
+// aggColOperandValue resolves one aggregate column's operand; ok is false when
+// the column is left to the translator's text path.
+func aggColOperandValue(resolver *expr.Resolver, ac aggSelectCol) (v values.Value, ok bool, _ error) {
+	if ac.aggExpr != nil {
+		walked, err := resolver.WalkExpression(ac.aggExpr)
+		if err != nil {
+			if mapped := mapPredicateWalkError(err); mapped != nil {
+				return nil, false, mapped
+			}
+			return nil, false, nil
+		}
+		v = walked
+	} else {
+		// Plain-column arg: resolve through the semantic scope
+		// (ResolveIdentifier — the same resolution a WHERE reference gets),
+		// so a qualified `c2.pid` binds against its FROM source instead of
+		// surviving as opaque dotted text. Unresolvable → fall through to
+		// the text path (fail-soft).
+		bareArg := ac.aggArgBare
+		if bareArg == "" {
+			bareArg = ac.aggArg
+		}
+		qv, rerr := resolver.ResolveIdentifierPath(
+			colRefIdentifiers(bareArg, ac.aggArgQualifier, ac.aggArgQualified, ac.aggArgSegs),
+		)
+		if rerr != nil || qv == nil {
+			var unresArg *expr.UnresolvableOrdinalError
+			if errors.As(rerr, &unresArg) {
+				return nil, false, unresArg
+			}
+			return nil, false, nil
+		}
+		v = qv
+	}
+	return v, true, nil
+}
+
+// aggOrderByError resolves an aggregate's ORDER BY keys and reports the
+// diagnostic for the clause (ARRAY_AGG ORDER BY is unsupported).
+func aggOrderByError(resolver *expr.Resolver, ac aggSelectCol) error {
+	for _, ob := range ac.aggOrderBy {
+		if _, err := resolver.WalkExpression(ob); err != nil {
+			if mapped := mapPredicateWalkError(err); mapped != nil {
+				return mapped
+			}
+			return err
+		}
+	}
+	return api.NewError(api.ErrCodeUnsupportedQuery, "an ORDER BY clause is not supported for ARRAY_AGG()")
+}
+
+// resolveAggregateGroupKeyValues resolves each grouping key's Value in place.
+func resolveAggregateGroupKeyValues(resolver *expr.Resolver, agg *logical.LogicalAggregate, sq *selectQuery) error {
 	keyValues := make([]values.Value, len(agg.GroupKeys))
 	filled := false
 	for i := range agg.GroupKeys {
@@ -342,167 +381,13 @@ func upgradeAggregateOperands(op logical.LogicalOperator, sq *selectQuery, md *r
 			filled = true
 			continue
 		}
-		if i < len(sq.groupBy) && sq.groupBy[i].expr != nil {
-			v, err := resolver.WalkExpressionForProjection(sq.groupBy[i].expr)
-			if err != nil {
-				if mapped := mapPredicateWalkError(err); mapped != nil {
-					return mapped
-				}
-				return err
-			}
+		v, err := resolveAggregateGroupKey(resolver, sq, agg.GroupKeys[i], i)
+		if err != nil {
+			return err
+		}
+		if v != nil {
 			keyValues[i] = v
 			filled = true
-			continue
-		}
-		gk := agg.GroupKeys[i]
-		// Structured segments, never a re-parse of the display text: a
-		// delimited identifier containing a dot stays one bare segment.
-		ref := colRef{table: gk.Qualifier, col: gk.Bare}
-		if gk.Bare == "" {
-			ref = colRef{col: gk.Display}
-		}
-		// THE STRUCT-DESCENT ARM. A grouping key whose segments descend INTO a
-		// struct column (`GROUP BY r.v.z`) is resolved by the SAME identifier
-		// resolver every other column reference uses, producing ONE fused
-		// multi-accessor FieldValue — Java's ofFieldsAndFuseIfPossible. The
-		// arms below all read a qualified key as `source . column`, which for
-		// `r.v.z` asks the scope for a source named "R.V"; nothing answers, and
-		// the key degraded to a flat dotted FieldValue{"R.V.Z"} that no runtime
-		// row can address (`ordinal -1 … malformed plan`). That degraded mint —
-		// not a missing capability in the aggregate pipeline — is what made a
-		// nested grouping key unsupported: the executor already evaluates the
-		// key Value against the row (Java's StreamGrouping.evalGroupingKey), so
-		// a correctly-minted nested key needs nothing downstream.
-		//
-		// It is a CO-EQUAL candidate, not a fallback tried after the others
-		// fail. The one-population ambiguity rule lives inside the shared
-		// resolver (ResolveColumnRefPath counts every prefix split once and
-		// spends 42702 when two resolve — SemanticAnalyzer.java:430,:436), so
-		// asking it FIRST is what keeps order of attempt from becoming a
-		// semantics. Resolving the collision by which arm ran first is exactly
-		// what TestScope_NestedDescent_CollidesWithSourceAliasAsAmbiguity
-		// forbids.
-		//
-		// The predicate is the one the retired refusal used, so the arm covers
-		// exactly the set that refusal turned away and no other key changes
-		// route.
-		if gk.Qualified && gk.Bare != "" {
-			descentIDs := colRefIdentifiers(ref.bare(), gk.Qualifier, gk.Qualified, gk.Segs)
-			if nested, derr := resolver.DescendsIntoStructPath(descentIDs); derr == nil && nested {
-				var dv values.Value
-				if len(sq.joins) > 0 {
-					// Over a join the descent's ROOT must be the
-					// quantifier-addressed source-relative bake, exactly as the
-					// qualified projection binds it: a childless bake carries an
-					// ordinal relative to its own source row and would misread
-					// another leg's slot over the merged row.
-					dv = resolveQualifiedBakedPath(resolver, descentIDs)
-				} else if v, derr2 := resolver.ResolveIdentifierPath(descentIDs); derr2 == nil {
-					dv = v
-				} else {
-					var unresDescent *expr.UnresolvableOrdinalError
-					if errors.As(derr2, &unresDescent) {
-						return unresDescent
-					}
-				}
-				if dv != nil {
-					keyValues[i] = dv
-					filled = true
-					continue
-				}
-			}
-		}
-		var qualID semantic.Identifier
-		if gk.Qualified {
-			qualID = semantic.FromNormalized(gk.Qualifier)
-			// The dup-alias twin: a qualified key
-			// binding a LATER duplicate-alias leg must group by the BINDING
-			// correlation (`Q$DUP1.QID`) — the join row's actual namespace —
-			// never the display alias, whose bare FieldValue fallback misses
-			// and silently groups every row under NULL. Same helper as the
-			// projection and ORDER-BY paths (qualifyShadowedSortKeys), so the
-			// three cannot diverge; nil for every non-duplicate reference.
-			// An AmbiguousColumnError here is DISCARDED on purpose: the
-			// upstream group-key reference validation already terminated an
-			// ambiguous key with 42702 before this pass runs (the ladder's
-			// >=2 arm is owned there, not here).
-			qv, qerr := resolver.ResolveQualifiedProjection(qualID, semantic.FromNormalized(ref.bare()))
-			if qerr == nil && qv != nil {
-				keyValues[i] = qv
-				filled = true
-				continue
-			}
-			var unres *expr.UnresolvableOrdinalError
-			if errors.As(qerr, &unres) {
-				// Born-baked (slice 2): never fall to the name channel.
-				return unres
-			}
-			// Every other QUALIFIED group key resolves through
-			// the scope to the quantifier-addressed source-relative baked
-			// reference (QOV(leg).col with the construction-bound ordinal) —
-			// the executor binds the leg's window off the merged row's own leg
-			// boundaries (rowLegsBinder), so the key resolves positionally
-			// instead of through a flat dotted "ALIAS.COL" name
-			// read. The group-key OUTPUT column is labeled by the BARE field
-			// (AggregateKeyColumnName) — the unified Java label rule.
-			if bv := resolveQualifiedBaked(resolver, ref); bv != nil {
-				keyValues[i] = bv
-				filled = true
-				continue
-			}
-			// A qualified reference over ONE source resolves to the same
-			// childless source-relative bake as its unqualified twin: the
-			// qualifier is redundant once the scope proves there is no leg
-			// choice. resolveQualifiedBaked intentionally accepts only
-			// QOV-addressed multi-source references, so retain this exact
-			// single-source result explicitly. On a join, childless would lose
-			// the defining leg and remains forbidden.
-			if len(sq.joins) == 0 {
-				rv, rerr := resolver.ResolveIdentifier(qualID, semantic.FromNormalized(ref.bare()))
-				if rerr == nil {
-					if fv := resolveBaked(rv, true); fv != nil {
-						keyValues[i] = fv
-						filled = true
-						continue
-					}
-				}
-				var unresKey *expr.UnresolvableOrdinalError
-				if errors.As(rerr, &unresKey) {
-					return unresKey
-				}
-			}
-		}
-		qv, ok, err := resolver.ResolveColumnShadowingQualified(qualID, semantic.FromNormalized(ref.bare()))
-		if err == nil && ok {
-			keyValues[i] = qv
-			filled = true
-		}
-		var unresShadow *expr.UnresolvableOrdinalError
-		if errors.As(err, &unresShadow) {
-			return unresShadow
-		}
-		// A BARE non-shadowed group key resolves through the scope so it
-		// carries the construction-bound ordinal, by the SAME shape rule as
-		// every other binding site (resolveBaked). Field stays the bare
-		// column, so the aggregate's OUTPUT column name
-		// (AggregateKeyColumnName = Field) and every downstream name-keyed
-		// consumer are unchanged. Qualified keys and unresolvable names keep
-		// the translator's name emission.
-		//
-		// Multi-source resolutions bind here too: resolveBaked's child-bearing
-		// arm admits them (RFC-223).
-		if keyValues[i] == nil && !ref.isQualified() {
-			rv, rerr := resolver.ResolveIdentifier(semantic.Identifier{}, semantic.FromNormalized(ref.bare()))
-			if rerr == nil {
-				if fv := resolveBaked(rv, true); fv != nil {
-					keyValues[i] = fv
-					filled = true
-				}
-			}
-			var unresKey *expr.UnresolvableOrdinalError
-			if errors.As(rerr, &unresKey) {
-				return unresKey
-			}
 		}
 	}
 	if filled {
@@ -512,9 +397,192 @@ func upgradeAggregateOperands(op logical.LogicalOperator, sq *selectQuery, md *r
 			}
 		}
 	}
-	if err := groupByOutputConstructionPullUp(agg); err != nil {
-		return err
+	return nil
+}
+
+// resolveAggregateGroupKey resolves one unresolved grouping key to a Value;
+// nil leaves the key to the translator's bare FieldValue fallback.
+func resolveAggregateGroupKey(resolver *expr.Resolver, sq *selectQuery, gk logical.GroupKey, i int) (values.Value, error) {
+	if i < len(sq.groupBy) && sq.groupBy[i].expr != nil {
+		v, err := resolver.WalkExpressionForProjection(sq.groupBy[i].expr)
+		if err != nil {
+			if mapped := mapPredicateWalkError(err); mapped != nil {
+				return nil, mapped
+			}
+			return nil, err
+		}
+		return v, nil
 	}
+	// Structured segments, never a re-parse of the display text: a
+	// delimited identifier containing a dot stays one bare segment.
+	ref := colRef{table: gk.Qualifier, col: gk.Bare}
+	if gk.Bare == "" {
+		ref = colRef{col: gk.Display}
+	}
+	// THE STRUCT-DESCENT ARM. A grouping key whose segments descend INTO a
+	// struct column (`GROUP BY r.v.z`) is resolved by the SAME identifier
+	// resolver every other column reference uses, producing ONE fused
+	// multi-accessor FieldValue — Java's ofFieldsAndFuseIfPossible. The
+	// arms below all read a qualified key as `source . column`, which for
+	// `r.v.z` asks the scope for a source named "R.V"; nothing answers, and
+	// the key degraded to a flat dotted FieldValue{"R.V.Z"} that no runtime
+	// row can address (`ordinal -1 … malformed plan`). That degraded mint —
+	// not a missing capability in the aggregate pipeline — is what made a
+	// nested grouping key unsupported: the executor already evaluates the
+	// key Value against the row (Java's StreamGrouping.evalGroupingKey), so
+	// a correctly-minted nested key needs nothing downstream.
+	//
+	// It is a CO-EQUAL candidate, not a fallback tried after the others
+	// fail. The one-population ambiguity rule lives inside the shared
+	// resolver (ResolveColumnRefPath counts every prefix split once and
+	// spends 42702 when two resolve — SemanticAnalyzer.java:430,:436), so
+	// asking it FIRST is what keeps order of attempt from becoming a
+	// semantics. Resolving the collision by which arm ran first is exactly
+	// what TestScope_NestedDescent_CollidesWithSourceAliasAsAmbiguity
+	// forbids.
+	//
+	// The predicate is the one the retired refusal used, so the arm covers
+	// exactly the set that refusal turned away and no other key changes
+	// route.
+	if gk.Qualified && gk.Bare != "" {
+		dv, err := groupKeyStructDescentValue(resolver, sq, gk, ref)
+		if err != nil {
+			return nil, err
+		}
+		if dv != nil {
+			return dv, nil
+		}
+	}
+	var qualID semantic.Identifier
+	if gk.Qualified {
+		qualID = semantic.FromNormalized(gk.Qualifier)
+		qv, err := qualifiedGroupKeyValue(resolver, sq, ref, qualID)
+		if err != nil {
+			return nil, err
+		}
+		if qv != nil {
+			return qv, nil
+		}
+	}
+	var out values.Value
+	qv, ok, err := resolver.ResolveColumnShadowingQualified(qualID, semantic.FromNormalized(ref.bare()))
+	if err == nil && ok {
+		out = qv
+	}
+	var unresShadow *expr.UnresolvableOrdinalError
+	if errors.As(err, &unresShadow) {
+		return nil, unresShadow
+	}
+	// A BARE non-shadowed group key resolves through the scope so it
+	// carries the construction-bound ordinal, by the SAME shape rule as
+	// every other binding site (resolveBaked). Field stays the bare
+	// column, so the aggregate's OUTPUT column name
+	// (AggregateKeyColumnName = Field) and every downstream name-keyed
+	// consumer are unchanged. Qualified keys and unresolvable names keep
+	// the translator's name emission.
+	//
+	// Multi-source resolutions bind here too: resolveBaked's child-bearing
+	// arm admits them (RFC-223).
+	if out == nil && !ref.isQualified() {
+		rv, rerr := resolver.ResolveIdentifier(semantic.Identifier{}, semantic.FromNormalized(ref.bare()))
+		if rerr == nil {
+			if fv := resolveBaked(rv, true); fv != nil {
+				out = fv
+			}
+		}
+		var unresKey *expr.UnresolvableOrdinalError
+		if errors.As(rerr, &unresKey) {
+			return nil, unresKey
+		}
+	}
+	return out, nil
+}
+
+// groupKeyStructDescentValue resolves a grouping key whose segments descend
+// into a struct column; nil when the key is not a descent that resolves.
+func groupKeyStructDescentValue(resolver *expr.Resolver, sq *selectQuery, gk logical.GroupKey, ref colRef) (values.Value, error) {
+	descentIDs := colRefIdentifiers(ref.bare(), gk.Qualifier, gk.Qualified, gk.Segs)
+	if nested, derr := resolver.DescendsIntoStructPath(descentIDs); derr == nil && nested {
+		var dv values.Value
+		if len(sq.joins) > 0 {
+			// Over a join the descent's ROOT must be the
+			// quantifier-addressed source-relative bake, exactly as the
+			// qualified projection binds it: a childless bake carries an
+			// ordinal relative to its own source row and would misread
+			// another leg's slot over the merged row.
+			dv = resolveQualifiedBakedPath(resolver, descentIDs)
+		} else if v, derr2 := resolver.ResolveIdentifierPath(descentIDs); derr2 == nil {
+			dv = v
+		} else {
+			var unresDescent *expr.UnresolvableOrdinalError
+			if errors.As(derr2, &unresDescent) {
+				return nil, unresDescent
+			}
+		}
+		return dv, nil
+	}
+	return nil, nil
+}
+
+// qualifiedGroupKeyValue resolves a qualified grouping key through the scope;
+// nil when no qualified arm answers.
+func qualifiedGroupKeyValue(resolver *expr.Resolver, sq *selectQuery, ref colRef, qualID semantic.Identifier) (values.Value, error) {
+	// The dup-alias twin: a qualified key
+	// binding a LATER duplicate-alias leg must group by the BINDING
+	// correlation (`Q$DUP1.QID`) — the join row's actual namespace —
+	// never the display alias, whose bare FieldValue fallback misses
+	// and silently groups every row under NULL. Same helper as the
+	// projection and ORDER-BY paths (qualifyShadowedSortKeys), so the
+	// three cannot diverge; nil for every non-duplicate reference.
+	// An AmbiguousColumnError here is DISCARDED on purpose: the
+	// upstream group-key reference validation already terminated an
+	// ambiguous key with 42702 before this pass runs (the ladder's
+	// >=2 arm is owned there, not here).
+	qv, qerr := resolver.ResolveQualifiedProjection(qualID, semantic.FromNormalized(ref.bare()))
+	if qerr == nil && qv != nil {
+		return qv, nil
+	}
+	var unres *expr.UnresolvableOrdinalError
+	if errors.As(qerr, &unres) {
+		// Born-baked (slice 2): never fall to the name channel.
+		return nil, unres
+	}
+	// Every other QUALIFIED group key resolves through
+	// the scope to the quantifier-addressed source-relative baked
+	// reference (QOV(leg).col with the construction-bound ordinal) —
+	// the executor binds the leg's window off the merged row's own leg
+	// boundaries (rowLegsBinder), so the key resolves positionally
+	// instead of through a flat dotted "ALIAS.COL" name
+	// read. The group-key OUTPUT column is labeled by the BARE field
+	// (AggregateKeyColumnName) — the unified Java label rule.
+	if bv := resolveQualifiedBaked(resolver, ref); bv != nil {
+		return bv, nil
+	}
+	// A qualified reference over ONE source resolves to the same
+	// childless source-relative bake as its unqualified twin: the
+	// qualifier is redundant once the scope proves there is no leg
+	// choice. resolveQualifiedBaked intentionally accepts only
+	// QOV-addressed multi-source references, so retain this exact
+	// single-source result explicitly. On a join, childless would lose
+	// the defining leg and remains forbidden.
+	if len(sq.joins) == 0 {
+		rv, rerr := resolver.ResolveIdentifier(qualID, semantic.FromNormalized(ref.bare()))
+		if rerr == nil {
+			if fv := resolveBaked(rv, true); fv != nil {
+				return fv, nil
+			}
+		}
+		var unresKey *expr.UnresolvableOrdinalError
+		if errors.As(rerr, &unresKey) {
+			return nil, unresKey
+		}
+	}
+	return nil, nil
+}
+
+// validateGroupColumnCoverage requires every visible expanded group column to
+// match a resolved grouping key.
+func validateGroupColumnCoverage(sq *selectQuery, agg *logical.LogicalAggregate) error {
 	// Expanded attributes already have source identity. Validate that identity
 	// against the resolved grouping values; a same-named key of another source
 	// cannot make the attribute composable above the aggregate.

@@ -63,6 +63,7 @@ go_library(
         "logical_pred_orderby.go",
         "logical_pred_postagg.go",
         "logical_pred_postbuild.go",
+        "logical_pred_postbuild_helpers.go",
         "logical_pred_projection.go",
         "logical_pred_scalar_subquery.go",
         "logical_pred_scope.go",
@@ -728,6 +729,7 @@ go_test(
         "logical_builder_dml.go",
         "plan_harness_dml.go",
         "plan_harness_metadata.go",
+        "logical_pred_postbuild_helpers.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [

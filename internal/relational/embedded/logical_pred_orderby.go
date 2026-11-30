@@ -121,6 +121,31 @@ func upgradeSortKeyValues(op logical.LogicalOperator, sq *selectQuery, md *recor
 	// column names first, then table columns. Aliases take precedence.
 	proj := findProjection(op)
 	agg := findAggregate(op)
+	groupKeyOrdinalByDisplay := groupKeyOrdinalsByDisplay(agg)
+	colToIdx := sortKeyOutputIndex(sq, proj)
+
+	if len(sort.Keys) != len(sq.orderBy) {
+		return api.NewError(api.ErrCodeInternalError, "ORDER BY binding lost its parsed key positions")
+	}
+	resolver := buildProjectionResolverWithCTEScopes(sq, md, templateName, cteScopes)
+	positionalKey, outputBound := bindSortKeyOutputSlots(sort, sq, proj, resolver)
+	bindSortKeyOutputText(sort, proj, agg, colToIdx, groupKeyOrdinalByDisplay, outputBound)
+
+	if resolver == nil {
+		return nil
+	}
+	if err := resolveSortKeyExprValues(sort, sq, proj, agg, resolver, positionalKey); err != nil {
+		return err
+	}
+	if err := validateNamedSortColumns(sq); err != nil {
+		return err
+	}
+	return validatePositionalSortColumns(sort, sq, positionalKey)
+}
+
+// groupKeyOrdinalsByDisplay maps each group key's upper-cased display to its
+// output ordinal; nil when the select has no keyed aggregate.
+func groupKeyOrdinalsByDisplay(agg *logical.LogicalAggregate) map[string]int {
 	// groupKeyOrdinalByDisplay carries the group key's OUTPUT ORDINAL — its index
 	// in agg.GroupKeys, which IS its slot in the aggregate's [keys..., calls...]
 	// output row. It used to carry the rendered output NAME, which is what the
@@ -153,6 +178,12 @@ func upgradeSortKeyValues(op logical.LogicalOperator, sq *selectQuery, md *recor
 			groupKeyOrdinalByDisplay[unicode15.ToUpperString(gk.Display)] = gkOrdinal
 		}
 	}
+	return groupKeyOrdinalByDisplay
+}
+
+// sortKeyOutputIndex maps each select item's upper-cased canonical text to its
+// select-list position.
+func sortKeyOutputIndex(sq *selectQuery, proj *logical.LogicalProject) map[string]int {
 	// colToIdx maps a NON-aliased select item's canonical text to its select-list
 	// position — the correspondence `ORDER BY <n>` (positional, whose key Expr is
 	// the item's rendered name) and a text-form computed key (`ORDER BY col1 +
@@ -190,6 +221,12 @@ func upgradeSortKeyValues(op logical.LogicalOperator, sq *selectQuery, md *recor
 			}
 		}
 	}
+	return colToIdx
+}
+
+// bindSortKeyOutputSlots binds the selected output slots to their sort keys
+// by ordinal and reports which keys are positional or output-bound.
+func bindSortKeyOutputSlots(sort *logical.LogicalSort, sq *selectQuery, proj *logical.LogicalProject, resolver *expr.Resolver) (positionalKey, outputBound []bool) {
 	// Selected output slots first, by ORDINAL — never by text. Both a numeric
 	// ORDER key and a resolved SELECT alias address THIS select's output list.
 	// When the select's own
@@ -203,10 +240,6 @@ func upgradeSortKeyValues(op logical.LogicalOperator, sq *selectQuery, md *recor
 	// aggregate reshaping strip below the sort, or a union), Pos survives
 	// untouched — those inputs ARE select-list carriers and the
 	// translator's Pos bake against them is the correct binding.
-	if len(sort.Keys) != len(sq.orderBy) {
-		return api.NewError(api.ErrCodeInternalError, "ORDER BY binding lost its parsed key positions")
-	}
-	resolver := buildProjectionResolverWithCTEScopes(sq, md, templateName, cteScopes)
 	aliasNames := orderByOutputAliasNames(sq, resolver)
 	for i := range sort.Keys {
 		if sq.orderBy[i].pos == 0 {
@@ -215,8 +248,8 @@ func upgradeSortKeyValues(op logical.LogicalOperator, sq *selectQuery, md *recor
 			}
 		}
 	}
-	positionalKey := make([]bool, len(sort.Keys))
-	outputBound := make([]bool, len(sort.Keys))
+	positionalKey = make([]bool, len(sort.Keys))
+	outputBound = make([]bool, len(sort.Keys))
 	for i := range sort.Keys {
 		// A selected slot is not evidence that the SQL used numeric syntax.
 		// Named-only duplicate checking follows semantic resolution below.
@@ -240,7 +273,12 @@ func upgradeSortKeyValues(op logical.LogicalOperator, sq *selectQuery, md *recor
 			sort.Keys[i].Pos = 0
 		}
 	}
+	return positionalKey, outputBound
+}
 
+// bindSortKeyOutputText binds the sort keys that name a select-list item or a
+// group key by their text.
+func bindSortKeyOutputText(sort *logical.LogicalSort, proj *logical.LogicalProject, agg *logical.LogicalAggregate, colToIdx map[string]int, groupKeyOrdinalByDisplay map[string]int, outputBound []bool) {
 	for i := range sort.Keys {
 		// A successfully resolved output slot is the SQL binding
 		// authority. Its Expr is retained only for diagnostics; feeding that text
@@ -310,10 +348,10 @@ func upgradeSortKeyValues(op logical.LogicalOperator, sq *selectQuery, md *recor
 			}
 		}
 	}
+}
 
-	if resolver == nil {
-		return nil
-	}
+// resolveSortKeyExprValues resolves the remaining sort keys through the resolver.
+func resolveSortKeyExprValues(sort *logical.LogicalSort, sq *selectQuery, proj *logical.LogicalProject, agg *logical.LogicalAggregate, resolver *expr.Resolver, positionalKey []bool) error {
 	exactAggregateBoundary := agg != nil && proj != nil &&
 		len(proj.AggregateOutputOrdinals) == len(proj.Projections)
 	for i := range sort.Keys {
@@ -386,10 +424,7 @@ func upgradeSortKeyValues(op logical.LogicalOperator, sq *selectQuery, md *recor
 		// evaluates the qualified reference per row and the sort sorts for real.
 		sort.Keys[i].Value = v
 	}
-	if err := validateNamedSortColumns(sq); err != nil {
-		return err
-	}
-	return validatePositionalSortColumns(sort, sq, positionalKey)
+	return nil
 }
 
 // validateNamedSortColumns runs after semantic resolution, as Java's

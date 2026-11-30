@@ -122,177 +122,215 @@ func buildSelectScopeChecked(
 	if sq.tableName == "" {
 		return expr.New(analyzer, scope), nil
 	}
-	schemaStrip := newUnnestTableResolver(md, templateName)
-	additionalTableQualifiers := func(tableName, alias string) []semantic.Identifier {
-		if sq.tableQualifierAliases == nil || !sq.tableQualifierAliases[unicode15.ToUpperString(alias)] ||
-			tableName == "" || unicode15.EqualFold(tableName, alias) {
-			return nil
-		}
-		return []semantic.Identifier{semantic.FromNormalized(tableName)}
+	b := &selectScopeBuilder{
+		sq:          sq,
+		md:          md,
+		cteScopes:   cteScopes,
+		analyzer:    analyzer,
+		scope:       scope,
+		schemaStrip: newUnnestTableResolver(md, templateName),
 	}
-
 	// One entry per FROM position (0 = the primary source): does an outer join
 	// pad this leg with NULLs? A padded leg's columns are nullable in this query
 	// block's row, so every reference resolved through this scope carries the type
 	// the join actually produces. Same derivation the derived-table body uses,
 	// from the same helper, because a query block and that block read as a derived
 	// table must agree on their row.
-	padded := nullSupplyingFromLegs(sq.joins)
-	unnamed := unnamedFromLegs(sq.joins)
-	at := func(src semantic.ScopeSource, position int) semantic.ScopeSource {
-		src = nullSupplyingSource(src, paddedAt(padded, position))
-		src.Unnamed = position < unnamed
-		return src
+	b.padded = nullSupplyingFromLegs(sq.joins)
+	b.unnamed = unnamedFromLegs(sq.joins)
+
+	if err := b.addPrimarySource(); err != nil {
+		return nil, err
 	}
-	addSource := func(tableName, alias, bindingID string, path, namePath []string, source logical.ScanSource, hidden []string, position int) error {
-		cte, isCTE := selectSourceCTEScope(tableName, path, source, cteScopes)
-		segments := selectSourceSegments(tableName, path)
-		// TEMPLATE-QUALIFIED source (`"S"."LA"` over template S): on the visitor path
-		// sq keeps the dotted spelling (normalizeQualifiedSelectSources
-		// runs only on the catalog sub-build path), and a raw ResolveTable
-		// miss here NIL'd the whole resolver — killing the 42702/42703 gates
-		// (an ambiguous bare ref over `"s"."LA", LB` executed silently,
-		// review-caught) and every WHERE/ORDER BY resolution over
-		// template-qualified explicit joins. Strip the schema segment with a
-		// defaulted alias in lockstep, mirroring the ON-upgrade scope build
-		// and the normalizer.
-		if len(segments) == 2 && schemaStrip(segments) {
-			if alias == tableName {
-				namePath = segments
-				alias = segments[1]
-			}
-			tableName = segments[1]
-			segments = segments[1:]
+	resolvesToTable := newUnnestTableResolver(md, templateName)
+	for i, j := range sq.joins {
+		if err := b.addJoinSource(i, j, resolvesToTable); err != nil {
+			return nil, err
 		}
-		// CTE-FIRST: a declared CTE shadows a same-named catalog table
-		// (execution's translateScan contract). The prior catalog-first order
-		// analyzed the TABLE's
-		// schema for reads that execute against the CTE — 42703 on the
-		// CTE's own columns.
-		if isCTE {
-			src := cte
-			// TOMBSTONE (nil Table): a DECLARED CTE whose schema is not
-			// derivable in this context (underivable nested shadow). It
-			// must NOT fall through to the catalog — a same-named base
-			// table would bind ITS ordinals onto the CTE's rows (silent
-			// wrong slots). Declining the scope add keeps resolution
-			// loud downstream.
-			if src.Table == nil {
-				return api.NewErrorf(api.ErrCodeUnsupportedQuery, "CTE %q has no exact semantic schema", tableName)
-			}
-			aliasID := semantic.FromNormalized(alias)
-			if alias == "" {
-				aliasID = semantic.FromNormalized(tableName)
-			}
-			cteSrc := cteSourceAs(src, aliasID, bindingOrAlias(bindingID, aliasID))
-			cteSrc.AdditionalQualifiers = additionalTableQualifiers(tableName, alias)
-			cteSrc.HiddenColumns = hiddenColumnSet(hidden)
-			return scope.AddSource(at(cteSrc, position))
+	}
+	return expr.New(analyzer, scope), nil
+}
+
+// selectScopeBuilder adds a query block's FROM sources to its semantic scope in
+// FROM order.
+type selectScopeBuilder struct {
+	sq          *selectQuery
+	md          *recordlayer.RecordMetaData
+	cteScopes   map[string]semantic.ScopeSource
+	analyzer    *semantic.Analyzer
+	scope       *semantic.Scope
+	schemaStrip tableResolver
+	padded      []bool
+	unnamed     int
+}
+
+func (b *selectScopeBuilder) additionalTableQualifiers(tableName, alias string) []semantic.Identifier {
+	if b.sq.tableQualifierAliases == nil || !b.sq.tableQualifierAliases[unicode15.ToUpperString(alias)] ||
+		tableName == "" || unicode15.EqualFold(tableName, alias) {
+		return nil
+	}
+	return []semantic.Identifier{semantic.FromNormalized(tableName)}
+}
+
+func (b *selectScopeBuilder) at(src semantic.ScopeSource, position int) semantic.ScopeSource {
+	src = nullSupplyingSource(src, paddedAt(b.padded, position))
+	src.Unnamed = position < b.unnamed
+	return src
+}
+
+func (b *selectScopeBuilder) addSource(tableName, alias, bindingID string, path, namePath []string, source logical.ScanSource, hidden []string, position int) error {
+	cte, isCTE := selectSourceCTEScope(tableName, path, source, b.cteScopes)
+	segments := selectSourceSegments(tableName, path)
+	// TEMPLATE-QUALIFIED source (`"S"."LA"` over template S): on the visitor path
+	// sq keeps the dotted spelling (normalizeQualifiedSelectSources
+	// runs only on the catalog sub-build path), and a raw ResolveTable
+	// miss here NIL'd the whole resolver — killing the 42702/42703 gates
+	// (an ambiguous bare ref over `"s"."LA", LB` executed silently,
+	// review-caught) and every WHERE/ORDER BY resolution over
+	// template-qualified explicit joins. Strip the schema segment with a
+	// defaulted alias in lockstep, mirroring the ON-upgrade scope build
+	// and the normalizer.
+	if len(segments) == 2 && b.schemaStrip(segments) {
+		if alias == tableName {
+			namePath = segments
+			alias = segments[1]
 		}
-		tbl, err := analyzer.ResolveTable(semantic.FromSegments(segments, true))
-		if err != nil {
-			if mapped := mapPredicateWalkError(err); mapped != nil {
-				return mapped
-			}
-			return err
+		tableName = segments[1]
+		segments = segments[1:]
+	}
+	// CTE-FIRST: a declared CTE shadows a same-named catalog table
+	// (execution's translateScan contract). The prior catalog-first order
+	// analyzed the TABLE's
+	// schema for reads that execute against the CTE — 42703 on the
+	// CTE's own columns.
+	if isCTE {
+		src := cte
+		// TOMBSTONE (nil Table): a DECLARED CTE whose schema is not
+		// derivable in this context (underivable nested shadow). It
+		// must NOT fall through to the catalog — a same-named base
+		// table would bind ITS ordinals onto the CTE's rows (silent
+		// wrong slots). Declining the scope add keeps resolution
+		// loud downstream.
+		if src.Table == nil {
+			return api.NewErrorf(api.ErrCodeUnsupportedQuery, "CTE %q has no exact semantic schema", tableName)
 		}
 		aliasID := semantic.FromNormalized(alias)
 		if alias == "" {
 			aliasID = semantic.FromNormalized(tableName)
 		}
-		return scope.AddSource(at(semantic.ScopeSource{
-			Table:                tbl,
-			Alias:                aliasID,
-			NamePath:             namePathIdentifiers(namePath),
-			CorrelationName:      bindingOrAlias(bindingID, aliasID),
-			AdditionalQualifiers: additionalTableQualifiers(tableName, alias),
-			HiddenColumns:        hiddenColumnSet(hidden),
-		}, position))
+		cteSrc := cteSourceAs(src, aliasID, bindingOrAlias(bindingID, aliasID))
+		cteSrc.AdditionalQualifiers = b.additionalTableQualifiers(tableName, alias)
+		cteSrc.HiddenColumns = hiddenColumnSet(hidden)
+		return b.scope.AddSource(b.at(cteSrc, position))
 	}
+	tbl, err := b.analyzer.ResolveTable(semantic.FromSegments(segments, true))
+	if err != nil {
+		if mapped := mapPredicateWalkError(err); mapped != nil {
+			return mapped
+		}
+		return err
+	}
+	aliasID := semantic.FromNormalized(alias)
+	if alias == "" {
+		aliasID = semantic.FromNormalized(tableName)
+	}
+	return b.scope.AddSource(b.at(semantic.ScopeSource{
+		Table:                tbl,
+		Alias:                aliasID,
+		NamePath:             namePathIdentifiers(namePath),
+		CorrelationName:      bindingOrAlias(bindingID, aliasID),
+		AdditionalQualifiers: b.additionalTableQualifiers(tableName, alias),
+		HiddenColumns:        hiddenColumnSet(hidden),
+	}, position))
+}
 
-	if sq.inlineValues != nil {
-		src, ok := parsedInlineValuesScopeSource(sq.inlineValues, sq.tableAlias, sq.bindingID, md)
+// addPrimarySource registers the block's first FROM item.
+func (b *selectScopeBuilder) addPrimarySource() error {
+	if b.sq.inlineValues != nil {
+		src, ok := parsedInlineValuesScopeSource(b.sq.inlineValues, b.sq.tableAlias, b.sq.bindingID, b.md)
 		if !ok {
-			return nil, api.NewError(api.ErrCodeUnsupportedQuery, "inline VALUES has no exact semantic schema")
+			return api.NewError(api.ErrCodeUnsupportedQuery, "inline VALUES has no exact semantic schema")
 		}
-		if err := scope.AddSource(at(src, 0)); err != nil {
-			return nil, err
+		if err := b.scope.AddSource(b.at(src, 0)); err != nil {
+			return err
 		}
-	} else if sq.derivedQuery != nil {
-		src, err := boundDerivedSource(md, sq.tableName, sq.bindingID, sq.catalogAwareInnerPlan, cteScopes)
+	} else if b.sq.derivedQuery != nil {
+		src, err := boundDerivedSource(b.md, b.sq.tableName, b.sq.bindingID, b.sq.catalogAwareInnerPlan, b.cteScopes)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if err := scope.AddSource(at(src, 0)); err != nil {
-			return nil, err
+		if err := b.scope.AddSource(b.at(src, 0)); err != nil {
+			return err
 		}
-	} else if clause := primaryUnnestClause(sq.tableName, sq.tableAlias, sq.tableAliasExplicit, sq.tableAtAlias, sq.sourceSegments, sq.bindingID); primaryIsCorrelatedUnnest(sq.enclosingScope, clause, schemaStrip) {
+	} else if clause := primaryUnnestClause(b.sq.tableName, b.sq.tableAlias, b.sq.tableAliasExplicit, b.sq.tableAtAlias, b.sq.sourceSegments, b.sq.bindingID); primaryIsCorrelatedUnnest(b.sq.enclosingScope, clause, b.schemaStrip) {
 		// A correlated array as the block's first FROM item: its element is
 		// typed against the enclosing scopes (this level is still empty).
-		element, typed := unnestElementColumn(scope, clause)
+		element, typed := unnestElementColumn(b.scope, clause)
 		var elementPtr *semantic.Column
 		if typed {
 			elementPtr = &element
 		}
 		src, ok := unnestVirtualScopeSourceWithElement(clause, elementPtr)
 		if !ok {
-			return nil, api.NewError(api.ErrCodeUnsupportedQuery, "unnest source requires an element or ordinal alias")
+			return api.NewError(api.ErrCodeUnsupportedQuery, "unnest source requires an element or ordinal alias")
 		}
-		src.Unnamed = 0 < unnamed
-		if err := scope.AddSource(src); err != nil {
-			return nil, err
+		src.Unnamed = 0 < b.unnamed
+		if err := b.scope.AddSource(src); err != nil {
+			return err
 		}
-	} else if err := addSource(sq.tableName, sq.tableAlias, sq.bindingID, sq.sourceSegments, sq.tableNamePath, sq.resolvedSource, nil, 0); err != nil {
-		return nil, err
+	} else if err := b.addSource(b.sq.tableName, b.sq.tableAlias, b.sq.bindingID, b.sq.sourceSegments, b.sq.tableNamePath, b.sq.resolvedSource, nil, 0); err != nil {
+		return err
 	}
-	resolvesToTable := newUnnestTableResolver(md, templateName)
-	for i, j := range sq.joins {
-		if j.inlineValues != nil {
-			src, ok := parsedInlineValuesScopeSource(j.inlineValues, j.alias, j.bindingID, md)
-			if !ok {
-				return nil, api.NewError(api.ErrCodeUnsupportedQuery, "inline VALUES has no exact semantic schema")
-			}
-			src.HiddenColumns = hiddenColumnSet(j.usingHiddenCols)
-			if err := scope.AddSource(at(src, i+1)); err != nil {
-				return nil, err
-			}
-			continue
+	return nil
+}
+
+// addJoinSource registers the i-th join leg (FROM position i+1).
+func (b *selectScopeBuilder) addJoinSource(i int, j joinClause, resolvesToTable tableResolver) error {
+	if j.inlineValues != nil {
+		src, ok := parsedInlineValuesScopeSource(j.inlineValues, j.alias, j.bindingID, b.md)
+		if !ok {
+			return api.NewError(api.ErrCodeUnsupportedQuery, "inline VALUES has no exact semantic schema")
 		}
-		if j.derivedQuery != nil {
-			src, err := boundDerivedSource(md, j.alias, j.bindingID, j.catalogAwareInnerPlan, cteScopes)
-			if err != nil {
-				return nil, err
-			}
-			if j.bindingID != "" {
-				src.CorrelationName = j.bindingID
-			}
-			src.HiddenColumns = hiddenColumnSet(j.usingHiddenCols)
-			if err := scope.AddSource(at(src, i+1)); err != nil {
-				return nil, err
-			}
-			continue
+		src.HiddenColumns = hiddenColumnSet(j.usingHiddenCols)
+		if err := b.scope.AddSource(b.at(src, i+1)); err != nil {
+			return err
 		}
-		if isLateralUnnestJoin(j, resolvesToTable) {
-			element, typed := unnestElementColumn(scope, j)
-			var elementPtr *semantic.Column
-			if typed {
-				elementPtr = &element
-			}
-			src, ok := unnestVirtualScopeSourceWithElement(j, elementPtr)
-			if !ok {
-				return nil, api.NewError(api.ErrCodeUnsupportedQuery, "unnest source requires an element or ordinal alias")
-			}
-			src.Unnamed = i+1 < unnamed
-			if err := scope.AddSource(src); err != nil {
-				return nil, err
-			}
-			continue
-		}
-		if err := addSource(j.tableName, j.alias, j.bindingID, j.segments, j.namePath, j.resolvedSource, j.usingHiddenCols, i+1); err != nil {
-			return nil, err
-		}
+		return nil
 	}
-	return expr.New(analyzer, scope), nil
+	if j.derivedQuery != nil {
+		src, err := boundDerivedSource(b.md, j.alias, j.bindingID, j.catalogAwareInnerPlan, b.cteScopes)
+		if err != nil {
+			return err
+		}
+		if j.bindingID != "" {
+			src.CorrelationName = j.bindingID
+		}
+		src.HiddenColumns = hiddenColumnSet(j.usingHiddenCols)
+		if err := b.scope.AddSource(b.at(src, i+1)); err != nil {
+			return err
+		}
+		return nil
+	}
+	if isLateralUnnestJoin(j, resolvesToTable) {
+		element, typed := unnestElementColumn(b.scope, j)
+		var elementPtr *semantic.Column
+		if typed {
+			elementPtr = &element
+		}
+		src, ok := unnestVirtualScopeSourceWithElement(j, elementPtr)
+		if !ok {
+			return api.NewError(api.ErrCodeUnsupportedQuery, "unnest source requires an element or ordinal alias")
+		}
+		src.Unnamed = i+1 < b.unnamed
+		if err := b.scope.AddSource(src); err != nil {
+			return err
+		}
+		return nil
+	}
+	if err := b.addSource(j.tableName, j.alias, j.bindingID, j.segments, j.namePath, j.resolvedSource, j.usingHiddenCols, i+1); err != nil {
+		return err
+	}
+	return nil
 }
 
 // hiddenColumnSet folds a USING-hidden column list into the ScopeSource

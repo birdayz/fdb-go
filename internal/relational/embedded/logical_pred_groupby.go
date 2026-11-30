@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
+	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/logical"
 	"fdb.dev/internal/relational/relapi"
@@ -104,6 +105,38 @@ func validateGroupByProjection(sq *selectQuery, md *recordlayer.RecordMetaData, 
 		}
 	}
 
+	c := newGroupByProjectionCheck(sq, md)
+
+	if err := c.validateHavingCoverage(sq, isOuter); err != nil {
+		return err
+	}
+	if err := c.validateOrderByCoverage(sq, isOuter); err != nil {
+		return err
+	}
+	if len(sq.aggCols) > 0 {
+		return c.validateAggColsGrouping(sq, isOuter, outerSegs)
+	}
+
+	for i, col := range sq.projCols {
+		if i < len(sq.projExprs) && sq.projExprs[i] != nil {
+			continue
+		}
+		if err := c.checkColumn(col.name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// groupByProjectionCheck carries the lookup tables the GROUP BY coverage checks share.
+type groupByProjectionCheck struct {
+	groupBySet     map[string]bool
+	tableFields    map[string]bool
+	sourceNames    map[string]bool
+	groupByExprSet map[string]bool
+}
+
+func newGroupByProjectionCheck(sq *selectQuery, md *recordlayer.RecordMetaData) *groupByProjectionCheck {
 	groupBySet := make(map[string]bool, len(sq.groupBy))
 	for _, gb := range sq.groupBy {
 		groupBySet[unicode15.ToUpperString(gb.display)] = true
@@ -112,6 +145,40 @@ func validateGroupByProjection(sq *selectQuery, md *recordlayer.RecordMetaData, 
 		}
 	}
 
+	tableFields := groupByTableFields(sq, md)
+
+	sourceNames := make(map[string]bool)
+	for _, n := range []string{sq.tableName, sq.tableAlias} {
+		if n != "" {
+			sourceNames[unicode15.ToUpperString(n)] = true
+		}
+	}
+	for _, j := range sq.joins {
+		for _, n := range []string{j.tableName, j.alias} {
+			if n != "" {
+				sourceNames[unicode15.ToUpperString(n)] = true
+			}
+		}
+	}
+
+	groupByExprSet := make(map[string]bool)
+	for _, gb := range sq.groupBy {
+		if gb.expr != nil {
+			groupByExprSet[unicode15.ToUpperString(gb.display)] = true
+		}
+	}
+
+	return &groupByProjectionCheck{
+		groupBySet:     groupBySet,
+		tableFields:    tableFields,
+		sourceNames:    sourceNames,
+		groupByExprSet: groupByExprSet,
+	}
+}
+
+// groupByTableFields collects the field set of every base-table source; nil
+// when any source is unresolvable.
+func groupByTableFields(sq *selectQuery, md *recordlayer.RecordMetaData) map[string]bool {
 	// Collect the field set from EVERY base-table source — the primary
 	// table AND each join source — so a GROUP BY / projection key from a
 	// joined table (`SELECT d.dname ... FROM emp e JOIN dept d ... GROUP BY
@@ -152,7 +219,10 @@ func validateGroupByProjection(sq *selectQuery, md *recordlayer.RecordMetaData, 
 	if !allResolved {
 		tableFields = nil
 	}
+	return tableFields
+}
 
+func (c *groupByProjectionCheck) existsAsField(upper string) bool {
 	// INVARIANT (load-bearing): this existence test compares only the BARE
 	// name against the UNION of all source fields, so it is deliberately
 	// qualifier-blind — `e.dname` (dname on the joined dept, not emp) would
@@ -183,125 +253,104 @@ func validateGroupByProjection(sq *selectQuery, md *recordlayer.RecordMetaData, 
 	// descent. This union check never decides alone (see the invariant above) —
 	// the precise resolver gate that brackets every call site is what rejects a
 	// path whose root is a real column but whose descent does not resolve.
-	sourceNames := make(map[string]bool)
-	for _, n := range []string{sq.tableName, sq.tableAlias} {
-		if n != "" {
-			sourceNames[unicode15.ToUpperString(n)] = true
-		}
+	if c.tableFields == nil {
+		return true
 	}
-	for _, j := range sq.joins {
-		for _, n := range []string{j.tableName, j.alias} {
-			if n != "" {
-				sourceNames[unicode15.ToUpperString(n)] = true
-			}
-		}
+	if c.tableFields[upper] || c.tableFields[parseColRef(upper).bare()] {
+		return true
 	}
-	existsAsField := func(upper string) bool {
-		if tableFields == nil {
+	rest := upper
+	// A source alias is not a field, so peel one leading segment that names
+	// a FROM source before asking about the root: `a.r.v.z` descends into
+	// column R of source A, and only R is a name tableFields can answer.
+	if head, tail, dotted := strings.Cut(rest, "."); dotted && c.sourceNames[head] {
+		rest = tail
+		// The rest may be ONE column whose name holds dots: `t."foo.a"`
+		// renders T.FOO.A, and FOO.A is the field (a quoted dotted
+		// identifier), not a descent from FOO.
+		if c.tableFields[rest] {
 			return true
 		}
-		if tableFields[upper] || tableFields[parseColRef(upper).bare()] {
-			return true
-		}
-		rest := upper
-		// A source alias is not a field, so peel one leading segment that names
-		// a FROM source before asking about the root: `a.r.v.z` descends into
-		// column R of source A, and only R is a name tableFields can answer.
-		if head, tail, dotted := strings.Cut(rest, "."); dotted && sourceNames[head] {
-			rest = tail
-			// The rest may be ONE column whose name holds dots: `t."foo.a"`
-			// renders T.FOO.A, and FOO.A is the field (a quoted dotted
-			// identifier), not a descent from FOO.
-			if tableFields[rest] {
-				return true
-			}
-		}
-		root, _, dotted := strings.Cut(rest, ".")
-		return dotted && tableFields[root]
 	}
-	checkColumn := func(col string) error {
-		upper := unicode15.ToUpperString(col)
-		bare := parseColRef(upper).bare()
-		if !existsAsField(upper) {
-			return api.NewErrorf(api.ErrCodeUndefinedColumn,
-				"Attempting to query non existing column %s", col)
-		}
-		if !groupBySet[bare] && !groupBySet[upper] {
-			return api.NewErrorf(api.ErrCodeGroupingError,
-				"column %q must appear in the GROUP BY clause or be used in an aggregate function", col)
-		}
-		return nil
-	}
+	root, _, dotted := strings.Cut(rest, ".")
+	return dotted && c.tableFields[root]
+}
 
-	groupByExprSet := make(map[string]bool)
+func (c *groupByProjectionCheck) checkColumn(col string) error {
+	upper := unicode15.ToUpperString(col)
+	bare := parseColRef(upper).bare()
+	if !c.existsAsField(upper) {
+		return api.NewErrorf(api.ErrCodeUndefinedColumn,
+			"Attempting to query non existing column %s", col)
+	}
+	if !c.groupBySet[bare] && !c.groupBySet[upper] {
+		return api.NewErrorf(api.ErrCodeGroupingError,
+			"column %q must appear in the GROUP BY clause or be used in an aggregate function", col)
+	}
+	return nil
+}
+
+// groupByCoveredColumns returns the columns a GROUP BY covers (keys and the
+// columns inside GROUP BY expression keys).
+func groupByCoveredColumns(sq *selectQuery) map[string]bool {
+	groupByColumns := make(map[string]bool)
 	for _, gb := range sq.groupBy {
 		if gb.expr != nil {
-			groupByExprSet[unicode15.ToUpperString(gb.display)] = true
+			for _, c := range harvestBareColumnRefsOutsideSubqueries(gb.expr) {
+				groupByColumns[unicode15.ToUpperString(c)] = true
+			}
+			continue
+		}
+		groupByColumns[parseColRef(unicode15.ToUpperString(gb.display)).bare()] = true
+		if gb.qualified {
+			groupByColumns[unicode15.ToUpperString(gb.bare)] = true
 		}
 	}
+	return groupByColumns
+}
 
-	// HAVING obeys the SAME grouping rule as the SELECT list: a base column
-	// referenced OUTSIDE an aggregate must be covered by GROUP BY, else it is a
-	// 42803 grouping error. The OutsideSubqueries walk skips aggregate-call
-	// operands (SUM(v)'s v) AND does not descend into nested subqueries — a
-	// column syntactically inside a HAVING subquery (`… HAVING EXISTS(SELECT 1
-	// FROM u WHERE u.v = k)`) binds to THAT query block, so it must not be
-	// group-checked against the outer sources (else a subquery-local column
-	// whose bare name collides with an ungrouped outer column would wrongly
-	// 42803). "Covered" = the column is a GROUP BY key OR appears inside a
-	// GROUP BY EXPRESSION key, so `GROUP BY k+1 HAVING k+1 > 5` stays valid.
-	// Only genuine base columns of a KNOWN source are flagged (the tableFields
-	// guard) — an aggregate OUTPUT ALIAS or a derived/CTE source (tableFields
-	// == nil) is left to downstream resolution. Without this, `HAVING id > 2`
-	// with id neither grouped nor aggregated silently read the group key at
-	// id's colliding ordinal (wrong rows), or leaked an internal "ordinal
-	// resolution ... malformed plan" when id's base ordinal exceeded the
-	// aggregated row width. Mirrors the SELECT-list/aggCols validation above.
+// HAVING obeys the SAME grouping rule as the SELECT list: a base column
+// referenced OUTSIDE an aggregate must be covered by GROUP BY, else it is a
+// 42803 grouping error. The OutsideSubqueries walk skips aggregate-call
+// operands (SUM(v)'s v) AND does not descend into nested subqueries — a
+// column syntactically inside a HAVING subquery (`… HAVING EXISTS(SELECT 1
+// FROM u WHERE u.v = k)`) binds to THAT query block, so it must not be
+// group-checked against the outer sources (else a subquery-local column
+// whose bare name collides with an ungrouped outer column would wrongly
+// 42803). "Covered" = the column is a GROUP BY key OR appears inside a
+// GROUP BY EXPRESSION key, so `GROUP BY k+1 HAVING k+1 > 5` stays valid.
+// Only genuine base columns of a KNOWN source are flagged (the tableFields
+// guard) — an aggregate OUTPUT ALIAS or a derived/CTE source (tableFields
+// == nil) is left to downstream resolution. Without this, `HAVING id > 2`
+// with id neither grouped nor aggregated silently read the group key at
+// id's colliding ordinal (wrong rows), or leaked an internal "ordinal
+// resolution ... malformed plan" when id's base ordinal exceeded the
+// aggregated row width. Mirrors the SELECT-list/aggCols validation above.
+func (c *groupByProjectionCheck) validateHavingCoverage(sq *selectQuery, isOuter func(antlrgen.IFullIdContext) bool) error {
 	if sq.havingExpr != nil {
-		groupByColumns := make(map[string]bool)
-		for _, gb := range sq.groupBy {
-			if gb.expr != nil {
-				for _, c := range harvestBareColumnRefsOutsideSubqueries(gb.expr) {
-					groupByColumns[unicode15.ToUpperString(c)] = true
-				}
-				continue
-			}
-			groupByColumns[parseColRef(unicode15.ToUpperString(gb.display)).bare()] = true
-			if gb.qualified {
-				groupByColumns[unicode15.ToUpperString(gb.bare)] = true
-			}
-		}
+		groupByColumns := groupByCoveredColumns(sq)
 		for _, ref := range harvestLocalBareColumnRefsOutsideSubqueries(sq.havingExpr, isOuter) {
 			bare := unicode15.ToUpperString(ref)
 			if groupByColumns[bare] {
 				continue
 			}
-			if tableFields != nil && tableFields[bare] {
+			if c.tableFields != nil && c.tableFields[bare] {
 				return api.NewErrorf(api.ErrCodeGroupingError,
 					"column %q must appear in the GROUP BY clause or be used in an aggregate function", ref)
 			}
 		}
 	}
+	return nil
+}
 
-	// ORDER BY over a grouped row obeys the same coverage rule as HAVING.
-	// Validate it before exact native-slot binding so an ungrouped source
-	// reference remains the user-facing 42803 error, not an internal 0AF00
-	// contract failure. Aggregate operands are skipped by this walk, while a
-	// unique bare output alias wins before source-column interpretation.
+// ORDER BY over a grouped row obeys the same coverage rule as HAVING.
+// Validate it before exact native-slot binding so an ungrouped source
+// reference remains the user-facing 42803 error, not an internal 0AF00
+// contract failure. Aggregate operands are skipped by this walk, while a
+// unique bare output alias wins before source-column interpretation.
+func (c *groupByProjectionCheck) validateOrderByCoverage(sq *selectQuery, isOuter func(antlrgen.IFullIdContext) bool) error {
 	if len(sq.orderBy) > 0 {
-		groupByColumns := make(map[string]bool)
-		for _, gb := range sq.groupBy {
-			if gb.expr != nil {
-				for _, c := range harvestBareColumnRefsOutsideSubqueries(gb.expr) {
-					groupByColumns[unicode15.ToUpperString(c)] = true
-				}
-				continue
-			}
-			groupByColumns[parseColRef(unicode15.ToUpperString(gb.display)).bare()] = true
-			if gb.qualified {
-				groupByColumns[unicode15.ToUpperString(gb.bare)] = true
-			}
-		}
+		groupByColumns := groupByCoveredColumns(sq)
 		for _, ob := range sq.orderBy {
 			if ob.pos > 0 || ob.rawExpr == nil {
 				continue
@@ -314,7 +363,7 @@ func validateGroupByProjection(sq *selectQuery, md *recordlayer.RecordMetaData, 
 				if groupByColumns[bare] {
 					continue
 				}
-				if tableFields != nil && tableFields[bare] {
+				if c.tableFields != nil && c.tableFields[bare] {
 					diagnosticRef := ref
 					// The structural harvester deliberately returns bare
 					// segments so delimited identifiers containing dots are
@@ -331,54 +380,45 @@ func validateGroupByProjection(sq *selectQuery, md *recordlayer.RecordMetaData, 
 			}
 		}
 	}
+	return nil
+}
 
-	if len(sq.aggCols) > 0 {
-		for _, ac := range sq.aggCols {
-			if ac.aggFunc != "" || !ac.visible {
-				continue
-			}
-			if ac.outExpr != nil {
-				// Expression entry (e.g. `x.col1 + x.col2`). Walk the
-				// expression tree for column references outside of
-				// aggregate calls and verify each is in GROUP BY.
-				// Expressions that are purely constant or only reference
-				// aggregate results are fine.
-				refs := harvestLocalColumnRefs(ac.outExpr, isOuter)
-				for _, ref := range refs {
-					if err := checkColumn(ref); err != nil {
-						return err
-					}
-				}
-				continue
-			}
-			col := ac.groupCol
-			if col == "" {
-				col = ac.outName
-			}
-			if groupByExprSet[unicode15.ToUpperString(col)] {
-				continue
-			}
-			// An enclosing query's column from a star (`SELECT a.*, outer.*
-			// … GROUP BY …`) is fixed per group and Java answers it. It is
-			// the column written by name (`outer.c`), which a grouped list
-			// evaluates over the aggregated row as an expression.
-			// (correlatedStarColumnsToExpressions rewrote it before the
-			// aggregate was built; one left here is a path that did not.)
-			if outerSegs != nil && ac.groupColValue != nil && len(ac.groupColSegs) > 1 && outerSegs(ac.groupColSegs) {
-				return api.NewError(api.ErrCodeUnsupportedOperation, "a correlated star in a grouped select list is not supported")
-			}
-			if err := checkColumn(col); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-
-	for i, col := range sq.projCols {
-		if i < len(sq.projExprs) && sq.projExprs[i] != nil {
+func (c *groupByProjectionCheck) validateAggColsGrouping(sq *selectQuery, isOuter func(antlrgen.IFullIdContext) bool, outerSegs func(segs []string) bool) error {
+	for _, ac := range sq.aggCols {
+		if ac.aggFunc != "" || !ac.visible {
 			continue
 		}
-		if err := checkColumn(col.name); err != nil {
+		if ac.outExpr != nil {
+			// Expression entry (e.g. `x.col1 + x.col2`). Walk the
+			// expression tree for column references outside of
+			// aggregate calls and verify each is in GROUP BY.
+			// Expressions that are purely constant or only reference
+			// aggregate results are fine.
+			refs := harvestLocalColumnRefs(ac.outExpr, isOuter)
+			for _, ref := range refs {
+				if err := c.checkColumn(ref); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		col := ac.groupCol
+		if col == "" {
+			col = ac.outName
+		}
+		if c.groupByExprSet[unicode15.ToUpperString(col)] {
+			continue
+		}
+		// An enclosing query's column from a star (`SELECT a.*, outer.*
+		// … GROUP BY …`) is fixed per group and Java answers it. It is
+		// the column written by name (`outer.c`), which a grouped list
+		// evaluates over the aggregated row as an expression.
+		// (correlatedStarColumnsToExpressions rewrote it before the
+		// aggregate was built; one left here is a path that did not.)
+		if outerSegs != nil && ac.groupColValue != nil && len(ac.groupColSegs) > 1 && outerSegs(ac.groupColSegs) {
+			return api.NewError(api.ErrCodeUnsupportedOperation, "a correlated star in a grouped select list is not supported")
+		}
+		if err := c.checkColumn(col); err != nil {
 			return err
 		}
 	}
