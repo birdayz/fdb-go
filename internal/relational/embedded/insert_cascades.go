@@ -102,150 +102,164 @@ func (c *EmbeddedConnection) buildInsertValuesArray(
 
 	var rows []values.Value
 	for _, rowCtx := range valCtx.AllRecordConstructorForInsert() {
-		exprs := rowCtx.AllExpressionWithOptionalName()
-		// Arity and column-list semantics follow Java's
-		// parseRecordFieldsUnderReorderings (ExpressionVisitor.java:1040-1078):
-		//
-		//   - explicit list: more VALUES than named columns → 42601 "Too many
-		//     parameters" (:1055). The row is then built by iterating the
-		//     TARGET fields and looking each up in the named list — a named
-		//     column that is NOT a target field is silently ignored, its
-		//     value with it (indexOf never finds it; the corpus's
-		//     composite-aggregates.yamsql inserts into T2(…, COL3) on a
-		//     3-column T2 and Java accepts). A target field named past the
-		//     provided values → 42601 "Value of column X is not provided"
-		//     (:1064); an unnamed non-nullable target field → 23502
-		//     (:1068); an unnamed nullable one gets NULL.
-		//   - implicit: the tuple must cover every field → 22000 (:1080-1082).
-		if explicitCols != nil {
-			if len(exprs) > len(cols) {
-				return nil, api.NewError(api.ErrCodeSyntaxError, "Too many parameters")
-			}
-		} else if len(exprs) != len(cols) {
-			return nil, api.NewErrorf(api.ErrCodeCannotConvertType,
-				"provided record cannot be assigned as its type is incompatible with the target type")
+		slots, err := resolveInsertValueSlots(desc, tableName, explicitCols != nil, cols, rowCtx.AllExpressionWithOptionalName())
+		if err != nil {
+			return nil, err
 		}
-
-		type slot struct {
-			fd   protoreflect.FieldDescriptor
-			expr antlrgen.IExpressionWithOptionalNameContext // nil → NULL fill
-		}
-		var slots []slot
-		if explicitCols != nil {
-			fds := desc.Fields()
-			for i := 0; i < fds.Len(); i++ {
-				fd := fds.Get(i)
-				// The explicit column list carries USER identifiers; the
-				// descriptor carries STORAGE names (Java keeps both on the
-				// field — Type.java:2874-2877). Comparing them raw silently
-				// failed to match an escaped column ("a$b" vs A__1B): the
-				// name matched nothing, the slot fell through to the
-				// NULL-fill arm, and the INSERT SUCCEEDED writing NULL over
-				// the value the caller supplied. Match on the user
-				// identifier, which is what the SQL text can spell.
-				fdUserName := recordlayer.ToUserIdentifier(string(fd.Name()))
-				idx := -1
-				for j, col := range cols {
-					if col == fdUserName || col == string(fd.Name()) {
-						idx = j
-						break
-					}
-				}
-				switch {
-				case idx >= 0 && idx < len(exprs):
-					slots = append(slots, slot{fd: fd, expr: exprs[idx]})
-				case idx >= len(exprs):
-					return nil, api.NewErrorf(api.ErrCodeSyntaxError,
-						"Value of column \"%s\" is not provided", fd.Name())
-				case fieldTypeIsNotNullable(fd):
-					return nil, api.NewErrorf(api.ErrCodeNotNullViolation,
-						"null value in column \"%s\" violates not-null constraint", fd.Name())
-				default:
-					slots = append(slots, slot{fd: fd})
-				}
-			}
-		} else {
-			for i, col := range cols {
-				fd := desc.Fields().ByName(protoreflect.Name(col))
-				if fd == nil {
-					return nil, api.NewErrorf(api.ErrCodeUndefinedColumn,
-						"column %q not found in table %q", col, tableName)
-				}
-				slots = append(slots, slot{fd: fd, expr: exprs[i]})
-			}
-		}
-
 		fields := make([]values.RecordConstructorField, 0, len(slots))
 		for _, s := range slots {
-			fd := s.fd
-			col := string(fd.Name())
-			if s.expr == nil {
-				// Unnamed nullable target field → a TYPED NULL, exactly
-				// Java's `new NullValue(fieldType)` (ExpressionVisitor
-				// parseRecordFieldsUnderReorderings): the column's type is
-				// known from the descriptor, so the NULL states it instead
-				// of entering the tree untyped.
-				fields = append(fields, values.RecordConstructorField{
-					Name:  col,
-					Value: values.NewNullValue(query.FieldTypeForFD(fd)),
-				})
-				continue
+			field, err := evalInsertValueCell(s, resolver, clock)
+			if err != nil {
+				return nil, err
 			}
-			cellExpr := s.expr
-			// The pre-scan mirrors the SELECT path's registry gate: a
-			// function outside the Cascades-safe set rejects with Java's
-			// byte-equal "Unsupported operator <name>" before the walk.
-			if fn := findUnsupportedFunctionInParseTree(cellExpr.Expression()); fn != "" {
-				return nil, api.NewError(api.ErrCodeUnsupportedQuery, "Unsupported operator "+fn)
-			}
-			// Severed arms (RFC-145): a scalar subquery or EXISTS inside a
-			// VALUES cell keeps its deliberate decline — the scalar-subquery
-			// atom is a Go-only grammar extension Java does not parse in this
-			// position, and the fold has no SubqueryPlanner. Typed-node scan,
-			// message contract pinned by TestFDB_RFC145_SeveredArms_InsertValues.
-			if atom := firstSubqueryOrExistsAtom(cellExpr.Expression()); atom != "" {
-				return nil, api.NewErrorf(api.ErrCodeUnsupportedOperation,
-					"%s is not supported in this context", atom)
-			}
-			cell, walkErr := parseRecordField(fd, cellExpr, resolver, true)
-			if walkErr != nil {
-				return nil, walkErr
-			}
-			val, evalErr := cell.Evaluate(clock)
-			if evalErr != nil {
-				return nil, translateExecError(evalErr)
-			}
-			if val == nil && fieldTypeIsNotNullable(fd) {
-				return nil, api.NewErrorf(api.ErrCodeNotNullViolation,
-					"NULL value in column %q violates NOT NULL constraint", col)
-			}
-			// Convert + type-check against the target column at plan time —
-			// matching Java's visitor, where INSERT type mismatches surface
-			// as CANNOT_CONVERT_TYPE (22000) rather than an opaque executor
-			// error. ConvertToProtoValue is the authoritative converter
-			// (enums by name, nested records, numeric width) that the
-			// executor's scalar-only goToProtoValue cannot match, so we
-			// carry the resulting protoreflect.Value through and the
-			// executor sets it verbatim (buildInsertRecord). NULL stays nil.
-			var fieldVal any
-			if val != nil {
-				pv, convErr := functions.ConvertToProtoValue(fd, val)
-				if convErr != nil {
-					return nil, convErr
-				}
-				fieldVal = pv
-			}
-			// The conversion just proved the value IS of the column's type,
-			// so the constant carries that type rather than discarding it.
-			fields = append(fields, values.RecordConstructorField{
-				Name:  string(fd.Name()),
-				Value: &values.ConstantValue{Value: fieldVal, Typ: query.FieldTypeForFD(fd)},
-			})
+			fields = append(fields, field)
 		}
-
 		rows = append(rows, values.NewRecordConstructorValue(fields...))
 	}
 
+	elementType, err := insertValuesArrayElementType(desc, rows)
+	if err != nil {
+		return nil, err
+	}
+	return values.NewArrayConstructorValue(elementType, rows), nil
+}
+
+type insertValueSlot struct {
+	fd   protoreflect.FieldDescriptor
+	expr antlrgen.IExpressionWithOptionalNameContext // nil → NULL fill
+}
+
+func resolveInsertValueSlots(desc protoreflect.MessageDescriptor, tableName string, hasExplicitCols bool, cols []string, exprs []antlrgen.IExpressionWithOptionalNameContext) ([]insertValueSlot, error) {
+	// Arity and column-list semantics follow Java's
+	// parseRecordFieldsUnderReorderings (ExpressionVisitor.java:1040-1078):
+	//
+	//   - explicit list: more VALUES than named columns → 42601 "Too many
+	//     parameters" (:1055). The row is then built by iterating the
+	//     TARGET fields and looking each up in the named list — a named
+	//     column that is NOT a target field is silently ignored, its
+	//     value with it (indexOf never finds it; the corpus's
+	//     composite-aggregates.yamsql inserts into T2(…, COL3) on a
+	//     3-column T2 and Java accepts). A target field named past the
+	//     provided values → 42601 "Value of column X is not provided"
+	//     (:1064); an unnamed non-nullable target field → 23502
+	//     (:1068); an unnamed nullable one gets NULL.
+	//   - implicit: the tuple must cover every field → 22000 (:1080-1082).
+	if hasExplicitCols {
+		if len(exprs) > len(cols) {
+			return nil, api.NewError(api.ErrCodeSyntaxError, "Too many parameters")
+		}
+	} else if len(exprs) != len(cols) {
+		return nil, api.NewErrorf(api.ErrCodeCannotConvertType,
+			"provided record cannot be assigned as its type is incompatible with the target type")
+	}
+	var slots []insertValueSlot
+	if hasExplicitCols {
+		fds := desc.Fields()
+		for i := 0; i < fds.Len(); i++ {
+			fd := fds.Get(i)
+			// The explicit column list carries USER identifiers; the
+			// descriptor carries STORAGE names (Java keeps both on the
+			// field — Type.java:2874-2877). Comparing them raw silently
+			// failed to match an escaped column ("a$b" vs A__1B): the
+			// name matched nothing, the slot fell through to the
+			// NULL-fill arm, and the INSERT SUCCEEDED writing NULL over
+			// the value the caller supplied. Match on the user
+			// identifier, which is what the SQL text can spell.
+			fdUserName := recordlayer.ToUserIdentifier(string(fd.Name()))
+			idx := -1
+			for j, col := range cols {
+				if col == fdUserName || col == string(fd.Name()) {
+					idx = j
+					break
+				}
+			}
+			switch {
+			case idx >= 0 && idx < len(exprs):
+				slots = append(slots, insertValueSlot{fd: fd, expr: exprs[idx]})
+			case idx >= len(exprs):
+				return nil, api.NewErrorf(api.ErrCodeSyntaxError,
+					"Value of column \"%s\" is not provided", fd.Name())
+			case fieldTypeIsNotNullable(fd):
+				return nil, api.NewErrorf(api.ErrCodeNotNullViolation,
+					"null value in column \"%s\" violates not-null constraint", fd.Name())
+			default:
+				slots = append(slots, insertValueSlot{fd: fd})
+			}
+		}
+		return slots, nil
+	}
+	for i, col := range cols {
+		fd := desc.Fields().ByName(protoreflect.Name(col))
+		if fd == nil {
+			return nil, api.NewErrorf(api.ErrCodeUndefinedColumn,
+				"column %q not found in table %q", col, tableName)
+		}
+		slots = append(slots, insertValueSlot{fd: fd, expr: exprs[i]})
+	}
+	return slots, nil
+}
+
+func evalInsertValueCell(s insertValueSlot, resolver *expr.Resolver, clock stmtClock) (values.RecordConstructorField, error) {
+	fd := s.fd
+	col := string(fd.Name())
+	if s.expr == nil {
+		// Unnamed nullable target field → a TYPED NULL, exactly
+		// Java's `new NullValue(fieldType)` (ExpressionVisitor
+		// parseRecordFieldsUnderReorderings): the column's type is
+		// known from the descriptor, so the NULL states it instead
+		// of entering the tree untyped.
+		return values.RecordConstructorField{Name: col, Value: values.NewNullValue(query.FieldTypeForFD(fd))}, nil
+	}
+	cellExpr := s.expr
+	// The pre-scan mirrors the SELECT path's registry gate: a
+	// function outside the Cascades-safe set rejects with Java's
+	// byte-equal "Unsupported operator <name>" before the walk.
+	if fn := findUnsupportedFunctionInParseTree(cellExpr.Expression()); fn != "" {
+		return values.RecordConstructorField{}, api.NewError(api.ErrCodeUnsupportedQuery, "Unsupported operator "+fn)
+	}
+	// Severed arms (RFC-145): a scalar subquery or EXISTS inside a
+	// VALUES cell keeps its deliberate decline — the scalar-subquery
+	// atom is a Go-only grammar extension Java does not parse in this
+	// position, and the fold has no SubqueryPlanner. Typed-node scan,
+	// message contract pinned by TestFDB_RFC145_SeveredArms_InsertValues.
+	if atom := firstSubqueryOrExistsAtom(cellExpr.Expression()); atom != "" {
+		return values.RecordConstructorField{}, api.NewErrorf(api.ErrCodeUnsupportedOperation,
+			"%s is not supported in this context", atom)
+	}
+	cell, walkErr := parseRecordField(fd, cellExpr, resolver, true)
+	if walkErr != nil {
+		return values.RecordConstructorField{}, walkErr
+	}
+	val, evalErr := cell.Evaluate(clock)
+	if evalErr != nil {
+		return values.RecordConstructorField{}, translateExecError(evalErr)
+	}
+	if val == nil && fieldTypeIsNotNullable(fd) {
+		return values.RecordConstructorField{}, api.NewErrorf(api.ErrCodeNotNullViolation,
+			"NULL value in column %q violates NOT NULL constraint", col)
+	}
+	// Convert + type-check against the target column at plan time —
+	// matching Java's visitor, where INSERT type mismatches surface
+	// as CANNOT_CONVERT_TYPE (22000) rather than an opaque executor
+	// error. ConvertToProtoValue is the authoritative converter
+	// (enums by name, nested records, numeric width) that the
+	// executor's scalar-only goToProtoValue cannot match, so we
+	// carry the resulting protoreflect.Value through and the
+	// executor sets it verbatim (buildInsertRecord). NULL stays nil.
+	var fieldVal any
+	if val != nil {
+		pv, convErr := functions.ConvertToProtoValue(fd, val)
+		if convErr != nil {
+			return values.RecordConstructorField{}, convErr
+		}
+		fieldVal = pv
+	}
+	// The conversion just proved the value IS of the column's type,
+	// so the constant carries that type rather than discarding it.
+	return values.RecordConstructorField{Name: col, Value: &values.ConstantValue{Value: fieldVal, Typ: query.FieldTypeForFD(fd)}}, nil
+}
+
+func insertValuesArrayElementType(desc protoreflect.MessageDescriptor, rows []values.Value) (values.Type, error) {
 	// The Explode expression is executable memo input, so its array element
 	// cannot use the former Unknown placeholder. Every VALUES row is built in
 	// descriptor order and every cell above is stamped with its target field's
@@ -254,11 +268,7 @@ func (c *EmbeddedConnection) buildInsertValuesArray(
 	rowFields := make([]values.Field, desc.Fields().Len())
 	for i := range rowFields {
 		fd := desc.Fields().Get(i)
-		rowFields[i] = values.Field{
-			Name:      string(fd.Name()),
-			FieldType: query.FieldTypeForFD(fd),
-			Ordinal:   i,
-		}
+		rowFields[i] = values.Field{Name: string(fd.Name()), FieldType: query.FieldTypeForFD(fd), Ordinal: i}
 	}
 	var elementType values.Type = &values.RecordType{Fields: rowFields}
 	if len(rows) > 0 {
@@ -276,7 +286,7 @@ func (c *EmbeddedConnection) buildInsertValuesArray(
 				"INSERT VALUES rows do not have one exact compatible type")
 		}
 	}
-	return values.NewArrayConstructorValue(elementType, rows), nil
+	return elementType, nil
 }
 
 // parseRecordField is the target-type push-down: Java's

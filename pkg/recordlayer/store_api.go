@@ -361,64 +361,12 @@ func (store *FDBRecordStore) DryRunSaveRecord(
 
 	defer store.context.Timer().RecordSince(EventSaveRecord, time.Now())
 
-	// Load existing record for existence/type validation.
-	recordsSubspace := store.subspace.Sub(RecordKey)
-	splitEnabled := store.metaData.IsSplitLongRecords()
-	var oldsizeInfo sizeInfo
-	loadTimer := recordLoadTimer{timer: store.context.Timer(), start: time.Now()}
-	defer loadTimer.finish()
-	load := store.startRecordLoad(store.context.Transaction(), primaryKey)
-	oldValue, oldVersion, err := load.raw.finish(&oldsizeInfo)
+	oldRT, oldMsg, oldWire, oldRecordExists, err := store.loadExistingForDryRun(primaryKey)
 	if err != nil {
-		return nil, fmt.Errorf("load existing record: %w", err)
+		return nil, err
 	}
-	oldRecordExists := oldValue != nil
-	// A dry run loads the existing record through the serializer too
-	// (saveTypedRecord's loadExistingRecord precedes its isDryRun return), so a
-	// record the store cannot read fails the preview as it fails the save.
-	var oldRT *RecordType
-	var oldMsg proto.Message
-	var oldWire *recordWire
-	if oldRecordExists {
-		var deserErr error
-		oldRT, oldMsg, oldWire, deserErr = store.deserializeAndDiscover(oldValue)
-		if deserErr != nil {
-			return nil, &RecordDeserializationError{PrimaryKey: primaryKey, Cause: deserErr}
-		}
-	}
-
-	if oldRecordExists {
-		if _, err := load.finishVersion(oldVersion); err != nil {
-			return nil, fmt.Errorf("load old record version for dry-run save: %w", err)
-		}
-	}
-
-	loadTimer.finish()
-
-	if existenceCheck.ErrorIfExists() && oldRecordExists {
-		return nil, &RecordAlreadyExistsError{
-			Message:    "record already exists",
-			PrimaryKey: primaryKey,
-		}
-	}
-
-	if existenceCheck.ErrorIfNotExists() && !oldRecordExists {
-		return nil, &RecordDoesNotExistError{
-			Message:    "record does not exist",
-			PrimaryKey: primaryKey,
-		}
-	}
-
-	if existenceCheck.ErrorIfTypeChanged() && oldRecordExists {
-		existingTypeName := string(oldMsg.ProtoReflect().Descriptor().Name())
-		if existingTypeName != recordTypeName {
-			return nil, &RecordTypeChangedError{
-				Message:      "record type changed",
-				PrimaryKey:   primaryKey,
-				ActualType:   existingTypeName,
-				ExpectedType: recordTypeName,
-			}
-		}
+	if err := checkDryRunExistence(existenceCheck, primaryKey, recordTypeName, oldRecordExists, oldMsg); err != nil {
+		return nil, err
 	}
 
 	// NOTE: deliberately NO validateRecordUpdateAllowed() here. Java's
@@ -443,6 +391,8 @@ func (store *FDBRecordStore) DryRunSaveRecord(
 
 	// Java's dryRunSetSizeInfo: the stored bytes' keys and values, chunk by
 	// chunk, as the save would write them.
+	recordsSubspace := store.subspace.Sub(RecordKey)
+	splitEnabled := store.metaData.IsSplitLongRecords()
 	sizes := dryRunSaveWithSplitSizeInfo(recordsSubspace, primaryKey, stored, splitEnabled, store.omitUnsplitRecordSuffix())
 
 	// The inline version's key and value (dryRunWriteVersionSizeInfo). Java
@@ -468,6 +418,78 @@ func (store *FDBRecordStore) DryRunSaveRecord(
 		Split:           sizes.IsSplit,
 		VersionedInline: sizes.VersionedInline,
 	}, nil
+}
+
+func (store *FDBRecordStore) loadExistingForDryRun(
+	primaryKey tuple.Tuple,
+) (*RecordType, proto.Message, *recordWire, bool, error) {
+	// Load existing record for existence/type validation.
+	var oldsizeInfo sizeInfo
+	loadTimer := recordLoadTimer{timer: store.context.Timer(), start: time.Now()}
+	defer loadTimer.finish()
+	load := store.startRecordLoad(store.context.Transaction(), primaryKey)
+	oldValue, oldVersion, err := load.raw.finish(&oldsizeInfo)
+	if err != nil {
+		return nil, nil, nil, false, fmt.Errorf("load existing record: %w", err)
+	}
+	oldRecordExists := oldValue != nil
+	// A dry run loads the existing record through the serializer too
+	// (saveTypedRecord's loadExistingRecord precedes its isDryRun return), so a
+	// record the store cannot read fails the preview as it fails the save.
+	var oldRT *RecordType
+	var oldMsg proto.Message
+	var oldWire *recordWire
+	if oldRecordExists {
+		var deserErr error
+		oldRT, oldMsg, oldWire, deserErr = store.deserializeAndDiscover(oldValue)
+		if deserErr != nil {
+			return nil, nil, nil, false, &RecordDeserializationError{PrimaryKey: primaryKey, Cause: deserErr}
+		}
+	}
+
+	if oldRecordExists {
+		if _, err := load.finishVersion(oldVersion); err != nil {
+			return nil, nil, nil, false, fmt.Errorf("load old record version for dry-run save: %w", err)
+		}
+	}
+
+	loadTimer.finish()
+	return oldRT, oldMsg, oldWire, oldRecordExists, nil
+}
+
+func checkDryRunExistence(
+	existenceCheck RecordExistenceCheck,
+	primaryKey tuple.Tuple,
+	recordTypeName string,
+	oldRecordExists bool,
+	oldMsg proto.Message,
+) error {
+	if existenceCheck.ErrorIfExists() && oldRecordExists {
+		return &RecordAlreadyExistsError{
+			Message:    "record already exists",
+			PrimaryKey: primaryKey,
+		}
+	}
+
+	if existenceCheck.ErrorIfNotExists() && !oldRecordExists {
+		return &RecordDoesNotExistError{
+			Message:    "record does not exist",
+			PrimaryKey: primaryKey,
+		}
+	}
+
+	if existenceCheck.ErrorIfTypeChanged() && oldRecordExists {
+		existingTypeName := string(oldMsg.ProtoReflect().Descriptor().Name())
+		if existingTypeName != recordTypeName {
+			return &RecordTypeChangedError{
+				Message:      "record type changed",
+				PrimaryKey:   primaryKey,
+				ActualType:   existingTypeName,
+				ExpectedType: recordTypeName,
+			}
+		}
+	}
+	return nil
 }
 
 // DryRunDeleteRecord checks whether a record with the given primary key exists

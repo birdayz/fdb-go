@@ -138,6 +138,16 @@ func unionBindings(dst bindingSet, src bindingSet) {
 	}
 }
 
+func addBoundValue(own bindingSet, v values.Value) {
+	unionBindings(own, values.GetCorrelatedToOfValue(v))
+}
+
+func addBoundPred(own bindingSet, p predicates.QueryPredicate) {
+	if p != nil {
+		unionBindings(own, predicates.GetCorrelatedToOfPredicate(p))
+	}
+}
+
 // boundDependencies is the logical analogue of Java's quantifier property:
 // local value references lose only their satisfying binders; child dependencies
 // cross non-correlating boundaries unchanged. CTE definitions are evaluated in
@@ -150,42 +160,24 @@ func boundDependencies(op logical.LogicalOperator, ctes map[*logical.CTEProducer
 	}
 	r := boundProperty{free: make(bindingSet), local: make(bindingSet)}
 	own := make(bindingSet)
-	addValue := func(v values.Value) { unionBindings(own, values.GetCorrelatedToOfValue(v)) }
-	addPred := func(p predicates.QueryPredicate) {
-		if p != nil {
-			unionBindings(own, predicates.GetCorrelatedToOfPredicate(p))
-		}
-	}
 	var scalar []logical.ScalarSubquery
 	var correlated []logical.CorrelatedScalarSubquery
 	var existential []logical.ExistsSubquery
 	var children []logical.LogicalOperator
 	switch node := op.(type) {
 	case *logical.LogicalScan:
-		// A recursive CTE's reference to itself, met while its body is still
-		// being built, has no body yet; its free bindings are that body's,
-		// which the enclosing walk already counts.
-		if producer := node.Source.Producer(); producer != nil && producer.Body() != nil {
-			if _, found := ctes[producer]; !found {
-				ctes[producer] = make(bindingSet)
-				body, err := boundDependencies(producer.Body(), ctes)
-				if err != nil {
-					return r, err
-				}
-				ctes[producer] = body.free
-			}
-			unionBindings(r.free, ctes[producer])
+		if err := boundScanCTEDependencies(node, &r, ctes); err != nil {
+			return r, err
 		}
-		r.local[values.NamedCorrelationIdentifier(unicode15.ToUpperString(sourceBindingName(node)))] = struct{}{}
 	case *logical.LogicalInlineValues:
 		if node.StreamValue() != nil {
-			addValue(node.StreamValue())
+			addBoundValue(own, node.StreamValue())
 		} else {
-			addValue(node.CollectionValue())
+			addBoundValue(own, node.CollectionValue())
 		}
 		r.local[values.NamedCorrelationIdentifier(unicode15.ToUpperString(sourceBindingName(node)))] = struct{}{}
 	case *logical.LogicalUnnest:
-		addValue(node.CorrelatedCollection)
+		addBoundValue(own, node.CorrelatedCollection)
 		r.local[values.NamedCorrelationIdentifier(unicode15.ToUpperString(sourceBindingName(node)))] = struct{}{}
 	case *logical.LogicalCTE:
 		return boundDependencies(node.Main, ctes)
@@ -200,88 +192,49 @@ func boundDependencies(op logical.LogicalOperator, ctes map[*logical.CTEProducer
 		return r, nil
 	case *logical.LogicalFilter:
 		children = []logical.LogicalOperator{node.Input}
-		addPred(node.Predicate)
+		addBoundPred(own, node.Predicate)
 		scalar, correlated, existential = node.ScalarSubqueries, node.CorrelatedScalarSubqueries, node.ExistsSubqueries
 	case *logical.LogicalProject:
 		children = []logical.LogicalOperator{node.Input}
 		for _, value := range node.ProjectedValues {
-			addValue(value)
+			addBoundValue(own, value)
 		}
 		scalar, correlated = node.ScalarSubqueries, node.CorrelatedScalarSubqueries
 	case *logical.LogicalSort:
 		children = []logical.LogicalOperator{node.Input}
 		for _, key := range node.Keys {
-			addValue(key.Value)
+			addBoundValue(own, key.Value)
 		}
 	case *logical.LogicalLimit:
 		children = []logical.LogicalOperator{node.Input}
-		addValue(node.LimitValue)
+		addBoundValue(own, node.LimitValue)
 	case *logical.LogicalDistinct:
 		children = []logical.LogicalOperator{node.Input}
 	case *logical.LogicalAggregate:
 		children = []logical.LogicalOperator{node.Input}
 		for _, key := range node.GroupKeys {
-			addValue(key.Value)
+			addBoundValue(own, key.Value)
 		}
 		for _, operand := range node.AggregateOperands {
-			addValue(operand)
+			addBoundValue(own, operand)
 		}
-		addPred(node.HavingPredicate)
+		addBoundPred(own, node.HavingPredicate)
 		scalar, existential = node.HavingScalarSubqueries, node.HavingExistsSubqueries
 	case *logical.LogicalJoin:
 		children = []logical.LogicalOperator{node.Left, node.Right}
 		if pred, ok := node.OnPredicate.(predicates.QueryPredicate); ok {
-			addPred(pred)
+			addBoundPred(own, pred)
 		}
 		existential = node.OnExistsSubqueries
 	case *logical.LogicalSingleton:
 	default:
 		return r, api.NewErrorf(api.ErrCodeUnsupportedQuery, "no bound dependency property for %T", op)
 	}
-	for _, child := range children {
-		property, err := boundDependencies(child, ctes)
-		if err != nil {
-			return r, err
-		}
-		unionBindings(r.free, property.free)
-		unionBindings(r.local, property.local)
+	if err := boundChildDependencies(&r, children, ctes); err != nil {
+		return r, err
 	}
-	for _, edge := range scalar {
-		property, err := boundDependencies(edge.Plan, ctes)
-		if err != nil {
-			return r, err
-		}
-		unionBindings(own, property.free)
-		r.local[edge.Alias] = struct{}{}
-		// Independent scalars are materialized before their owner's input is
-		// evaluated. Their bindings satisfy surviving predicates inside that
-		// input too; this is not permission to subtract source/CTE binders at
-		// an ordinary unary boundary.
-		delete(r.free, edge.Alias)
-	}
-	for _, edge := range correlated {
-		property, err := boundDependencies(edge.InnerPlan, ctes)
-		if err != nil {
-			return r, err
-		}
-		unionBindings(own, property.free)
-		r.local[edge.Alias] = struct{}{}
-	}
-	for _, edge := range existential {
-		property, err := boundDependencies(edge.Plan, ctes)
-		if err != nil {
-			return r, err
-		}
-		refs := maps.Clone(property.free)
-		if edge.JoinPredicate != nil {
-			for id := range predicates.GetCorrelatedToOfPredicate(edge.JoinPredicate) {
-				if _, local := property.local[id]; !local {
-					refs[id] = struct{}{}
-				}
-			}
-		}
-		unionBindings(own, refs)
-		r.local[edge.Alias] = struct{}{}
+	if err := boundSubqueryEdgesDependencies(&r, own, scalar, correlated, existential, ctes); err != nil {
+		return r, err
 	}
 	// FROM joins satisfy lateral dependencies; ordinary unary wrappers cannot
 	// satisfy a dependency originating inside their input's definition.
@@ -296,6 +249,85 @@ func boundDependencies(op logical.LogicalOperator, ctes map[*logical.CTEProducer
 		}
 	}
 	return r, nil
+}
+
+func boundScanCTEDependencies(node *logical.LogicalScan, r *boundProperty, ctes map[*logical.CTEProducer]bindingSet) error {
+	// A recursive CTE's reference to itself, met while its body is still
+	// being built, has no body yet; its free bindings are that body's,
+	// which the enclosing walk already counts.
+	if producer := node.Source.Producer(); producer != nil && producer.Body() != nil {
+		if _, found := ctes[producer]; !found {
+			ctes[producer] = make(bindingSet)
+			body, err := boundDependencies(producer.Body(), ctes)
+			if err != nil {
+				return err
+			}
+			ctes[producer] = body.free
+		}
+		unionBindings(r.free, ctes[producer])
+	}
+	r.local[values.NamedCorrelationIdentifier(unicode15.ToUpperString(sourceBindingName(node)))] = struct{}{}
+	return nil
+}
+
+func boundChildDependencies(r *boundProperty, children []logical.LogicalOperator, ctes map[*logical.CTEProducer]bindingSet) error {
+	for _, child := range children {
+		property, err := boundDependencies(child, ctes)
+		if err != nil {
+			return err
+		}
+		unionBindings(r.free, property.free)
+		unionBindings(r.local, property.local)
+	}
+	return nil
+}
+
+func boundSubqueryEdgesDependencies(
+	r *boundProperty,
+	own bindingSet,
+	scalar []logical.ScalarSubquery,
+	correlated []logical.CorrelatedScalarSubquery,
+	existential []logical.ExistsSubquery,
+	ctes map[*logical.CTEProducer]bindingSet,
+) error {
+	for _, edge := range scalar {
+		property, err := boundDependencies(edge.Plan, ctes)
+		if err != nil {
+			return err
+		}
+		unionBindings(own, property.free)
+		r.local[edge.Alias] = struct{}{}
+		// Independent scalars are materialized before their owner's input is
+		// evaluated. Their bindings satisfy surviving predicates inside that
+		// input too; this is not permission to subtract source/CTE binders at
+		// an ordinary unary boundary.
+		delete(r.free, edge.Alias)
+	}
+	for _, edge := range correlated {
+		property, err := boundDependencies(edge.InnerPlan, ctes)
+		if err != nil {
+			return err
+		}
+		unionBindings(own, property.free)
+		r.local[edge.Alias] = struct{}{}
+	}
+	for _, edge := range existential {
+		property, err := boundDependencies(edge.Plan, ctes)
+		if err != nil {
+			return err
+		}
+		refs := maps.Clone(property.free)
+		if edge.JoinPredicate != nil {
+			for id := range predicates.GetCorrelatedToOfPredicate(edge.JoinPredicate) {
+				if _, local := property.local[id]; !local {
+					refs[id] = struct{}{}
+				}
+			}
+		}
+		unionBindings(own, refs)
+		r.local[edge.Alias] = struct{}{}
+	}
+	return nil
 }
 
 func (b *boundQuery) correlated() bool {
@@ -328,148 +360,12 @@ func lowerBoundExists(bound *boundQuery) (loweredExists, error) {
 	if !bound.correlated() {
 		return out, nil
 	}
-	var strip func(logical.LogicalOperator) (logical.LogicalOperator, error)
-	strip = func(op logical.LogicalOperator) (logical.LogicalOperator, error) {
-		switch node := op.(type) {
-		case *logical.LogicalCTE:
-			copy := *node
-			var err error
-			copy.Main, err = strip(node.Main)
-			return &copy, err
-		case *logical.LogicalUnion:
-			// A set-operation body keeps each branch's correlation inside
-			// the branch, read from the outer binding, as Java evaluates it:
-			// nothing is lifted to the attachment predicate.
-			return node, nil
-		case *logical.LogicalProject:
-			return strip(node.Input)
-		case *logical.LogicalSort:
-			return strip(node.Input)
-		case *logical.LogicalDistinct:
-			return strip(node.Input)
-		case *logical.LogicalLimit:
-			if node.LimitValue != nil {
-				return nil, api.NewError(api.ErrCodeUnsupportedQuery, "a correlated EXISTS with a planning-time unresolved LIMIT/OFFSET is not supported")
-			}
-			input, err := strip(node.Input)
-			if err != nil {
-				return nil, err
-			}
-			if node.Limit == 0 || node.Offset > 0 && out.truth != nil {
-				out.truth = predicates.TriFalse
-			} else if node.Offset > 0 {
-				return nil, api.NewError(api.ErrCodeUnsupportedQuery, "a correlated EXISTS with data-dependent OFFSET is not supported")
-			}
-			return input, nil
-		case *logical.LogicalAggregate:
-			if node.HasHaving {
-				// HAVING filters groups, so the aggregate cannot be dropped:
-				// the body is kept whole, its correlations read from the
-				// outer binding where they are, as a set-operation body is.
-				return node, nil
-			}
-			if len(node.GroupKeys) == 0 {
-				out.truth = predicates.TriTrue
-			}
-			return strip(node.Input)
-		}
-		return op, nil
-	}
 	var err error
-	out.plan, err = strip(bound.plan)
+	out.plan, err = stripExistsModifiers(bound.plan, &out)
 	if err != nil {
 		return out, err
 	}
-	var lower func(logical.LogicalOperator) (logical.LogicalOperator, error)
-	lower = func(op logical.LogicalOperator) (logical.LogicalOperator, error) {
-		if cte, ok := op.(*logical.LogicalCTE); ok {
-			copy := *cte
-			var err error
-			copy.Main, err = lower(cte.Main)
-			return &copy, err
-		}
-		filter, ok := op.(*logical.LogicalFilter)
-		if !ok {
-			filter = &logical.LogicalFilter{Input: op}
-		}
-		if filter.HasQualify {
-			// QUALIFY filters the finished rows, so nothing below it can be
-			// lifted: the body is kept whole, its correlations read from the
-			// outer binding where they are, as a HAVING body is.
-			return op, nil
-		}
-		from, on, err := lowerBoundOn(filter.Input, bound.parent)
-		if err != nil {
-			return nil, err
-		}
-		filterCopy := *filter
-		filterCopy.Input = from
-		filter = &filterCopy
-		if len(filter.CorrelatedScalarSubqueries) != 0 {
-			return nil, &CorrelatedExistsError{Message: "correlated EXISTS: a correlated scalar subquery inside an EXISTS WHERE clause is not supported"}
-		}
-		out.scalars = append(out.scalars, filter.ScalarSubqueries...)
-		// An inner FROM source that reuses an outer source's name has its own
-		// binding (the subquery's legs are minted, PlanVisitor.
-		// assignDerivedSourceBindings), so a reference to it reads the inner
-		// source, Java's inner shadow; nothing here is ambiguous, and the
-		// predicate reaches Cascades unfolded (RFC-257 WS-E 5.4(a)).
-		pred := andOfConjuncts(append(on, conjunctsOf(filter.Predicate)...))
-		if pred == nil {
-			return filter.Input, nil
-		}
-		if _, collection := filter.Input.(*logical.LogicalUnnest); collection {
-			// A primary collection is already evaluated in its owner's frame.
-			// Keep its element predicate on Explode so the existing fan-out
-			// access rewrite sees the collection and predicate together.
-			copy := *filter
-			copy.Predicate = pred
-			copy.ScalarSubqueries = nil
-			return &copy, nil
-		}
-		inner := innerSourceAliases(filter.Input)
-		if len(filter.ExistsSubqueries) != 0 {
-			nonExists := splitNonExistsPredicatesFromWalked(pred)
-			// Existential associativity: ∃m∈M: ∃n∈N: P(m,n,o) is
-			// ∃(m,n)∈M×N: P(m,n,o). Keep M even when only N reads o:
-			// replacing the middle query by N loses M's empty-input constraint.
-			// The inner producer is a retained edge, never retranslated here.
-			if alias, positive := predicates.IsExistentialPredicate(pred); positive && len(filter.ExistsSubqueries) == 1 {
-				edge := filter.ExistsSubqueries[0]
-				if alias == edge.Alias && edge.KnownTruth == nil {
-					out.join = edge.JoinPredicate
-					out.constraint = edge.Constraint
-					// P(m,n,o) ranges over M×N: the WHERE N's block folded into
-					// its plan is the product's predicate. Left on N it would
-					// make N a lateral leg of M, read below M's bindings
-					// once the product is re-associated.
-					if factor, where := productFactor(edge); where != nil {
-						out.join = where
-						return &logical.LogicalJoin{Left: filter.Input, Right: factor, Kind: logical.JoinInner}, nil
-					}
-					out.retained = append(out.retained, edge)
-					return &logical.LogicalJoin{Left: filter.Input, Right: edge.Plan, Kind: logical.JoinInner}, nil
-				}
-			}
-			// The non-EXISTS conjuncts, outer-only ones included, stay in the
-			// attachment predicate, inside the existential, so every
-			// consumer (NOT EXISTS, a projected EXISTS) reads them as Java
-			// does (conformance "ExistsInnerShadowJavaProbe", the case1 and
-			// projected rows).
-			out.join = nonExists
-			copy := *filter
-			copy.Predicate = stripNonExistsPredicates(pred)
-			copy.ScalarSubqueries = nil
-			return &copy, nil
-		}
-		outerOnly, rest := splitOuterOnlyConjuncts(pred, inner)
-		out.join = rest
-		if outerOnly != nil {
-			return &logical.LogicalFilter{Input: filter.Input, Predicate: outerOnly}, nil
-		}
-		return filter.Input, nil
-	}
-	out.plan, err = lower(out.plan)
+	out.plan, err = lowerExistsFilter(out.plan, bound.parent, &out)
 	if err != nil {
 		return out, err
 	}
@@ -493,6 +389,146 @@ func lowerBoundExists(bound *boundQuery) (loweredExists, error) {
 		out.free = make(bindingSet)
 	}
 	return out, nil
+}
+
+func stripExistsModifiers(op logical.LogicalOperator, out *loweredExists) (logical.LogicalOperator, error) {
+	switch node := op.(type) {
+	case *logical.LogicalCTE:
+		copy := *node
+		var err error
+		copy.Main, err = stripExistsModifiers(node.Main, out)
+		return &copy, err
+	case *logical.LogicalUnion:
+		// A set-operation body keeps each branch's correlation inside
+		// the branch, read from the outer binding, as Java evaluates it:
+		// nothing is lifted to the attachment predicate.
+		return node, nil
+	case *logical.LogicalProject:
+		return stripExistsModifiers(node.Input, out)
+	case *logical.LogicalSort:
+		return stripExistsModifiers(node.Input, out)
+	case *logical.LogicalDistinct:
+		return stripExistsModifiers(node.Input, out)
+	case *logical.LogicalLimit:
+		if node.LimitValue != nil {
+			return nil, api.NewError(api.ErrCodeUnsupportedQuery, "a correlated EXISTS with a planning-time unresolved LIMIT/OFFSET is not supported")
+		}
+		input, err := stripExistsModifiers(node.Input, out)
+		if err != nil {
+			return nil, err
+		}
+		if node.Limit == 0 || node.Offset > 0 && out.truth != nil {
+			out.truth = predicates.TriFalse
+		} else if node.Offset > 0 {
+			return nil, api.NewError(api.ErrCodeUnsupportedQuery, "a correlated EXISTS with data-dependent OFFSET is not supported")
+		}
+		return input, nil
+	case *logical.LogicalAggregate:
+		if node.HasHaving {
+			// HAVING filters groups, so the aggregate cannot be dropped:
+			// the body is kept whole, its correlations read from the
+			// outer binding where they are, as a set-operation body is.
+			return node, nil
+		}
+		if len(node.GroupKeys) == 0 {
+			out.truth = predicates.TriTrue
+		}
+		return stripExistsModifiers(node.Input, out)
+	}
+	return op, nil
+}
+
+func lowerExistsFilter(op logical.LogicalOperator, parent []semantic.ScopeSource, out *loweredExists) (logical.LogicalOperator, error) {
+	if cte, ok := op.(*logical.LogicalCTE); ok {
+		copy := *cte
+		var err error
+		copy.Main, err = lowerExistsFilter(cte.Main, parent, out)
+		return &copy, err
+	}
+	filter, ok := op.(*logical.LogicalFilter)
+	if !ok {
+		filter = &logical.LogicalFilter{Input: op}
+	}
+	if filter.HasQualify {
+		// QUALIFY filters the finished rows, so nothing below it can be
+		// lifted: the body is kept whole, its correlations read from the
+		// outer binding where they are, as a HAVING body is.
+		return op, nil
+	}
+	from, on, err := lowerBoundOn(filter.Input, parent)
+	if err != nil {
+		return nil, err
+	}
+	filterCopy := *filter
+	filterCopy.Input = from
+	filter = &filterCopy
+	if len(filter.CorrelatedScalarSubqueries) != 0 {
+		return nil, &CorrelatedExistsError{Message: "correlated EXISTS: a correlated scalar subquery inside an EXISTS WHERE clause is not supported"}
+	}
+	out.scalars = append(out.scalars, filter.ScalarSubqueries...)
+	// An inner FROM source that reuses an outer source's name has its own
+	// binding (the subquery's legs are minted, PlanVisitor.
+	// assignDerivedSourceBindings), so a reference to it reads the inner
+	// source, Java's inner shadow; nothing here is ambiguous, and the
+	// predicate reaches Cascades unfolded (RFC-257 WS-E 5.4(a)).
+	pred := andOfConjuncts(append(on, conjunctsOf(filter.Predicate)...))
+	if pred == nil {
+		return filter.Input, nil
+	}
+	if _, collection := filter.Input.(*logical.LogicalUnnest); collection {
+		// A primary collection is already evaluated in its owner's frame.
+		// Keep its element predicate on Explode so the existing fan-out
+		// access rewrite sees the collection and predicate together.
+		copy := *filter
+		copy.Predicate = pred
+		copy.ScalarSubqueries = nil
+		return &copy, nil
+	}
+	inner := innerSourceAliases(filter.Input)
+	if len(filter.ExistsSubqueries) != 0 {
+		return lowerNestedExistsFilter(filter, pred, out), nil
+	}
+	outerOnly, rest := splitOuterOnlyConjuncts(pred, inner)
+	out.join = rest
+	if outerOnly != nil {
+		return &logical.LogicalFilter{Input: filter.Input, Predicate: outerOnly}, nil
+	}
+	return filter.Input, nil
+}
+
+func lowerNestedExistsFilter(filter *logical.LogicalFilter, pred predicates.QueryPredicate, out *loweredExists) logical.LogicalOperator {
+	nonExists := splitNonExistsPredicatesFromWalked(pred)
+	// Existential associativity: ∃m∈M: ∃n∈N: P(m,n,o) is
+	// ∃(m,n)∈M×N: P(m,n,o). Keep M even when only N reads o:
+	// replacing the middle query by N loses M's empty-input constraint.
+	// The inner producer is a retained edge, never retranslated here.
+	if alias, positive := predicates.IsExistentialPredicate(pred); positive && len(filter.ExistsSubqueries) == 1 {
+		edge := filter.ExistsSubqueries[0]
+		if alias == edge.Alias && edge.KnownTruth == nil {
+			out.join = edge.JoinPredicate
+			out.constraint = edge.Constraint
+			// P(m,n,o) ranges over M×N: the WHERE N's block folded into
+			// its plan is the product's predicate. Left on N it would
+			// make N a lateral leg of M, read below M's bindings
+			// once the product is re-associated.
+			if factor, where := productFactor(edge); where != nil {
+				out.join = where
+				return &logical.LogicalJoin{Left: filter.Input, Right: factor, Kind: logical.JoinInner}
+			}
+			out.retained = append(out.retained, edge)
+			return &logical.LogicalJoin{Left: filter.Input, Right: edge.Plan, Kind: logical.JoinInner}
+		}
+	}
+	// The non-EXISTS conjuncts, outer-only ones included, stay in the
+	// attachment predicate, inside the existential, so every
+	// consumer (NOT EXISTS, a projected EXISTS) reads them as Java
+	// does (conformance "ExistsInnerShadowJavaProbe", the case1 and
+	// projected rows).
+	out.join = nonExists
+	copy := *filter
+	copy.Predicate = stripNonExistsPredicates(pred)
+	copy.ScalarSubqueries = nil
+	return &copy
 }
 
 // productFactor splits an EXISTS edge whose block WHERE was folded into its

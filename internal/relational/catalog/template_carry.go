@@ -46,32 +46,25 @@ import (
 // the ones the lane check reads (checkIndexLanes).
 func carryNumbering(stored, built *metadatapb.MetaData) (carried *metadatapb.MetaData, defined map[string]bool, err error) {
 	out := proto.Clone(built).(*metadatapb.MetaData)
-	version := stored.GetVersion()
-
-	storedTypes := map[string]*metadatapb.RecordType{}
-	var maxKey int64 = -1
-	for _, rt := range stored.GetRecordTypes() {
-		storedTypes[rt.GetName()] = rt
-		if k, ok := explicitLongKey(rt); ok && k > maxKey {
-			maxKey = k
-		}
-	}
 	storedUnion := unionMessage(stored.GetRecords())
 	outUnion := unionMessage(out.GetRecords())
 	if storedUnion == nil || outUnion == nil {
 		return nil, nil, api.NewError(api.ErrCodeInternalError, "template carry: a records file has no union message")
 	}
-	storedUnionField := map[string]*descriptorpb.FieldDescriptorProto{}
-	var maxUnion int32
-	for _, f := range storedUnion.GetField() {
-		storedUnionField[unionTypeName(f)] = f
-		if f.GetNumber() > maxUnion {
-			maxUnion = f.GetNumber()
-		}
-	}
 
 	// Indexes first: the new metadata version depends on them, and a new
 	// record type's since-version is that version.
+	defined, version, err := carryIndexes(stored, out)
+	if err != nil {
+		return nil, nil, err
+	}
+	carryRecordTypes(stored, out, version)
+	carryUnionFields(storedUnion, outUnion)
+	return out, defined, nil
+}
+
+func carryIndexes(stored, out *metadatapb.MetaData) (defined map[string]bool, version int32, err error) {
+	version = stored.GetVersion()
 	storedIndexes := map[string]*metadatapb.Index{}
 	for _, idx := range stored.GetIndexes() {
 		storedIndexes[idx.GetName()] = idx
@@ -97,7 +90,7 @@ func carryNumbering(stored, built *metadatapb.MetaData) (carried *metadatapb.Met
 		if !ok {
 			for _, f := range formers {
 				if bytes.Equal(f.GetSubspaceKey(), idx.GetSubspaceKey()) {
-					return nil, nil, api.NewErrorf(api.ErrCodeInvalidSchemaTemplate,
+					return nil, 0, api.NewErrorf(api.ErrCodeInvalidSchemaTemplate,
 						"index %s cannot be added: its name is the subspace key of index %s dropped at version %d; add it under another name",
 						idx.GetName(), formerName(f), f.GetRemovedVersion())
 				}
@@ -111,7 +104,7 @@ func carryNumbering(stored, built *metadatapb.MetaData) (carried *metadatapb.Met
 		kept[idx.GetName()] = true
 		class, _, err := recordlayer.ClassifyIndexCarry(prior, idx)
 		if err != nil {
-			return nil, nil, err
+			return nil, 0, err
 		}
 		if class == recordlayer.IndexEquivalent {
 			out.Indexes[i] = proto.Clone(prior).(*metadatapb.Index)
@@ -130,7 +123,14 @@ func carryNumbering(stored, built *metadatapb.MetaData) (carried *metadatapb.Met
 	if version < stored.GetVersion()+1 {
 		version = stored.GetVersion() + 1
 	}
-	for _, idx := range stored.GetIndexes() {
+	formers = appendDroppedFormerIndexes(stored.GetIndexes(), kept, version, formers)
+	out.FormerIndexes = formers
+	out.Version = proto.Int32(version)
+	return defined, version, nil
+}
+
+func appendDroppedFormerIndexes(stored []*metadatapb.Index, kept map[string]bool, version int32, formers []*metadatapb.FormerIndex) []*metadatapb.FormerIndex {
+	for _, idx := range stored {
 		if kept[idx.GetName()] {
 			continue
 		}
@@ -147,9 +147,18 @@ func carryNumbering(stored, built *metadatapb.MetaData) (carried *metadatapb.Met
 		}
 		formers = append(formers, f)
 	}
-	out.FormerIndexes = formers
-	out.Version = proto.Int32(version)
+	return formers
+}
 
+func carryRecordTypes(stored, out *metadatapb.MetaData, version int32) {
+	storedTypes := map[string]*metadatapb.RecordType{}
+	var maxKey int64 = -1
+	for _, rt := range stored.GetRecordTypes() {
+		storedTypes[rt.GetName()] = rt
+		if k, ok := explicitLongKey(rt); ok && k > maxKey {
+			maxKey = k
+		}
+	}
 	for _, rt := range out.GetRecordTypes() {
 		prior, ok := storedTypes[rt.GetName()]
 		if ok {
@@ -166,6 +175,17 @@ func carryNumbering(stored, built *metadatapb.MetaData) (carried *metadatapb.Met
 		}
 		rt.SinceVersion = proto.Int32(version)
 	}
+}
+
+func carryUnionFields(storedUnion, outUnion *descriptorpb.DescriptorProto) {
+	storedUnionField := map[string]*descriptorpb.FieldDescriptorProto{}
+	var maxUnion int32
+	for _, f := range storedUnion.GetField() {
+		storedUnionField[unionTypeName(f)] = f
+		if f.GetNumber() > maxUnion {
+			maxUnion = f.GetNumber()
+		}
+	}
 	for _, f := range outUnion.GetField() {
 		name := unionTypeName(f)
 		if prior, ok := storedUnionField[name]; ok {
@@ -176,7 +196,6 @@ func carryNumbering(stored, built *metadatapb.MetaData) (carried *metadatapb.Met
 		maxUnion++
 		f.Number = proto.Int32(maxUnion)
 	}
-	return out, defined, nil
 }
 
 // unionMessage is the records file's union message: the one whose (record)

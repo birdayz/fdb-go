@@ -317,6 +317,61 @@ func evaluateCollectedStatistics(
 func decideStatistics(in statisticsGateInput) StatisticsStatus {
 	st := StatisticsStatus{MaxAgeVersions: statisticsMaxAgeVersions}
 
+	if decideStatisticsMetadataGates(in, &st) {
+		return st
+	}
+
+	// GATE 1 — the read.
+	if in.ReadErr != nil {
+		st.Refusal = StatisticsReadFailed
+		st.ReadErr = in.ReadErr
+		return st
+	}
+	if !in.Found {
+		// ABSENT and TORN are opposite facts and only one of them means "run
+		// collect to gather them". Everything except NoHeader means a set IS
+		// stored and cannot be vouched for; calling that "not collected" tells an
+		// operator the store is empty when it is holding something broken.
+		if in.ReadRefusal != recordlayer.StatisticsReadOK &&
+			in.ReadRefusal != recordlayer.StatisticsReadAbsent {
+			st.Refusal = StatisticsTorn
+			st.ReadRefusal = in.ReadRefusal
+			return st
+		}
+		st.Refusal = StatisticsNotCollected
+		return st
+	}
+	st.Found = true
+	st.Stats = in.Stats
+
+	// GATE 2 — freshness, judged on VERSIONS (see statisticsMaxAgeVersions).
+	if in.VersionErr != nil {
+		st.Refusal = StatisticsVersionUnavailable
+		return st
+	}
+	st.CurrentVersion = in.CurrentVersion
+	st.AgeVersions = in.CurrentVersion - in.Stats.CollectedAtVersion
+	if st.AgeVersions < 0 {
+		st.Refusal = StatisticsStampedInFuture
+		return st
+	}
+	if st.AgeVersions > statisticsMaxAgeVersions {
+		st.Refusal = StatisticsExpired
+		return st
+	}
+
+	perType, refused := decideStatisticsCompleteness(in, &st)
+	if refused {
+		return st
+	}
+
+	st.Usable = true
+	st.Refusal = StatisticsOK
+	st.perType = perType
+	return st
+}
+
+func decideStatisticsMetadataGates(in statisticsGateInput, st *StatisticsStatus) bool {
 	// GATE 0 — UNMODELED SYNTHETIC TYPES, refused before anything is read,
 	// because no read can repair it.
 	//
@@ -335,7 +390,7 @@ func decideStatistics(in statisticsGateInput) StatisticsStatus {
 		st.Refusal = StatisticsSyntheticTypes
 		st.SyntheticTypes = append([]string(nil), in.SyntheticTypeNames...)
 		sort.Strings(st.SyntheticTypes)
-		return st
+		return true
 	}
 
 	// GATE 0b — NAME AMBIGUITY ACROSS THE TWO NAMESPACES. Metadata-only, like
@@ -392,48 +447,12 @@ func decideStatistics(in statisticsGateInput) StatisticsStatus {
 	if ambiguous, ok := ambiguousDeclaredNamesIn(in.DeclaredTypes); ok {
 		st.Refusal = StatisticsAmbiguousNames
 		st.AmbiguousTypes = ambiguous
-		return st
+		return true
 	}
+	return false
+}
 
-	// GATE 1 — the read.
-	if in.ReadErr != nil {
-		st.Refusal = StatisticsReadFailed
-		st.ReadErr = in.ReadErr
-		return st
-	}
-	if !in.Found {
-		// ABSENT and TORN are opposite facts and only one of them means "run
-		// collect to gather them". Everything except NoHeader means a set IS
-		// stored and cannot be vouched for; calling that "not collected" tells an
-		// operator the store is empty when it is holding something broken.
-		if in.ReadRefusal != recordlayer.StatisticsReadOK &&
-			in.ReadRefusal != recordlayer.StatisticsReadAbsent {
-			st.Refusal = StatisticsTorn
-			st.ReadRefusal = in.ReadRefusal
-			return st
-		}
-		st.Refusal = StatisticsNotCollected
-		return st
-	}
-	st.Found = true
-	st.Stats = in.Stats
-
-	// GATE 2 — freshness, judged on VERSIONS (see statisticsMaxAgeVersions).
-	if in.VersionErr != nil {
-		st.Refusal = StatisticsVersionUnavailable
-		return st
-	}
-	st.CurrentVersion = in.CurrentVersion
-	st.AgeVersions = in.CurrentVersion - in.Stats.CollectedAtVersion
-	if st.AgeVersions < 0 {
-		st.Refusal = StatisticsStampedInFuture
-		return st
-	}
-	if st.AgeVersions > statisticsMaxAgeVersions {
-		st.Refusal = StatisticsExpired
-		return st
-	}
-
+func decideStatisticsCompleteness(in statisticsGateInput, st *StatisticsStatus) (map[string]float64, bool) {
 	// GATE 3 — completeness over the whole schema. The orphan sweep runs
 	// alongside it: an extra entry is reportable but never a refusal.
 	perType := make(map[string]float64, len(in.Stats.PerType))
@@ -456,20 +475,16 @@ func decideStatistics(in statisticsGateInput) StatisticsStatus {
 	sort.Strings(st.ExtraTypes)
 	if len(st.MissingTypes) > 0 {
 		st.Refusal = StatisticsIncomplete
-		return st
+		return nil, true
 	}
 	if len(perType) == 0 {
 		// No declared types at all. NewCollectedStatistics would floor the
 		// store total at 1, which is not a small store but a meaningless one —
 		// every cost above it collapses to the same value.
 		st.Refusal = StatisticsEmptySchema
-		return st
+		return nil, true
 	}
-
-	st.Usable = true
-	st.Refusal = StatisticsOK
-	st.perType = perType
-	return st
+	return perType, false
 }
 
 // ambiguousDeclaredNamesIn is the gate-input form of

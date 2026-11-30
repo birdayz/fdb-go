@@ -89,6 +89,57 @@ func parseOnSourceColSpec(spec antlrgen.IIndexColumnSpecContext) (onSourceIndexe
 // build the metadata registered so far, parse key and INCLUDE columns, and
 // run the OnSourceIndexGenerator port below.
 func parseOnSourceIndexDefinition(def *antlrgen.IndexOnSourceDefinitionContext, b *metadata.Builder) error {
+	decl, err := parseOnSourceIndexDecl(def)
+	if err != nil {
+		return err
+	}
+
+	// Plan against the metadata built so far — Java's metadataBuilder.build()
+	// + replaceSchemaTemplate (DdlVisitor.java:223-224), identical to the
+	// AS-SELECT front end.
+	tmpl, err := b.Build()
+	if err != nil {
+		return err
+	}
+	md := tmpl.Underlying()
+	if md == nil {
+		return api.NewErrorf(api.ErrCodeInternalError,
+			"index %q: schema template built without metadata", decl.indexName)
+	}
+	rt := lookupOnSourceRecordType(def, md, decl.tableName)
+	if rt == nil || rt.Descriptor == nil {
+		if view := findView(md, decl.tableName); view != nil {
+			return onViewIndexDefinition(def, decl.indexName, decl.unique, decl.useLegacyExtremum, decl.keyCols, decl.valueCols, view, md, b)
+		}
+		return api.NewErrorf(api.ErrCodeInvalidSchemaTemplate,
+			"index %q references unknown table %q", decl.indexName, decl.tableName)
+	}
+	rowFields, rowQOV, err := buildOnSourceRowLayout(decl.indexName, decl.tableName, rt, md)
+	if err != nil {
+		return err
+	}
+	op, err := buildOnSourceProjectionAndSort(decl, rowFields, rowQOV)
+	if err != nil {
+		return err
+	}
+	gi, err := queryddl.Generate(op, md, queryddl.Options{UseLegacyExtremumEver: decl.useLegacyExtremum})
+	if err != nil {
+		return fmt.Errorf("index %q: %w", decl.indexName, err)
+	}
+	b.AddGeneratedIndex(gi.TableName, decl.indexName, gi.Root, gi.IndexType, decl.unique, gi.Options, gi.Predicate)
+	return nil
+}
+
+type onSourceIndexDecl struct {
+	indexName         string
+	tableName         string
+	unique            bool
+	useLegacyExtremum bool
+	keyCols           []onSourceIndexedColumn
+	valueCols         []string
+}
+
+func parseOnSourceIndexDecl(def *antlrgen.IndexOnSourceDefinitionContext) (onSourceIndexDecl, error) {
 	indexName := functions.NormalizeIdentifier(def.GetIndexName().GetText())
 	tableName := functions.NormalizeIdentifier(def.GetSource().GetText())
 	unique := def.UNIQUE() != nil
@@ -110,13 +161,13 @@ func parseOnSourceIndexDefinition(def *antlrgen.IndexOnSourceDefinitionContext, 
 		for _, spec := range cl.AllIndexColumnSpec() {
 			col, err := parseOnSourceColSpec(spec)
 			if err != nil {
-				return err
+				return onSourceIndexDecl{}, err
 			}
 			keyCols = append(keyCols, col)
 		}
 	}
 	if len(keyCols) == 0 {
-		return api.NewErrorf(api.ErrCodeInvalidSchemaTemplate,
+		return onSourceIndexDecl{}, api.NewErrorf(api.ErrCodeInvalidSchemaTemplate,
 			"index %q has no columns", indexName)
 	}
 	// INCLUDE columns duplicating a key column are filtered out before the
@@ -138,19 +189,17 @@ func parseOnSourceIndexDefinition(def *antlrgen.IndexOnSourceDefinitionContext, 
 			}
 		}
 	}
+	return onSourceIndexDecl{
+		indexName:         indexName,
+		tableName:         tableName,
+		unique:            unique,
+		useLegacyExtremum: useLegacyExtremum,
+		keyCols:           keyCols,
+		valueCols:         valueCols,
+	}, nil
+}
 
-	// Plan against the metadata built so far — Java's metadataBuilder.build()
-	// + replaceSchemaTemplate (DdlVisitor.java:223-224), identical to the
-	// AS-SELECT front end.
-	tmpl, err := b.Build()
-	if err != nil {
-		return err
-	}
-	md := tmpl.Underlying()
-	if md == nil {
-		return api.NewErrorf(api.ErrCodeInternalError,
-			"index %q: schema template built without metadata", indexName)
-	}
+func lookupOnSourceRecordType(def *antlrgen.IndexOnSourceDefinitionContext, md *recordlayer.RecordMetaData, tableName string) *recordlayer.RecordType {
 	// GetRecordType, not a raw map index. The map is keyed by the STORED
 	// protobuf name; tableName is the SQL identifier off the parse tree, and for
 	// a quoted name carrying '$', '.' or "__" the two differ. A raw lookup
@@ -168,19 +217,17 @@ func parseOnSourceIndexDefinition(def *antlrgen.IndexOnSourceDefinitionContext, 
 	// constraint with it, to the wrong record type. A qualified source keeps the
 	// raw lookup, which misses and reports the table as unknown -- the behaviour
 	// it has always had.
-	var rt *recordlayer.RecordType
 	if fid, ok := def.GetSource().(*antlrgen.FullIdContext); ok && len(fid.AllUid()) > 1 {
-		rt = md.RecordTypes()[tableName]
-	} else {
-		rt = md.GetRecordType(tableName)
+		return md.RecordTypes()[tableName]
 	}
-	if rt == nil || rt.Descriptor == nil {
-		if view := findView(md, tableName); view != nil {
-			return onViewIndexDefinition(def, indexName, unique, useLegacyExtremum, keyCols, valueCols, view, md, b)
-		}
-		return api.NewErrorf(api.ErrCodeInvalidSchemaTemplate,
-			"index %q references unknown table %q", indexName, tableName)
-	}
+	return md.GetRecordType(tableName)
+}
+
+func buildOnSourceRowLayout(
+	indexName, tableName string,
+	rt *recordlayer.RecordType,
+	md *recordlayer.RecordMetaData,
+) ([]values.Field, values.QuantifiedObjectValue, error) {
 	fields := rt.Descriptor.Fields()
 	rowFields := make([]values.Field, 0, fields.Len()+1)
 	for i := 0; i < fields.Len(); i++ {
@@ -203,69 +250,34 @@ func parseOnSourceIndexDefinition(def *antlrgen.IndexOnSourceDefinitionContext, 
 		&values.RecordType{RecordName: values.RecordNameForDescriptor(rt.Descriptor), Fields: rowFields},
 	)
 	if err != nil {
-		return api.NewErrorf(api.ErrCodeInvalidSchemaTemplate,
+		return nil, nil, api.NewErrorf(api.ErrCodeInvalidSchemaTemplate,
 			"index %q cannot type table %q exactly: %v", indexName, tableName, err)
 	}
+	return rowFields, rowQOV, nil
+}
 
+func buildOnSourceProjectionAndSort(
+	decl onSourceIndexDecl,
+	rowFields []values.Field,
+	rowQOV values.QuantifiedObjectValue,
+) (*logical.LogicalProject, error) {
 	// One resolved Column per identifier, reused by projection and sort —
 	// Java's originalOutputMap yields ONE Column instance per name
 	// (OnSourceIndexGenerator.java:183-194), and the generator's ordering
 	// functions are identity-keyed (RFC-202 D12), so instance reuse is
 	// load-bearing, not an optimisation.
 	resolvedByName := make(map[string]values.FieldValue)
-	resolve := func(name string) (values.FieldValue, error) {
-		if fv, ok := resolvedByName[name]; ok {
-			return fv, nil
-		}
-		// The identifier is a SQL name, so it is looked up among the layout's
-		// names -- the descriptor names DECODED (FieldNameForProtoField), as
-		// Java's semantic analyzer resolves the column: "c$1" is the stored
-		// field c__1. The layout appends the __ROW_VERSION pseudo-field one past
-		// the descriptor's fields when the template stores row versions and no
-		// REAL column shadows it (real-column-wins; Java:
-		// RecordMetaData.getPlannerType → Type.Record.addPseudoFields,
-		// RecordMetaData.java:732-739). Two stored names that decode alike are
-		// ambiguous and resolve to neither.
-		ordinal := -1
-		for i := range rowFields {
-			if rowFields[i].Name != name {
-				continue
-			}
-			if ordinal >= 0 {
-				ordinal = -1
-				break
-			}
-			ordinal = i
-		}
-		if ordinal < 0 {
-			// Java: Assert.notNullUnchecked(column, ErrorCode.UNDEFINED_COLUMN,
-			// "could not find " + identifier) — OnSourceIndexGenerator.java:203,209.
-			return nil, api.NewErrorf(api.ErrCodeUndefinedColumn, "could not find %s", name)
-		}
-		resolved, resolveErr := values.ResolveFieldOrdinals(rowQOV, []int{ordinal})
-		if resolveErr != nil {
-			return nil, api.NewErrorf(api.ErrCodeInvalidSchemaTemplate,
-				"index %q cannot resolve column %q: %v", indexName, name, resolveErr)
-		}
-		fv, ok := values.AsFieldValue(resolved)
-		if !ok {
-			return nil, api.NewErrorf(api.ErrCodeInternalError,
-				"index %q resolved column %q to %T", indexName, name, resolved)
-		}
-		resolvedByName[name] = fv
-		return fv, nil
-	}
 
 	// Projection = key columns ++ deduplicated INCLUDE columns, in order
 	// (OnSourceIndexGenerator.java:196-204); ORDER BY = the key columns with
 	// their parsed directions (:206-211).
-	names := make([]string, 0, len(keyCols)+len(valueCols))
-	vals := make([]values.Value, 0, len(keyCols)+len(valueCols))
-	sortKeys := make([]logical.SortKey, 0, len(keyCols))
-	for _, k := range keyCols {
-		fv, rerr := resolve(k.name)
+	names := make([]string, 0, len(decl.keyCols)+len(decl.valueCols))
+	vals := make([]values.Value, 0, len(decl.keyCols)+len(decl.valueCols))
+	sortKeys := make([]logical.SortKey, 0, len(decl.keyCols))
+	for _, k := range decl.keyCols {
+		fv, rerr := resolveOnSourceColumn(decl.indexName, rowFields, rowQOV, resolvedByName, k.name)
 		if rerr != nil {
-			return fmt.Errorf("index %q: %w", indexName, rerr)
+			return nil, fmt.Errorf("index %q: %w", decl.indexName, rerr)
 		}
 		names = append(names, unicode15.ToUpperString(k.name))
 		vals = append(vals, fv)
@@ -280,10 +292,10 @@ func parseOnSourceIndexDefinition(def *antlrgen.IndexOnSourceDefinitionContext, 
 			Value:      fv,
 		})
 	}
-	for _, v := range valueCols {
-		fv, rerr := resolve(v)
+	for _, v := range decl.valueCols {
+		fv, rerr := resolveOnSourceColumn(decl.indexName, rowFields, rowQOV, resolvedByName, v)
 		if rerr != nil {
-			return fmt.Errorf("index %q: %w", indexName, rerr)
+			return nil, fmt.Errorf("index %q: %w", decl.indexName, rerr)
 		}
 		names = append(names, unicode15.ToUpperString(v))
 		vals = append(vals, fv)
@@ -293,18 +305,61 @@ func parseOnSourceIndexDefinition(def *antlrgen.IndexOnSourceDefinitionContext, 
 	// plans (and index_ddl_order_by_shape_test.go pins) — Java's
 	// LogicalOperator.generateSort over the reconstructed select
 	// (OnSourceIndexGenerator.java:214-227).
-	op := &logical.LogicalProject{
-		Input:           logical.NewSort(logical.NewScan(tableName, ""), sortKeys),
+	return &logical.LogicalProject{
+		Input:           logical.NewSort(logical.NewScan(decl.tableName, ""), sortKeys),
 		Projections:     names,
 		Aliases:         make([]string, len(names)),
 		ProjectedValues: vals,
+	}, nil
+}
+
+func resolveOnSourceColumn(
+	indexName string,
+	rowFields []values.Field,
+	rowQOV values.QuantifiedObjectValue,
+	resolvedByName map[string]values.FieldValue,
+	name string,
+) (values.FieldValue, error) {
+	if fv, ok := resolvedByName[name]; ok {
+		return fv, nil
 	}
-	gi, err := queryddl.Generate(op, md, queryddl.Options{UseLegacyExtremumEver: useLegacyExtremum})
-	if err != nil {
-		return fmt.Errorf("index %q: %w", indexName, err)
+	// The identifier is a SQL name, so it is looked up among the layout's
+	// names -- the descriptor names DECODED (FieldNameForProtoField), as
+	// Java's semantic analyzer resolves the column: "c$1" is the stored
+	// field c__1. The layout appends the __ROW_VERSION pseudo-field one past
+	// the descriptor's fields when the template stores row versions and no
+	// REAL column shadows it (real-column-wins; Java:
+	// RecordMetaData.getPlannerType → Type.Record.addPseudoFields,
+	// RecordMetaData.java:732-739). Two stored names that decode alike are
+	// ambiguous and resolve to neither.
+	ordinal := -1
+	for i := range rowFields {
+		if rowFields[i].Name != name {
+			continue
+		}
+		if ordinal >= 0 {
+			ordinal = -1
+			break
+		}
+		ordinal = i
 	}
-	b.AddGeneratedIndex(gi.TableName, indexName, gi.Root, gi.IndexType, unique, gi.Options, gi.Predicate)
-	return nil
+	if ordinal < 0 {
+		// Java: Assert.notNullUnchecked(column, ErrorCode.UNDEFINED_COLUMN,
+		// "could not find " + identifier) — OnSourceIndexGenerator.java:203,209.
+		return nil, api.NewErrorf(api.ErrCodeUndefinedColumn, "could not find %s", name)
+	}
+	resolved, resolveErr := values.ResolveFieldOrdinals(rowQOV, []int{ordinal})
+	if resolveErr != nil {
+		return nil, api.NewErrorf(api.ErrCodeInvalidSchemaTemplate,
+			"index %q cannot resolve column %q: %v", indexName, name, resolveErr)
+	}
+	fv, ok := values.AsFieldValue(resolved)
+	if !ok {
+		return nil, api.NewErrorf(api.ErrCodeInternalError,
+			"index %q resolved column %q to %T", indexName, name, resolved)
+	}
+	resolvedByName[name] = fv
+	return fv, nil
 }
 
 func findView(md *recordlayer.RecordMetaData, name string) *metadatapb.PView {
