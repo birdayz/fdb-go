@@ -3,6 +3,7 @@ package planner
 import (
 	"context"
 	"errors"
+	"testing"
 	"time"
 
 	relexec "fdb.dev/internal/relational/executor"
@@ -19,6 +20,8 @@ import (
 // connection the embedded engine's hooks wrap.
 type stubConn struct {
 	sess                     *session.Session
+	md                       *recordlayer.RecordMetaData
+	offlineAllIndexes        bool
 	options                  *api.Options
 	planCache                QueryPlanCache
 	planLogger               PlanGenerationLogger
@@ -56,8 +59,8 @@ func (c *stubConn) hooks() *Hooks {
 		Session:                   func() *session.Session { return c.sess },
 		ReadOnly:                  func() bool { return false },
 		InTransaction:             func() bool { return false },
-		OfflineAllIndexesReadable: func() bool { return false },
-		CachedMetaData:            func() *recordlayer.RecordMetaData { return nil },
+		OfflineAllIndexesReadable: func() bool { return c.offlineAllIndexes },
+		CachedMetaData:            func() *recordlayer.RecordMetaData { return c.md },
 		CachedSchemaTemplate:      func() *metadata.RecordLayerSchemaTemplate { return nil },
 		EnsureMetaData:            func(context.Context) error { return nil },
 		CachedLoadSchema: func(context.Context, api.Transaction, string, string) (api.Schema, error) {
@@ -94,6 +97,54 @@ func (c *stubConn) hooks() *Hooks {
 			return recordlayer.StatisticsSubspace{}, nil, errStubNoDatabase
 		},
 	}
+}
+
+// failOnIOHooks is the stub's hooks with every hook that reaches the database
+// failing the test when called, for paths whose verdict must cost no I/O.
+func (c *stubConn) failOnIOHooks(t *testing.T) *Hooks {
+	t.Helper()
+	h := c.hooks()
+	h.CachedLoadSchema = func(context.Context, api.Transaction, string, string) (api.Schema, error) {
+		t.Helper()
+		t.Fatal("CachedLoadSchema called: the path did I/O")
+		return nil, nil
+	}
+	h.ExecStatement = func(context.Context, antlrgen.IStatementContext) (int64, error) {
+		t.Helper()
+		t.Fatal("ExecStatement called: the path did I/O")
+		return 0, nil
+	}
+	h.RunInTx = func(context.Context, func(*recordlayer.FDBRecordContext) (any, error)) (any, error) {
+		t.Helper()
+		t.Fatal("RunInTx called: the path did I/O")
+		return nil, nil
+	}
+	h.RunInCapturedTx = func(context.Context, *api.Options, func(*recordlayer.FDBRecordContext) (any, error)) (any, error) {
+		t.Helper()
+		t.Fatal("RunInCapturedTx called: the path did I/O")
+		return nil, nil
+	}
+	h.StoreIn = func(*recordlayer.FDBRecordContext, subspace.Subspace) (*recordlayer.FDBRecordStore, error) {
+		t.Helper()
+		t.Fatal("StoreIn called: the path did I/O")
+		return nil, nil
+	}
+	h.SessionSchemaSubspace = func(context.Context) (subspace.Subspace, error) {
+		t.Helper()
+		t.Fatal("SessionSchemaSubspace called: the path did I/O")
+		return nil, nil
+	}
+	h.Runner = func(*api.Options) recordlayer.ReadRunner {
+		t.Helper()
+		t.Fatal("Runner called: the path opened a read transaction")
+		return nil
+	}
+	h.StatisticsLocation = func(context.Context) (recordlayer.StatisticsSubspace, subspace.Subspace, error) {
+		t.Helper()
+		t.Fatal("StatisticsLocation called: the path went looking for the statistics")
+		return recordlayer.StatisticsSubspace{}, nil, nil
+	}
+	return h
 }
 
 // newStubGenerator is the generator planning for c.

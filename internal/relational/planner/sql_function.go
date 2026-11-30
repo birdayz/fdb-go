@@ -346,8 +346,6 @@ func (p *sqlFunctionParam) column(arg string, isNull bool) string {
 	return `"` + expr.SQLFunctionArgument + `"(` + arg + ", " + typed + ") AS " + p.uid
 }
 
-// compileSQLFunction plans the body with every parameter bound to a NULL of
-// its declared type, as Java compiles it against a typed parameter row.
 // CompileSQLFunction reads a temporary table-valued SQL function and compiles
 // its body against md under the session schema's template.
 func (g *Generator) CompileSQLFunction(spec antlrgen.IFunctionSpecificationContext, routine antlrgen.IRoutineBodyContext, md *recordlayer.RecordMetaData) error {
@@ -358,6 +356,8 @@ func (g *Generator) CompileSQLFunction(spec antlrgen.IFunctionSpecificationConte
 	return compileSQLFunction(fn, md, g.sessionTemplate())
 }
 
+// compileSQLFunction plans the body with every parameter bound to a NULL of
+// its declared type, as Java compiles it against a typed parameter row.
 func compileSQLFunction(fn *sqlFunction, md *recordlayer.RecordMetaData, templateName string) error {
 	cols := make([]string, len(fn.params))
 	for i, p := range fn.params {

@@ -65,7 +65,7 @@ func TestAggregateGroupKeyMatcherIsAlwaysORedWithSemanticEquality(t *testing.T) 
 	fset := token.NewFileSet()
 	entries, err := fs.ReadDir(plannerSources, ".")
 	if err != nil {
-		t.Fatalf("read embedded sources: %v", err)
+		t.Fatalf("read planner sources: %v", err)
 	}
 
 	// callSite is one syntactic invocation of the matcher.

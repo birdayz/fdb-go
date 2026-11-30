@@ -26,8 +26,9 @@ type (
 // back to the connection. The connection lives in the embedded engine, which
 // imports this package, so the planner reaches it through these callbacks
 // instead of importing it. Every field must be set. Each is read at the point
-// the planner needs it, never cached, so a later change of the connection's
-// state is observed as it was before the extraction.
+// the planner needs it, so a later change of the connection's state is
+// observed as it was before the extraction; the one exception is NewGenerator,
+// which captures PlanCache() once at construction.
 type Hooks struct {
 	// Options is the connection's option set.
 	Options func() *api.Options

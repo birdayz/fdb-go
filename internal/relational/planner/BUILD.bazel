@@ -150,6 +150,17 @@ go_library(
 
 go_test(
     name = "planner_test",
+    # keep: this target is in the CI race lane's REL_SCOPE, and the target it was
+    # split from (embedded_test, which held these planner tests) MEASURED 224s
+    # under -race against a default medium budget of 300s. 224/300 is 75%, past
+    # cmd/test-budget's 70% warning line, and the CI runner is a smaller box that
+    # also co-schedules — so medium is a budget this would keep tripping. `long`
+    # puts it at 25% and leaves the warning line able to mean something. The
+    # heavy tests moved here with it; one — the six-way star in
+    # TestPlannerOptions_PlanRightDeep — was 639s of a 790s run before the
+    # memo-admission work and is 30s now, so the star is the number to
+    # re-measure if this starts warning.
+    timeout = "long",
     srcs = [
         "agg_output_cols_nullability_test.go",
         "aggregate_call_provenance_test.go",
@@ -608,6 +619,7 @@ go_test(
         "version_index_covering_test.go",
         "qualifier_recovery_census_main_test.go",
     ],
+    tags = ["resources:cpu:4"],
     deps = [
         "//internal/pb/demopb",
         "//internal/recordlayer/indexfetch",

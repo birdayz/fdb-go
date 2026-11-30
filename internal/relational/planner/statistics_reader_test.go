@@ -575,19 +575,12 @@ func TestSyntheticVerdictIgnoresEverythingElse(t *testing.T) {
 // early, and cannot observe the regression it names. Pinning the predicate is
 // not pinning the path.
 //
-// This drives evaluateCollectedStatistics with a connection whose session
-// database is nil. If the early return is removed, the function reaches
-// statisticsLocation and ReadStatisticsAt and PANICS on that nil, which the
-// recover below reports.
-//
-// The dependency is worth stating: it survives on the panic ALONE. An earlier
-// version of this comment said "panics or errors — either way it stops
-// returning StatisticsSyntheticTypes", and the second half is false: on an
-// error, evaluateCollectedStatistics sets in.ReadErr and decideStatistics'
-// GATE 0 still returns StatisticsSyntheticTypes, so the test would pass with the
-// I/O done. A defensive nil-guard added to statisticsLocation would therefore
-// disarm this test silently. If that happens, the seam has to become an explicit
-// failing database rather than a nil.
+// This drives evaluateCollectedStatistics with hooks whose every I/O entry
+// point (StatisticsLocation, Runner and the transaction and store hooks) fails
+// the test when called. A returned error would not do: on an error
+// evaluateCollectedStatistics sets ReadErr and decideStatistics' GATE 0 still
+// returns StatisticsSyntheticTypes, so the verdict alone cannot tell whether
+// the read was attempted.
 func TestSyntheticVerdictTouchesNoIO(t *testing.T) {
 	t.Parallel()
 
@@ -596,21 +589,10 @@ func TestSyntheticVerdictTouchesNoIO(t *testing.T) {
 		t.Fatal("fixture declares no synthetic types; this cannot reach the gate")
 	}
 
-	// DB and Keyspace deliberately nil: the read path cannot run without them,
-	// so reaching the read at all is observable rather than merely slower.
-	c := (&stubConn{sess: &session.Session{Schema: "S", DBPath: "/FRL/db"}}).hooks()
-
-	var st StatisticsStatus
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				t.Fatalf("evaluateCollectedStatistics reached the read path for synthetic "+
-					"metadata and panicked on the nil database (%v). The verdict is fixed "+
-					"before any I/O, so the early return must precede statisticsLocation.", r)
-			}
-		}()
-		st = evaluateCollectedStatistics(context.Background(), c, md)
-	}()
+	// The verdict is fixed before any I/O, so the early return must precede
+	// StatisticsLocation: any I/O hook the path reaches fails the test.
+	c := (&stubConn{sess: &session.Session{Schema: "S", DBPath: "/FRL/db"}}).failOnIOHooks(t)
+	st := evaluateCollectedStatistics(context.Background(), c, md)
 
 	if st.Refusal != StatisticsSyntheticTypes {
 		t.Fatalf("Refusal = %q, want %q", st.Refusal, StatisticsSyntheticTypes)
@@ -691,7 +673,8 @@ func TestConnectionSyntheticRefusalCarriesTheTypedError(t *testing.T) {
 //
 // A comment describing the GATE reads as a claim about the PATH through it, and
 // this is the second time in this feature that gap has been real. The nil
-// database is what makes the difference observable rather than merely slower.
+// failing I/O hooks are what make the difference observable rather than merely
+// slower.
 func TestAmbiguousVerdictTouchesNoIO(t *testing.T) {
 	t.Parallel()
 
@@ -702,19 +685,10 @@ func TestAmbiguousVerdictTouchesNoIO(t *testing.T) {
 			md.RecordTypes())
 	}
 
-	c := (&stubConn{sess: &session.Session{Schema: "S", DBPath: "/FRL/db"}}).hooks()
-
-	var st StatisticsStatus
-	func() {
-		defer func() {
-			if r := recover(); r != nil {
-				t.Fatalf("evaluateCollectedStatistics reached the read path for ambiguous "+
-					"metadata and panicked on the nil session Keyspace (%v). The verdict is fixed "+
-					"before any I/O, so the early return must precede statisticsLocation.", r)
-			}
-		}()
-		st = evaluateCollectedStatistics(context.Background(), c, md)
-	}()
+	// The verdict is fixed before any I/O: any I/O hook the path reaches fails
+	// the test.
+	c := (&stubConn{sess: &session.Session{Schema: "S", DBPath: "/FRL/db"}}).failOnIOHooks(t)
+	st := evaluateCollectedStatistics(context.Background(), c, md)
 
 	if st.Refusal != StatisticsAmbiguousNames {
 		t.Fatalf("Refusal = %q, want %q", st.Refusal, StatisticsAmbiguousNames)

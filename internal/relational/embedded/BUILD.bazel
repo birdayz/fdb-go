@@ -66,18 +66,6 @@ go_library(
 
 go_test(
     name = "embedded_test",
-    # keep: this target is in the CI race lane's REL_SCOPE, and under -race it
-    # MEASURED 224s here against a default medium budget of 300s. 224/300 is 75%,
-    # past cmd/test-budget's 70% warning line, and the CI runner is a smaller box
-    # that also co-schedules — so medium is a budget this would keep tripping.
-    # `long` puts it at 25% and leaves the warning line able to mean something.
-    #
-    # It was 790s before the memo-admission work (re-admitting every existing
-    # member per batch, re-deriving every member's hash per intent, and rebuilding
-    # a structural key per comparison), of which one test — the six-way star in
-    # TestPlannerOptions_PlanRightDeep — was 639s. That test is now 30s. The
-    # number to re-measure if this starts warning is the star, not the box.
-    timeout = "long",
     srcs = [
         "abort_panic_test.go",
         "ast_util_test.go",
@@ -98,6 +86,7 @@ go_test(
         "groupby_duplicate_gate_typed_test.go",
         "panic_boundary_test.go",
         "parse_cache_test.go",
+        "planner_hooks_test.go",
         "read_only_test.go",
         "reset_session_settings_test.go",
         "schema_witness_conn_test.go",
@@ -109,7 +98,6 @@ go_test(
         "tx_store_cache_test.go",
     ],
     embed = [":embedded"],
-    tags = ["resources:cpu:4"],
     deps = [
         "//internal/dst",
         "//internal/dstwire",
@@ -122,6 +110,7 @@ go_test(
         "//internal/relational/functions",
         "//internal/relational/keyspace",
         "//internal/relational/metadata",
+        "//internal/relational/planner",
         "//internal/relational/relapi",
         "//internal/relational/rowstruct",
         "//internal/relational/session",

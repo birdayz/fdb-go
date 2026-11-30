@@ -5,6 +5,7 @@ package planner
 // literals bound to that tree for one statement never leak into the next.
 
 import (
+	"context"
 	"database/sql/driver"
 	"fmt"
 	"strconv"
@@ -19,6 +20,7 @@ import (
 	"fdb.dev/internal/relational/parser"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/expr"
+	"fdb.dev/internal/relational/session"
 	"fdb.dev/internal/unicode15"
 	"fdb.dev/pkg/recordlayer"
 )
@@ -59,6 +61,80 @@ func TestParseCacheReusesTreeAndBindingProgram(t *testing.T) {
 		if p != program {
 			t.Fatal("a repeated statement compiled its binding walk again")
 		}
+	}
+}
+
+// A statement planned through the connection (Generator.Plan) is parsed into
+// the connection's parse cache, and its binding walk is compiled once into the
+// cached statement's programs: a repeated statement with other arguments binds
+// through the same program, and a literal-only variant is a separate entry.
+func TestPlanFillsTheConnectionsParseCacheAndReusesBindingPrograms(t *testing.T) {
+	t.Parallel()
+	tmpl, err := buildSchemaTemplateFromDDL(ordersSchema)
+	if err != nil {
+		t.Fatalf("schema DDL: %v", err)
+	}
+	conn := &stubConn{
+		sess:                     &session.Session{Schema: "s"},
+		md:                       tmpl.Underlying(),
+		offlineAllIndexes:        true, // plan for real without a database
+		planCache:                NewPlanCache(256),
+		slowQueryThresholdMicros: defaultSlowQueryThresholdMicros(),
+	}
+	g := newStubGenerator(conn)
+	ctx := context.Background()
+	plan := func(sql string, args ...any) {
+		t.Helper()
+		named := make([]driver.NamedValue, len(args))
+		for i, a := range args {
+			named[i] = driver.NamedValue{Ordinal: i + 1, Value: a}
+		}
+		g.SetArgs(named)
+		if _, err := g.Plan(ctx, sql); err != nil {
+			t.Fatalf("%s %v: %v", sql, args, err)
+		}
+		// The connection releases a statement's bindings when it ends.
+		for _, release := range conn.releaseParams {
+			release()
+		}
+		conn.releaseParams = nil
+	}
+
+	const byID = "SELECT amount FROM orders WHERE id = ?"
+	plan(byID, int64(1))
+	first, ok := conn.parses.trees[byID]
+	if !ok {
+		t.Fatal("a planned statement was not cached in the connection's parse cache")
+	}
+	if len(first.programs.m) != 1 {
+		t.Fatalf("statement keeps %d binding programs after one plan, want 1", len(first.programs.m))
+	}
+	var program *bindingProgram
+	for _, p := range first.programs.m {
+		program = p
+	}
+
+	for _, id := range []int64{2, 3, 2} {
+		plan(byID, id)
+	}
+	if again := conn.parses.trees[byID]; again != first {
+		t.Fatal("a repeated statement was parsed again")
+	}
+	if len(first.programs.m) != 1 {
+		t.Fatalf("statement keeps %d binding programs after repeats, want 1", len(first.programs.m))
+	}
+	for _, p := range first.programs.m {
+		if p != program {
+			t.Fatal("a repeated statement compiled its binding walk again")
+		}
+	}
+
+	plan("SELECT amount FROM orders WHERE id = 5")
+	if other := conn.parses.trees["SELECT amount FROM orders WHERE id = 5"]; other == nil || other == first {
+		t.Fatal("a statement with another text shares the first statement's cache entry")
+	}
+	if len(conn.parses.trees) != 2 {
+		t.Fatalf("parse cache holds %d statements, want 2", len(conn.parses.trees))
 	}
 }
 
