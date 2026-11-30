@@ -146,7 +146,7 @@ type TxConfig struct {
 	// DebugID sets the debug transaction identifier when non-empty.
 	DebugID string
 
-	// LogTransaction enables server-side transaction logging when true.
+	// LogTransaction enables client-side transaction trace logging when true (requires DebugID).
 	LogTransaction bool
 }
 

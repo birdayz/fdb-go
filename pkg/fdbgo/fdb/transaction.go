@@ -235,6 +235,7 @@ func (tr Transaction) SetVersionstampedValue(key KeyConvertible, param []byte) {
 
 // Atomic mutation methods — named to match Apple's API.
 
+// Add performs an atomic little-endian addition of param to key.
 func (tr Transaction) Add(key KeyConvertible, param []byte) {
 	tr.t.inner.Atomic(client.MutAddValue, key.FDBKey(), param)
 }
@@ -245,68 +246,84 @@ func (tr Transaction) AddBytes(key, param []byte) {
 	tr.t.inner.Atomic(client.MutAddValue, key, param)
 }
 
+// And performs an atomic bitwise AND of param with key.
 func (tr Transaction) And(key KeyConvertible, param []byte) {
 	// C++ ReadYourWritesTransaction::atomicOp upgrades And → AndV2 for API >= 510.
 	tr.t.inner.Atomic(client.MutAndV2, key.FDBKey(), param)
 }
 
+// BitAnd performs an atomic bitwise AND of param with key.
 func (tr Transaction) BitAnd(key KeyConvertible, param []byte) {
 	tr.t.inner.Atomic(client.MutAndV2, key.FDBKey(), param)
 }
 
+// Or performs an atomic bitwise OR of param with key.
 func (tr Transaction) Or(key KeyConvertible, param []byte) {
 	tr.t.inner.Atomic(client.MutOr, key.FDBKey(), param)
 }
 
+// BitOr performs an atomic bitwise OR of param with key.
 func (tr Transaction) BitOr(key KeyConvertible, param []byte) {
 	tr.t.inner.Atomic(client.MutOr, key.FDBKey(), param)
 }
 
+// Xor performs an atomic bitwise XOR of param with key.
 func (tr Transaction) Xor(key KeyConvertible, param []byte) {
 	tr.t.inner.Atomic(client.MutXor, key.FDBKey(), param)
 }
 
+// BitXor performs an atomic bitwise XOR of param with key.
 func (tr Transaction) BitXor(key KeyConvertible, param []byte) {
 	tr.t.inner.Atomic(client.MutXor, key.FDBKey(), param)
 }
 
+// Max atomically sets key to the little-endian unsigned maximum of its current value and param.
 func (tr Transaction) Max(key KeyConvertible, param []byte) {
 	tr.t.inner.Atomic(client.MutMax, key.FDBKey(), param)
 }
 
+// Min atomically sets key to the little-endian unsigned minimum of its current value and param.
 func (tr Transaction) Min(key KeyConvertible, param []byte) {
 	// C++ ReadYourWritesTransaction::atomicOp upgrades Min → MinV2 for API >= 510.
 	tr.t.inner.Atomic(client.MutMinV2, key.FDBKey(), param)
 }
 
+// MaxBytes performs an atomic Max using raw byte slices, avoiding KeyConvertible boxing.
 func (tr Transaction) MaxBytes(key, param []byte) {
 	tr.t.inner.Atomic(client.MutMax, key, param)
 }
 
+// MinBytes performs an atomic Min using raw byte slices, avoiding KeyConvertible boxing.
 func (tr Transaction) MinBytes(key, param []byte) {
 	tr.t.inner.Atomic(client.MutMinV2, key, param)
 }
 
+// ByteMax atomically sets key to the lexicographic maximum of its current value and param.
 func (tr Transaction) ByteMax(key KeyConvertible, param []byte) {
 	tr.t.inner.Atomic(client.MutByteMax, key.FDBKey(), param)
 }
 
+// ByteMin atomically sets key to the lexicographic minimum of its current value and param.
 func (tr Transaction) ByteMin(key KeyConvertible, param []byte) {
 	tr.t.inner.Atomic(client.MutByteMin, key.FDBKey(), param)
 }
 
+// AppendIfFits atomically appends param to key if the combined value fits within the value size limit.
 func (tr Transaction) AppendIfFits(key KeyConvertible, param []byte) {
 	tr.t.inner.Atomic(client.MutAppendIfFits, key.FDBKey(), param)
 }
 
+// AppendIfFitsBytes performs an atomic AppendIfFits using raw byte slices, avoiding KeyConvertible boxing.
 func (tr Transaction) AppendIfFitsBytes(key, param []byte) {
 	tr.t.inner.Atomic(client.MutAppendIfFits, key, param)
 }
 
+// CompareAndClear atomically clears key if its current value equals param.
 func (tr Transaction) CompareAndClear(key KeyConvertible, param []byte) {
 	tr.t.inner.Atomic(client.MutCompareAndClear, key.FDBKey(), param)
 }
 
+// CompareAndClearBytes performs an atomic CompareAndClear using raw byte slices, avoiding KeyConvertible boxing.
 func (tr Transaction) CompareAndClearBytes(key, param []byte) {
 	tr.t.inner.Atomic(client.MutCompareAndClear, key, param)
 }
@@ -368,6 +385,7 @@ func (tr Transaction) AddReadConflictRange(er ExactRange) error {
 	return convertError(tr.t.inner.AddReadConflictRange(begin.FDBKey(), end.FDBKey()))
 }
 
+// AddReadConflictRangeBytes adds a read conflict range [begin, end) using raw byte slices.
 func (tr Transaction) AddReadConflictRangeBytes(begin, end []byte) error {
 	return convertError(tr.t.inner.AddReadConflictRange(begin, end))
 }
@@ -379,6 +397,7 @@ func (tr Transaction) AddReadConflictKey(key KeyConvertible) error {
 	return nil
 }
 
+// AddReadConflictKeyBytes adds a read conflict on a single key using a raw byte slice.
 func (tr Transaction) AddReadConflictKeyBytes(key []byte) error {
 	tr.t.inner.AddReadConflictKey(key)
 	return nil
@@ -392,6 +411,7 @@ func (tr Transaction) AddWriteConflictRange(er ExactRange) error {
 	return convertError(tr.t.inner.AddWriteConflictRange(begin.FDBKey(), end.FDBKey()))
 }
 
+// AddWriteConflictRangeBytes adds a write conflict range [begin, end) using raw byte slices.
 func (tr Transaction) AddWriteConflictRangeBytes(begin, end []byte) error {
 	return convertError(tr.t.inner.AddWriteConflictRange(begin, end))
 }
@@ -402,6 +422,7 @@ func (tr Transaction) AddWriteConflictKey(key KeyConvertible) error {
 	return nil
 }
 
+// AddWriteConflictKeyBytes adds a write conflict on a single key using a raw byte slice.
 func (tr Transaction) AddWriteConflictKeyBytes(key []byte) error {
 	tr.t.inner.AddWriteConflictKey(key)
 	return nil

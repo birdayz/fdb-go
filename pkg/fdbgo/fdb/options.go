@@ -11,57 +11,109 @@ import "fdb.dev/internal/fdbgo/client"
 // precisely so the cgo backend can faithfully forward even those the pure-Go
 // client ignores (e.g. SetServerRequestTracing, SetReadAheadDisable).
 type TransactionOptions interface {
+	// SetTimeout sets the transaction timeout in milliseconds (0 disables timeouts).
 	SetTimeout(milliseconds int64) error
+	// SetRetryLimit sets the maximum number of transaction retries (-1 allows unlimited retries).
 	SetRetryLimit(retries int64) error
+	// SetPriorityBatch requests batch scheduling priority for this transaction.
 	SetPriorityBatch() error
+	// SetPrioritySystemImmediate requests system-immediate scheduling priority for this transaction.
 	SetPrioritySystemImmediate() error
+	// SetDebugTransactionIdentifier associates a debug identifier with this transaction for logging.
 	SetDebugTransactionIdentifier(id string) error
+	// SetNextWriteNoWriteConflictRange omits the write conflict range for the next write mutation.
 	SetNextWriteNoWriteConflictRange() error
+	// SetCausalReadRisky allows reading a slightly stale version that may miss recent commits.
 	SetCausalReadRisky() error
+	// SetReadYourWritesDisable disables read-your-writes buffering on this transaction.
 	SetReadYourWritesDisable() error
+	// EnsureMutationCapacity pre-allocates mutation buffer capacity for n mutations.
 	EnsureMutationCapacity(n int)
+	// SetWriteConflictsDisabled disables write conflict range generation for this transaction.
 	SetWriteConflictsDisabled()
+	// SetAccessSystemKeys grants read and write access to the \xff system keyspace.
 	SetAccessSystemKeys() error
+	// SetReadSystemKeys grants read-only access to the \xff system keyspace.
 	SetReadSystemKeys() error
+	// SetLockAware allows the transaction to read and commit against a locked database.
 	SetLockAware() error
+	// SetReadLockAware allows reads against a locked database while keeping writes disallowed unless SetLockAware is also set.
 	SetReadLockAware() error
+	// SetLogTransaction enables client-side trace logging for this transaction (requires SetDebugTransactionIdentifier; no-op in pure Go).
 	SetLogTransaction() error
+	// SetTransactionLoggingEnable (deprecated) enables client-side trace logging under id (no-op in pure Go).
 	SetTransactionLoggingEnable(id string) error
+	// SetSizeLimit sets the maximum transaction size limit in bytes.
 	SetSizeLimit(limit int64) error
+	// SetMaxRetryDelay sets the maximum backoff delay in milliseconds between retries.
 	SetMaxRetryDelay(ms int64) error
+	// SetSnapshotRywEnable increments the snapshot read-your-writes enable counter.
 	SetSnapshotRywEnable() error
+	// SetSnapshotRywDisable decrements the snapshot read-your-writes enable counter.
 	SetSnapshotRywDisable() error
+	// SetUseGrvCache opts in to serving the read version from the database GRV cache.
 	SetUseGrvCache() error
+	// SetSkipGrvCache requests bypassing the database GRV cache when obtaining a read version (honored in pure Go; ignored by the libfdb_c backend).
 	SetSkipGrvCache() error
+	// SetAutoThrottleTag adds a tag eligible for ratekeeper auto-throttling.
 	SetAutoThrottleTag(tag string) error
+	// SetTag attaches a transaction tag for throttling and observability.
 	SetTag(tag string) error
+	// SetReportConflictingKeys records conflicting read ranges under \xff\xff/transaction/conflicting_keys/ after not_committed.
 	SetReportConflictingKeys() error
+	// SetSpecialKeySpaceRelaxed allows special-key-space range reads to span modules or match none.
 	SetSpecialKeySpaceRelaxed() error
+	// SetSpecialKeySpaceEnableWrites enables writes to the \xff\xff special key space (returns *UnsupportedOptionError in pure Go).
 	SetSpecialKeySpaceEnableWrites() error
+	// SetRawAccess bypasses tenant scoping so the transaction accesses the raw keyspace (returns *UnsupportedOptionError in pure Go).
 	SetRawAccess() error
+	// SetBypassUnreadable allows reads to bypass unreadable key ranges.
 	SetBypassUnreadable() error
+	// SetAutomaticIdempotency enables automatic generation of idempotency IDs for commits (returns *UnsupportedOptionError in pure Go).
 	SetAutomaticIdempotency() error
+	// SetDebugRetryLogging enables retry logging under the given logger name.
 	SetDebugRetryLogging(loggerName string) error
+	// SetIncludePortInAddress includes port numbers in locality addresses returned for this transaction.
 	SetIncludePortInAddress() error
+	// SetCausalReadDisable is reserved upstream (not yet implemented) and is a no-op in pure Go.
 	SetCausalReadDisable() error
+	// SetCausalWriteRisky allows a non-self-conflicting transaction to be committed a second time after a successful commit, in the event of a fault (no-op in pure Go).
 	SetCausalWriteRisky() error
+	// SetDurabilityRisky sets the deprecated durability-risky transaction option.
 	SetDurabilityRisky() error
+	// SetDurabilityDatacenter is reserved upstream (not yet implemented) and is a no-op in pure Go.
 	SetDurabilityDatacenter() error
+	// SetDurabilityDevNullIsWebScale sets the deprecated dev-null durability transaction option.
 	SetDurabilityDevNullIsWebScale() error
+	// SetTransactionLoggingMaxFieldLength sets the maximum field length recorded in transaction logs.
 	SetTransactionLoggingMaxFieldLength(maxFieldLength int64) error
+	// SetServerRequestTracing enables per-request server tracing for this transaction.
 	SetServerRequestTracing() error
+	// SetUsedDuringCommitProtectionDisable disables client used-during-commit detection.
 	SetUsedDuringCommitProtectionDisable() error
+	// SetReadAheadDisable disables read-ahead prefetching for range reads.
 	SetReadAheadDisable() error
+	// SetReadPriorityHigh sets storage read priority to high.
 	SetReadPriorityHigh() error
+	// SetReadPriorityLow sets storage read priority to low.
 	SetReadPriorityLow() error
+	// SetReadPriorityNormal sets storage read priority to normal.
 	SetReadPriorityNormal() error
+	// SetReadServerSideCacheEnable enables server-side caching of read results.
 	SetReadServerSideCacheEnable() error
+	// SetReadServerSideCacheDisable disables server-side caching of read results.
 	SetReadServerSideCacheDisable() error
+	// SetUseProvisionalProxies allows the transaction to use provisional proxies during recovery.
 	SetUseProvisionalProxies() error
+	// SetBypassStorageQuota allows the commit to bypass storage server quota limits (returns *UnsupportedOptionError in pure Go).
 	SetBypassStorageQuota() error
+	// SetInitializeNewDatabase configures the transaction for initializing a new database.
 	SetInitializeNewDatabase() error
+	// SetAuthorizationToken attaches an authorization token to the transaction (returns *UnsupportedOptionError in pure Go).
 	SetAuthorizationToken(token string) error
+	// SetSpanParent links this transaction's trace span to the serialized parent SpanContext.
 	SetSpanParent(parent []byte) error
+	// SetExpensiveClearCostEstimationEnable enables cost estimation for large clear ranges.
 	SetExpensiveClearCostEstimationEnable() error
 }
 
@@ -78,6 +130,7 @@ type TransactionOptions interface {
 // to FDB invalid_option (2007).
 type UnsupportedOptionError struct{ Option string }
 
+// Error describes the unsupported transaction option and why it is rejected.
 func (e *UnsupportedOptionError) Error() string {
 	return "fdbgo: transaction option " + e.Option + " is not supported by the pure-Go client " +
 		"(silently ignoring it would change security/access semantics; use the libfdb_c backend if you need it)"
@@ -94,6 +147,7 @@ func (e *UnsupportedOptionError) FDBCode() int { return 2007 }
 // pure-Go client; it is just invalid in this context.
 type TenantOptionError struct{ Option string }
 
+// Error describes why the option is invalid on a tenant-scoped transaction.
 func (e *TenantOptionError) Error() string {
 	return "fdbgo: transaction option " + e.Option + " is not valid on a tenant transaction (invalid_option)"
 }
@@ -429,6 +483,7 @@ type DatabaseOptions struct {
 	db *internalDB
 }
 
+// SetLocationCacheSize sets the maximum number of entries in the location cache. Accepted as a no-op in the pure-Go client.
 func (o DatabaseOptions) SetLocationCacheSize(_ int64) error { return nil }
 
 // SetMaxWatches caps the number of concurrently-outstanding watches for this Database; a new watch
@@ -443,8 +498,14 @@ func (o DatabaseOptions) SetMaxWatches(n int64) error {
 	}
 	return nil
 }
+
+// SetDatacenterId sets the client's datacenter locality identifier. Accepted as a no-op in the pure-Go client.
 func (o DatabaseOptions) SetDatacenterId(_ string) error { return nil }
-func (o DatabaseOptions) SetMachineId(_ string) error    { return nil }
+
+// SetMachineId sets the client's machine locality identifier. Accepted as a no-op in the pure-Go client.
+func (o DatabaseOptions) SetMachineId(_ string) error { return nil }
+
+// SetSnapshotRywEnable decrements the database-level snapshot read-your-writes disable counter so snapshot RYW is enabled by default when the net counter is non-positive.
 func (o DatabaseOptions) SetSnapshotRywEnable() error {
 	if o.db != nil {
 		o.db.mutateDefaults(func(d *txDefaults) { d.snapshotRywDisableNet-- })
@@ -462,6 +523,7 @@ func (o DatabaseOptions) SetSnapshotRywDisable() error {
 	return nil
 }
 
+// SetReadSystemKeys configures newly created transactions on this database to allow reading keys in the \xff system keyspace by default.
 func (o DatabaseOptions) SetReadSystemKeys() error {
 	if o.db != nil {
 		o.db.mutateDefaults(func(d *txDefaults) { d.readSystemKeys = true })
@@ -469,6 +531,7 @@ func (o DatabaseOptions) SetReadSystemKeys() error {
 	return nil
 }
 
+// SetTransactionTimeout sets the default timeout in milliseconds applied to newly created transactions (0 disables timeouts).
 func (o DatabaseOptions) SetTransactionTimeout(ms int64) error {
 	if o.db != nil {
 		o.db.mutateDefaults(func(d *txDefaults) { d.timeout = ms })
@@ -476,6 +539,7 @@ func (o DatabaseOptions) SetTransactionTimeout(ms int64) error {
 	return nil
 }
 
+// SetTransactionRetryLimit sets the default maximum retry count applied to newly created transactions (-1 allows unlimited retries).
 func (o DatabaseOptions) SetTransactionRetryLimit(retries int64) error {
 	if o.db != nil {
 		o.db.mutateDefaults(func(d *txDefaults) { d.retryLimit, d.hasRetryLimit = retries, true })
@@ -483,6 +547,7 @@ func (o DatabaseOptions) SetTransactionRetryLimit(retries int64) error {
 	return nil
 }
 
+// SetTransactionMaxRetryDelay sets the default maximum backoff delay in milliseconds between retries for newly created transactions.
 func (o DatabaseOptions) SetTransactionMaxRetryDelay(ms int64) error {
 	if o.db != nil {
 		o.db.mutateDefaults(func(d *txDefaults) { d.maxRetryDelay = ms })
@@ -490,6 +555,7 @@ func (o DatabaseOptions) SetTransactionMaxRetryDelay(ms int64) error {
 	return nil
 }
 
+// SetTransactionSizeLimit sets the default transaction size limit in bytes applied to newly created transactions.
 func (o DatabaseOptions) SetTransactionSizeLimit(bytes int64) error {
 	if o.db != nil {
 		o.db.mutateDefaults(func(d *txDefaults) { d.sizeLimit = bytes })
@@ -507,6 +573,8 @@ func (o DatabaseOptions) SetTransactionCausalReadRisky() error {
 	}
 	return nil
 }
+
+// SetTransactionLoggingMaxFieldLength sets the default maximum field length for transaction logging. Accepted as a no-op in the pure-Go client.
 func (o DatabaseOptions) SetTransactionLoggingMaxFieldLength(_ int64) error { return nil }
 
 // SetTransactionReportConflictingKeys sets TRANSACTION_REPORT_CONFLICTING_KEYS: every new
@@ -533,7 +601,15 @@ func (o DatabaseOptions) SetTransactionBypassUnreadable() error {
 	}
 	return nil
 }
-func (o DatabaseOptions) SetTransactionIncludePortInAddress() error              { return nil }
+
+// SetTransactionIncludePortInAddress configures new transactions to include port numbers in locality addresses. Accepted as a no-op in the pure-Go client.
+func (o DatabaseOptions) SetTransactionIncludePortInAddress() error { return nil }
+
+// SetTransactionUsedDuringCommitProtectionDisable disables used-during-commit protection on new transactions. Accepted as a no-op in the pure-Go client.
 func (o DatabaseOptions) SetTransactionUsedDuringCommitProtectionDisable() error { return nil }
-func (o DatabaseOptions) SetUseConfigDatabase() error                            { return nil }
-func (o DatabaseOptions) SetTestCausalReadRisky(_ int64) error                   { return nil }
+
+// SetUseConfigDatabase enables use of the configuration database. Accepted as a no-op in the pure-Go client.
+func (o DatabaseOptions) SetUseConfigDatabase() error { return nil }
+
+// SetTestCausalReadRisky configures a test-only causal-read-risky probability. Accepted as a no-op in the pure-Go client.
+func (o DatabaseOptions) SetTestCausalReadRisky(_ int64) error { return nil }

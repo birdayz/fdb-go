@@ -40,18 +40,21 @@ func LastLessThan(key KeyConvertible) KeySelector {
 
 // Selectable can be converted to a FoundationDB KeySelector.
 type Selectable interface {
+	// FDBKeySelector returns the FoundationDB key selector representation.
 	FDBKeySelector() KeySelector
 }
 
 // Range describes all keys between a begin (inclusive) and end (exclusive)
 // key selector.
 type Range interface {
+	// FDBRangeKeySelectors returns the begin and end key selectors defining the range.
 	FDBRangeKeySelectors() (begin, end Selectable)
 }
 
 // ExactRange describes all keys between a begin (inclusive) and end
 // (exclusive) key. Any ExactRange also implements Range.
 type ExactRange interface {
+	// FDBRangeKeys returns the inclusive begin and exclusive end keys defining the range.
 	FDBRangeKeys() (begin, end KeyConvertible)
 	Range
 }
