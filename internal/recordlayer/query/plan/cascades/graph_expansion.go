@@ -125,8 +125,31 @@ func (g *GraphExpansion) GetPlaceholders() []*predicates.Placeholder { return g.
 // the original quantifiers, deduplicated placeholders, and a result
 // value built from the columns.
 func (g *GraphExpansion) Seal() *SealedGraphExpansion {
-	resultColumns := g.resultColumns
+	resultColumns := deduplicateResultColumns(g.resultColumns)
+	resultValue := buildSealedResultValue(resultColumns)
 
+	if len(g.placeholders) == 0 {
+		return &SealedGraphExpansion{
+			resultColumns: resultColumns,
+			predicates:    g.predicates,
+			quantifiers:   g.quantifiers,
+			placeholders:  []*predicates.Placeholder{},
+			resultValue:   resultValue,
+		}
+	}
+
+	resultPlaceholders, resultPredicates := deduplicateSealedPlaceholders(g.placeholders, g.predicates)
+
+	return &SealedGraphExpansion{
+		resultColumns: resultColumns,
+		predicates:    resultPredicates,
+		quantifiers:   g.quantifiers,
+		placeholders:  resultPlaceholders,
+		resultValue:   resultValue,
+	}
+}
+
+func deduplicateResultColumns(resultColumns []GraphExpansionColumn) []GraphExpansionColumn {
 	// --- Deduplicate columns with duplicate field names ---------------
 	// If multiple columns share the same non-empty name, all of those
 	// become unnamed (same as Java's seal logic).
@@ -142,59 +165,57 @@ func (g *GraphExpansion) Seal() *SealedGraphExpansion {
 			duplicateNames[name] = struct{}{}
 		}
 	}
-	if len(duplicateNames) > 0 {
-		normalized := make([]GraphExpansionColumn, len(resultColumns))
-		for i, col := range resultColumns {
-			if _, dup := duplicateNames[col.Name]; dup {
-				normalized[i] = GraphExpansionColumn{Name: "", Value: col.Value}
-			} else {
-				normalized[i] = col
-			}
-		}
-		resultColumns = normalized
+	if len(duplicateNames) == 0 {
+		return resultColumns
 	}
+	normalized := make([]GraphExpansionColumn, len(resultColumns))
+	for i, col := range resultColumns {
+		if _, dup := duplicateNames[col.Name]; dup {
+			normalized[i] = GraphExpansionColumn{Name: "", Value: col.Value}
+		} else {
+			normalized[i] = col
+		}
+	}
+	return normalized
+}
 
+func buildSealedResultValue(resultColumns []GraphExpansionColumn) values.Value {
 	// --- Build result value from columns -----------------------------
-	var resultValue values.Value
-	if len(resultColumns) > 0 {
-		fields := make([]values.RecordConstructorField, len(resultColumns))
-		anonCounter := 0
-		usedNames := make(map[string]struct{}, len(resultColumns))
-		for i, col := range resultColumns {
-			name := col.Name
-			if name == "" {
-				// Generate a unique anonymous field name to avoid
-				// duplicate-key panics in NewRecordConstructorValue.
-				// Mirrors Java's Field.unnamedOf which uses
-				// Optional.empty() — Go's string-keyed
-				// RecordConstructorField needs a distinct string.
-				for {
-					name = fmt.Sprintf("_%d", anonCounter)
-					anonCounter++
-					if _, exists := usedNames[name]; !exists {
-						break
-					}
+	if len(resultColumns) == 0 {
+		return nil
+	}
+	fields := make([]values.RecordConstructorField, len(resultColumns))
+	anonCounter := 0
+	usedNames := make(map[string]struct{}, len(resultColumns))
+	for i, col := range resultColumns {
+		name := col.Name
+		if name == "" {
+			// Generate a unique anonymous field name to avoid
+			// duplicate-key panics in NewRecordConstructorValue.
+			// Mirrors Java's Field.unnamedOf which uses
+			// Optional.empty() — Go's string-keyed
+			// RecordConstructorField needs a distinct string.
+			for {
+				name = fmt.Sprintf("_%d", anonCounter)
+				anonCounter++
+				if _, exists := usedNames[name]; !exists {
+					break
 				}
 			}
-			usedNames[name] = struct{}{}
-			fields[i] = values.RecordConstructorField{
-				Name:  name,
-				Value: col.Value,
-			}
 		}
-		resultValue = values.NewRecordConstructorValue(fields...)
-	}
-
-	if len(g.placeholders) == 0 {
-		return &SealedGraphExpansion{
-			resultColumns: resultColumns,
-			predicates:    g.predicates,
-			quantifiers:   g.quantifiers,
-			placeholders:  []*predicates.Placeholder{},
-			resultValue:   resultValue,
+		usedNames[name] = struct{}{}
+		fields[i] = values.RecordConstructorField{
+			Name:  name,
+			Value: col.Value,
 		}
 	}
+	return values.NewRecordConstructorValue(fields...)
+}
 
+func deduplicateSealedPlaceholders(
+	placeholders []*predicates.Placeholder,
+	preds []predicates.QueryPredicate,
+) ([]*predicates.Placeholder, []predicates.QueryPredicate) {
 	// --- Placeholder deduplication -----------------------------------
 
 	// Step 1: Deduplicate by ParameterAlias. Placeholders with the same
@@ -210,7 +231,7 @@ func (g *GraphExpansion) Seal() *SealedGraphExpansion {
 	}
 	byAlias := make(map[values.CorrelationIdentifier]*aliasEntry)
 	var uniquePlaceholders []*predicates.Placeholder
-	for _, ph := range g.placeholders {
+	for _, ph := range placeholders {
 		if existing, ok := byAlias[ph.ParameterAlias]; ok {
 			// Keep existing; merge is a no-op for empty ranges.
 			_ = existing
@@ -242,7 +263,7 @@ func (g *GraphExpansion) Seal() *SealedGraphExpansion {
 	}
 
 	var resultPredicates []predicates.QueryPredicate
-	for _, pred := range g.predicates {
+	for _, pred := range preds {
 		ph, isPh := pred.(*predicates.Placeholder)
 		if !isPh {
 			resultPredicates = append(resultPredicates, pred)
@@ -269,13 +290,7 @@ func (g *GraphExpansion) Seal() *SealedGraphExpansion {
 		localPlaceholderPairs = remaining
 	}
 
-	return &SealedGraphExpansion{
-		resultColumns: resultColumns,
-		predicates:    resultPredicates,
-		quantifiers:   g.quantifiers,
-		placeholders:  resultPlaceholders,
-		resultValue:   resultValue,
-	}
+	return resultPlaceholders, resultPredicates
 }
 
 // semanticValueEquals compares two Values structurally,

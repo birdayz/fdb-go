@@ -50,6 +50,13 @@ func NewDecorrelateValuesRule() *DecorrelateValuesRule {
 
 func (r *DecorrelateValuesRule) Matcher() matching.BindingMatcher { return r.matcher }
 
+type valuesBoxInfo struct {
+	idx              int
+	alias            values.CorrelationIdentifier
+	resultValue      values.Value
+	quantifierToPush expressions.Quantifier
+}
+
 func (r *DecorrelateValuesRule) OnMatch(call *ExpressionRuleCall) {
 	sel := matching.Get[*expressions.SelectExpression](call.Bindings, r.matcher)
 	// Java matches exploratory expressions only; a final is SelectMergeRule's.
@@ -61,13 +68,75 @@ func (r *DecorrelateValuesRule) OnMatch(call *ExpressionRuleCall) {
 		return
 	}
 
-	// Identify values box quantifiers and build per-alias maps.
-	type valuesBoxInfo struct {
-		idx              int
-		alias            values.CorrelationIdentifier
-		resultValue      values.Value
-		quantifierToPush expressions.Quantifier
+	valuesBoxes := collectValuesBoxes(quantifiers)
+	if len(valuesBoxes) == 0 {
+		return
 	}
+
+	// Quantifiers to push down, in quantifier order as Java's ImmutableMap keeps them.
+	tmBuilder := NewTranslationMapBuilder()
+	valuesBoxIdxSet := map[int]bool{}
+	qunsToPushDown := make([]expressions.Quantifier, 0, len(valuesBoxes))
+
+	for _, vb := range valuesBoxes {
+		valuesBoxIdxSet[vb.idx] = true
+		capturedResult := vb.resultValue
+		tmBuilder.When(vb.alias).Then(func(_ values.CorrelationIdentifier, _ values.LeafValue) values.Value {
+			return capturedResult
+		})
+		qunsToPushDown = append(qunsToPushDown, vb.quantifierToPush)
+	}
+	tm := tmBuilder.Build()
+
+	// Translate result value and predicates. A failed translation abandons the
+	// whole inlining: this rule rewrites a Select in place, so a half-translated
+	// program would be published as that Select's own.
+	newResultValue := sel.GetResultValue()
+	if newResultValue != nil {
+		translatedResult, ok := translateValueCorrelations(newResultValue, tm)
+		if !ok {
+			return
+		}
+		newResultValue = translatedResult
+	}
+	newPredicates := make([]predicates.QueryPredicate, len(sel.GetPredicates()))
+	for i, p := range sel.GetPredicates() {
+		translated, ok := translatePredicateCorrelations(p, tm)
+		if !ok {
+			return
+		}
+		newPredicates[i] = translated
+	}
+
+	newQuantifiers, ok := rebuildDecorrelatedQuantifiers(call, quantifiers, valuesBoxes, valuesBoxIdxSet, qunsToPushDown, tm)
+	if !ok {
+		return
+	}
+
+	// Preserve source aliases, dropping entries for removed values boxes.
+	oldAliases := sel.GetSourceAliases()
+	var newAliases []string
+	if len(oldAliases) > 0 {
+		for i := range quantifiers {
+			if valuesBoxIdxSet[i] {
+				continue
+			}
+			if i < len(oldAliases) {
+				newAliases = append(newAliases, oldAliases[i])
+			}
+		}
+	}
+
+	merged, err := expressions.NewSelectExpressionWithJoinType(newResultValue, newQuantifiers, newPredicates, newAliases, sel.GetJoinType())
+	if err != nil {
+		call.Fail(err)
+		return
+	}
+	call.Yield(merged)
+}
+
+func collectValuesBoxes(quantifiers []expressions.Quantifier) []valuesBoxInfo {
+	// Identify values box quantifiers and build per-alias maps.
 	var valuesBoxes []valuesBoxInfo
 
 	for i, q := range quantifiers {
@@ -125,45 +194,17 @@ func (r *DecorrelateValuesRule) OnMatch(call *ExpressionRuleCall) {
 		}
 	}
 
-	if len(valuesBoxes) == 0 {
-		return
-	}
+	return valuesBoxes
+}
 
-	// Quantifiers to push down, in quantifier order as Java's ImmutableMap keeps them.
-	tmBuilder := NewTranslationMapBuilder()
-	valuesBoxIdxSet := map[int]bool{}
-	qunsToPushDown := make([]expressions.Quantifier, 0, len(valuesBoxes))
-
-	for _, vb := range valuesBoxes {
-		valuesBoxIdxSet[vb.idx] = true
-		capturedResult := vb.resultValue
-		tmBuilder.When(vb.alias).Then(func(_ values.CorrelationIdentifier, _ values.LeafValue) values.Value {
-			return capturedResult
-		})
-		qunsToPushDown = append(qunsToPushDown, vb.quantifierToPush)
-	}
-	tm := tmBuilder.Build()
-
-	// Translate result value and predicates. A failed translation abandons the
-	// whole inlining: this rule rewrites a Select in place, so a half-translated
-	// program would be published as that Select's own.
-	newResultValue := sel.GetResultValue()
-	if newResultValue != nil {
-		translatedResult, ok := translateValueCorrelations(newResultValue, tm)
-		if !ok {
-			return
-		}
-		newResultValue = translatedResult
-	}
-	newPredicates := make([]predicates.QueryPredicate, len(sel.GetPredicates()))
-	for i, p := range sel.GetPredicates() {
-		translated, ok := translatePredicateCorrelations(p, tm)
-		if !ok {
-			return
-		}
-		newPredicates[i] = translated
-	}
-
+func rebuildDecorrelatedQuantifiers(
+	call *ExpressionRuleCall,
+	quantifiers []expressions.Quantifier,
+	valuesBoxes []valuesBoxInfo,
+	valuesBoxIdxSet map[int]bool,
+	qunsToPushDown []expressions.Quantifier,
+	tm TranslationMap,
+) ([]expressions.Quantifier, bool) {
 	// Push values boxes into child quantifiers and build the new
 	// quantifier list.
 	pushDownAliasSet := pushedAliasSet(qunsToPushDown)
@@ -181,7 +222,7 @@ func (r *DecorrelateValuesRule) OnMatch(call *ExpressionRuleCall) {
 		)
 		if err != nil {
 			call.Fail(err)
-			return
+			return nil, false
 		}
 		rangeRef := call.MemoizeExpression(rangeOneExpr)
 		rangeQ := expressions.ForEachQuantifier(rangeRef)
@@ -209,7 +250,7 @@ func (r *DecorrelateValuesRule) OnMatch(call *ExpressionRuleCall) {
 				pushed, err := pushValuesIntoExpression(member, qunsToPushDown, tm, call)
 				if err != nil {
 					call.Fail(err)
-					return
+					return nil, false
 				}
 				newMembers = append(newMembers, pushed)
 				anyChanged = true
@@ -224,26 +265,7 @@ func (r *DecorrelateValuesRule) OnMatch(call *ExpressionRuleCall) {
 		}
 	}
 
-	// Preserve source aliases, dropping entries for removed values boxes.
-	oldAliases := sel.GetSourceAliases()
-	var newAliases []string
-	if len(oldAliases) > 0 {
-		for i := range quantifiers {
-			if valuesBoxIdxSet[i] {
-				continue
-			}
-			if i < len(oldAliases) {
-				newAliases = append(newAliases, oldAliases[i])
-			}
-		}
-	}
-
-	merged, err := expressions.NewSelectExpressionWithJoinType(newResultValue, newQuantifiers, newPredicates, newAliases, sel.GetJoinType())
-	if err != nil {
-		call.Fail(err)
-		return
-	}
-	call.Yield(merged)
+	return newQuantifiers, true
 }
 
 func pushedAliasSet(qs []expressions.Quantifier) map[values.CorrelationIdentifier]struct{} {
@@ -524,78 +546,23 @@ func translatePredicateCorrelations(p predicates.QueryPredicate, tm TranslationM
 	if p == nil {
 		return nil, true
 	}
+	if translated, ok, handled := translateValueBearingPredicateCorrelations(p, tm); handled {
+		return translated, ok
+	}
 	switch pred := p.(type) {
-	case *predicates.PredicateWithValueAndRanges:
-		translated, err := predicates.TransformEmbeddedValuesChecked(p, func(v values.Value) (values.Value, error) {
-			result, ok := translateValueCorrelations(v, tm)
-			if !ok {
-				return nil, &values.ResolutionError{
-					ErrorCode: values.RewriteInvalidCallbackOutput,
-					Path:      "predicate.range.value",
-					Detail:    "cannot rebuild translated range value",
-				}
-			}
-			return result, nil
-		})
-		return translated, err == nil
-	case *predicates.ComparisonPredicate:
-		newOperand, operandOK := translateValueCorrelations(pred.Operand, tm)
-		newCompOperand, compOK := translateValueCorrelations(pred.Comparison.Operand, tm)
-		if !operandOK || !compOK {
-			return nil, false
-		}
-		if newOperand == pred.Operand && newCompOperand == pred.Comparison.Operand {
-			return p, true
-		}
-		// Copy the whole Comparison and replace ONLY the translated RHS operand,
-		// preserving Escape AND every other Comparison subclass field
-		// (ParameterName, the Text* fields, the DistanceRank vector fields).
-		// A partial {Type, Operand, Escape} reconstruction would drop the rest
-		// and change the comparison's semantics.
-		cmp := pred.Comparison
-		cmp.Operand = newCompOperand
-		return &predicates.ComparisonPredicate{
-			Operand:    newOperand,
-			Comparison: cmp,
-		}, true
-	case *predicates.ValuePredicate:
-		newVal, ok := translateValueCorrelations(pred.Value, tm)
+	case *predicates.AndPredicate:
+		newSubs, changed, ok := translatePredicateSliceCorrelations(pred.SubPredicates, tm)
 		if !ok {
 			return nil, false
-		}
-		if newVal == pred.Value {
-			return p, true
-		}
-		return predicates.NewValuePredicate(newVal), true
-	case *predicates.AndPredicate:
-		changed := false
-		newSubs := make([]predicates.QueryPredicate, len(pred.SubPredicates))
-		for i, s := range pred.SubPredicates {
-			translated, ok := translatePredicateCorrelations(s, tm)
-			if !ok {
-				return nil, false
-			}
-			newSubs[i] = translated
-			if newSubs[i] != s {
-				changed = true
-			}
 		}
 		if !changed {
 			return p, true
 		}
 		return predicates.WithAtomicity(predicates.NewAnd(newSubs...), predicates.IsAtomic(p)), true
 	case *predicates.OrPredicate:
-		changed := false
-		newSubs := make([]predicates.QueryPredicate, len(pred.SubPredicates))
-		for i, s := range pred.SubPredicates {
-			translated, ok := translatePredicateCorrelations(s, tm)
-			if !ok {
-				return nil, false
-			}
-			newSubs[i] = translated
-			if newSubs[i] != s {
-				changed = true
-			}
+		newSubs, changed, ok := translatePredicateSliceCorrelations(pred.SubPredicates, tm)
+		if !ok {
+			return nil, false
 		}
 		if !changed {
 			return p, true
@@ -610,29 +577,102 @@ func translatePredicateCorrelations(p predicates.QueryPredicate, tm TranslationM
 			return p, true
 		}
 		return predicates.WithAtomicity(predicates.NewNot(newChild), predicates.IsAtomic(p)), true
+	case *predicates.ConstantPredicate:
+		return p, true
+	default:
+		return p, true
+	}
+}
+
+func translatePredicateSliceCorrelations(
+	subs []predicates.QueryPredicate,
+	tm TranslationMap,
+) ([]predicates.QueryPredicate, bool, bool) {
+	changed := false
+	newSubs := make([]predicates.QueryPredicate, len(subs))
+	for i, s := range subs {
+		translated, ok := translatePredicateCorrelations(s, tm)
+		if !ok {
+			return nil, false, false
+		}
+		newSubs[i] = translated
+		if newSubs[i] != s {
+			changed = true
+		}
+	}
+	return newSubs, changed, true
+}
+
+func translateValueBearingPredicateCorrelations(
+	p predicates.QueryPredicate,
+	tm TranslationMap,
+) (predicates.QueryPredicate, bool, bool) {
+	switch pred := p.(type) {
+	case *predicates.PredicateWithValueAndRanges:
+		translated, err := predicates.TransformEmbeddedValuesChecked(p, func(v values.Value) (values.Value, error) {
+			result, ok := translateValueCorrelations(v, tm)
+			if !ok {
+				return nil, &values.ResolutionError{
+					ErrorCode: values.RewriteInvalidCallbackOutput,
+					Path:      "predicate.range.value",
+					Detail:    "cannot rebuild translated range value",
+				}
+			}
+			return result, nil
+		})
+		return translated, err == nil, true
+	case *predicates.ComparisonPredicate:
+		newOperand, operandOK := translateValueCorrelations(pred.Operand, tm)
+		newCompOperand, compOK := translateValueCorrelations(pred.Comparison.Operand, tm)
+		if !operandOK || !compOK {
+			return nil, false, true
+		}
+		if newOperand == pred.Operand && newCompOperand == pred.Comparison.Operand {
+			return p, true, true
+		}
+		// Copy the whole Comparison and replace ONLY the translated RHS operand,
+		// preserving Escape AND every other Comparison subclass field
+		// (ParameterName, the Text* fields, the DistanceRank vector fields).
+		// A partial {Type, Operand, Escape} reconstruction would drop the rest
+		// and change the comparison's semantics.
+		cmp := pred.Comparison
+		cmp.Operand = newCompOperand
+		return &predicates.ComparisonPredicate{
+			Operand:    newOperand,
+			Comparison: cmp,
+		}, true, true
+	case *predicates.ValuePredicate:
+		newVal, ok := translateValueCorrelations(pred.Value, tm)
+		if !ok {
+			return nil, false, true
+		}
+		if newVal == pred.Value {
+			return p, true, true
+		}
+		return predicates.NewValuePredicate(newVal), true, true
 	case *predicates.ExistentialValuePredicate:
 		// RFC-141: translate the QuantifiedObjectValue operand's correlation
 		// via the shared value path (which remaps the QOV alias). The
 		// comparison (NOT_NULL) is carried unchanged.
 		newVal, ok := translateValueCorrelations(pred.Value, tm)
 		if !ok {
-			return nil, false
+			return nil, false, true
 		}
 		if newVal == pred.Value {
-			return p, true
+			return p, true, true
 		}
 		// MustNew PANICS on a non-QOV operand. Decline first: a substitution
 		// that replaced the existential's quantified object with something else
 		// is the same failed translation as a nil rebuild, and a rule that
 		// merely cannot rewrite must not take the process down.
 		if _, isQOV := values.AsQuantifiedObjectValue(newVal); !isQOV {
-			return nil, false
+			return nil, false, true
 		}
-		return predicates.MustNewExistentialValuePredicate(newVal, pred.Comparison), true
+		return predicates.MustNewExistentialValuePredicate(newVal, pred.Comparison), true, true
 	case *predicates.Placeholder:
 		newVal, ok := translateValueCorrelations(pred.Value, tm)
 		if !ok {
-			return nil, false
+			return nil, false, true
 		}
 		newAlias := pred.ParameterAlias
 		if tm.ContainsSourceAlias(newAlias) {
@@ -641,17 +681,15 @@ func translatePredicateCorrelations(p predicates.QueryPredicate, tm TranslationM
 			}
 		}
 		if newVal == pred.Value && newAlias == pred.ParameterAlias {
-			return p, true
+			return p, true, true
 		}
 		return &predicates.Placeholder{
 			ParameterAlias: newAlias,
 			Value:          newVal,
 			CompRange:      pred.CompRange,
-		}, true
-	case *predicates.ConstantPredicate:
-		return p, true
+		}, true, true
 	default:
-		return p, true
+		return nil, false, false
 	}
 }
 

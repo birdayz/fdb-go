@@ -63,6 +63,12 @@ func MapFieldValues(v Value, transform func(*fieldValue) Value) Value {
 		return v
 	}
 
+	return rebuildMappedFieldValue(v, newChildren)
+}
+
+// rebuildMappedFieldValue rebuilds a composite Value with updated children
+// while preserving type-specific metadata.
+func rebuildMappedFieldValue(v Value, newChildren []Value) Value {
 	// Rebuild the value with new children. Type-switch on known
 	// composite types to preserve metadata (op codes, type annotations,
 	// etc.) that Children() alone doesn't carry.
@@ -341,37 +347,7 @@ func EqualsWithoutChildren(a, b Value) bool {
 
 	switch av := a.(type) {
 	case *fieldValue:
-		bv, ok := b.(*fieldValue)
-		if !ok {
-			return false
-		}
-		admittedA, admittedB := isAdmittedFieldValue(av), isAdmittedFieldValue(bv)
-		if admittedA || admittedB {
-			return admittedA && admittedB &&
-				exactTypesEqual(av.rootType, bv.rootType) &&
-				av.Resolved.Equals(bv.Resolved)
-		}
-		// BAKED nodes (Resolved != nil) compare by their ordinal PATH
-		// alone — Java's semantics exactly
-		// (resolvedAccessor.equals is getOrdinal()-only, FieldValue.java:
-		// 675-689; two same-named columns at different ordinals stay distinct,
-		// the duplicate-name pin; alias-mapped twins over same-shaped legs
-		// intern as one member). Baked vs lazy is UNEQUAL by contract: worst
-		// case a missed dedup, never a conflation. Lazy vs lazy is
-		// name-only (lazy nodes are plan-time-only carriers). FrontierPinned is
-		// deliberately NOT compared: an evaluation-contract marker, not a
-		// value distinction (like Java excluding name/type from
-		// resolvedAccessor equality).
-		if (av.Resolved != nil) != (bv.Resolved != nil) {
-			return false
-		}
-		if av.Resolved != nil {
-			// Path identity is element-wise ORDINAL list equality — the
-			// display Field is NOT compared (rendering only; Java compares
-			// fieldPath only, FieldValue.java:214-217).
-			return av.Resolved.Equals(bv.Resolved)
-		}
-		return av.Field == bv.Field
+		return fieldValuesEqualWithoutChildren(av, b)
 	case *ConstantValue:
 		bv, ok := b.(*ConstantValue)
 		if !ok {
@@ -440,6 +416,47 @@ func EqualsWithoutChildren(a, b Value) bool {
 		// recursion. Two ExistsValues are equal-without-children.
 		_, ok := b.(*ExistsValue)
 		return ok
+	default:
+		return equalsWithoutChildrenExtended(a, b)
+	}
+}
+
+func fieldValuesEqualWithoutChildren(av *fieldValue, b Value) bool {
+	bv, ok := b.(*fieldValue)
+	if !ok {
+		return false
+	}
+	admittedA, admittedB := isAdmittedFieldValue(av), isAdmittedFieldValue(bv)
+	if admittedA || admittedB {
+		return admittedA && admittedB &&
+			exactTypesEqual(av.rootType, bv.rootType) &&
+			av.Resolved.Equals(bv.Resolved)
+	}
+	// BAKED nodes (Resolved != nil) compare by their ordinal PATH
+	// alone — Java's semantics exactly
+	// (resolvedAccessor.equals is getOrdinal()-only, FieldValue.java:
+	// 675-689; two same-named columns at different ordinals stay distinct,
+	// the duplicate-name pin; alias-mapped twins over same-shaped legs
+	// intern as one member). Baked vs lazy is UNEQUAL by contract: worst
+	// case a missed dedup, never a conflation. Lazy vs lazy is
+	// name-only (lazy nodes are plan-time-only carriers). FrontierPinned is
+	// deliberately NOT compared: an evaluation-contract marker, not a
+	// value distinction (like Java excluding name/type from
+	// resolvedAccessor equality).
+	if (av.Resolved != nil) != (bv.Resolved != nil) {
+		return false
+	}
+	if av.Resolved != nil {
+		// Path identity is element-wise ORDINAL list equality — the
+		// display Field is NOT compared (rendering only; Java compares
+		// fieldPath only, FieldValue.java:214-217).
+		return av.Resolved.Equals(bv.Resolved)
+	}
+	return av.Field == bv.Field
+}
+
+func equalsWithoutChildrenExtended(a, b Value) bool {
+	switch av := a.(type) {
 	case *ScalarSubqueryValue:
 		bv, ok := b.(*ScalarSubqueryValue)
 		return ok && av.Alias == bv.Alias
@@ -498,7 +515,13 @@ func EqualsWithoutChildren(a, b Value) bool {
 	case *IndexedValue:
 		bv, ok := b.(*IndexedValue)
 		return ok && typesEqual(av.ResultType, bv.ResultType)
+	default:
+		return equalsWithoutChildrenMarkerAndWindow(a, b)
+	}
+}
 
+func equalsWithoutChildrenMarkerAndWindow(a, b Value) bool {
+	switch a.(type) {
 	// Types with no non-child attributes — type equality is sufficient.
 	case *CollateValue:
 		_, ok := b.(*CollateValue)
@@ -554,6 +577,13 @@ func EqualsWithoutChildren(a, b Value) bool {
 	case *VersionValue:
 		_, ok := b.(*VersionValue)
 		return ok
+	default:
+		return equalsWithoutChildrenWindowed(a, b)
+	}
+}
+
+func equalsWithoutChildrenWindowed(a, b Value) bool {
+	switch av := a.(type) {
 	// RFC-176 §3: the Go-only vector config is a non-child attribute and
 	// joins identity — Java's principle (every non-child attribute joins
 	// equalsWithoutChildren) applied to a read-side extension Java has no

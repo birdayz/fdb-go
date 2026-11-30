@@ -88,75 +88,84 @@ func (r *StreamingAggFromIndexRule) OnMatch(call *ExpressionRuleCall) {
 	scanTypes := scan.GetRecordTypes()
 
 	for _, cand := range candidates {
-		if _, isAgg := cand.(*AggregateIndexMatchCandidate); isAgg {
-			continue
-		}
-		colNames, plainFields := candidatePlainFieldColumnsForShortcut(cand)
-		if !plainFields {
-			continue
-		}
-		// The direct GroupBy(Scan) shortcut aggregates raw index entries and
-		// bypasses data-access compensation. A fan-out candidate would count
-		// entries rather than base records and omit empty repeated fields.
-		if !candidatePreservesBaseRecordCardinality(cand) {
-			continue
-		}
-		if !recordTypesOverlap(scanTypes, cand.GetRecordTypes()) {
-			continue
-		}
-
-		if len(colNames) < len(groupingKeys) {
-			continue
-		}
-
-		matches := true
-		for i, gk := range groupingKeys {
-			// Full accessor path, not leaf name (RFC-187 S8): a nested grouping
-			// key must not match a same-leaf-named top-level index column.
-			if !aggColumnMatches(gk, []string{colNames[i]}) {
-				matches = false
-				break
-			}
-		}
-		if !matches {
-			continue
-		}
-
-		emptyPrefix := map[values.CorrelationIdentifier]*predicates.ComparisonRange{}
-		// Forward-only: reverse ordering is handled by ImplementSortRule
-		// when ORDER BY DESC is present above the GroupBy.
-		scanPlan := cand.ToScanPlan(call.Context, emptyPrefix, false)
-		idxPlan := extractIndexPlan(scanPlan)
-		if idxPlan == nil || idxPlan.GetEntryReader() == nil {
-			continue
-		}
-
-		if !aggregatesCoveredByIndex(gb.GetAggregates(), colNames) ||
-			!groupByReadsOnlyCoveredFields(cand, gb, inputAlias) {
-			continue
-		}
-		// Coveringness is a plan TYPE wrapping the scan (RFC-220), not a flag on
-		// it. The covered entry columns are derived from the stamped inner —
-		// stampIndexMetadata installs the candidate's column names, so the derived
-		// list is the same `colNames` this site used to pass explicitly, minus the
-		// possibility of the two disagreeing.
-		coveringPlan, err := plans.NewRecordQueryCoveringIndexPlan(stampIndexMetadata(cand, idxPlan))
-		if err != nil {
-			call.Fail(err)
+		if !tryYieldStreamingAggFromCandidate(call, gb, groupingKeys, inputAlias, scanTypes, cand) {
 			return
 		}
-		// The inner is this covering index scan — a self-contained PRODUCER whose
-		// grouping-key order is intrinsic to the index (not a delegator floating to
-		// a winner), so carry the LIVE shared-group edge over it (RFC-184 W2, no
-		// physicalStreamingAggWrapper).
-		innerQ := expressions.NamedPhysicalQuantifier(inputAlias, call.MemoizeExpression(coveringPlan))
-		aggPlan, err := plans.NewRecordQueryStreamingAggregationPlanForGroupBy(innerQ, groupingKeys, gb.GetAggregates(), gb.OutputColumnNames())
-		if err != nil {
-			call.Fail(err)
-			return
-		}
-		call.Yield(aggPlan)
 	}
+}
+
+func tryYieldStreamingAggFromCandidate(
+	call *ExpressionRuleCall,
+	gb *expressions.GroupByExpression,
+	groupingKeys []values.Value,
+	inputAlias values.CorrelationIdentifier,
+	scanTypes []string,
+	cand MatchCandidate,
+) bool {
+	if _, isAgg := cand.(*AggregateIndexMatchCandidate); isAgg {
+		return true
+	}
+	colNames, plainFields := candidatePlainFieldColumnsForShortcut(cand)
+	if !plainFields {
+		return true
+	}
+	// The direct GroupBy(Scan) shortcut aggregates raw index entries and
+	// bypasses data-access compensation. A fan-out candidate would count
+	// entries rather than base records and omit empty repeated fields.
+	if !candidatePreservesBaseRecordCardinality(cand) {
+		return true
+	}
+	if !recordTypesOverlap(scanTypes, cand.GetRecordTypes()) {
+		return true
+	}
+
+	if len(colNames) < len(groupingKeys) {
+		return true
+	}
+
+	for i, gk := range groupingKeys {
+		// Full accessor path, not leaf name (RFC-187 S8): a nested grouping
+		// key must not match a same-leaf-named top-level index column.
+		if !aggColumnMatches(gk, []string{colNames[i]}) {
+			return true
+		}
+	}
+
+	emptyPrefix := map[values.CorrelationIdentifier]*predicates.ComparisonRange{}
+	// Forward-only: reverse ordering is handled by ImplementSortRule
+	// when ORDER BY DESC is present above the GroupBy.
+	scanPlan := cand.ToScanPlan(call.Context, emptyPrefix, false)
+	idxPlan := extractIndexPlan(scanPlan)
+	if idxPlan == nil || idxPlan.GetEntryReader() == nil {
+		return true
+	}
+
+	if !aggregatesCoveredByIndex(gb.GetAggregates(), colNames) ||
+		!groupByReadsOnlyCoveredFields(cand, gb, inputAlias) {
+		return true
+	}
+	// Coveringness is a plan TYPE wrapping the scan (RFC-220), not a flag on
+	// it. The covered entry columns are derived from the stamped inner —
+	// stampIndexMetadata installs the candidate's column names, so the derived
+	// list is the same `colNames` this site used to pass explicitly, minus the
+	// possibility of the two disagreeing.
+	coveringPlan, err := plans.NewRecordQueryCoveringIndexPlan(stampIndexMetadata(cand, idxPlan))
+	if err != nil {
+		call.Fail(err)
+		return false
+	}
+	// The inner is this covering index scan — a self-contained PRODUCER whose
+	// grouping-key order is intrinsic to the index (not a delegator floating to
+	// a winner), so carry the LIVE shared-group edge over it (RFC-184 W2, no
+	// physicalStreamingAggWrapper).
+	innerQ := expressions.NamedPhysicalQuantifier(inputAlias, call.MemoizeExpression(coveringPlan))
+	aggPlan, err := plans.NewRecordQueryStreamingAggregationPlanForGroupBy(innerQ, groupingKeys, gb.GetAggregates(), gb.OutputColumnNames())
+	if err != nil {
+		call.Fail(err)
+		return false
+	}
+	call.Yield(aggPlan)
+	return true
 }
 
 // groupByReadsOnlyCoveredFields reports whether every grouping key and field

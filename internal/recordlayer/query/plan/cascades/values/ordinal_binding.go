@@ -294,27 +294,9 @@ func InitOrdinalObjectBinder(
 		return nil, resolutionError(LayoutForeignValue, "layout", "layout is not a values-owned exact layout")
 	}
 
-	var record OrdinalRow
-	switch exactLayout.carrierKind {
-	case OrdinalCarrierRecord:
-		if carrier != nil {
-			var recordOK bool
-			record, recordOK = carrier.(OrdinalRow)
-			if !recordOK {
-				return nil, resolutionError(LayoutRuntimeShape, "layout.carrier", fmt.Sprintf("record carrier has runtime type %T", carrier))
-			}
-		} else if !exactLayout.carrier.flowed.nullable {
-			return nil, resolutionError(LayoutNullabilityMismatch, "layout.carrier", "non-nullable record carrier is SQL NULL")
-		}
-	case OrdinalCarrierScalar:
-		if _, isRow := carrier.(OrdinalRow); isRow {
-			return nil, resolutionError(LayoutRuntimeShape, "layout.carrier", "scalar layout received an ordinal row")
-		}
-		if carrier == nil && !exactLayout.carrier.flowed.nullable {
-			return nil, resolutionError(LayoutNullabilityMismatch, "layout.carrier", "non-nullable scalar carrier is SQL NULL")
-		}
-	default:
-		return nil, resolutionError(LayoutForeignValue, "layout.carrier", "layout carrier kind is invalid")
+	record, err := validateOrdinalBinderCarrier(exactLayout, carrier)
+	if err != nil {
+		return nil, err
 	}
 
 	var exactPresence *windowMatchPresence
@@ -346,6 +328,50 @@ func InitOrdinalObjectBinder(
 	binder.current = current
 	binder.currentExplicitAbsent = currentExplicitAbsent
 	binder.base = base
+	if err := populateOrdinalBinderWindows(
+		binder, exactLayout, record, exactPresence, carrierMatched, carrierMatchKnown,
+	); err != nil {
+		return nil, err
+	}
+	if err := validateOrdinalPresenceWindows(exactLayout, exactPresence); err != nil {
+		return nil, err
+	}
+	return binder, nil
+}
+
+func validateOrdinalBinderCarrier(exactLayout *ordinalLayout, carrier any) (OrdinalRow, error) {
+	var record OrdinalRow
+	switch exactLayout.carrierKind {
+	case OrdinalCarrierRecord:
+		if carrier != nil {
+			var recordOK bool
+			record, recordOK = carrier.(OrdinalRow)
+			if !recordOK {
+				return nil, resolutionError(LayoutRuntimeShape, "layout.carrier", fmt.Sprintf("record carrier has runtime type %T", carrier))
+			}
+		} else if !exactLayout.carrier.flowed.nullable {
+			return nil, resolutionError(LayoutNullabilityMismatch, "layout.carrier", "non-nullable record carrier is SQL NULL")
+		}
+	case OrdinalCarrierScalar:
+		if _, isRow := carrier.(OrdinalRow); isRow {
+			return nil, resolutionError(LayoutRuntimeShape, "layout.carrier", "scalar layout received an ordinal row")
+		}
+		if carrier == nil && !exactLayout.carrier.flowed.nullable {
+			return nil, resolutionError(LayoutNullabilityMismatch, "layout.carrier", "non-nullable scalar carrier is SQL NULL")
+		}
+	default:
+		return nil, resolutionError(LayoutForeignValue, "layout.carrier", "layout carrier kind is invalid")
+	}
+	return record, nil
+}
+
+func populateOrdinalBinderWindows(
+	binder *ordinalObjectBinder,
+	exactLayout *ordinalLayout,
+	record OrdinalRow,
+	exactPresence *windowMatchPresence,
+	carrierMatched, carrierMatchKnown bool,
+) error {
 	if len(exactLayout.windows) > 0 {
 		binder.bindings = make([]ordinalObjectBinding, 0, len(exactLayout.windows))
 	}
@@ -364,11 +390,11 @@ func InitOrdinalObjectBinder(
 		}
 		if window.nullSupplying {
 			if exactPresence == nil {
-				return nil, resolutionError(LayoutPresenceMissing, path, "null-supplying window has no row match state")
+				return resolutionError(LayoutPresenceMissing, path, "null-supplying window has no row match state")
 			}
 			state, exists := exactPresence.bySource[window.source.correlation]
 			if !exists || !exactTypesEqual(state.source.flowed, window.source.flowed) {
-				return nil, resolutionError(LayoutPresenceMissing, path, "null-supplying window match state is unknown")
+				return resolutionError(LayoutPresenceMissing, path, "null-supplying window match state is unknown")
 			}
 			if !state.matched {
 				binder.bindings = append(binder.bindings, ordinalObjectBinding{
@@ -378,7 +404,7 @@ func InitOrdinalObjectBinder(
 			}
 		}
 		if record == nil {
-			return nil, resolutionError(LayoutRuntimeShape, path, "matched source window has a NULL carrier")
+			return resolutionError(LayoutRuntimeShape, path, "matched source window has a NULL carrier")
 		}
 		var value any
 		var err error
@@ -388,25 +414,30 @@ func InitOrdinalObjectBinder(
 			value, err = materializeFieldWindow(record, exactLayout.carrier.flowed, window)
 		}
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if value == nil && !window.source.flowed.nullable {
-			return nil, resolutionError(LayoutNullabilityMismatch, path, "non-nullable source window resolved to SQL NULL")
+			return resolutionError(LayoutNullabilityMismatch, path, "non-nullable source window resolved to SQL NULL")
 		}
 		binder.bindings = append(binder.bindings, ordinalObjectBinding{source: window.source, value: value})
 	}
-	if exactPresence != nil {
-		for correlation := range exactPresence.bySource {
-			if correlation == exactLayout.carrier.correlation {
-				continue
-			}
-			index, exists := exactLayout.bySource[correlation]
-			if !exists || !exactLayout.windows[index].nullSupplying {
-				return nil, resolutionError(LayoutInvalidWindow, "layout.presence", "match state does not name a null-supplying layout window")
-			}
+	return nil
+}
+
+func validateOrdinalPresenceWindows(exactLayout *ordinalLayout, exactPresence *windowMatchPresence) error {
+	if exactPresence == nil {
+		return nil
+	}
+	for correlation := range exactPresence.bySource {
+		if correlation == exactLayout.carrier.correlation {
+			continue
+		}
+		index, exists := exactLayout.bySource[correlation]
+		if !exists || !exactLayout.windows[index].nullSupplying {
+			return resolutionError(LayoutInvalidWindow, "layout.presence", "match state does not name a null-supplying layout window")
 		}
 	}
-	return binder, nil
+	return nil
 }
 
 func ordinalCarrierMatchStateExact(

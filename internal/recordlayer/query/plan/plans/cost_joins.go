@@ -355,99 +355,9 @@ func innerLegLayout(plan RecordQueryPlan) values.Type {
 func innerLeafUniqueKeyOrdinals(plan RecordQueryPlan, layout values.Type) (map[values.ColumnIdentity]values.Type, bool) {
 	switch p := plan.(type) {
 	case *RecordQueryScanPlan:
-		if p == nil {
-			return nil, false
-		}
-		pkValues := p.GetPrimaryKeyValues()
-		want := make(map[values.ColumnIdentity]values.Type, len(pkValues))
-		physicalTypes := p.GetKeyComponentTypes()
-		variableCount := 0
-		hasRecordTypeCoordinate := false
-		for _, v := range pkValues {
-			if _, isRecordType := v.(*values.RecordTypeValue); isRecordType {
-				hasRecordTypeCoordinate = true
-			} else {
-				variableCount++
-			}
-		}
-		// RecordTypeValue is constant only for a scan restricted to one record
-		// type. On a multi-type scan the physical key is (recordType, pk...):
-		// binding only pk can match the same value once per type.
-		if hasRecordTypeCoordinate && len(p.GetRecordTypes()) != 1 {
-			return nil, false
-		}
-		fullCoordinateTypes := len(physicalTypes) == len(pkValues)
-		visibleCoordinateTypes := len(physicalTypes) == variableCount
-		if !fullCoordinateTypes && !visibleCoordinateTypes {
-			return nil, false
-		}
-		visiblePosition := 0
-		for i, v := range pkValues {
-			if _, isRecordType := v.(*values.RecordTypeValue); isRecordType {
-				// A per-thread CONSTANT (the RecordTypeKey-prefixed
-				// composite PK every table in a non-intermingled multi-type
-				// schema has) — never a discriminating column, so it needs
-				// no corresponding equality conjunct. Same reasoning as
-				// fk_chain_cardinality.go's innerFullyBindsThread doc
-				// comment.
-				continue
-			}
-			key, ok := values.CorrelatedFieldIdentityIn(
-				v, values.OrdinalDomainOfType(layout))
-			if !ok {
-				return nil, false // composite/nested or foreign-layout component — fail closed
-			}
-			if _, duplicate := want[key]; duplicate {
-				return nil, false
-			}
-			physicalPosition := visiblePosition
-			if fullCoordinateTypes {
-				physicalPosition = i
-			}
-			want[key] = physicalKeyTypeAt(physicalTypes, physicalPosition)
-			visiblePosition++
-		}
-		if len(want) == 0 {
-			return nil, false
-		}
-		return want, true
+		return scanUniqueKeyOrdinals(p, layout)
 	case *RecordQueryIndexPlan:
-		if p == nil || !p.IsUnique() {
-			return nil, false
-		}
-		// GetColumnNames() retains display/leaf names even for a function or
-		// nested-key index whose names WithOrderingKeyNamesUnavailable has
-		// marked unsafe for name-based matching (e.g. a unique
-		// CARDINALITY(TAGS) or a nested ADDR.CITY key) — the same marker
-		// HintOrdering (ordering.go) already gates on before trusting these
-		// names for a different purpose. Consult it here too: a plain leaf
-		// name off such an index is not proof of a bind on a flat top-level
-		// key column.
-		// A fan-out key's element columns are not top-level columns either.
-		if !p.orderingKeyNamesKnown || !p.orderingKeyNamesSafe || p.HasNestedKeyColumn() ||
-			(p.distinctRecordsKnown && p.createsDuplicates) {
-			return nil, false
-		}
-		cols := p.GetColumnNames()
-		if len(cols) == 0 {
-			return nil, false
-		}
-		want := make(map[values.ColumnIdentity]values.Type, len(cols))
-		physicalTypes := p.GetKeyComponentTypes()
-		if len(physicalTypes) != len(cols) {
-			return nil, false
-		}
-		for i, c := range cols {
-			key, ok := values.OrdinalOfNameIn(layout, c)
-			if !ok {
-				return nil, false
-			}
-			if _, duplicate := want[key]; duplicate {
-				return nil, false
-			}
-			want[key] = physicalKeyTypeAt(physicalTypes, i)
-		}
-		return want, true
+		return indexUniqueKeyOrdinals(p, layout)
 	case *RecordQueryCoveringIndexPlan:
 		// Identity-preserving over the scan it holds, exactly like the wrappers
 		// below — and unlike them it holds that scan as a FIELD, so it needs an
@@ -486,6 +396,108 @@ func innerLeafUniqueKeyOrdinals(plan RecordQueryPlan, layout values.Type) (map[v
 	default:
 		return nil, false
 	}
+}
+
+// scanUniqueKeyOrdinals is the bare-scan arm of innerLeafUniqueKeyOrdinals: the
+// full primary key as ordinals in layout.
+func scanUniqueKeyOrdinals(p *RecordQueryScanPlan, layout values.Type) (map[values.ColumnIdentity]values.Type, bool) {
+	if p == nil {
+		return nil, false
+	}
+	pkValues := p.GetPrimaryKeyValues()
+	want := make(map[values.ColumnIdentity]values.Type, len(pkValues))
+	physicalTypes := p.GetKeyComponentTypes()
+	variableCount := 0
+	hasRecordTypeCoordinate := false
+	for _, v := range pkValues {
+		if _, isRecordType := v.(*values.RecordTypeValue); isRecordType {
+			hasRecordTypeCoordinate = true
+		} else {
+			variableCount++
+		}
+	}
+	// RecordTypeValue is constant only for a scan restricted to one record
+	// type. On a multi-type scan the physical key is (recordType, pk...):
+	// binding only pk can match the same value once per type.
+	if hasRecordTypeCoordinate && len(p.GetRecordTypes()) != 1 {
+		return nil, false
+	}
+	fullCoordinateTypes := len(physicalTypes) == len(pkValues)
+	visibleCoordinateTypes := len(physicalTypes) == variableCount
+	if !fullCoordinateTypes && !visibleCoordinateTypes {
+		return nil, false
+	}
+	visiblePosition := 0
+	for i, v := range pkValues {
+		if _, isRecordType := v.(*values.RecordTypeValue); isRecordType {
+			// A per-thread CONSTANT (the RecordTypeKey-prefixed
+			// composite PK every table in a non-intermingled multi-type
+			// schema has) — never a discriminating column, so it needs
+			// no corresponding equality conjunct. Same reasoning as
+			// fk_chain_cardinality.go's innerFullyBindsThread doc
+			// comment.
+			continue
+		}
+		key, ok := values.CorrelatedFieldIdentityIn(
+			v, values.OrdinalDomainOfType(layout))
+		if !ok {
+			return nil, false // composite/nested or foreign-layout component — fail closed
+		}
+		if _, duplicate := want[key]; duplicate {
+			return nil, false
+		}
+		physicalPosition := visiblePosition
+		if fullCoordinateTypes {
+			physicalPosition = i
+		}
+		want[key] = physicalKeyTypeAt(physicalTypes, physicalPosition)
+		visiblePosition++
+	}
+	if len(want) == 0 {
+		return nil, false
+	}
+	return want, true
+}
+
+// indexUniqueKeyOrdinals is the index arm of innerLeafUniqueKeyOrdinals: a
+// UNIQUE index's own key columns as ordinals in layout.
+func indexUniqueKeyOrdinals(p *RecordQueryIndexPlan, layout values.Type) (map[values.ColumnIdentity]values.Type, bool) {
+	if p == nil || !p.IsUnique() {
+		return nil, false
+	}
+	// GetColumnNames() retains display/leaf names even for a function or
+	// nested-key index whose names WithOrderingKeyNamesUnavailable has
+	// marked unsafe for name-based matching (e.g. a unique
+	// CARDINALITY(TAGS) or a nested ADDR.CITY key) — the same marker
+	// HintOrdering (ordering.go) already gates on before trusting these
+	// names for a different purpose. Consult it here too: a plain leaf
+	// name off such an index is not proof of a bind on a flat top-level
+	// key column.
+	// A fan-out key's element columns are not top-level columns either.
+	if !p.orderingKeyNamesKnown || !p.orderingKeyNamesSafe || p.HasNestedKeyColumn() ||
+		(p.distinctRecordsKnown && p.createsDuplicates) {
+		return nil, false
+	}
+	cols := p.GetColumnNames()
+	if len(cols) == 0 {
+		return nil, false
+	}
+	want := make(map[values.ColumnIdentity]values.Type, len(cols))
+	physicalTypes := p.GetKeyComponentTypes()
+	if len(physicalTypes) != len(cols) {
+		return nil, false
+	}
+	for i, c := range cols {
+		key, ok := values.OrdinalOfNameIn(layout, c)
+		if !ok {
+			return nil, false
+		}
+		if _, duplicate := want[key]; duplicate {
+			return nil, false
+		}
+		want[key] = physicalKeyTypeAt(physicalTypes, i)
+	}
+	return want, true
 }
 
 func physicalKeyTypeAt(types []values.Type, position int) values.Type {

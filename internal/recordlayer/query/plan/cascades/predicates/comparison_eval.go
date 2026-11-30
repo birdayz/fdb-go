@@ -39,79 +39,12 @@ func (c Comparison) EvalAgainst(left, right any) (TriBool, error) {
 		}
 		return TriTrue, nil
 	}
-	// IS [NOT] DISTINCT FROM: SQL null-safe (in)equality — always
-	// resolves to TRUE/FALSE, even with NULL on either side. Two
-	// NULLs are NOT DISTINCT. One NULL + one non-NULL is DISTINCT.
 	switch c.Type {
 	case ComparisonIsDistinctFrom, ComparisonNotDistinctFrom:
-		bothNull := left == nil && right == nil
-		distinct := true
-		if bothNull {
-			distinct = false
-		} else if left != nil && right != nil {
-			if isCompositeOperand(left) || isCompositeOperand(right) {
-				// ARRAY / record operands: Java's IS_DISTINCT_FROM_ARRAY_ARRAY
-				// and NOT_DISTINCT_FROM_ARRAY_ARRAY delegate to the same list
-				// equality as EQ (RelOpValue.java:1151-1152).
-				distinct = !deepValueEqual(left, right)
-			} else if cmp, ok := cmpAny(left, right); ok && cmp == 0 {
-				distinct = false
-			}
-			// Type mismatch keeps distinct=true (they're not equal).
-		}
-		if c.Type == ComparisonIsDistinctFrom {
-			if distinct {
-				return TriTrue, nil
-			}
-			return TriFalse, nil
-		}
-		if distinct {
-			return TriFalse, nil
-		}
-		return TriTrue, nil
+		return evalDistinctFrom(c.Type, left, right)
 	}
-	// IN accepts a list RHS; NULL LHS still degrades to UNKNOWN per
-	// SQL 3VL. Empty list never matches. One NULL element + no other
-	// match returns UNKNOWN (SQL: `x IN (1, NULL)` → UNKNOWN when
-	// x != 1) — covers the common "membership-checked against
-	// possibly-NULL-containing set" case.
 	if c.Type == ComparisonIn {
-		if left == nil {
-			return TriUnknown, nil
-		}
-		list, ok := right.([]any)
-		if !ok {
-			return TriUnknown, nil
-		}
-		sawNull := false
-		for _, elem := range list {
-			if elem == nil {
-				sawNull = true
-				continue
-			}
-			// A record or array element compares by ordinal
-			// (MessageHelpers.compareMessageEquals), as `=` does.
-			if _, isMsg := asProtoMessage(left); isMsg || isCompositeOperand(left) {
-				if deepValueEqual(left, elem) {
-					return TriTrue, nil
-				}
-				continue
-			}
-			cmp, ok := cmpAny(left, elem)
-			if !ok {
-				if isNumericStringMismatch(left, elem) {
-					return TriUnknown, &TypeMismatchError{Left: left, Right: elem}
-				}
-				continue
-			}
-			if cmp == 0 {
-				return TriTrue, nil
-			}
-		}
-		if sawNull {
-			return TriUnknown, nil
-		}
-		return TriFalse, nil
+		return evalInList(left, right)
 	}
 	// DistanceRank comparisons are vector K-NN index predicates: they MUST be
 	// lowered to a vector index scan during planning (RowNumberValue
@@ -135,15 +68,7 @@ func (c Comparison) EvalAgainst(left, right any) (TriBool, error) {
 	// STARTS_WITH needs string LHS + string RHS; typed-mismatch
 	// degrades to UNKNOWN per SQL 3VL like the numeric comparators.
 	if c.Type == ComparisonStartsWith {
-		ls, lok := left.(string)
-		rs, rok := right.(string)
-		if !lok || !rok {
-			return TriUnknown, nil
-		}
-		if strings.HasPrefix(ls, rs) {
-			return TriTrue, nil
-		}
-		return TriFalse, nil
+		return evalStartsWith(left, right)
 	}
 	// LIKE: Java's compareLike (Comparisons.java:284-295) over the pattern
 	// record the PatternForLikeValue operand evaluated to.
@@ -165,20 +90,120 @@ func (c Comparison) EvalAgainst(left, right any) (TriBool, error) {
 	// an ordering op that still meets one here degrades to UNKNOWN
 	// exactly as the cmpAny type-mismatch path always did.
 	if isCompositeOperand(left) || isCompositeOperand(right) {
-		switch c.Type {
-		case ComparisonEquals:
-			if deepValueEqual(left, right) {
-				return TriTrue, nil
-			}
-			return TriFalse, nil
-		case ComparisonNotEquals:
-			if deepValueEqual(left, right) {
-				return TriFalse, nil
-			}
+		return evalCompositeEquality(c.Type, left, right)
+	}
+	return evalOrdered(c.Type, left, right)
+}
+
+// evalDistinctFrom is IS [NOT] DISTINCT FROM: SQL null-safe (in)equality.
+func evalDistinctFrom(t ComparisonType, left, right any) (TriBool, error) {
+	// IS [NOT] DISTINCT FROM: SQL null-safe (in)equality — always
+	// resolves to TRUE/FALSE, even with NULL on either side. Two
+	// NULLs are NOT DISTINCT. One NULL + one non-NULL is DISTINCT.
+	bothNull := left == nil && right == nil
+	distinct := true
+	if bothNull {
+		distinct = false
+	} else if left != nil && right != nil {
+		if isCompositeOperand(left) || isCompositeOperand(right) {
+			// ARRAY / record operands: Java's IS_DISTINCT_FROM_ARRAY_ARRAY
+			// and NOT_DISTINCT_FROM_ARRAY_ARRAY delegate to the same list
+			// equality as EQ (RelOpValue.java:1151-1152).
+			distinct = !deepValueEqual(left, right)
+		} else if cmp, ok := cmpAny(left, right); ok && cmp == 0 {
+			distinct = false
+		}
+		// Type mismatch keeps distinct=true (they're not equal).
+	}
+	if t == ComparisonIsDistinctFrom {
+		if distinct {
 			return TriTrue, nil
 		}
+		return TriFalse, nil
+	}
+	if distinct {
+		return TriFalse, nil
+	}
+	return TriTrue, nil
+}
+
+// evalInList is IN over a list RHS.
+func evalInList(left, right any) (TriBool, error) {
+	// IN accepts a list RHS; NULL LHS still degrades to UNKNOWN per
+	// SQL 3VL. Empty list never matches. One NULL element + no other
+	// match returns UNKNOWN (SQL: `x IN (1, NULL)` → UNKNOWN when
+	// x != 1) — covers the common "membership-checked against
+	// possibly-NULL-containing set" case.
+	if left == nil {
 		return TriUnknown, nil
 	}
+	list, ok := right.([]any)
+	if !ok {
+		return TriUnknown, nil
+	}
+	sawNull := false
+	for _, elem := range list {
+		if elem == nil {
+			sawNull = true
+			continue
+		}
+		// A record or array element compares by ordinal
+		// (MessageHelpers.compareMessageEquals), as `=` does.
+		if _, isMsg := asProtoMessage(left); isMsg || isCompositeOperand(left) {
+			if deepValueEqual(left, elem) {
+				return TriTrue, nil
+			}
+			continue
+		}
+		cmp, ok := cmpAny(left, elem)
+		if !ok {
+			if isNumericStringMismatch(left, elem) {
+				return TriUnknown, &TypeMismatchError{Left: left, Right: elem}
+			}
+			continue
+		}
+		if cmp == 0 {
+			return TriTrue, nil
+		}
+	}
+	if sawNull {
+		return TriUnknown, nil
+	}
+	return TriFalse, nil
+}
+
+// evalStartsWith is STARTS_WITH over string operands.
+func evalStartsWith(left, right any) (TriBool, error) {
+	ls, lok := left.(string)
+	rs, rok := right.(string)
+	if !lok || !rok {
+		return TriUnknown, nil
+	}
+	if strings.HasPrefix(ls, rs) {
+		return TriTrue, nil
+	}
+	return TriFalse, nil
+}
+
+// evalCompositeEquality is the equality family over ARRAY / record operands.
+func evalCompositeEquality(t ComparisonType, left, right any) (TriBool, error) {
+	switch t {
+	case ComparisonEquals:
+		if deepValueEqual(left, right) {
+			return TriTrue, nil
+		}
+		return TriFalse, nil
+	case ComparisonNotEquals:
+		if deepValueEqual(left, right) {
+			return TriFalse, nil
+		}
+		return TriTrue, nil
+	}
+	return TriUnknown, nil
+}
+
+// evalOrdered is the ordered comparison of two non-NULL scalar operands.
+func evalOrdered(t ComparisonType, left, right any) (TriBool, error) {
 	cmp, ok := cmpAny(left, right)
 	if !ok {
 		if isNumericStringMismatch(left, right) {
@@ -187,7 +212,7 @@ func (c Comparison) EvalAgainst(left, right any) (TriBool, error) {
 		return TriUnknown, nil
 	}
 	var matches bool
-	switch c.Type {
+	switch t {
 	case ComparisonEquals:
 		matches = cmp == 0
 	case ComparisonNotEquals:

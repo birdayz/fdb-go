@@ -82,32 +82,10 @@ func (r *ImplementSimpleSelectRule) OnMatch(call *ImplementationRuleCall) {
 	// or DefaultOnEmpty wrap an existential or null-on-empty input needs.
 	plainInput := innerQuantifier.Kind() == expressions.QuantifierForEach && !innerQuantifier.IsNullOnEmpty()
 	for _, partition := range partitions {
-		for _, innerPlan := range partition.GetPlans() {
-			if !plainInput {
-				break
-			}
-			alternatives, residuals := textAccessAlternatives(call.Context, innerPlan, queryPredicates, innerQuantifier.GetAlias())
-			for i, access := range alternatives {
-				q := expressions.NamedPhysicalQuantifier(innerQuantifier.GetAlias(), call.MemoizeFinalExpression(access))
-				if len(residuals[i]) > 0 {
-					filtered, err := plans.NewRecordQueryPredicatesFilterPlanWithAliasFromQuantifier(q, residuals[i], innerQuantifier.GetAlias())
-					if err != nil {
-						call.Fail(err)
-						return
-					}
-					access = filtered
-					q = expressions.NamedPhysicalQuantifier(innerQuantifier.GetAlias(), call.MemoizeFinalExpression(access))
-				}
-				if !isSimpleResult {
-					mapped, err := plans.NewRecordQueryMapPlanFromQuantifier(q, resultValue)
-					if err != nil {
-						call.Fail(err)
-						return
-					}
-					access = mapped
-				}
-				call.YieldFinalExpression(access)
-			}
+		if plainInput && !yieldSimpleSelectTextAccessAlternatives(
+			call, innerQuantifier, partition.GetPlans(), queryPredicates, resultValue, isSimpleResult,
+		) {
+			return
 		}
 		innerExprs := partition.GetExpressions()
 		if len(innerExprs) == 0 {
@@ -132,104 +110,175 @@ func (r *ImplementSimpleSelectRule) OnMatch(call *ImplementationRuleCall) {
 		currentRef := call.MemoizeFinalExpressionsFromOther(innerRef, innerExprs)
 		currentQuant := expressions.NamedPhysicalQuantifier(innerQuantifier.GetAlias(), currentRef)
 
-		if innerQuantifier.Kind() == expressions.QuantifierExistential {
-			flowedType, err := currentQuant.GetFlowedObjectType()
-			if err != nil {
-				call.Fail(err)
-				return
-			}
-			fodPlan, err := plans.NewRecordQueryFirstOrDefaultPlanFromQuantifier(currentQuant, values.NewNullValue(flowedType))
-			if err != nil {
-				call.Fail(err)
-				return
-			}
-			if len(queryPredicates) == 0 && isSimpleResult {
-				call.YieldFinalExpression(fodPlan)
-				continue
-			}
-			fodRef := call.MemoizeFinalExpression(fodPlan)
-			currentQuant = expressions.NamedPhysicalQuantifier(innerQuantifier.GetAlias(), fodRef)
-		} else if innerQuantifier.Kind() == expressions.QuantifierForEach && innerQuantifier.IsNullOnEmpty() {
-			// The DefaultOnEmpty is its own cascades expression carrying the live
-			// currentQuant edge (RFC-184 W2) — no physicalDefaultOnEmptyWrapper.
-			flowedType, err := currentQuant.GetFlowedObjectType()
-			if err != nil {
-				call.Fail(err)
-				return
-			}
-			doePlan, err := plans.NewRecordQueryDefaultOnEmptyPlanFromQuantifier(currentQuant, values.NewNullValue(flowedType))
-			if err != nil {
-				call.Fail(err)
-				return
-			}
-			if len(queryPredicates) == 0 && isSimpleResult {
-				call.YieldFinalExpression(doePlan)
-				continue
-			}
-			doeRef := call.MemoizeFinalExpression(doePlan)
-			currentQuant = expressions.NamedPhysicalQuantifier(innerQuantifier.GetAlias(), doeRef)
+		var yielded, ok bool
+		currentQuant, yielded, ok = wrapSimpleSelectQuantifier(
+			call, currentQuant, innerQuantifier, queryPredicates, isSimpleResult,
+		)
+		if !ok {
+			return
+		}
+		if yielded {
+			continue
 		}
 
-		if len(queryPredicates) > 0 {
-			// The filter carries the LIVE currentQuant edge over the shared inner
-			// group (RFC-184 W2) — exactly the edge the wrapper's innerQuant
-			// presented. A plain filter's inner has no correlated SARG snapshot to
-			// preserve (unlike FoD/NLJ), so ranging over the live group keeps
-			// push_filter_through_fetch's re-explored pushed member reachable from a
-			// parent that captures this leg; a frozen snapshot strands the pre-push
-			// filter once the merged group canonicalizes to the pushed one.
-			// Residualise before filtering, exactly where Java does
-			// (ImplementSimpleSelectRule.java:167-169 maps
-			// QueryPredicate::toResidualPredicate over the non-tautology
-			// predicates when it builds the RecordQueryPredicatesFilterPlan).
-			// The existential arm above has just replaced the subplan with a
-			// FirstOrDefault, so an EXISTS predicate still in its structural
-			// form names an alias no row downstream carries.
-			residualPredicates, residualErr := predicates.ToResidualPredicates(queryPredicates)
-			if residualErr != nil {
-				call.Fail(residualErr)
-				return
-			}
-			filterPlan, err := plans.NewRecordQueryPredicatesFilterPlanWithAliasFromQuantifier(currentQuant, residualPredicates, innerQuantifier.GetAlias())
-			if err != nil {
-				call.Fail(err)
-				return
-			}
-			filterRef := call.MemoizeFinalExpression(filterPlan)
-			currentQuant = expressions.NewPhysicalQuantifier(filterRef)
-			if isSimpleResult {
-				call.YieldFinalExpression(filterPlan)
-				continue
-			}
-		}
-
-		if !isSimpleResult {
-			mapResultValue := resultValue
-			if len(queryPredicates) > 0 {
-				aliases, err := values.NewAliasMap([]values.AliasPair{{
-					Source: innerQuantifier.GetAlias(),
-					Target: currentQuant.GetAlias(),
-				}})
-				if err != nil {
-					call.Fail(err)
-					return
-				}
-				mapResultValue, err = values.RebaseValueChecked(resultValue, aliases)
-				if err != nil {
-					call.Fail(err)
-					return
-				}
-			}
-			// The projection (Map) is its own cascades expression carrying the
-			// live currentQuant edge (RFC-184 W2).
-			mapPlan, err := plans.NewRecordQueryMapPlanFromQuantifier(currentQuant, mapResultValue)
-			if err != nil {
-				call.Fail(err)
-				return
-			}
-			call.YieldFinalExpression(mapPlan)
+		if !yieldSimpleSelectFilterAndMap(
+			call, currentQuant, innerQuantifier, queryPredicates, resultValue, isSimpleResult,
+		) {
+			return
 		}
 	}
+}
+
+func yieldSimpleSelectTextAccessAlternatives(
+	call *ImplementationRuleCall,
+	innerQuantifier expressions.Quantifier,
+	innerPlans []plans.RecordQueryPlan,
+	queryPredicates []predicates.QueryPredicate,
+	resultValue values.Value,
+	isSimpleResult bool,
+) bool {
+	for _, innerPlan := range innerPlans {
+		alternatives, residuals := textAccessAlternatives(call.Context, innerPlan, queryPredicates, innerQuantifier.GetAlias())
+		for i, access := range alternatives {
+			q := expressions.NamedPhysicalQuantifier(innerQuantifier.GetAlias(), call.MemoizeFinalExpression(access))
+			if len(residuals[i]) > 0 {
+				filtered, err := plans.NewRecordQueryPredicatesFilterPlanWithAliasFromQuantifier(q, residuals[i], innerQuantifier.GetAlias())
+				if err != nil {
+					call.Fail(err)
+					return false
+				}
+				access = filtered
+				q = expressions.NamedPhysicalQuantifier(innerQuantifier.GetAlias(), call.MemoizeFinalExpression(access))
+			}
+			if !isSimpleResult {
+				mapped, err := plans.NewRecordQueryMapPlanFromQuantifier(q, resultValue)
+				if err != nil {
+					call.Fail(err)
+					return false
+				}
+				access = mapped
+			}
+			call.YieldFinalExpression(access)
+		}
+	}
+	return true
+}
+
+func wrapSimpleSelectQuantifier(
+	call *ImplementationRuleCall,
+	currentQuant expressions.Quantifier,
+	innerQuantifier expressions.Quantifier,
+	queryPredicates []predicates.QueryPredicate,
+	isSimpleResult bool,
+) (expressions.Quantifier, bool, bool) {
+	if innerQuantifier.Kind() == expressions.QuantifierExistential {
+		flowedType, err := currentQuant.GetFlowedObjectType()
+		if err != nil {
+			call.Fail(err)
+			return expressions.Quantifier{}, false, false
+		}
+		fodPlan, err := plans.NewRecordQueryFirstOrDefaultPlanFromQuantifier(currentQuant, values.NewNullValue(flowedType))
+		if err != nil {
+			call.Fail(err)
+			return expressions.Quantifier{}, false, false
+		}
+		if len(queryPredicates) == 0 && isSimpleResult {
+			call.YieldFinalExpression(fodPlan)
+			return expressions.Quantifier{}, true, true
+		}
+		fodRef := call.MemoizeFinalExpression(fodPlan)
+		return expressions.NamedPhysicalQuantifier(innerQuantifier.GetAlias(), fodRef), false, true
+	} else if innerQuantifier.Kind() == expressions.QuantifierForEach && innerQuantifier.IsNullOnEmpty() {
+		// The DefaultOnEmpty is its own cascades expression carrying the live
+		// currentQuant edge (RFC-184 W2) — no physicalDefaultOnEmptyWrapper.
+		flowedType, err := currentQuant.GetFlowedObjectType()
+		if err != nil {
+			call.Fail(err)
+			return expressions.Quantifier{}, false, false
+		}
+		doePlan, err := plans.NewRecordQueryDefaultOnEmptyPlanFromQuantifier(currentQuant, values.NewNullValue(flowedType))
+		if err != nil {
+			call.Fail(err)
+			return expressions.Quantifier{}, false, false
+		}
+		if len(queryPredicates) == 0 && isSimpleResult {
+			call.YieldFinalExpression(doePlan)
+			return expressions.Quantifier{}, true, true
+		}
+		doeRef := call.MemoizeFinalExpression(doePlan)
+		return expressions.NamedPhysicalQuantifier(innerQuantifier.GetAlias(), doeRef), false, true
+	}
+	return currentQuant, false, true
+}
+
+func yieldSimpleSelectFilterAndMap(
+	call *ImplementationRuleCall,
+	currentQuant expressions.Quantifier,
+	innerQuantifier expressions.Quantifier,
+	queryPredicates []predicates.QueryPredicate,
+	resultValue values.Value,
+	isSimpleResult bool,
+) bool {
+	if len(queryPredicates) > 0 {
+		// The filter carries the LIVE currentQuant edge over the shared inner
+		// group (RFC-184 W2) — exactly the edge the wrapper's innerQuant
+		// presented. A plain filter's inner has no correlated SARG snapshot to
+		// preserve (unlike FoD/NLJ), so ranging over the live group keeps
+		// push_filter_through_fetch's re-explored pushed member reachable from a
+		// parent that captures this leg; a frozen snapshot strands the pre-push
+		// filter once the merged group canonicalizes to the pushed one.
+		// Residualise before filtering, exactly where Java does
+		// (ImplementSimpleSelectRule.java:167-169 maps
+		// QueryPredicate::toResidualPredicate over the non-tautology
+		// predicates when it builds the RecordQueryPredicatesFilterPlan).
+		// The existential arm above has just replaced the subplan with a
+		// FirstOrDefault, so an EXISTS predicate still in its structural
+		// form names an alias no row downstream carries.
+		residualPredicates, residualErr := predicates.ToResidualPredicates(queryPredicates)
+		if residualErr != nil {
+			call.Fail(residualErr)
+			return false
+		}
+		filterPlan, err := plans.NewRecordQueryPredicatesFilterPlanWithAliasFromQuantifier(currentQuant, residualPredicates, innerQuantifier.GetAlias())
+		if err != nil {
+			call.Fail(err)
+			return false
+		}
+		filterRef := call.MemoizeFinalExpression(filterPlan)
+		currentQuant = expressions.NewPhysicalQuantifier(filterRef)
+		if isSimpleResult {
+			call.YieldFinalExpression(filterPlan)
+			return true
+		}
+	}
+
+	if !isSimpleResult {
+		mapResultValue := resultValue
+		if len(queryPredicates) > 0 {
+			aliases, err := values.NewAliasMap([]values.AliasPair{{
+				Source: innerQuantifier.GetAlias(),
+				Target: currentQuant.GetAlias(),
+			}})
+			if err != nil {
+				call.Fail(err)
+				return false
+			}
+			mapResultValue, err = values.RebaseValueChecked(resultValue, aliases)
+			if err != nil {
+				call.Fail(err)
+				return false
+			}
+		}
+		// The projection (Map) is its own cascades expression carrying the
+		// live currentQuant edge (RFC-184 W2).
+		mapPlan, err := plans.NewRecordQueryMapPlanFromQuantifier(currentQuant, mapResultValue)
+		if err != nil {
+			call.Fail(err)
+			return false
+		}
+		call.YieldFinalExpression(mapPlan)
+	}
+	return true
 }
 
 // isSimplePassthroughOf reports whether v is an EXACT passthrough of quantifier

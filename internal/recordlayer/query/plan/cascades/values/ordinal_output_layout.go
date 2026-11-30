@@ -183,97 +183,20 @@ func NewFlatOrdinalLayoutForResult(result Value, sources []OrdinalOutputSource) 
 	windowByCorrelation := make(map[CorrelationIdentifier]int, len(sources))
 	seenSources := make(map[CorrelationIdentifier]*quantifiedObjectValue, len(sources))
 	for sourceIndex := range sources {
-		path := "layout.outputSource[" + uitoa(uint64(sourceIndex)) + "]"
-		source, sourceErr := exactLayoutQOV(sources[sourceIndex].Source, path+".source")
+		topLevel, fieldPaths, sourceErr := buildOrdinalOutputWindow(
+			rc, resultType, sourceIndex, sources[sourceIndex], seenSources)
 		if sourceErr != nil {
 			return nil, sourceErr
 		}
-		if source.correlation.isCurrent() {
-			return nil, resolutionError(CorrelationKindMismatch, path+".source", "current cannot be a retained output source")
-		}
-		if source.flowed.anyRecord {
-			return nil, resolutionError(LayoutInvalidWindow, path+".source", "flat retained source must have one exact type")
-		}
-		if sources[sourceIndex].ObjectPath == nil && source.flowed.code != TypeCodeRecord {
-			return nil, resolutionError(LayoutInvalidWindow, path+".source", "field-addressed retained source must be a concrete record")
-		}
-		if previous, exists := seenSources[source.correlation]; exists {
-			if exactTypesEqual(previous.flowed, source.flowed) {
-				return nil, resolutionError(LayoutDuplicateSource, path+".source", "retained source is duplicated")
-			}
-			return nil, resolutionError(CorrelationTypeConflict, path+".source", "one retained correlation has conflicting exact types")
-		}
-		seenSources[source.correlation] = source
-
-		fieldPaths := make([][]int, len(source.flowed.fields))
-		objectPath := append([]int(nil), sources[sourceIndex].ObjectPath...)
-		if objectPath != nil {
-			if len(objectPath) != 1 || objectPath[0] < 0 || objectPath[0] >= len(resultType.fields) ||
-				!exactTypesEqual(resultType.fields[objectPath[0]].typ, source.flowed) {
-				return nil, resolutionError(LayoutInvalidPath, path, "whole-object source path does not select its exact result slot")
-			}
-			for fieldOrdinal := range fieldPaths {
-				fieldPaths[fieldOrdinal] = []int{objectPath[0], fieldOrdinal}
-			}
-		} else {
-			for outputOrdinal := range rc.Fields {
-				field, isField := rc.Fields[outputOrdinal].Value.(*fieldValue)
-				if !isField || !isAdmittedFieldValue(field) {
-					continue
-				}
-				root, rootOK := field.Child.(*quantifiedObjectValue)
-				if !rootOK || root.correlation != source.correlation || !exactTypesEqual(root.flowed, source.flowed) {
-					continue
-				}
-				if len(field.Resolved.Accessors) != 1 {
-					continue
-				}
-				sourceOrdinal := field.Resolved.Accessors[0].Ordinal
-				if sourceOrdinal < 0 || sourceOrdinal >= len(fieldPaths) {
-					return nil, resolutionError(LayoutInvalidPath, path, "retained field ordinal is outside its exact source")
-				}
-				if fieldPaths[sourceOrdinal] != nil {
-					return nil, resolutionError(LayoutInvalidWindow, path, "one retained source field appears more than once")
-				}
-				fieldPaths[sourceOrdinal] = []int{outputOrdinal}
-			}
-			for fieldOrdinal := range fieldPaths {
-				if fieldPaths[fieldOrdinal] == nil {
-					return nil, resolutionError(LayoutSourceNotProvided, path, "result does not retain every field of the declared source")
-				}
-			}
-		}
-		topLevel := OrdinalWindowSpec{
-			Source:        source,
-			ObjectPath:    objectPath,
-			FieldPaths:    fieldPaths,
-			NullSupplying: sources[sourceIndex].NullSupplying,
-		}
-		if objectPath != nil {
-			topLevel.FieldPaths = nil
-		}
+		source := topLevel.Source.(*quantifiedObjectValue)
 		windowByCorrelation[source.correlation] = len(windows)
 		windows = append(windows, topLevel)
 
-		buried, buriedErr := buriedOrdinalOutputWindows(
-			source, fieldPaths, sources[sourceIndex].NullSupplying)
+		var buriedErr error
+		windows, buriedErr = appendBuriedOutputWindows(
+			windows, windowByCorrelation, source, fieldPaths, sources[sourceIndex].NullSupplying)
 		if buriedErr != nil {
 			return nil, buriedErr
-		}
-		for _, spec := range buried {
-			buriedSource := spec.Source.(*quantifiedObjectValue)
-			if existing, taken := windowByCorrelation[buriedSource.correlation]; taken {
-				// A box is conventionally bound under its rightmost leaf's
-				// correlation. That leaf window is more precise than the whole-box
-				// window and replaces it; any other collision is already provided by
-				// a distinct top-level source and remains authoritative.
-				if buriedSource.correlation == source.correlation {
-					windows[existing] = spec
-				}
-				continue
-			}
-			windowByCorrelation[buriedSource.correlation] = len(windows)
-			windows = append(windows, spec)
 		}
 	}
 
@@ -282,6 +205,114 @@ func NewFlatOrdinalLayoutForResult(result Value, sources []OrdinalOutputSource) 
 		return nil, err
 	}
 	return NewOrdinalLayout(carrier, tiles, windows)
+}
+
+func buildOrdinalOutputWindow(
+	rc *RecordConstructorValue,
+	resultType *exactType,
+	sourceIndex int,
+	outputSource OrdinalOutputSource,
+	seenSources map[CorrelationIdentifier]*quantifiedObjectValue,
+) (OrdinalWindowSpec, [][]int, error) {
+	path := "layout.outputSource[" + uitoa(uint64(sourceIndex)) + "]"
+	source, sourceErr := exactLayoutQOV(outputSource.Source, path+".source")
+	if sourceErr != nil {
+		return OrdinalWindowSpec{}, nil, sourceErr
+	}
+	if source.correlation.isCurrent() {
+		return OrdinalWindowSpec{}, nil, resolutionError(CorrelationKindMismatch, path+".source", "current cannot be a retained output source")
+	}
+	if source.flowed.anyRecord {
+		return OrdinalWindowSpec{}, nil, resolutionError(LayoutInvalidWindow, path+".source", "flat retained source must have one exact type")
+	}
+	if outputSource.ObjectPath == nil && source.flowed.code != TypeCodeRecord {
+		return OrdinalWindowSpec{}, nil, resolutionError(LayoutInvalidWindow, path+".source", "field-addressed retained source must be a concrete record")
+	}
+	if previous, exists := seenSources[source.correlation]; exists {
+		if exactTypesEqual(previous.flowed, source.flowed) {
+			return OrdinalWindowSpec{}, nil, resolutionError(LayoutDuplicateSource, path+".source", "retained source is duplicated")
+		}
+		return OrdinalWindowSpec{}, nil, resolutionError(CorrelationTypeConflict, path+".source", "one retained correlation has conflicting exact types")
+	}
+	seenSources[source.correlation] = source
+
+	fieldPaths := make([][]int, len(source.flowed.fields))
+	objectPath := append([]int(nil), outputSource.ObjectPath...)
+	if objectPath != nil {
+		if len(objectPath) != 1 || objectPath[0] < 0 || objectPath[0] >= len(resultType.fields) ||
+			!exactTypesEqual(resultType.fields[objectPath[0]].typ, source.flowed) {
+			return OrdinalWindowSpec{}, nil, resolutionError(LayoutInvalidPath, path, "whole-object source path does not select its exact result slot")
+		}
+		for fieldOrdinal := range fieldPaths {
+			fieldPaths[fieldOrdinal] = []int{objectPath[0], fieldOrdinal}
+		}
+	} else {
+		for outputOrdinal := range rc.Fields {
+			field, isField := rc.Fields[outputOrdinal].Value.(*fieldValue)
+			if !isField || !isAdmittedFieldValue(field) {
+				continue
+			}
+			root, rootOK := field.Child.(*quantifiedObjectValue)
+			if !rootOK || root.correlation != source.correlation || !exactTypesEqual(root.flowed, source.flowed) {
+				continue
+			}
+			if len(field.Resolved.Accessors) != 1 {
+				continue
+			}
+			sourceOrdinal := field.Resolved.Accessors[0].Ordinal
+			if sourceOrdinal < 0 || sourceOrdinal >= len(fieldPaths) {
+				return OrdinalWindowSpec{}, nil, resolutionError(LayoutInvalidPath, path, "retained field ordinal is outside its exact source")
+			}
+			if fieldPaths[sourceOrdinal] != nil {
+				return OrdinalWindowSpec{}, nil, resolutionError(LayoutInvalidWindow, path, "one retained source field appears more than once")
+			}
+			fieldPaths[sourceOrdinal] = []int{outputOrdinal}
+		}
+		for fieldOrdinal := range fieldPaths {
+			if fieldPaths[fieldOrdinal] == nil {
+				return OrdinalWindowSpec{}, nil, resolutionError(LayoutSourceNotProvided, path, "result does not retain every field of the declared source")
+			}
+		}
+	}
+	topLevel := OrdinalWindowSpec{
+		Source:        source,
+		ObjectPath:    objectPath,
+		FieldPaths:    fieldPaths,
+		NullSupplying: outputSource.NullSupplying,
+	}
+	if objectPath != nil {
+		topLevel.FieldPaths = nil
+	}
+	return topLevel, fieldPaths, nil
+}
+
+func appendBuriedOutputWindows(
+	windows []OrdinalWindowSpec,
+	windowByCorrelation map[CorrelationIdentifier]int,
+	source *quantifiedObjectValue,
+	fieldPaths [][]int,
+	nullSupplying bool,
+) ([]OrdinalWindowSpec, error) {
+	buried, buriedErr := buriedOrdinalOutputWindows(source, fieldPaths, nullSupplying)
+	if buriedErr != nil {
+		return nil, buriedErr
+	}
+	for _, spec := range buried {
+		buriedSource := spec.Source.(*quantifiedObjectValue)
+		if existing, taken := windowByCorrelation[buriedSource.correlation]; taken {
+			// A box is conventionally bound under its rightmost leaf's
+			// correlation. That leaf window is more precise than the whole-box
+			// window and replaces it; any other collision is already provided by
+			// a distinct top-level source and remains authoritative.
+			if buriedSource.correlation == source.correlation {
+				windows[existing] = spec
+			}
+			continue
+		}
+		windowByCorrelation[buriedSource.correlation] = len(windows)
+		windows = append(windows, spec)
+	}
+	return windows, nil
 }
 
 // buriedOrdinalOutputWindows turns the private physical source-layout snapshot

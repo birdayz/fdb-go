@@ -125,61 +125,7 @@ func (r *ImplementStreamingAggregationRule) OnMatch(call *ExpressionRuleCall) {
 
 	groupingKeys := gb.GetGroupingKeys()
 	if len(groupingKeys) == 0 {
-		if isCountOnlyAggregation(gb.GetAggregates()) {
-			// The covering scan is REACHED, not built: the access path already
-			// emitted Fetch(Covering(IndexScan)), so this rule reaches through
-			// the fetch to the covering child rather than stamping a flag onto
-			// an index plan. Nothing here decides coveringness.
-			//
-			// EVERY reachable covering scan yields its own parent. A group with
-			// two index accesses to the same table offers two count-answering
-			// scans of different widths, and taking the first is a cost decision
-			// made where the cost model cannot see it — the runner-up is not
-			// out-priced, it is never built. Java's onMatch likewise yields once
-			// per candidate plan partition (ImplementStreamingAggregationRule.java:117-122).
-			for _, coveringPlan := range findCoveringIndexPlans(innerRef) {
-				if !admissibleStreamingAggInner(coveringPlan) || !coveringPlan.ProducesDistinctRecords() {
-					continue
-				}
-				// Count-only, no grouping keys → no ordering precondition, so carry
-				// the LIVE shared-group edge (RFC-184 W2, no physicalStreamingAggWrapper).
-				coveringQ := expressions.NamedPhysicalQuantifier(inputAlias, call.MemoizeExpression(coveringPlan))
-				aggPlan, err := plans.NewRecordQueryStreamingAggregationPlanForGroupBy(coveringQ, groupingKeys, gb.GetAggregates(), gb.OutputColumnNames())
-				if err != nil {
-					call.Fail(err)
-					return
-				}
-				call.Yield(aggPlan)
-			}
-		}
-		// Yield an aggregate over EVERY physical alternative of the
-		// inner (the memo dedups and the cost model picks the winner) —
-		// the former first-physical single pick was ORDER-DEPENDENT: it
-		// happened to see the Fetch(IndexScan) alternative first only
-		// because dual insertion interleaved physicals into the
-		// exploratory member order. With finals-only physicals the
-		// first member is whatever landed first, and a single pick
-		// silently drops the cheaper (or the only CORRECT-for-Explain)
-		// alternative.
-		//
-		// Same member-set policy as every other enumeration in this rule:
-		// finals, with exploratory only as the no-finals fallback. See
-		// findOrderedPhysicalExprs for why Java settles it that way.
-		for _, m := range physicalMembersForParentEnumeration(innerRef) {
-			if !admissibleStreamingAggInner(m) {
-				continue
-			}
-			// Count-only, no grouping keys → no ordering precondition, so carry the
-			// LIVE shared-group edge over the member (RFC-184 W2, no
-			// physicalStreamingAggWrapper). GetInner resolves the member's plan.
-			innerQ := expressions.NamedPhysicalQuantifier(inputAlias, call.MemoizeExpression(m))
-			aggPlan, err := plans.NewRecordQueryStreamingAggregationPlanForGroupBy(innerQ, groupingKeys, gb.GetAggregates(), gb.OutputColumnNames())
-			if err != nil {
-				call.Fail(err)
-				return
-			}
-			call.Yield(aggPlan)
-		}
+		yieldUngroupedStreamingAgg(call, gb, innerRef, inputAlias)
 		return
 	}
 
@@ -201,6 +147,80 @@ func (r *ImplementStreamingAggregationRule) OnMatch(call *ExpressionRuleCall) {
 		// unsatisfiable ordering — rather than a bolted-on type check.
 		return
 	}
+	sortKeys := buildStreamingAggSortKeys(orderingKeys)
+
+	if !yieldSortedStreamingAggPlans(call, gb, innerRef, inputAlias, sortKeys) {
+		return
+	}
+
+	yieldOrderedStreamingAggPlans(call, gb, innerRef, inputAlias, orderingKeys)
+}
+
+func yieldUngroupedStreamingAgg(
+	call *ExpressionRuleCall,
+	gb *expressions.GroupByExpression,
+	innerRef *expressions.Reference,
+	inputAlias values.CorrelationIdentifier,
+) {
+	groupingKeys := gb.GetGroupingKeys()
+	if isCountOnlyAggregation(gb.GetAggregates()) {
+		// The covering scan is REACHED, not built: the access path already
+		// emitted Fetch(Covering(IndexScan)), so this rule reaches through
+		// the fetch to the covering child rather than stamping a flag onto
+		// an index plan. Nothing here decides coveringness.
+		//
+		// EVERY reachable covering scan yields its own parent. A group with
+		// two index accesses to the same table offers two count-answering
+		// scans of different widths, and taking the first is a cost decision
+		// made where the cost model cannot see it — the runner-up is not
+		// out-priced, it is never built. Java's onMatch likewise yields once
+		// per candidate plan partition (ImplementStreamingAggregationRule.java:117-122).
+		for _, coveringPlan := range findCoveringIndexPlans(innerRef) {
+			if !admissibleStreamingAggInner(coveringPlan) || !coveringPlan.ProducesDistinctRecords() {
+				continue
+			}
+			// Count-only, no grouping keys → no ordering precondition, so carry
+			// the LIVE shared-group edge (RFC-184 W2, no physicalStreamingAggWrapper).
+			coveringQ := expressions.NamedPhysicalQuantifier(inputAlias, call.MemoizeExpression(coveringPlan))
+			aggPlan, err := plans.NewRecordQueryStreamingAggregationPlanForGroupBy(coveringQ, groupingKeys, gb.GetAggregates(), gb.OutputColumnNames())
+			if err != nil {
+				call.Fail(err)
+				return
+			}
+			call.Yield(aggPlan)
+		}
+	}
+	// Yield an aggregate over EVERY physical alternative of the
+	// inner (the memo dedups and the cost model picks the winner) —
+	// the former first-physical single pick was ORDER-DEPENDENT: it
+	// happened to see the Fetch(IndexScan) alternative first only
+	// because dual insertion interleaved physicals into the
+	// exploratory member order. With finals-only physicals the
+	// first member is whatever landed first, and a single pick
+	// silently drops the cheaper (or the only CORRECT-for-Explain)
+	// alternative.
+	//
+	// Same member-set policy as every other enumeration in this rule:
+	// finals, with exploratory only as the no-finals fallback. See
+	// findOrderedPhysicalExprs for why Java settles it that way.
+	for _, m := range physicalMembersForParentEnumeration(innerRef) {
+		if !admissibleStreamingAggInner(m) {
+			continue
+		}
+		// Count-only, no grouping keys → no ordering precondition, so carry the
+		// LIVE shared-group edge over the member (RFC-184 W2, no
+		// physicalStreamingAggWrapper). GetInner resolves the member's plan.
+		innerQ := expressions.NamedPhysicalQuantifier(inputAlias, call.MemoizeExpression(m))
+		aggPlan, err := plans.NewRecordQueryStreamingAggregationPlanForGroupBy(innerQ, groupingKeys, gb.GetAggregates(), gb.OutputColumnNames())
+		if err != nil {
+			call.Fail(err)
+			return
+		}
+		call.Yield(aggPlan)
+	}
+}
+
+func buildStreamingAggSortKeys(orderingKeys []values.Value) []plans.SortKey {
 	sortKeys := make([]plans.SortKey, len(orderingKeys))
 	for i, gk := range orderingKeys {
 		// ValueExpr ALWAYS drives the pre-aggregate sort — the aggregateCursor
@@ -222,7 +242,17 @@ func (r *ImplementStreamingAggregationRule) OnMatch(call *ExpressionRuleCall) {
 		// must physically arrive where that default ordering puts it.
 		sortKeys[i] = plans.SortKey{Field: field, NullsFirst: true, ValueExpr: gk}
 	}
+	return sortKeys
+}
 
+func yieldSortedStreamingAggPlans(
+	call *ExpressionRuleCall,
+	gb *expressions.GroupByExpression,
+	innerRef *expressions.Reference,
+	inputAlias values.CorrelationIdentifier,
+	sortKeys []plans.SortKey,
+) bool {
+	groupingKeys := gb.GetGroupingKeys()
 	// Java enumerates every admissible input partition. The Go in-memory-sort
 	// extension must do the same: freezing the first member hides selective
 	// scans that arrived later, instead of letting the cost model price them.
@@ -241,17 +271,27 @@ func (r *ImplementStreamingAggregationRule) OnMatch(call *ExpressionRuleCall) {
 		sortedPlan, err := plans.NewRecordQueryInMemorySortPlanFromQuantifier(sortInputQ, sortKeys)
 		if err != nil {
 			call.Fail(err)
-			return
+			return false
 		}
 		sortQ := expressions.NamedPhysicalQuantifier(inputAlias, call.MemoizeExpression(sortedPlan))
 		aggPlan, err := plans.NewRecordQueryStreamingAggregationPlanForGroupBy(sortQ, groupingKeys, gb.GetAggregates(), gb.OutputColumnNames())
 		if err != nil {
 			call.Fail(err)
-			return
+			return false
 		}
 		call.Yield(aggPlan)
 	}
+	return true
+}
 
+func yieldOrderedStreamingAggPlans(
+	call *ExpressionRuleCall,
+	gb *expressions.GroupByExpression,
+	innerRef *expressions.Reference,
+	inputAlias values.CorrelationIdentifier,
+	orderingKeys []values.Value,
+) {
+	groupingKeys := gb.GetGroupingKeys()
 	// If an ordered physical expression exists (e.g. index scan whose
 	// leading columns match the grouping keys), yield that path too.
 	// Skip full-range Fetch wrappers: a Fetch(IndexScan(full-range))

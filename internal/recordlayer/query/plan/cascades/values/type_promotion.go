@@ -297,107 +297,25 @@ func MaximumType(t1, t2 Type) Type {
 		// either side blocks the operation (caller is asking for a
 		// concrete result type that one side can't provide).
 		if c1 == TypeCodeArray {
-			a1 := t1.(*ArrayType)
-			a2 := t2.(*ArrayType)
-			if a1.IsErased() || a2.IsErased() {
-				return nil
-			}
-			elemMax := MaximumType(a1.ElementType, a2.ElementType)
-			if elemMax == nil {
-				return nil
-			}
-			return &ArrayType{Nullable: resultNullable, ElementType: elemMax}
+			return maximumArrayType(t1, t2, resultNullable)
 		}
 		// RECORD × RECORD: recurse field-by-field. Field count must
 		// match (Java rejects field-count mismatch); each field's type
 		// is recursively maxed; field names are resolved t1-wins-when-
 		// equal-or-t2-anonymous, else anonymised.
 		if c1 == TypeCodeRecord {
-			any1, erased1 := t1.(anyRecordType)
-			any2, erased2 := t2.(anyRecordType)
-			if erased1 || erased2 {
-				// Two erased records have a well-defined common erased shape.
-				// Mixing erased and concrete layouts does not manufacture field
-				// information in either direction.
-				if erased1 && erased2 {
-					return anyRecordType{nullable: any1.nullable || any2.nullable}
-				}
-				return nil
-			}
-			r1, ok1 := t1.(*RecordType)
-			r2, ok2 := t2.(*RecordType)
-			if !ok1 || !ok2 {
-				return nil
-			}
-			if len(r1.Fields) != len(r2.Fields) {
-				return nil
-			}
-			out := make([]Field, len(r1.Fields))
-			for i := range r1.Fields {
-				f1, f2 := r1.Fields[i], r2.Fields[i]
-				ft := MaximumType(f1.FieldType, f2.FieldType)
-				if ft == nil {
-					return nil
-				}
-				name := ""
-				switch {
-				case f1.Name == "":
-					name = f2.Name
-				case f2.Name == "" || f1.Name == f2.Name:
-					name = f1.Name
-				}
-				out[i] = Field{Name: name, FieldType: ft, Ordinal: i}
-			}
-			// Result record name: use t1's when both agree or t2 is
-			// anonymous; use t2's when t1 is anonymous; anonymise on
-			// disagreement (per Java's Record.fromFields shape — the
-			// merged record loses its origin identity unless both
-			// inputs agree).
-			resultRecordName := ""
-			switch {
-			case r1.RecordName == "":
-				resultRecordName = r2.RecordName
-			case r2.RecordName == "" || r1.RecordName == r2.RecordName:
-				resultRecordName = r1.RecordName
-			}
-			return &RecordType{
-				RecordName: resultRecordName,
-				Nullable:   resultNullable,
-				Fields:     out,
-			}
+			return maximumRecordType(t1, t2, resultNullable)
 		}
 		// ENUM × ENUM: structurally equal value lists → one with the
 		// adjusted nullability; different values → nil.
 		if c1 == TypeCodeEnum {
-			e1 := t1.(*EnumType)
-			e2 := t2.(*EnumType)
-			if len(e1.Values) != len(e2.Values) {
-				return nil
-			}
-			for i := range e1.Values {
-				if !e1.Values[i].Equals(e2.Values[i]) {
-					return nil
-				}
-			}
-			// EnumName resolution uses Java's withNullability(t1)
-			// shape — keep t1's name. Distinct nominal names with identical
-			// ordered declarations have the same planner type in Java.
-			return &EnumType{EnumName: e1.EnumName, Nullable: resultNullable, Values: e1.Values, StorageName: e1.StorageName}
+			return maximumEnumType(t1, t2, resultNullable)
 		}
 		// RELATION × RELATION: recurse on the inner row type. Both
 		// erased on either side blocks the operation. RelationType is
 		// always non-nullable so result nullability isn't a knob.
 		if c1 == TypeCodeRelation {
-			r1 := t1.(*RelationType)
-			r2 := t2.(*RelationType)
-			if r1.IsErased() || r2.IsErased() {
-				return nil
-			}
-			innerMax := MaximumType(r1.InnerType, r2.InnerType)
-			if innerMax == nil {
-				return nil
-			}
-			return &RelationType{InnerType: innerMax}
+			return maximumRelationType(t1, t2)
 		}
 		return WithNullability(t1, resultNullable)
 	}
@@ -411,6 +329,104 @@ func MaximumType(t1, t2 Type) Type {
 	}
 
 	return nil
+}
+
+func maximumArrayType(t1, t2 Type, resultNullable bool) Type {
+	a1 := t1.(*ArrayType)
+	a2 := t2.(*ArrayType)
+	if a1.IsErased() || a2.IsErased() {
+		return nil
+	}
+	elemMax := MaximumType(a1.ElementType, a2.ElementType)
+	if elemMax == nil {
+		return nil
+	}
+	return &ArrayType{Nullable: resultNullable, ElementType: elemMax}
+}
+
+func maximumRecordType(t1, t2 Type, resultNullable bool) Type {
+	any1, erased1 := t1.(anyRecordType)
+	any2, erased2 := t2.(anyRecordType)
+	if erased1 || erased2 {
+		// Two erased records have a well-defined common erased shape.
+		// Mixing erased and concrete layouts does not manufacture field
+		// information in either direction.
+		if erased1 && erased2 {
+			return anyRecordType{nullable: any1.nullable || any2.nullable}
+		}
+		return nil
+	}
+	r1, ok1 := t1.(*RecordType)
+	r2, ok2 := t2.(*RecordType)
+	if !ok1 || !ok2 {
+		return nil
+	}
+	if len(r1.Fields) != len(r2.Fields) {
+		return nil
+	}
+	out := make([]Field, len(r1.Fields))
+	for i := range r1.Fields {
+		f1, f2 := r1.Fields[i], r2.Fields[i]
+		ft := MaximumType(f1.FieldType, f2.FieldType)
+		if ft == nil {
+			return nil
+		}
+		name := ""
+		switch {
+		case f1.Name == "":
+			name = f2.Name
+		case f2.Name == "" || f1.Name == f2.Name:
+			name = f1.Name
+		}
+		out[i] = Field{Name: name, FieldType: ft, Ordinal: i}
+	}
+	// Result record name: use t1's when both agree or t2 is
+	// anonymous; use t2's when t1 is anonymous; anonymise on
+	// disagreement (per Java's Record.fromFields shape — the
+	// merged record loses its origin identity unless both
+	// inputs agree).
+	resultRecordName := ""
+	switch {
+	case r1.RecordName == "":
+		resultRecordName = r2.RecordName
+	case r2.RecordName == "" || r1.RecordName == r2.RecordName:
+		resultRecordName = r1.RecordName
+	}
+	return &RecordType{
+		RecordName: resultRecordName,
+		Nullable:   resultNullable,
+		Fields:     out,
+	}
+}
+
+func maximumEnumType(t1, t2 Type, resultNullable bool) Type {
+	e1 := t1.(*EnumType)
+	e2 := t2.(*EnumType)
+	if len(e1.Values) != len(e2.Values) {
+		return nil
+	}
+	for i := range e1.Values {
+		if !e1.Values[i].Equals(e2.Values[i]) {
+			return nil
+		}
+	}
+	// EnumName resolution uses Java's withNullability(t1)
+	// shape — keep t1's name. Distinct nominal names with identical
+	// ordered declarations have the same planner type in Java.
+	return &EnumType{EnumName: e1.EnumName, Nullable: resultNullable, Values: e1.Values, StorageName: e1.StorageName}
+}
+
+func maximumRelationType(t1, t2 Type) Type {
+	r1 := t1.(*RelationType)
+	r2 := t2.(*RelationType)
+	if r1.IsErased() || r2.IsErased() {
+		return nil
+	}
+	innerMax := MaximumType(r1.InnerType, r2.InnerType)
+	if innerMax == nil {
+		return nil
+	}
+	return &RelationType{InnerType: innerMax}
 }
 
 // MaximumTypeOfMany folds MaximumType across all `types`. Returns

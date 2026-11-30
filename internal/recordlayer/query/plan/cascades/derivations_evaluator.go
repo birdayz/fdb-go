@@ -41,135 +41,13 @@ func ComputeDerivations(expr expressions.RelationalExpression) *properties.Deriv
 
 	// Dispatch on wrapper type — the wrappers are unexported but
 	// visible within the cascades package.
+	if derivs, handled := computeLeafAndUnaryDerivations(expr); handled {
+		return derivs
+	}
+	if derivs, handled := computeSetAndJoinDerivations(expr); handled {
+		return derivs
+	}
 	switch w := expr.(type) {
-
-	// --- Leaf scans ---
-
-	// A bare primary scan is its own physical expression now (RFC-184 W2).
-	case *plans.RecordQueryScanPlan:
-		return derivationsForScan(w)
-
-	// An index scan is its own physical expression now (RFC-184 W2).
-	case *plans.RecordQueryIndexPlan:
-		return derivationsForIndexScan(w)
-
-	// A covering index scan derives exactly what the index scan it holds
-	// derives. The inner is a FIELD, not a child quantifier (RFC-220 criterion
-	// C1), so neither this switch's single-child passthrough nor child
-	// traversal reaches it — without this arm the covering scan falls to
-	// EmptyDerivations and every column it produces disappears. That is not a
-	// degraded plan but a wrong answer: `SELECT *` over an intersection whose
-	// legs are covering scans derives its output columns from the legs, and
-	// empty legs yield a zero-column result.
-	case *plans.RecordQueryCoveringIndexPlan:
-		return derivationsForIndexScan(w.GetIndexPlan())
-	case *plans.RecordQueryCoveringIndexValuePlan:
-		return derivationsForIndexScan(w.GetIndexPlan())
-
-	case *scanPlanExpression:
-		if sp, ok := w.plan.(*plans.RecordQueryScanPlan); ok {
-			return derivationsForScan(sp)
-		}
-		if ip, ok := w.plan.(*plans.RecordQueryIndexPlan); ok {
-			return derivationsForIndexScan(ip)
-		}
-		return properties.EmptyDerivations()
-
-	// --- Single-child passthrough ---
-
-	// The Distinct is its own cascades expression now (RFC-184 W2).
-	case *plans.RecordQueryDistinctPlan,
-		*plans.RecordQueryUnorderedPrimaryKeyDistinctPlan:
-		return derivationsFromSingleChildExpr(w)
-
-	// A DELETE is its own physical expression now (RFC-184 W2).
-	case *plans.RecordQueryDeletePlan:
-		return derivationsFromSingleChildExpr(w)
-
-	// A fetch is its own physical expression now (RFC-184 W2) — same
-	// single-child passthrough derivations the physicalFetchFromPartialRecordWrapper carried.
-	case *plans.RecordQueryFetchFromPartialRecordPlan:
-		return derivationsFromSingleChildExpr(w)
-
-	// A temp-table insert is its own physical expression now (RFC-184 W2).
-	case *plans.RecordQueryTempTableInsertPlan:
-		return derivationsFromSingleChildExpr(w)
-
-	// A LIMIT is its own physical expression now (RFC-184 W2) — same
-	// single-child passthrough derivations the physicalLimitWrapper carried.
-	case *plans.RecordQueryLimitPlan:
-		return derivationsFromSingleChildExpr(w)
-
-	// The InMemorySort is its own cascades expression now (RFC-184 W2) — same
-	// single-child passthrough derivations the physicalInMemorySortWrapper carried.
-	case *plans.RecordQueryInMemorySortPlan:
-		return derivationsFromSingleChildExpr(w)
-
-	// --- PredicatesFilter: child results + predicate values ---
-
-	// The PredicatesFilter is its own cascades expression now (RFC-184 W2).
-	case *plans.RecordQueryPredicatesFilterPlan:
-		return derivationsForPredicatesFilter(w)
-
-	// --- Map: translate result value through child results ---
-
-	// A map/projection is its own physical expression now (RFC-184 W2).
-	case *plans.RecordQueryMapPlan:
-		return derivationsForMap(w)
-
-	// --- TypeFilter: restrict QueriedValue record types ---
-
-	// A type filter is its own physical expression now (RFC-184 W2).
-	case *plans.RecordQueryTypeFilterPlan:
-		return derivationsForTypeFilter(w)
-
-	// --- Set operations (union, intersection) ---
-
-	// The union is its own cascades expression now (RFC-184 W2).
-	case *plans.RecordQueryUnionPlan:
-		// RecordQueryUnionPlan is a simple UNION ALL — no comparison keys.
-		return derivationsForSetPlan(w, nil)
-
-	case *plans.RecordQueryMergeSortUnionPlan:
-		return derivationsForSetPlan(w, w.GetComparisonKeys())
-
-	// The unordered union is its own cascades expression now (RFC-184 W2).
-	case *plans.RecordQueryUnorderedUnionPlan:
-		return derivationsForSetPlan(w, nil)
-
-	case *plans.RecordQueryIntersectionPlan:
-		return derivationsForSetPlan(w, w.GetComparisonKeyValues())
-
-	case *plans.RecordQueryMultiIntersectionOnValuesPlan:
-		return derivationsForMultiIntersection(w)
-
-	// --- InJoin: decorrelate inner against in-source ---
-
-	// The InJoin is its own cascades expression now (RFC-184 W2).
-	case *plans.RecordQueryInJoinPlan:
-		return derivationsForInJoin(w)
-
-	// --- InUnion: decorrelate inner against multiple bindings ---
-
-	// The InUnion is its own cascades expression now (RFC-184 W2).
-	case *plans.RecordQueryInUnionPlan:
-		return derivationsForInUnion(w)
-
-	// --- FirstOrDefault / DefaultOnEmpty ---
-
-	// The FirstOrDefault is its own cascades expression now (RFC-184 W2).
-	case *plans.RecordQueryFirstOrDefaultPlan:
-		return derivationsForFirstOrDefault(w)
-
-	// DefaultOnEmpty is its own physical expression now (RFC-184 W2).
-	case *plans.RecordQueryDefaultOnEmptyPlan:
-		return derivationsForDefaultOnEmpty(w)
-
-	// --- StreamingAggregation ---
-
-	// The StreamingAggregation is its own cascades expression now (RFC-184 W2).
-	case *plans.RecordQueryStreamingAggregationPlan:
-		return derivationsForStreamingAgg(w)
 
 	// --- Explode ---
 
@@ -220,6 +98,150 @@ func ComputeDerivations(expr expressions.RelationalExpression) *properties.Deriv
 	default:
 		// Unknown expression type: generic fallback via quantifiers.
 		return properties.EvaluateDerivations(expr)
+	}
+}
+
+func computeLeafAndUnaryDerivations(expr expressions.RelationalExpression) (*properties.Derivations, bool) {
+	switch w := expr.(type) {
+
+	// --- Leaf scans ---
+
+	// A bare primary scan is its own physical expression now (RFC-184 W2).
+	case *plans.RecordQueryScanPlan:
+		return derivationsForScan(w), true
+
+	// An index scan is its own physical expression now (RFC-184 W2).
+	case *plans.RecordQueryIndexPlan:
+		return derivationsForIndexScan(w), true
+
+	// A covering index scan derives exactly what the index scan it holds
+	// derives. The inner is a FIELD, not a child quantifier (RFC-220 criterion
+	// C1), so neither this switch's single-child passthrough nor child
+	// traversal reaches it — without this arm the covering scan falls to
+	// EmptyDerivations and every column it produces disappears. That is not a
+	// degraded plan but a wrong answer: `SELECT *` over an intersection whose
+	// legs are covering scans derives its output columns from the legs, and
+	// empty legs yield a zero-column result.
+	case *plans.RecordQueryCoveringIndexPlan:
+		return derivationsForIndexScan(w.GetIndexPlan()), true
+	case *plans.RecordQueryCoveringIndexValuePlan:
+		return derivationsForIndexScan(w.GetIndexPlan()), true
+
+	case *scanPlanExpression:
+		if sp, ok := w.plan.(*plans.RecordQueryScanPlan); ok {
+			return derivationsForScan(sp), true
+		}
+		if ip, ok := w.plan.(*plans.RecordQueryIndexPlan); ok {
+			return derivationsForIndexScan(ip), true
+		}
+		return properties.EmptyDerivations(), true
+
+	// --- Single-child passthrough ---
+
+	// The Distinct is its own cascades expression now (RFC-184 W2).
+	case *plans.RecordQueryDistinctPlan,
+		*plans.RecordQueryUnorderedPrimaryKeyDistinctPlan:
+		return derivationsFromSingleChildExpr(w), true
+
+	// A DELETE is its own physical expression now (RFC-184 W2).
+	case *plans.RecordQueryDeletePlan:
+		return derivationsFromSingleChildExpr(w), true
+
+	// A fetch is its own physical expression now (RFC-184 W2) — same
+	// single-child passthrough derivations the physicalFetchFromPartialRecordWrapper carried.
+	case *plans.RecordQueryFetchFromPartialRecordPlan:
+		return derivationsFromSingleChildExpr(w), true
+
+	// A temp-table insert is its own physical expression now (RFC-184 W2).
+	case *plans.RecordQueryTempTableInsertPlan:
+		return derivationsFromSingleChildExpr(w), true
+
+	// A LIMIT is its own physical expression now (RFC-184 W2) — same
+	// single-child passthrough derivations the physicalLimitWrapper carried.
+	case *plans.RecordQueryLimitPlan:
+		return derivationsFromSingleChildExpr(w), true
+
+	// The InMemorySort is its own cascades expression now (RFC-184 W2) — same
+	// single-child passthrough derivations the physicalInMemorySortWrapper carried.
+	case *plans.RecordQueryInMemorySortPlan:
+		return derivationsFromSingleChildExpr(w), true
+
+	// --- PredicatesFilter: child results + predicate values ---
+
+	// The PredicatesFilter is its own cascades expression now (RFC-184 W2).
+	case *plans.RecordQueryPredicatesFilterPlan:
+		return derivationsForPredicatesFilter(w), true
+
+	// --- Map: translate result value through child results ---
+
+	// A map/projection is its own physical expression now (RFC-184 W2).
+	case *plans.RecordQueryMapPlan:
+		return derivationsForMap(w), true
+
+	// --- TypeFilter: restrict QueriedValue record types ---
+
+	// A type filter is its own physical expression now (RFC-184 W2).
+	case *plans.RecordQueryTypeFilterPlan:
+		return derivationsForTypeFilter(w), true
+
+	default:
+		return nil, false
+	}
+}
+
+func computeSetAndJoinDerivations(expr expressions.RelationalExpression) (*properties.Derivations, bool) {
+	switch w := expr.(type) {
+
+	// --- Set operations (union, intersection) ---
+
+	// The union is its own cascades expression now (RFC-184 W2).
+	case *plans.RecordQueryUnionPlan:
+		// RecordQueryUnionPlan is a simple UNION ALL — no comparison keys.
+		return derivationsForSetPlan(w, nil), true
+
+	case *plans.RecordQueryMergeSortUnionPlan:
+		return derivationsForSetPlan(w, w.GetComparisonKeys()), true
+
+	// The unordered union is its own cascades expression now (RFC-184 W2).
+	case *plans.RecordQueryUnorderedUnionPlan:
+		return derivationsForSetPlan(w, nil), true
+
+	case *plans.RecordQueryIntersectionPlan:
+		return derivationsForSetPlan(w, w.GetComparisonKeyValues()), true
+
+	case *plans.RecordQueryMultiIntersectionOnValuesPlan:
+		return derivationsForMultiIntersection(w), true
+
+	// --- InJoin: decorrelate inner against in-source ---
+
+	// The InJoin is its own cascades expression now (RFC-184 W2).
+	case *plans.RecordQueryInJoinPlan:
+		return derivationsForInJoin(w), true
+
+	// --- InUnion: decorrelate inner against multiple bindings ---
+
+	// The InUnion is its own cascades expression now (RFC-184 W2).
+	case *plans.RecordQueryInUnionPlan:
+		return derivationsForInUnion(w), true
+
+	// --- FirstOrDefault / DefaultOnEmpty ---
+
+	// The FirstOrDefault is its own cascades expression now (RFC-184 W2).
+	case *plans.RecordQueryFirstOrDefaultPlan:
+		return derivationsForFirstOrDefault(w), true
+
+	// DefaultOnEmpty is its own physical expression now (RFC-184 W2).
+	case *plans.RecordQueryDefaultOnEmptyPlan:
+		return derivationsForDefaultOnEmpty(w), true
+
+	// --- StreamingAggregation ---
+
+	// The StreamingAggregation is its own cascades expression now (RFC-184 W2).
+	case *plans.RecordQueryStreamingAggregationPlan:
+		return derivationsForStreamingAgg(w), true
+
+	default:
+		return nil, false
 	}
 }
 

@@ -45,110 +45,16 @@ func yieldAggregateGroupingSubsumption(
 	cand *AggregateIndexMatchCandidate,
 	innerFilterPreds []aggregateFilterPredicate,
 ) bool {
-	aggs := gb.GetAggregates()
-	if len(aggs) != 1 || !cand.aggregateMatches(aggs[0]) {
-		return false
-	}
-	groupingKeys := gb.GetGroupingKeys()
-	for _, k := range groupingKeys {
-		if _, isRecord := k.Type().(*values.RecordType); isRecord {
-			return false
-		}
-	}
-	keys, err := expandGroupingKeysToPrimitives(groupingKeys)
-	if err != nil || len(keys) != len(groupingKeys) {
-		return false
-	}
-	nGroup := len(cand.groupCols)
-	matched := make([]bool, nGroup)
-	explicit := make([]int, len(keys))
-	for i, k := range keys {
-		explicit[i] = -1
-		for j := 0; j < nGroup; j++ {
-			if cand.groupKeyMatches(k, j) {
-				explicit[i] = j
-				break
-			}
-		}
-		if explicit[i] < 0 {
-			return false
-		}
-		matched[explicit[i]] = true
-	}
-	for _, fp := range innerFilterPreds {
-		cp, ok := fp.pred.(*predicates.ComparisonPredicate)
-		if !ok || !cp.Comparison.Type.IsEquality() {
-			continue
-		}
-		if idx := groupColComparisonIndex(cp, cand.groupPaths, fp.input); idx >= 0 {
-			matched[idx] = true
-		}
-	}
-	rollUp := -1
-	for j := 0; j < nGroup; j++ {
-		if !matched[j] {
-			rollUp = j
-			break
-		}
-	}
-	if rollUp >= 0 {
-		for _, j := range explicit {
-			if j >= rollUp {
-				return false
-			}
-		}
-		if _, ok := cand.rollUpFunction(); !ok {
-			return false
-		}
-	}
-
-	partition, ok := partitionAggregatePredicates(cand, innerFilterPreds)
-	if !ok || (rollUp >= 0 && len(partition.residuals) > 0) {
-		return false
-	}
-	if !candidateBindingRangesEligible(cand, partition.scanPrefix) {
-		return false
-	}
-	idxPlan := extractIndexPlan(cand.ToScanPlan(call.Context, partition.scanPrefix, false))
-	if idxPlan == nil {
-		return false
-	}
-	var recordTypeName string
-	if rts := cand.GetRecordTypes(); len(rts) > 0 {
-		recordTypeName = rts[0]
-	}
-	rowType, ok := aggregateIndexOutputType(cand)
-	if !ok {
-		return false
-	}
-	aggPlan, err := plans.NewRecordQueryAggregateIndexPlan(idxPlan, recordTypeName, rowType, cand.aggFunction.String())
-	if err != nil {
-		call.Fail(err)
-		return false
-	}
-	aggPlan = aggPlan.WithGroupColumns(cand.groupCols, cand.aggColumn).
-		WithCandidateGroupingCount(nGroup).
-		WithEntryReader(cand.indexEntryToRecordValue(rowType)).
-		WithColumnPaths(cand.groupPaths, cand.aggPath).
-		WithGroupColumnLayout(cand.GetBaseRowType()).
-		WithPermutedOrdering(cand.permuted)
-	scanned, ok := partition.applyResiduals(aggPlan)
+	keys, explicit, rollUp, ok := matchAggregateSubsumptionGrouping(gb, cand, innerFilterPreds)
 	if !ok {
 		return false
 	}
 
-	// The row the projection reads: the index row, or the rolled-up row of the
-	// prefix columns and the rolled-up aggregate.
-	inner := scanned
-	aggOrdinal := nGroup
-	if rollUp >= 0 {
-		rolled, ok := rollUpAggregateScan(call, cand, scanned, rowType, rollUp)
-		if !ok {
-			return false
-		}
-		inner = rolled
-		aggOrdinal = rollUp
+	inner, aggOrdinal, ok := buildAggregateSubsumptionScan(call, cand, innerFilterPreds, rollUp)
+	if !ok {
+		return false
 	}
+
 	innerRow, ok := inner.GetResultType().(*values.RecordType)
 	if !ok {
 		return false
@@ -189,6 +95,127 @@ func yieldAggregateGroupingSubsumption(
 	}
 	call.Yield(logicalPlan)
 	return true
+}
+
+func matchAggregateSubsumptionGrouping(
+	gb *expressions.GroupByExpression,
+	cand *AggregateIndexMatchCandidate,
+	innerFilterPreds []aggregateFilterPredicate,
+) ([]values.Value, []int, int, bool) {
+	aggs := gb.GetAggregates()
+	if len(aggs) != 1 || !cand.aggregateMatches(aggs[0]) {
+		return nil, nil, 0, false
+	}
+	groupingKeys := gb.GetGroupingKeys()
+	for _, k := range groupingKeys {
+		if _, isRecord := k.Type().(*values.RecordType); isRecord {
+			return nil, nil, 0, false
+		}
+	}
+	keys, err := expandGroupingKeysToPrimitives(groupingKeys)
+	if err != nil || len(keys) != len(groupingKeys) {
+		return nil, nil, 0, false
+	}
+	nGroup := len(cand.groupCols)
+	matched := make([]bool, nGroup)
+	explicit := make([]int, len(keys))
+	for i, k := range keys {
+		explicit[i] = -1
+		for j := 0; j < nGroup; j++ {
+			if cand.groupKeyMatches(k, j) {
+				explicit[i] = j
+				break
+			}
+		}
+		if explicit[i] < 0 {
+			return nil, nil, 0, false
+		}
+		matched[explicit[i]] = true
+	}
+	for _, fp := range innerFilterPreds {
+		cp, ok := fp.pred.(*predicates.ComparisonPredicate)
+		if !ok || !cp.Comparison.Type.IsEquality() {
+			continue
+		}
+		if idx := groupColComparisonIndex(cp, cand.groupPaths, fp.input); idx >= 0 {
+			matched[idx] = true
+		}
+	}
+	rollUp := -1
+	for j := 0; j < nGroup; j++ {
+		if !matched[j] {
+			rollUp = j
+			break
+		}
+	}
+	if rollUp >= 0 {
+		for _, j := range explicit {
+			if j >= rollUp {
+				return nil, nil, 0, false
+			}
+		}
+		if _, ok := cand.rollUpFunction(); !ok {
+			return nil, nil, 0, false
+		}
+	}
+	return keys, explicit, rollUp, true
+}
+
+func buildAggregateSubsumptionScan(
+	call *ExpressionRuleCall,
+	cand *AggregateIndexMatchCandidate,
+	innerFilterPreds []aggregateFilterPredicate,
+	rollUp int,
+) (plans.RecordQueryPlan, int, bool) {
+	nGroup := len(cand.groupCols)
+	partition, ok := partitionAggregatePredicates(cand, innerFilterPreds)
+	if !ok || (rollUp >= 0 && len(partition.residuals) > 0) {
+		return nil, 0, false
+	}
+	if !candidateBindingRangesEligible(cand, partition.scanPrefix) {
+		return nil, 0, false
+	}
+	idxPlan := extractIndexPlan(cand.ToScanPlan(call.Context, partition.scanPrefix, false))
+	if idxPlan == nil {
+		return nil, 0, false
+	}
+	var recordTypeName string
+	if rts := cand.GetRecordTypes(); len(rts) > 0 {
+		recordTypeName = rts[0]
+	}
+	rowType, ok := aggregateIndexOutputType(cand)
+	if !ok {
+		return nil, 0, false
+	}
+	aggPlan, err := plans.NewRecordQueryAggregateIndexPlan(idxPlan, recordTypeName, rowType, cand.aggFunction.String())
+	if err != nil {
+		call.Fail(err)
+		return nil, 0, false
+	}
+	aggPlan = aggPlan.WithGroupColumns(cand.groupCols, cand.aggColumn).
+		WithCandidateGroupingCount(nGroup).
+		WithEntryReader(cand.indexEntryToRecordValue(rowType)).
+		WithColumnPaths(cand.groupPaths, cand.aggPath).
+		WithGroupColumnLayout(cand.GetBaseRowType()).
+		WithPermutedOrdering(cand.permuted)
+	scanned, ok := partition.applyResiduals(aggPlan)
+	if !ok {
+		return nil, 0, false
+	}
+
+	// The row the projection reads: the index row, or the rolled-up row of the
+	// prefix columns and the rolled-up aggregate.
+	inner := scanned
+	aggOrdinal := nGroup
+	if rollUp >= 0 {
+		rolled, ok := rollUpAggregateScan(call, cand, scanned, rowType, rollUp)
+		if !ok {
+			return nil, 0, false
+		}
+		inner = rolled
+		aggOrdinal = rollUp
+	}
+	return inner, aggOrdinal, true
 }
 
 // rollUpFunction is the aggregate that rolls this candidate's stored values up

@@ -39,162 +39,31 @@ func buildSelectSubsumptionTranslationMapMaybe(
 	}
 
 	entries := make([]selectSubsumptionTranslationEntry, 0, len(mapping))
-	selectedQueryIndexes := make(map[int]struct{}, len(mapping))
-	selectedCandidateIndexes := make(map[int]struct{}, len(mapping))
-	selectedQueryAliases := make(
-		map[values.CorrelationIdentifier]struct{},
-		len(mapping),
-	)
-	selectedCandidateAliases := make(
-		map[values.CorrelationIdentifier]struct{},
-		len(mapping),
-	)
+	selected := newSelectSubsumptionSelectedSets(len(mapping))
 
 	for mappingIndex, pair := range mapping {
-		if pair.queryIndex < 0 ||
-			pair.queryIndex >= len(queryQuantifiers) ||
-			pair.candidateIndex < 0 ||
-			pair.candidateIndex >= len(candidateQuantifiers) {
-			return nil, false
-		}
-		if _, duplicate := selectedQueryIndexes[pair.queryIndex]; duplicate {
-			return nil, false
-		}
-		if _, duplicate := selectedCandidateIndexes[pair.candidateIndex]; duplicate {
-			return nil, false
-		}
-
-		queryQuantifier := queryQuantifiers[pair.queryIndex]
-		candidateQuantifier := candidateQuantifiers[pair.candidateIndex]
-		queryAlias := queryQuantifier.GetAlias()
-		candidateAlias := candidateQuantifier.GetAlias()
-		if queryAlias.IsZero() || candidateAlias.IsZero() {
-			return nil, false
-		}
-		if _, duplicate := selectedQueryAliases[queryAlias]; duplicate {
-			return nil, false
-		}
-		if _, duplicate := selectedCandidateAliases[candidateAlias]; duplicate {
-			return nil, false
-		}
-		boundCandidateAlias, bound := bindingAliasMap.GetTargetOrEmpty(queryAlias)
-		if !bound || boundCandidateAlias != candidateAlias {
+		queryQuantifier, candidateQuantifier, childPartialMatch, ok := validateSelectSubsumptionMappingChild(
+			queryQuantifiers,
+			candidateQuantifiers,
+			pair,
+			children[mappingIndex],
+			bindingAliasMap,
+			&selected,
+		)
+		if !ok {
 			return nil, false
 		}
 
-		child := children[mappingIndex]
-		if child.quantifier.GetAlias() != queryAlias ||
-			child.quantifier.Kind() != queryQuantifier.Kind() ||
-			child.quantifier.IsNullOnEmpty() !=
-				queryQuantifier.IsNullOnEmpty() ||
-			child.quantifier.IsStrictSingle() !=
-				queryQuantifier.IsStrictSingle() {
-			return nil, false
-		}
-		queryRangesOver := queryQuantifier.GetRangesOver()
-		candidateRangesOver := candidateQuantifier.GetRangesOver()
-		childRangesOver := child.quantifier.GetRangesOver()
-		if queryRangesOver == nil ||
-			candidateRangesOver == nil ||
-			childRangesOver == nil {
-			return nil, false
-		}
-		queryCanonical := queryRangesOver.Canonical()
-		candidateCanonical := candidateRangesOver.Canonical()
-		childCanonical := childRangesOver.Canonical()
-		if queryCanonical == nil ||
-			candidateCanonical == nil ||
-			childCanonical == nil ||
-			childCanonical != queryCanonical {
-			return nil, false
-		}
-		childPartialMatch, ok := child.partialMatch.(*PartialMatchImpl)
-		if !ok || childPartialMatch == nil {
-			return nil, false
-		}
-		childMatchInfo := childPartialMatch.GetMatchInfo()
-		if childMatchInfo == nil ||
-			selectSubsumptionIsTypedNil(childMatchInfo) ||
-			childPartialMatch.GetQueryRef() == nil ||
-			childPartialMatch.GetCandidateRef() == nil ||
-			childPartialMatch.GetQueryRef().Canonical() != queryCanonical ||
-			childPartialMatch.GetCandidateRef().Canonical() !=
-				candidateCanonical {
+		translation, ok := buildSelectSubsumptionQuantifierTranslation(
+			queryQuantifier,
+			candidateQuantifier,
+			childPartialMatch,
+		)
+		if !ok {
 			return nil, false
 		}
 
-		var translation values.TranslationFunction
-		switch queryQuantifier.Kind() {
-		case expressions.QuantifierForEach:
-			if candidateQuantifier.Kind() != expressions.QuantifierForEach {
-				return nil, false
-			}
-			childMaxMatchMap := childMatchInfo.GetMaxMatchMap()
-			if childMaxMatchMap == nil ||
-				!selectSubsumptionValueTreeWellFormed(
-					childMaxMatchMap.GetQueryValue(),
-				) ||
-				!selectSubsumptionValueTreeWellFormed(
-					childMaxMatchMap.GetCandidateValue(),
-				) {
-				return nil, false
-			}
-			for _, entry := range childMaxMatchMap.mapping {
-				if !selectSubsumptionValueTreeWellFormed(
-					entry.queryValue,
-				) ||
-					!selectSubsumptionValueTreeWellFormed(
-						entry.candidateValue,
-					) {
-					return nil, false
-				}
-			}
-			pulledUp := childMaxMatchMap.TranslateQueryValueMaybe(candidateAlias)
-			if !selectSubsumptionValueTreeWellFormed(pulledUp) {
-				return nil, false
-			}
-			translation = func(
-				_ values.CorrelationIdentifier,
-				_ values.Value,
-			) values.Value {
-				return pulledUp
-			}
-
-		case expressions.QuantifierExistential:
-			if candidateQuantifier.Kind() !=
-				expressions.QuantifierExistential &&
-				candidateQuantifier.Kind() !=
-					expressions.QuantifierForEach {
-				return nil, false
-			}
-			aliasRebase, err := values.NewAliasMap([]values.AliasPair{{
-				Source: queryAlias,
-				Target: candidateAlias,
-			}})
-			if err != nil {
-				return nil, false
-			}
-			translation = func(
-				_ values.CorrelationIdentifier,
-				leaf values.Value,
-			) values.Value {
-				// nil on failure is LOUD here, not a silent decline: the applier
-				// rejects a nil replacement with RewriteNilReplacement.
-				rebased, rebaseErr := values.RebaseValueChecked(leaf, aliasRebase)
-				if rebaseErr != nil {
-					return nil
-				}
-				return rebased
-			}
-
-		default:
-			return nil, false
-		}
-
-		selectedQueryIndexes[pair.queryIndex] = struct{}{}
-		selectedCandidateIndexes[pair.candidateIndex] = struct{}{}
-		selectedQueryAliases[queryAlias] = struct{}{}
-		selectedCandidateAliases[candidateAlias] = struct{}{}
+		selected.record(pair, queryQuantifier.GetAlias(), candidateQuantifier.GetAlias())
 
 		// RelationalExpression.pullUpAndComposeTranslationMapsMaybe omits a
 		// translation whose target quantifier is existential.
@@ -203,11 +72,199 @@ func buildSelectSubsumptionTranslationMapMaybe(
 			continue
 		}
 		entries = append(entries, selectSubsumptionTranslationEntry{
-			source:    queryAlias,
+			source:    queryQuantifier.GetAlias(),
 			translate: translation,
 		})
 	}
 
+	return composeSelectSubsumptionTranslationMap(entries)
+}
+
+type selectSubsumptionSelectedSets struct {
+	queryIndexes     map[int]struct{}
+	candidateIndexes map[int]struct{}
+	queryAliases     map[values.CorrelationIdentifier]struct{}
+	candidateAliases map[values.CorrelationIdentifier]struct{}
+}
+
+func newSelectSubsumptionSelectedSets(capacity int) selectSubsumptionSelectedSets {
+	return selectSubsumptionSelectedSets{
+		queryIndexes:     make(map[int]struct{}, capacity),
+		candidateIndexes: make(map[int]struct{}, capacity),
+		queryAliases:     make(map[values.CorrelationIdentifier]struct{}, capacity),
+		candidateAliases: make(map[values.CorrelationIdentifier]struct{}, capacity),
+	}
+}
+
+func (s *selectSubsumptionSelectedSets) record(
+	pair quantifierMapping,
+	queryAlias, candidateAlias values.CorrelationIdentifier,
+) {
+	s.queryIndexes[pair.queryIndex] = struct{}{}
+	s.candidateIndexes[pair.candidateIndex] = struct{}{}
+	s.queryAliases[queryAlias] = struct{}{}
+	s.candidateAliases[candidateAlias] = struct{}{}
+}
+
+func validateSelectSubsumptionMappingChild(
+	queryQuantifiers, candidateQuantifiers []expressions.Quantifier,
+	pair quantifierMapping,
+	child quantifierPartialMatch,
+	bindingAliasMap *AliasMap,
+	selected *selectSubsumptionSelectedSets,
+) (expressions.Quantifier, expressions.Quantifier, *PartialMatchImpl, bool) {
+	if pair.queryIndex < 0 ||
+		pair.queryIndex >= len(queryQuantifiers) ||
+		pair.candidateIndex < 0 ||
+		pair.candidateIndex >= len(candidateQuantifiers) {
+		return expressions.Quantifier{}, expressions.Quantifier{}, nil, false
+	}
+	if _, duplicate := selected.queryIndexes[pair.queryIndex]; duplicate {
+		return expressions.Quantifier{}, expressions.Quantifier{}, nil, false
+	}
+	if _, duplicate := selected.candidateIndexes[pair.candidateIndex]; duplicate {
+		return expressions.Quantifier{}, expressions.Quantifier{}, nil, false
+	}
+
+	queryQuantifier := queryQuantifiers[pair.queryIndex]
+	candidateQuantifier := candidateQuantifiers[pair.candidateIndex]
+	queryAlias := queryQuantifier.GetAlias()
+	candidateAlias := candidateQuantifier.GetAlias()
+	if queryAlias.IsZero() || candidateAlias.IsZero() {
+		return expressions.Quantifier{}, expressions.Quantifier{}, nil, false
+	}
+	if _, duplicate := selected.queryAliases[queryAlias]; duplicate {
+		return expressions.Quantifier{}, expressions.Quantifier{}, nil, false
+	}
+	if _, duplicate := selected.candidateAliases[candidateAlias]; duplicate {
+		return expressions.Quantifier{}, expressions.Quantifier{}, nil, false
+	}
+	boundCandidateAlias, bound := bindingAliasMap.GetTargetOrEmpty(queryAlias)
+	if !bound || boundCandidateAlias != candidateAlias {
+		return expressions.Quantifier{}, expressions.Quantifier{}, nil, false
+	}
+
+	if child.quantifier.GetAlias() != queryAlias ||
+		child.quantifier.Kind() != queryQuantifier.Kind() ||
+		child.quantifier.IsNullOnEmpty() !=
+			queryQuantifier.IsNullOnEmpty() ||
+		child.quantifier.IsStrictSingle() !=
+			queryQuantifier.IsStrictSingle() {
+		return expressions.Quantifier{}, expressions.Quantifier{}, nil, false
+	}
+	queryRangesOver := queryQuantifier.GetRangesOver()
+	candidateRangesOver := candidateQuantifier.GetRangesOver()
+	childRangesOver := child.quantifier.GetRangesOver()
+	if queryRangesOver == nil ||
+		candidateRangesOver == nil ||
+		childRangesOver == nil {
+		return expressions.Quantifier{}, expressions.Quantifier{}, nil, false
+	}
+	queryCanonical := queryRangesOver.Canonical()
+	candidateCanonical := candidateRangesOver.Canonical()
+	childCanonical := childRangesOver.Canonical()
+	if queryCanonical == nil ||
+		candidateCanonical == nil ||
+		childCanonical == nil ||
+		childCanonical != queryCanonical {
+		return expressions.Quantifier{}, expressions.Quantifier{}, nil, false
+	}
+	childPartialMatch, ok := child.partialMatch.(*PartialMatchImpl)
+	if !ok || childPartialMatch == nil {
+		return expressions.Quantifier{}, expressions.Quantifier{}, nil, false
+	}
+	childMatchInfo := childPartialMatch.GetMatchInfo()
+	if childMatchInfo == nil ||
+		selectSubsumptionIsTypedNil(childMatchInfo) ||
+		childPartialMatch.GetQueryRef() == nil ||
+		childPartialMatch.GetCandidateRef() == nil ||
+		childPartialMatch.GetQueryRef().Canonical() != queryCanonical ||
+		childPartialMatch.GetCandidateRef().Canonical() !=
+			candidateCanonical {
+		return expressions.Quantifier{}, expressions.Quantifier{}, nil, false
+	}
+	return queryQuantifier, candidateQuantifier, childPartialMatch, true
+}
+
+func buildSelectSubsumptionQuantifierTranslation(
+	queryQuantifier, candidateQuantifier expressions.Quantifier,
+	childPartialMatch *PartialMatchImpl,
+) (values.TranslationFunction, bool) {
+	queryAlias := queryQuantifier.GetAlias()
+	candidateAlias := candidateQuantifier.GetAlias()
+	childMatchInfo := childPartialMatch.GetMatchInfo()
+
+	switch queryQuantifier.Kind() {
+	case expressions.QuantifierForEach:
+		if candidateQuantifier.Kind() != expressions.QuantifierForEach {
+			return nil, false
+		}
+		childMaxMatchMap := childMatchInfo.GetMaxMatchMap()
+		if childMaxMatchMap == nil ||
+			!selectSubsumptionValueTreeWellFormed(
+				childMaxMatchMap.GetQueryValue(),
+			) ||
+			!selectSubsumptionValueTreeWellFormed(
+				childMaxMatchMap.GetCandidateValue(),
+			) {
+			return nil, false
+		}
+		for _, entry := range childMaxMatchMap.mapping {
+			if !selectSubsumptionValueTreeWellFormed(
+				entry.queryValue,
+			) ||
+				!selectSubsumptionValueTreeWellFormed(
+					entry.candidateValue,
+				) {
+				return nil, false
+			}
+		}
+		pulledUp := childMaxMatchMap.TranslateQueryValueMaybe(candidateAlias)
+		if !selectSubsumptionValueTreeWellFormed(pulledUp) {
+			return nil, false
+		}
+		return func(
+			_ values.CorrelationIdentifier,
+			_ values.Value,
+		) values.Value {
+			return pulledUp
+		}, true
+
+	case expressions.QuantifierExistential:
+		if candidateQuantifier.Kind() !=
+			expressions.QuantifierExistential &&
+			candidateQuantifier.Kind() !=
+				expressions.QuantifierForEach {
+			return nil, false
+		}
+		aliasRebase, err := values.NewAliasMap([]values.AliasPair{{
+			Source: queryAlias,
+			Target: candidateAlias,
+		}})
+		if err != nil {
+			return nil, false
+		}
+		return func(
+			_ values.CorrelationIdentifier,
+			leaf values.Value,
+		) values.Value {
+			// nil on failure is LOUD here, not a silent decline: the applier
+			// rejects a nil replacement with RewriteNilReplacement.
+			rebased, rebaseErr := values.RebaseValueChecked(leaf, aliasRebase)
+			if rebaseErr != nil {
+				return nil
+			}
+			return rebased
+		}, true
+
+	default:
+		return nil, false
+	}
+}
+
+func composeSelectSubsumptionTranslationMap(
+	entries []selectSubsumptionTranslationEntry,
+) (values.TranslationMap, bool) {
 	builder := values.NewTranslationMapBuilder()
 	composedSources := make(
 		map[values.CorrelationIdentifier]struct{},

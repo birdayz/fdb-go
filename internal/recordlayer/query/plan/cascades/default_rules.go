@@ -37,6 +37,11 @@ package cascades
 // element is a fresh rule instance — see NewXxxRule constructors for
 // the per-call allocation contract.
 func DefaultExpressionRules() []ExpressionRule {
+	rules := defaultFilterAndDistinctExpressionRules()
+	return append(rules, defaultSortAndLimitExpressionRules()...)
+}
+
+func defaultFilterAndDistinctExpressionRules() []ExpressionRule {
 	return []ExpressionRule{
 		NewFilterMergeRule(),
 		NewFilterDropTruePredicatesRule(),
@@ -88,6 +93,11 @@ func DefaultExpressionRules() []ExpressionRule {
 		// find projected columns, causing resolution failures.
 		// PushFilterThroughProjectionRule REMOVED: Go-only rule not in Java.
 		// Same class of issue as PullFilterAboveProjectionRule.
+	}
+}
+
+func defaultSortAndLimitExpressionRules() []ExpressionRule {
+	return []ExpressionRule{
 		NewSortMergeRule(),
 		NewSortDedupKeysRule(),
 		NewSortConstantKeysElimRule(),

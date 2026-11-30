@@ -244,58 +244,13 @@ func yieldPredicateUnion(call *ExpressionRuleCall, sel *expressions.SelectExpres
 
 	var legRefs []*expressions.Reference
 	for _, dnfTerm := range dnfTerms {
-		live := legs.unimplied(dnfTerm, fixed)
-		if ref := legs.lookup(dnfTerm, live); ref != nil {
-			legRefs = append(legRefs, ref)
-			continue
-		}
-		legPreds := make([]predicates.QueryPredicate, 0, len(live)+1)
-		for _, ordinal := range live {
-			legPreds = append(legPreds, predicates.WithAtomicity(legs.factors[ordinal].predicate, true))
-		}
-		legPreds = append(legPreds, dnfTerm)
-
-		// Rebuild the ForEach quantifier pointing at the same inner Reference.
-		legForEach := expressions.NamedForEachQuantifier(
-			onlyForEachQ.GetAlias(),
-			onlyForEachQ.GetRangesOver(),
+		legRef, ok := buildPredicateUnionLegRef(
+			call, quantifiers, onlyForEachQ, lowerResultValue, legs, fixed, dnfTerm,
 		)
-
-		legQuantifiers := []expressions.Quantifier{legForEach}
-		for _, q := range quantifiers {
-			if q.Kind() != expressions.QuantifierExistential {
-				continue
-			}
-			for _, predicate := range legPreds {
-				if _, needed := predicates.GetCorrelatedToOfPredicate(predicate)[q.GetAlias()]; needed {
-					legQuantifiers = append(legQuantifiers, expressions.NamedExistentialQuantifier(q.GetAlias(), q.GetRangesOver()))
-					break
-				}
-			}
-		}
-
-		legSelect, err := expressions.NewSelectExpression(
-			lowerResultValue,
-			legQuantifiers,
-			legPreds,
-		)
-		if err != nil {
-			call.Fail(err)
+		if !ok {
 			return
 		}
-		legSelectRef := call.MemoizeExpression(legSelect)
-
-		legUnique, err := expressions.NewLogicalUniqueExpression(
-			expressions.ForEachQuantifier(legSelectRef),
-		)
-		if err != nil {
-			call.Fail(err)
-			return
-		}
-		legUniqueRef := call.MemoizeExpression(legUnique)
-		legs.remember(dnfTerm, live, legUniqueRef)
-
-		legRefs = append(legRefs, legUniqueRef)
+		legRefs = append(legRefs, legRef)
 	}
 
 	// Build the union over all legs.
@@ -366,6 +321,67 @@ func yieldPredicateUnion(call *ExpressionRuleCall, sel *expressions.SelectExpres
 		}
 		call.Yield(outerSelect)
 	}
+}
+
+func buildPredicateUnionLegRef(
+	call *ExpressionRuleCall,
+	quantifiers []expressions.Quantifier,
+	onlyForEachQ expressions.Quantifier,
+	lowerResultValue values.Value,
+	legs *predicateUnionLegs,
+	fixed []int,
+	dnfTerm predicates.QueryPredicate,
+) (*expressions.Reference, bool) {
+	live := legs.unimplied(dnfTerm, fixed)
+	if ref := legs.lookup(dnfTerm, live); ref != nil {
+		return ref, true
+	}
+	legPreds := make([]predicates.QueryPredicate, 0, len(live)+1)
+	for _, ordinal := range live {
+		legPreds = append(legPreds, predicates.WithAtomicity(legs.factors[ordinal].predicate, true))
+	}
+	legPreds = append(legPreds, dnfTerm)
+
+	// Rebuild the ForEach quantifier pointing at the same inner Reference.
+	legForEach := expressions.NamedForEachQuantifier(
+		onlyForEachQ.GetAlias(),
+		onlyForEachQ.GetRangesOver(),
+	)
+
+	legQuantifiers := []expressions.Quantifier{legForEach}
+	for _, q := range quantifiers {
+		if q.Kind() != expressions.QuantifierExistential {
+			continue
+		}
+		for _, predicate := range legPreds {
+			if _, needed := predicates.GetCorrelatedToOfPredicate(predicate)[q.GetAlias()]; needed {
+				legQuantifiers = append(legQuantifiers, expressions.NamedExistentialQuantifier(q.GetAlias(), q.GetRangesOver()))
+				break
+			}
+		}
+	}
+
+	legSelect, err := expressions.NewSelectExpression(
+		lowerResultValue,
+		legQuantifiers,
+		legPreds,
+	)
+	if err != nil {
+		call.Fail(err)
+		return nil, false
+	}
+	legSelectRef := call.MemoizeExpression(legSelect)
+
+	legUnique, err := expressions.NewLogicalUniqueExpression(
+		expressions.ForEachQuantifier(legSelectRef),
+	)
+	if err != nil {
+		call.Fail(err)
+		return nil, false
+	}
+	legUniqueRef := call.MemoizeExpression(legUnique)
+	legs.remember(dnfTerm, live, legUniqueRef)
+	return legUniqueRef, true
 }
 
 // The context-free DNF rules share rewrites of original input subtrees only.

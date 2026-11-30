@@ -278,281 +278,341 @@ func reanchorValueThroughProducer(
 	if !exactTypesEqual(producerType.(*exactType), exactTarget.flowed) {
 		return nil, resolutionError(LayoutTypeMismatch, "producer.target", "producer and target exact row types disagree")
 	}
+	return visitReanchorThroughProducer(value, rc, exactTarget, owned)
+}
 
-	var visit func(Value) (Value, error)
-	visit = func(node Value) (Value, error) {
-		if node == nil {
-			return nil, resolutionError(RewriteNilReplacement, "producer.value", "value tree contains nil")
-		}
-		if requestedRoot, isRoot := node.(*quantifiedObjectValue); isRoot &&
-			requestedRoot != nil && !requestedRoot.correlation.isCurrent() {
-			if owned != nil {
-				if _, isOwned := owned[requestedRoot.correlation]; !isOwned {
-					return node, nil
-				}
-			}
-			// An Explode leg flows its element as a bare QOV. When a FlatMap
-			// retains that complete element in one RC slot, a parent reading the
-			// source alias must address the produced slot, just as a retained
-			// FieldValue addresses its producer output ordinal. The RC itself is
-			// the authority: require one exact correlation+type match. An
-			// independently minted current phase, foreign alias, type drift, or a
-			// duplicated source slot remains unchanged rather than being guessed.
-			matchedOrdinal := -1
-			for i, output := range rc.Fields {
-				candidate, candidateIsRoot := output.Value.(*quantifiedObjectValue)
-				if !candidateIsRoot || candidate == nil ||
-					candidate.correlation != requestedRoot.correlation ||
-					!exactTypesEqual(candidate.flowed, requestedRoot.flowed) {
-					continue
-				}
-				if matchedOrdinal >= 0 {
-					return node, nil
-				}
-				matchedOrdinal = i
-			}
-			if matchedOrdinal >= 0 {
-				reanchored, resolveErr := ResolveFieldOrdinals(exactTarget, []int{matchedOrdinal})
-				if resolveErr != nil {
-					return nil, resolutionError(ReanchorInvalidMappedPath, "producer.value", resolveErr.Error())
-				}
-				mappedType, typeErr := exactTypeOfKnownValue(reanchored)
-				if typeErr != nil {
-					return nil, typeErr
-				}
-				if !exactTypesEqual(mappedType, requestedRoot.flowed) {
-					return nil, resolutionError(ReanchorResultTypeMismatch, "producer.value", "producer output slot changes the exact object type")
-				}
-				return reanchored, nil
-			}
-		}
-		if requested, isField := node.(*fieldValue); isField && isAdmittedFieldValue(requested) {
-			requestedRoot := requested.Child.(*quantifiedObjectValue)
-			// Already expressed on this producer's OUTPUT row: its ordinal IS
-			// the answer, and there is nothing to map. This function's job is to
-			// carry a value from the producer's INPUTS to its output, and
-			// sending an output-domain value through it asks the name fallback
-			// to re-derive an address that is already resolved.
-			//
-			// The fallback then answers by NAME, which is how a cleanup
-			// projection reading output slot 0 came back reading slot 2:
-			// `SELECT col1 AS id, EXISTS (…) AS e FROM t1 ORDER BY t1.id`
-			// appends the sort key as a third output column, and the producer
-			// program's only slot whose accessor is named ID is that appended
-			// `T1.ID#0` — slot 0 is `T1.COL1#1` and does not match the name.
-			// The query returned t1.id under the label the user aliased onto
-			// col1.
-			if requestedRoot == exactTarget {
-				return node, nil
-			}
-			if owned != nil {
-				if _, isOwned := owned[requestedRoot.correlation]; !isOwned {
-					return node, nil
-				}
-			}
-			requestedPath := requested.Resolved.Ordinals()
-			allMatches := make([][]int, 0, 1)
-			ownerMatches := make([][]int, 0, 1)
-			ownerOrdinalMatches := make([][]int, 0, 1)
-			for i, output := range rc.Fields {
-				switch candidate := output.Value.(type) {
-				case *fieldValue:
-					// A chained positional merge retains an already-produced row as
-					// one complete nested field (for example $m._0). The lower
-					// materializer expresses a buried leg field on that producer's
-					// exact current carrier ($current._0.NAME). Match the complete
-					// candidate prefix and carry only the suffix into this producer's
-					// output slot. This is exact ordinal lineage: a same-shaped named
-					// foreign root cannot take the reserved-current bridge, and a
-					// different nested path cannot match the prefix.
-					if isAdmittedFieldValue(candidate) {
-						candidateRoot := candidate.Child.(*quantifiedObjectValue)
-						candidatePath := candidate.Resolved.Ordinals()
-						rootOwned := candidateRoot.correlation == requestedRoot.correlation
-						currentPhase := requestedRoot.correlation.isCurrent()
-						// An OUTER JOIN's null-supplying leg is spelled NULLABLE
-						// by the producer that may have to null-pad it, and NOT
-						// NULL by a consumer that inherited the leg's own row
-						// type. Same correlation, same ordinal path, one bit of
-						// nullability apart — which is the widening the leg
-						// edge performs, not a different row.
-						//
-						// Requiring raw exact equality here made this branch
-						// reject exactly that pair, and the nested read stayed
-						// rooted on a leg the materializer had already dropped:
-						// `SELECT l.n.b … l LEFT JOIN r … ORDER BY l.id, r.id`
-						// failed at runtime with `exact QOV "L" … has no
-						// declared runtime binding`. The TOP-LEVEL name branch
-						// below already tolerates it through
-						// quantifiedRootsDenoteTheSameRow, which is why
-						// `l.id` resolved while `l.n.b` did not — the two
-						// branches disagreed about what "the same row" means.
-						//
-						// Only an OWNED root is widened: the predicate requires
-						// equal correlations, so this never crosses legs. The
-						// leaf result type is still compared exactly after the
-						// match, so a genuine type change is a hard error, not
-						// a silent remap.
-						rootsAgree := exactTypesEqual(candidateRoot.flowed, requestedRoot.flowed) ||
-							(rootOwned && quantifiedRootsDenoteTheSameRow(candidateRoot, requestedRoot))
-						if (rootOwned || currentPhase) && rootsAgree &&
-							len(requestedPath) > len(candidatePath) &&
-							ordinalPathHasPrefix(requestedPath, candidatePath) {
-							path := make([]int, 1, 1+len(requestedPath)-len(candidatePath))
-							path[0] = i
-							path = append(path, requestedPath[len(candidatePath):]...)
-							allMatches = append(allMatches, path)
-							ownerMatches = append(ownerMatches, path)
-							continue
-						}
-					}
-					if !isAdmittedFieldValue(candidate) ||
-						!exactTypesEqual(requested.resultType, candidate.resultType) ||
-						!ColumnNamePathsEqual(requested, candidate) {
-						continue
-					}
-					candidateRoot := candidate.Child.(*quantifiedObjectValue)
-					sameRead := quantifiedRootsDenoteTheSameRow(candidateRoot, requestedRoot) &&
-						ordinalPathsEqual(candidate.Resolved.Ordinals(), requestedPath)
-					path := []int{i}
-					// A name+type match belonging to ANOTHER source is admissible
-					// only while this producer does not produce the requested
-					// source at all.
-					//
-					// This set is the compatibility fallback for a logical source
-					// whose storage record differs only in NOMINAL naming, and there
-					// the candidate legitimately carries a different correlation —
-					// so a blanket cross-source ban is wrong and breaks it. What is
-					// never legitimate is preferring another leg's slot while the
-					// requested leg IS one of this producer's own sources: then the
-					// right slot exists here, ownership is the proof that finds it,
-					// and failing to find it means the answer is unknown, not that
-					// the same-named column next door will do.
-					//
-					// Without that distinction the owned sets can be EMPTY while
-					// this one holds exactly one entry — the other leg's slot — so
-					// the single-match guard below passes and publishes it.
-					// Measured on `SELECT A.VAL, B.VAL FROM LEFTT A LEFT JOIN
-					// RIGHTT B`: B.VAL reanchored to A's slot 1 of
-					// [LID VAL RID VAL] (owner=0, all=1), so both output columns
-					// read A.VAL — wrong VALUES, with the null-supplying leg's
-					// nullability lost along with them.
-					// AND, for a CROSS-SOURCE match, only while the producer
-					// offers no OTHER slot with the same leaf column and type.
-					// The fallback's whole claim is that the one same-named slot
-					// must be the requested column; a row holding several is not
-					// evidence of anything, and which one this loop admits then
-					// turns on an incidental difference in PATH LENGTH — a leg
-					// retained as a nested object reads `$m._0.ID` and fails the
-					// one-step name-path compare, while an unmerged sibling leg
-					// reads `A2.ID` and passes. Measured on `… WHERE EXISTS
-					// (SELECT 1 FROM b, c, a a2 WHERE b.id = 10 + a.id - 1)`,
-					// whose three legs are all RECORD(ID): B.ID mapped to A2's
-					// slot, the EXISTS answered on the wrong column, and the query
-					// returned no rows. Latent until record NAMES left type
-					// identity, which is what made three legs one shape.
-					if !producesSource(rc, requestedRoot.correlation) ||
-						candidateRoot.correlation == requestedRoot.correlation {
-						if candidateRoot.correlation == requestedRoot.correlation ||
-							!leafColumnAppearsMoreThanOnce(rc, requested) {
-							allMatches = append(allMatches, path)
-						}
-					}
-					nonCurrentOwner := !requestedRoot.correlation.isCurrent() &&
-						candidateRoot.correlation == requestedRoot.correlation
-					currentOwner := requestedRoot.correlation.isCurrent() &&
-						exactTypesEqual(candidateRoot.flowed, requestedRoot.flowed) &&
-						ordinalPathsEqual(candidate.Resolved.Ordinals(), requestedPath)
-					if nonCurrentOwner || currentOwner {
-						ownerMatches = append(ownerMatches, path)
-						// One source can legally expose duplicate same-named,
-						// same-typed fields. Correlation ownership alone then names
-						// both producer slots, while the already-resolved complete
-						// ordinal path names exactly one. Prefer that stronger proof;
-						// keep owner/name matching below as the compatibility fallback
-						// for a logical source whose storage record differs only in
-						// nominal naming.
-						if sameRead {
-							ownerOrdinalMatches = append(ownerOrdinalMatches, path)
-						}
-					}
-				case *quantifiedObjectValue:
-					// A positional merge RC retains each leg as one complete
-					// record slot. A field of that exact leg is therefore the
-					// output slot followed by its already-resolved leg-local path.
-					// The same correlation is required, so a same-shaped foreign
-					// leg cannot select this nested slot. The root types may differ
-					// in the top-level nullable bit only: a null-on-empty leg is
-					// retained NULLABLE by the merge that may null-pad it and read
-					// NOT NULL by a consumer holding the leg's own row type — the
-					// same row, as for the nested-field slot above. The leaf result
-					// type is still compared exactly below.
-					if !quantifiedRootsDenoteTheSameRow(candidate, requestedRoot) {
-						continue
-					}
-					path := make([]int, 1, 1+len(requested.Resolved.Accessors))
-					path[0] = i
-					path = append(path, requested.Resolved.Ordinals()...)
-					allMatches = append(allMatches, path)
-					ownerMatches = append(ownerMatches, path)
-				}
-			}
-
-			matches := allMatches
-			if len(ownerOrdinalMatches) != 0 {
-				matches = ownerOrdinalMatches
-			} else if len(ownerMatches) != 0 {
-				matches = ownerMatches
-			}
-			if len(matches) != 1 {
-				// The field may be an outer correlation, or its name may be
-				// ambiguous across producer legs. Preserve it for the owner to
-				// validate; never publish a guessed ordinal.
-				return node, nil
-			}
-			reanchored, resolveErr := ResolveFieldOrdinals(exactTarget, matches[0])
-			if resolveErr != nil {
-				return nil, resolutionError(ReanchorInvalidMappedPath, "producer.value", resolveErr.Error())
-			}
-			mapped, mappedOK := reanchored.(*fieldValue)
-			if !mappedOK || !isAdmittedFieldValue(mapped) {
-				return nil, resolutionError(ReanchorResultTypeMismatch, "producer.value",
-					"producer output slot did not resolve to an exact FieldValue")
-			}
-			if !exactTypesEqual(requested.resultType, mapped.resultType) {
-				return nil, resolutionError(ReanchorResultTypeMismatch, "producer.value",
-					"producer output slot changes the exact result type: read "+
-						describeExactType(requested.resultType)+", slot "+describeExactType(mapped.resultType))
-			}
-			return mapped, nil
-		}
-
-		children := node.Children()
-		if len(children) == 0 {
-			return node, nil
-		}
-		var rebuiltChildren []Value
-		for i, child := range children {
-			rebuilt, childErr := visit(child)
-			if childErr != nil {
-				return nil, childErr
-			}
-			if rebuilt != child {
-				if rebuiltChildren == nil {
-					rebuiltChildren = make([]Value, len(children))
-					copy(rebuiltChildren[:i], children[:i])
-				}
-				rebuiltChildren[i] = rebuilt
-			} else if rebuiltChildren != nil {
-				rebuiltChildren[i] = child
-			}
-		}
-		if rebuiltChildren == nil {
-			return node, nil
-		}
-		return withChildrenChecked(node, rebuiltChildren)
+func visitReanchorThroughProducer(
+	node Value,
+	rc *RecordConstructorValue,
+	exactTarget *quantifiedObjectValue,
+	owned map[CorrelationIdentifier]struct{},
+) (Value, error) {
+	if node == nil {
+		return nil, resolutionError(RewriteNilReplacement, "producer.value", "value tree contains nil")
 	}
-	return visit(value)
+	if requestedRoot, isRoot := node.(*quantifiedObjectValue); isRoot &&
+		requestedRoot != nil && !requestedRoot.correlation.isCurrent() {
+		return reanchorQOVThroughProducer(requestedRoot, rc, exactTarget, owned)
+	}
+	if requested, isField := node.(*fieldValue); isField && isAdmittedFieldValue(requested) {
+		return reanchorFieldThroughProducer(requested, rc, exactTarget, owned)
+	}
+
+	children := node.Children()
+	if len(children) == 0 {
+		return node, nil
+	}
+	var rebuiltChildren []Value
+	for i, child := range children {
+		rebuilt, childErr := visitReanchorThroughProducer(child, rc, exactTarget, owned)
+		if childErr != nil {
+			return nil, childErr
+		}
+		if rebuilt != child {
+			if rebuiltChildren == nil {
+				rebuiltChildren = make([]Value, len(children))
+				copy(rebuiltChildren[:i], children[:i])
+			}
+			rebuiltChildren[i] = rebuilt
+		} else if rebuiltChildren != nil {
+			rebuiltChildren[i] = child
+		}
+	}
+	if rebuiltChildren == nil {
+		return node, nil
+	}
+	return withChildrenChecked(node, rebuiltChildren)
+}
+
+func reanchorQOVThroughProducer(
+	requestedRoot *quantifiedObjectValue,
+	rc *RecordConstructorValue,
+	exactTarget *quantifiedObjectValue,
+	owned map[CorrelationIdentifier]struct{},
+) (Value, error) {
+	if owned != nil {
+		if _, isOwned := owned[requestedRoot.correlation]; !isOwned {
+			return requestedRoot, nil
+		}
+	}
+	// An Explode leg flows its element as a bare QOV. When a FlatMap
+	// retains that complete element in one RC slot, a parent reading the
+	// source alias must address the produced slot, just as a retained
+	// FieldValue addresses its producer output ordinal. The RC itself is
+	// the authority: require one exact correlation+type match. An
+	// independently minted current phase, foreign alias, type drift, or a
+	// duplicated source slot remains unchanged rather than being guessed.
+	matchedOrdinal := -1
+	for i, output := range rc.Fields {
+		candidate, candidateIsRoot := output.Value.(*quantifiedObjectValue)
+		if !candidateIsRoot || candidate == nil ||
+			candidate.correlation != requestedRoot.correlation ||
+			!exactTypesEqual(candidate.flowed, requestedRoot.flowed) {
+			continue
+		}
+		if matchedOrdinal >= 0 {
+			return requestedRoot, nil
+		}
+		matchedOrdinal = i
+	}
+	if matchedOrdinal < 0 {
+		return requestedRoot, nil
+	}
+	reanchored, resolveErr := ResolveFieldOrdinals(exactTarget, []int{matchedOrdinal})
+	if resolveErr != nil {
+		return nil, resolutionError(ReanchorInvalidMappedPath, "producer.value", resolveErr.Error())
+	}
+	mappedType, typeErr := exactTypeOfKnownValue(reanchored)
+	if typeErr != nil {
+		return nil, typeErr
+	}
+	if !exactTypesEqual(mappedType, requestedRoot.flowed) {
+		return nil, resolutionError(ReanchorResultTypeMismatch, "producer.value", "producer output slot changes the exact object type")
+	}
+	return reanchored, nil
+}
+
+func reanchorFieldThroughProducer(
+	requested *fieldValue,
+	rc *RecordConstructorValue,
+	exactTarget *quantifiedObjectValue,
+	owned map[CorrelationIdentifier]struct{},
+) (Value, error) {
+	requestedRoot := requested.Child.(*quantifiedObjectValue)
+	// Already expressed on this producer's OUTPUT row: its ordinal IS
+	// the answer, and there is nothing to map. This function's job is to
+	// carry a value from the producer's INPUTS to its output, and
+	// sending an output-domain value through it asks the name fallback
+	// to re-derive an address that is already resolved.
+	//
+	// The fallback then answers by NAME, which is how a cleanup
+	// projection reading output slot 0 came back reading slot 2:
+	// `SELECT col1 AS id, EXISTS (…) AS e FROM t1 ORDER BY t1.id`
+	// appends the sort key as a third output column, and the producer
+	// program's only slot whose accessor is named ID is that appended
+	// `T1.ID#0` — slot 0 is `T1.COL1#1` and does not match the name.
+	// The query returned t1.id under the label the user aliased onto
+	// col1.
+	if requestedRoot == exactTarget {
+		return requested, nil
+	}
+	if owned != nil {
+		if _, isOwned := owned[requestedRoot.correlation]; !isOwned {
+			return requested, nil
+		}
+	}
+	matches := selectProducerFieldMatches(requested, requestedRoot, rc)
+	if len(matches) != 1 {
+		// The field may be an outer correlation, or its name may be
+		// ambiguous across producer legs. Preserve it for the owner to
+		// validate; never publish a guessed ordinal.
+		return requested, nil
+	}
+	reanchored, resolveErr := ResolveFieldOrdinals(exactTarget, matches[0])
+	if resolveErr != nil {
+		return nil, resolutionError(ReanchorInvalidMappedPath, "producer.value", resolveErr.Error())
+	}
+	mapped, mappedOK := reanchored.(*fieldValue)
+	if !mappedOK || !isAdmittedFieldValue(mapped) {
+		return nil, resolutionError(ReanchorResultTypeMismatch, "producer.value",
+			"producer output slot did not resolve to an exact FieldValue")
+	}
+	if !exactTypesEqual(requested.resultType, mapped.resultType) {
+		return nil, resolutionError(ReanchorResultTypeMismatch, "producer.value",
+			"producer output slot changes the exact result type: read "+
+				describeExactType(requested.resultType)+", slot "+describeExactType(mapped.resultType))
+	}
+	return mapped, nil
+}
+
+func selectProducerFieldMatches(
+	requested *fieldValue,
+	requestedRoot *quantifiedObjectValue,
+	rc *RecordConstructorValue,
+) [][]int {
+	requestedPath := requested.Resolved.Ordinals()
+	allMatches := make([][]int, 0, 1)
+	ownerMatches := make([][]int, 0, 1)
+	ownerOrdinalMatches := make([][]int, 0, 1)
+	for i, output := range rc.Fields {
+		switch candidate := output.Value.(type) {
+		case *fieldValue:
+			if path, matched := matchProducerFieldPrefix(i, candidate, requestedRoot, requestedPath); matched {
+				allMatches = append(allMatches, path)
+				ownerMatches = append(ownerMatches, path)
+				continue
+			}
+			allMatches, ownerMatches, ownerOrdinalMatches = appendProducerFieldNameMatches(
+				i, candidate, requested, requestedRoot, requestedPath, rc,
+				allMatches, ownerMatches, ownerOrdinalMatches,
+			)
+		case *quantifiedObjectValue:
+			// A positional merge RC retains each leg as one complete
+			// record slot. A field of that exact leg is therefore the
+			// output slot followed by its already-resolved leg-local path.
+			// The same correlation is required, so a same-shaped foreign
+			// leg cannot select this nested slot. The root types may differ
+			// in the top-level nullable bit only: a null-on-empty leg is
+			// retained NULLABLE by the merge that may null-pad it and read
+			// NOT NULL by a consumer holding the leg's own row type — the
+			// same row, as for the nested-field slot above. The leaf result
+			// type is still compared exactly below.
+			if !quantifiedRootsDenoteTheSameRow(candidate, requestedRoot) {
+				continue
+			}
+			path := make([]int, 1, 1+len(requested.Resolved.Accessors))
+			path[0] = i
+			path = append(path, requested.Resolved.Ordinals()...)
+			allMatches = append(allMatches, path)
+			ownerMatches = append(ownerMatches, path)
+		}
+	}
+
+	if len(ownerOrdinalMatches) != 0 {
+		return ownerOrdinalMatches
+	}
+	if len(ownerMatches) != 0 {
+		return ownerMatches
+	}
+	return allMatches
+}
+
+func matchProducerFieldPrefix(
+	slotIndex int,
+	candidate *fieldValue,
+	requestedRoot *quantifiedObjectValue,
+	requestedPath []int,
+) ([]int, bool) {
+	// A chained positional merge retains an already-produced row as
+	// one complete nested field (for example $m._0). The lower
+	// materializer expresses a buried leg field on that producer's
+	// exact current carrier ($current._0.NAME). Match the complete
+	// candidate prefix and carry only the suffix into this producer's
+	// output slot. This is exact ordinal lineage: a same-shaped named
+	// foreign root cannot take the reserved-current bridge, and a
+	// different nested path cannot match the prefix.
+	if !isAdmittedFieldValue(candidate) {
+		return nil, false
+	}
+	candidateRoot := candidate.Child.(*quantifiedObjectValue)
+	candidatePath := candidate.Resolved.Ordinals()
+	rootOwned := candidateRoot.correlation == requestedRoot.correlation
+	currentPhase := requestedRoot.correlation.isCurrent()
+	// An OUTER JOIN's null-supplying leg is spelled NULLABLE
+	// by the producer that may have to null-pad it, and NOT
+	// NULL by a consumer that inherited the leg's own row
+	// type. Same correlation, same ordinal path, one bit of
+	// nullability apart — which is the widening the leg
+	// edge performs, not a different row.
+	//
+	// Requiring raw exact equality here made this branch
+	// reject exactly that pair, and the nested read stayed
+	// rooted on a leg the materializer had already dropped:
+	// `SELECT l.n.b … l LEFT JOIN r … ORDER BY l.id, r.id`
+	// failed at runtime with `exact QOV "L" … has no
+	// declared runtime binding`. The TOP-LEVEL name branch
+	// below already tolerates it through
+	// quantifiedRootsDenoteTheSameRow, which is why
+	// `l.id` resolved while `l.n.b` did not — the two
+	// branches disagreed about what "the same row" means.
+	//
+	// Only an OWNED root is widened: the predicate requires
+	// equal correlations, so this never crosses legs. The
+	// leaf result type is still compared exactly after the
+	// match, so a genuine type change is a hard error, not
+	// a silent remap.
+	rootsAgree := exactTypesEqual(candidateRoot.flowed, requestedRoot.flowed) ||
+		(rootOwned && quantifiedRootsDenoteTheSameRow(candidateRoot, requestedRoot))
+	if !(rootOwned || currentPhase) || !rootsAgree ||
+		len(requestedPath) <= len(candidatePath) ||
+		!ordinalPathHasPrefix(requestedPath, candidatePath) {
+		return nil, false
+	}
+	path := make([]int, 1, 1+len(requestedPath)-len(candidatePath))
+	path[0] = slotIndex
+	path = append(path, requestedPath[len(candidatePath):]...)
+	return path, true
+}
+
+func appendProducerFieldNameMatches(
+	slotIndex int,
+	candidate, requested *fieldValue,
+	requestedRoot *quantifiedObjectValue,
+	requestedPath []int,
+	rc *RecordConstructorValue,
+	allMatches, ownerMatches, ownerOrdinalMatches [][]int,
+) ([][]int, [][]int, [][]int) {
+	if !isAdmittedFieldValue(candidate) ||
+		!exactTypesEqual(requested.resultType, candidate.resultType) ||
+		!ColumnNamePathsEqual(requested, candidate) {
+		return allMatches, ownerMatches, ownerOrdinalMatches
+	}
+	candidateRoot := candidate.Child.(*quantifiedObjectValue)
+	sameRead := quantifiedRootsDenoteTheSameRow(candidateRoot, requestedRoot) &&
+		ordinalPathsEqual(candidate.Resolved.Ordinals(), requestedPath)
+	path := []int{slotIndex}
+	// A name+type match belonging to ANOTHER source is admissible
+	// only while this producer does not produce the requested
+	// source at all.
+	//
+	// This set is the compatibility fallback for a logical source
+	// whose storage record differs only in NOMINAL naming, and there
+	// the candidate legitimately carries a different correlation —
+	// so a blanket cross-source ban is wrong and breaks it. What is
+	// never legitimate is preferring another leg's slot while the
+	// requested leg IS one of this producer's own sources: then the
+	// right slot exists here, ownership is the proof that finds it,
+	// and failing to find it means the answer is unknown, not that
+	// the same-named column next door will do.
+	//
+	// Without that distinction the owned sets can be EMPTY while
+	// this one holds exactly one entry — the other leg's slot — so
+	// the single-match guard below passes and publishes it.
+	// Measured on `SELECT A.VAL, B.VAL FROM LEFTT A LEFT JOIN
+	// RIGHTT B`: B.VAL reanchored to A's slot 1 of
+	// [LID VAL RID VAL] (owner=0, all=1), so both output columns
+	// read A.VAL — wrong VALUES, with the null-supplying leg's
+	// nullability lost along with them.
+	// AND, for a CROSS-SOURCE match, only while the producer
+	// offers no OTHER slot with the same leaf column and type.
+	// The fallback's whole claim is that the one same-named slot
+	// must be the requested column; a row holding several is not
+	// evidence of anything, and which one this loop admits then
+	// turns on an incidental difference in PATH LENGTH — a leg
+	// retained as a nested object reads `$m._0.ID` and fails the
+	// one-step name-path compare, while an unmerged sibling leg
+	// reads `A2.ID` and passes. Measured on `… WHERE EXISTS
+	// (SELECT 1 FROM b, c, a a2 WHERE b.id = 10 + a.id - 1)`,
+	// whose three legs are all RECORD(ID): B.ID mapped to A2's
+	// slot, the EXISTS answered on the wrong column, and the query
+	// returned no rows. Latent until record NAMES left type
+	// identity, which is what made three legs one shape.
+	if !producesSource(rc, requestedRoot.correlation) ||
+		candidateRoot.correlation == requestedRoot.correlation {
+		if candidateRoot.correlation == requestedRoot.correlation ||
+			!leafColumnAppearsMoreThanOnce(rc, requested) {
+			allMatches = append(allMatches, path)
+		}
+	}
+	nonCurrentOwner := !requestedRoot.correlation.isCurrent() &&
+		candidateRoot.correlation == requestedRoot.correlation
+	currentOwner := requestedRoot.correlation.isCurrent() &&
+		exactTypesEqual(candidateRoot.flowed, requestedRoot.flowed) &&
+		ordinalPathsEqual(candidate.Resolved.Ordinals(), requestedPath)
+	if nonCurrentOwner || currentOwner {
+		ownerMatches = append(ownerMatches, path)
+		// One source can legally expose duplicate same-named,
+		// same-typed fields. Correlation ownership alone then names
+		// both producer slots, while the already-resolved complete
+		// ordinal path names exactly one. Prefer that stronger proof;
+		// keep owner/name matching below as the compatibility fallback
+		// for a logical source whose storage record differs only in
+		// nominal naming.
+		if sameRead {
+			ownerOrdinalMatches = append(ownerOrdinalMatches, path)
+		}
+	}
+	return allMatches, ownerMatches, ownerOrdinalMatches
 }
 
 func ordinalPathsEqual(left, right []int) bool {

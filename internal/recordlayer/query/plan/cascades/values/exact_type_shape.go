@@ -23,42 +23,9 @@ func snapshotExactType(typ Type, active []any) (*exactType, error) {
 		return nil, resolutionError(TypeNil, path, "type is nil")
 	}
 
-	var identity any
-	switch typed := typ.(type) {
-	case anyRecordType:
-		identity = typed
-	case *PrimitiveType:
-		if typed == nil {
-			return nil, resolutionError(TypeTypedNil, path, "primitive type is typed nil")
-		}
-		identity = typed
-	case *RecordType:
-		if typed == nil {
-			return nil, resolutionError(TypeTypedNil, path, "record type is typed nil")
-		}
-		identity = typed
-	case *VectorType:
-		if typed == nil {
-			return nil, resolutionError(TypeTypedNil, path, "vector type is typed nil")
-		}
-		identity = typed
-	case *ArrayType:
-		if typed == nil {
-			return nil, resolutionError(TypeTypedNil, path, "array type is typed nil")
-		}
-		identity = typed
-	case *EnumType:
-		if typed == nil {
-			return nil, resolutionError(TypeTypedNil, path, "enum type is typed nil")
-		}
-		identity = typed
-	case *RelationType:
-		if typed == nil {
-			return nil, resolutionError(TypeTypedNil, path, "relation type is typed nil")
-		}
-		identity = typed
-	default:
-		return nil, resolutionError(TypeMalformedCode, path, "unsupported concrete Type implementation")
+	identity, err := exactTypeIdentity(typ)
+	if err != nil {
+		return nil, err
 	}
 	for _, ancestor := range active {
 		if ancestor == identity {
@@ -86,45 +53,7 @@ func snapshotExactType(typ Type, active []any) (*exactType, error) {
 		}
 		return sharedPrimitiveExactType(typed.TypeCode, typed.Nullable), nil
 	case *RecordType:
-		// The child handles are collected into a small stack array before the
-		// probe runs. They are all this arm needs to identify the record, and
-		// they are 8 bytes each against the 32 an exactField costs — which
-		// matters because the whole point of probing first is that the common
-		// call allocates NOTHING.
-		var childBuf [16]*exactType
-		children := childBuf[:0]
-		if len(typed.Fields) > cap(children) {
-			children = make([]*exactType, 0, len(typed.Fields))
-		}
-		for i, field := range typed.Fields {
-			if field.Ordinal != i {
-				return nil, resolutionError(TypeMalformedOrdinal, path, "record field ordinal does not equal its position")
-			}
-			fieldType, err := snapshotExactType(field.FieldType, active)
-			if err != nil {
-				return nil, prefixExactPath(err, ".field["+uitoa(uint64(i))+"]")
-			}
-			children = append(children, fieldType)
-		}
-		probe := exactProbe{
-			code:      TypeCodeRecord,
-			nullable:  typed.Nullable,
-			name:      typed.RecordName,
-			srcFields: typed.Fields,
-			children:  children,
-		}
-		return internedExactType(&probe, func() *exactType {
-			fields := make([]exactField, len(typed.Fields))
-			for i, field := range typed.Fields {
-				fields[i] = exactField{name: field.Name, ordinal: i, typ: children[i]}
-			}
-			return &exactType{
-				code:     TypeCodeRecord,
-				nullable: typed.Nullable,
-				name:     typed.RecordName,
-				fields:   fields,
-			}
-		}), nil
+		return snapshotExactRecordType(typed, active)
 	case *VectorType:
 		probe := exactProbe{code: TypeCodeVector, nullable: typed.Nullable, precision: typed.Precision, dimensions: typed.Dimensions}
 		return internedExactType(&probe, func() *exactType {
@@ -143,37 +72,7 @@ func snapshotExactType(typ Type, active []any) (*exactType, error) {
 			return &exactType{code: TypeCodeArray, nullable: typed.Nullable, element: element}
 		}), nil
 	case *EnumType:
-		// The duplicate checks run on EVERY call, not only on a miss: they are
-		// admission, and an invalid enum must be refused whether or not an equal
-		// valid one has been interned before it.
-		seenNames := make(map[string]struct{}, len(typed.Values))
-		seenNumbers := make(map[int32]struct{}, len(typed.Values))
-		for _, value := range typed.Values {
-			if _, duplicate := seenNames[value.Name]; duplicate {
-				return nil, resolutionError(TypeMalformedCode, path, "duplicate enum value name")
-			}
-			if _, duplicate := seenNumbers[value.Number]; duplicate {
-				return nil, resolutionError(TypeMalformedCode, path, "duplicate enum value number")
-			}
-			seenNames[value.Name] = struct{}{}
-			seenNumbers[value.Number] = struct{}{}
-		}
-		probe := exactProbe{
-			code:            TypeCodeEnum,
-			nullable:        typed.Nullable,
-			name:            typed.EnumName,
-			enumValues:      typed.Values,
-			enumStorageName: typed.StorageName,
-		}
-		return internedExactType(&probe, func() *exactType {
-			return &exactType{
-				code:            TypeCodeEnum,
-				nullable:        typed.Nullable,
-				name:            typed.EnumName,
-				enumValues:      append([]EnumValue(nil), typed.Values...),
-				enumStorageName: typed.StorageName,
-			}
-		}), nil
+		return snapshotExactEnumType(typed)
 	case *RelationType:
 		if typed.InnerType == nil {
 			return nil, resolutionError(TypeErased, path, "relation inner type is erased")
@@ -185,6 +84,124 @@ func snapshotExactType(typ Type, active []any) (*exactType, error) {
 		return internedRelationExactType(inner), nil
 	}
 	return nil, resolutionError(TypeMalformedCode, path, "unsupported concrete Type implementation")
+}
+
+func exactTypeIdentity(typ Type) (any, error) {
+	const path = ""
+	switch typed := typ.(type) {
+	case anyRecordType:
+		return typed, nil
+	case *PrimitiveType:
+		if typed == nil {
+			return nil, resolutionError(TypeTypedNil, path, "primitive type is typed nil")
+		}
+		return typed, nil
+	case *RecordType:
+		if typed == nil {
+			return nil, resolutionError(TypeTypedNil, path, "record type is typed nil")
+		}
+		return typed, nil
+	case *VectorType:
+		if typed == nil {
+			return nil, resolutionError(TypeTypedNil, path, "vector type is typed nil")
+		}
+		return typed, nil
+	case *ArrayType:
+		if typed == nil {
+			return nil, resolutionError(TypeTypedNil, path, "array type is typed nil")
+		}
+		return typed, nil
+	case *EnumType:
+		if typed == nil {
+			return nil, resolutionError(TypeTypedNil, path, "enum type is typed nil")
+		}
+		return typed, nil
+	case *RelationType:
+		if typed == nil {
+			return nil, resolutionError(TypeTypedNil, path, "relation type is typed nil")
+		}
+		return typed, nil
+	default:
+		return nil, resolutionError(TypeMalformedCode, path, "unsupported concrete Type implementation")
+	}
+}
+
+func snapshotExactRecordType(typed *RecordType, active []any) (*exactType, error) {
+	const path = ""
+	// The child handles are collected into a small stack array before the
+	// probe runs. They are all this arm needs to identify the record, and
+	// they are 8 bytes each against the 32 an exactField costs — which
+	// matters because the whole point of probing first is that the common
+	// call allocates NOTHING.
+	var childBuf [16]*exactType
+	children := childBuf[:0]
+	if len(typed.Fields) > cap(children) {
+		children = make([]*exactType, 0, len(typed.Fields))
+	}
+	for i, field := range typed.Fields {
+		if field.Ordinal != i {
+			return nil, resolutionError(TypeMalformedOrdinal, path, "record field ordinal does not equal its position")
+		}
+		fieldType, err := snapshotExactType(field.FieldType, active)
+		if err != nil {
+			return nil, prefixExactPath(err, ".field["+uitoa(uint64(i))+"]")
+		}
+		children = append(children, fieldType)
+	}
+	probe := exactProbe{
+		code:      TypeCodeRecord,
+		nullable:  typed.Nullable,
+		name:      typed.RecordName,
+		srcFields: typed.Fields,
+		children:  children,
+	}
+	return internedExactType(&probe, func() *exactType {
+		fields := make([]exactField, len(typed.Fields))
+		for i, field := range typed.Fields {
+			fields[i] = exactField{name: field.Name, ordinal: i, typ: children[i]}
+		}
+		return &exactType{
+			code:     TypeCodeRecord,
+			nullable: typed.Nullable,
+			name:     typed.RecordName,
+			fields:   fields,
+		}
+	}), nil
+}
+
+func snapshotExactEnumType(typed *EnumType) (*exactType, error) {
+	const path = ""
+	// The duplicate checks run on EVERY call, not only on a miss: they are
+	// admission, and an invalid enum must be refused whether or not an equal
+	// valid one has been interned before it.
+	seenNames := make(map[string]struct{}, len(typed.Values))
+	seenNumbers := make(map[int32]struct{}, len(typed.Values))
+	for _, value := range typed.Values {
+		if _, duplicate := seenNames[value.Name]; duplicate {
+			return nil, resolutionError(TypeMalformedCode, path, "duplicate enum value name")
+		}
+		if _, duplicate := seenNumbers[value.Number]; duplicate {
+			return nil, resolutionError(TypeMalformedCode, path, "duplicate enum value number")
+		}
+		seenNames[value.Name] = struct{}{}
+		seenNumbers[value.Number] = struct{}{}
+	}
+	probe := exactProbe{
+		code:            TypeCodeEnum,
+		nullable:        typed.Nullable,
+		name:            typed.EnumName,
+		enumValues:      typed.Values,
+		enumStorageName: typed.StorageName,
+	}
+	return internedExactType(&probe, func() *exactType {
+		return &exactType{
+			code:            TypeCodeEnum,
+			nullable:        typed.Nullable,
+			name:            typed.EnumName,
+			enumValues:      append([]EnumValue(nil), typed.Values...),
+			enumStorageName: typed.StorageName,
+		}
+	}), nil
 }
 
 func exactTypesEqual(left, right *exactType) bool {

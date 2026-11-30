@@ -173,61 +173,10 @@ func localCostUnclamped(e expressions.RelationalExpression, child []Cost, stats 
 	switch ex := e.(type) {
 
 	case *expressions.FullUnorderedScanExpression:
-		// A scan over multiple record types emits the SUM of their
-		// per-type cardinalities. An EMPTY list means "every type", and asks
-		// the provider for the whole store — see the branch below.
-		// CPU = card·ScanCPU: reading N rows costs ~N (sequential I/O).
-		// This is load-bearing for join ordering (RFC-041): a scan that
-		// reported CPU=0 made the nested-loop join cost order-symmetric
-		// (cost(A⋈B)==cost(B⋈A)), so the cost model could not pick the
-		// drive-from-smaller order. With a per-row scan cost, NLJ's
-		// "read outer once" term (outerCard·ScanCPU rolled up via the
-		// outer child's CPU) makes driving from the smaller side cheaper.
-		types := ex.GetRecordTypes()
-		if len(types) == 0 {
-			// An EMPTY type list means "scan every type in the store"
-			// (full_unordered_scan.go), so the honest cardinality is the whole
-			// store — and that is exactly what the EMPTY record type name asks
-			// a provider for. Answering with the LeafScanCardinality constant
-			// instead is not merely imprecise once real statistics exist, it
-			// INVERTS — though not in the direction the first version of this
-			// comment claimed. One provider prices the whole plan, so a universal
-			// scan and a typed sibling always come from the same map and the
-			// store total is >= any member. The reachable failure is a store
-			// LARGER than LeafScanCardinality: the constant then makes a scan of
-			// EVERY type look cheaper than a scan of ONE of them, which is not
-			// imprecise but impossible, and the planner acts on it.
-			//
-			// Byte-identical under DefaultStatistics and under MapStatistics
-			// with the default fallback, both of which answer an unknown name
-			// with LeafScanCardinality. Only a provider that actually knows the
-			// store's size behaves differently, which is the point.
-			all := stats.RecordTypeCardinality("")
-			return Cost{Cardinality: all, CPU: all * ScanCPU}
-		}
-		total := 0.0
-		for _, name := range types {
-			total += stats.RecordTypeCardinality(name)
-		}
-		return Cost{Cardinality: total, CPU: total * ScanCPU}
+		return localCostFullUnorderedScan(ex, stats)
 
 	case *expressions.LogicalFilterExpression:
-		if len(child) == 0 {
-			return Cost{}
-		}
-		in := child[0].Cardinality
-		// One unit of selectivity per predicate (capped at the
-		// per-Filter floor). Two ANDed predicates cut more than one;
-		// the per-predicate exponent matches Java's heuristic.
-		numPreds := len(ex.GetPredicates())
-		if numPreds == 0 {
-			numPreds = 1
-		}
-		sel := math.Pow(FilterSelectivity, float64(numPreds))
-		return Cost{
-			Cardinality: in * sel,
-			CPU:         sumCPU + in*FilterCPU*float64(numPreds),
-		}
+		return localCostFilter(ex, child, sumCPU)
 
 	case *expressions.LogicalSortExpression:
 		if len(child) == 0 {
@@ -272,43 +221,10 @@ func localCostUnclamped(e expressions.RelationalExpression, child []Cost, stats 
 		return Cost{Cardinality: sumCard, CPU: sumCPU + sumCard*UnionCPU}
 
 	case *expressions.LogicalIntersectionExpression:
-		if len(child) == 0 {
-			return Cost{}
-		}
-		// Intersection output cardinality is bounded by the smallest
-		// child (every output row must be present in every input).
-		// Work is roughly proportional to scanning every child end-to-
-		// end (sumCard) — even the pruning cases require touching
-		// each input row at least once.
-		minCard := child[0].Cardinality
-		sumCard := child[0].Cardinality
-		for _, c := range child[1:] {
-			if c.Cardinality < minCard {
-				minCard = c.Cardinality
-			}
-			sumCard += c.Cardinality
-		}
-		return Cost{Cardinality: minCard, CPU: sumCPU + sumCard*IntersectionCPU}
+		return localCostIntersection(child, sumCPU)
 
 	case *expressions.SelectExpression:
-		if len(child) == 0 {
-			return Cost{}
-		}
-		// Cross-product of children (FROM-list semantic), then filter
-		// selectivity per WHERE predicate. SELECT is the only operator
-		// in this cost table with > 1 child whose cardinality
-		// multiplies.
-		product := 1.0
-		for _, c := range child {
-			product *= c.Cardinality
-		}
-		numPreds := len(ex.GetPredicates())
-		sel := 1.0
-		if numPreds > 0 {
-			sel = math.Pow(FilterSelectivity, float64(numPreds))
-		}
-		out := product * sel
-		return Cost{Cardinality: out, CPU: sumCPU + product*SelectCPU}
+		return localCostSelect(ex, child, sumCPU)
 
 	case *expressions.GroupByExpression:
 		if len(child) == 0 {
@@ -334,23 +250,132 @@ func localCostUnclamped(e expressions.RelationalExpression, child []Cost, stats 
 		return Cost{Cardinality: in, CPU: sumCPU + in*WriteCPU}
 
 	default:
-		// Optional CostHinter override — opaque wrappers (e.g.
-		// physical-plan adapters) can supply their own cost via
-		// HintCost(child) without forcing properties.localCost to
-		// know about every concrete type. Wrappers around physical
-		// plans should hint a cost equivalent to or lower than the
-		// corresponding logical operator so cost-driven extraction
-		// prefers the physical plan.
-		if hinter, ok := e.(CostHinter); ok {
-			return hinter.HintCost(child, stats)
-		}
-		// Unknown operator — pessimistic. Drives the planner toward
-		// known-cost shapes when alternatives exist. Safe because the
-		// default doesn't underestimate any concrete operator.
-		in := LeafScanCardinality
-		if len(child) > 0 {
-			in = child[0].Cardinality
-		}
-		return Cost{Cardinality: in, CPU: sumCPU + in}
+		return localCostDefault(e, child, sumCPU, stats)
 	}
+}
+
+// localCostFullUnorderedScan is the scan arm of localCostUnclamped.
+func localCostFullUnorderedScan(ex *expressions.FullUnorderedScanExpression, stats StatisticsProvider) Cost {
+	// A scan over multiple record types emits the SUM of their
+	// per-type cardinalities. An EMPTY list means "every type", and asks
+	// the provider for the whole store — see the branch below.
+	// CPU = card·ScanCPU: reading N rows costs ~N (sequential I/O).
+	// This is load-bearing for join ordering (RFC-041): a scan that
+	// reported CPU=0 made the nested-loop join cost order-symmetric
+	// (cost(A⋈B)==cost(B⋈A)), so the cost model could not pick the
+	// drive-from-smaller order. With a per-row scan cost, NLJ's
+	// "read outer once" term (outerCard·ScanCPU rolled up via the
+	// outer child's CPU) makes driving from the smaller side cheaper.
+	types := ex.GetRecordTypes()
+	if len(types) == 0 {
+		// An EMPTY type list means "scan every type in the store"
+		// (full_unordered_scan.go), so the honest cardinality is the whole
+		// store — and that is exactly what the EMPTY record type name asks
+		// a provider for. Answering with the LeafScanCardinality constant
+		// instead is not merely imprecise once real statistics exist, it
+		// INVERTS — though not in the direction the first version of this
+		// comment claimed. One provider prices the whole plan, so a universal
+		// scan and a typed sibling always come from the same map and the
+		// store total is >= any member. The reachable failure is a store
+		// LARGER than LeafScanCardinality: the constant then makes a scan of
+		// EVERY type look cheaper than a scan of ONE of them, which is not
+		// imprecise but impossible, and the planner acts on it.
+		//
+		// Byte-identical under DefaultStatistics and under MapStatistics
+		// with the default fallback, both of which answer an unknown name
+		// with LeafScanCardinality. Only a provider that actually knows the
+		// store's size behaves differently, which is the point.
+		all := stats.RecordTypeCardinality("")
+		return Cost{Cardinality: all, CPU: all * ScanCPU}
+	}
+	total := 0.0
+	for _, name := range types {
+		total += stats.RecordTypeCardinality(name)
+	}
+	return Cost{Cardinality: total, CPU: total * ScanCPU}
+}
+
+// localCostIntersection is the intersection arm of localCostUnclamped.
+func localCostIntersection(child []Cost, sumCPU float64) Cost {
+	if len(child) == 0 {
+		return Cost{}
+	}
+	// Intersection output cardinality is bounded by the smallest
+	// child (every output row must be present in every input).
+	// Work is roughly proportional to scanning every child end-to-
+	// end (sumCard) — even the pruning cases require touching
+	// each input row at least once.
+	minCard := child[0].Cardinality
+	sumCard := child[0].Cardinality
+	for _, c := range child[1:] {
+		if c.Cardinality < minCard {
+			minCard = c.Cardinality
+		}
+		sumCard += c.Cardinality
+	}
+	return Cost{Cardinality: minCard, CPU: sumCPU + sumCard*IntersectionCPU}
+}
+
+// localCostFilter is the filter arm of localCostUnclamped.
+func localCostFilter(ex *expressions.LogicalFilterExpression, child []Cost, sumCPU float64) Cost {
+	if len(child) == 0 {
+		return Cost{}
+	}
+	in := child[0].Cardinality
+	// One unit of selectivity per predicate (capped at the
+	// per-Filter floor). Two ANDed predicates cut more than one;
+	// the per-predicate exponent matches Java's heuristic.
+	numPreds := len(ex.GetPredicates())
+	if numPreds == 0 {
+		numPreds = 1
+	}
+	sel := math.Pow(FilterSelectivity, float64(numPreds))
+	return Cost{
+		Cardinality: in * sel,
+		CPU:         sumCPU + in*FilterCPU*float64(numPreds),
+	}
+}
+
+// localCostSelect is the select arm of localCostUnclamped.
+func localCostSelect(ex *expressions.SelectExpression, child []Cost, sumCPU float64) Cost {
+	if len(child) == 0 {
+		return Cost{}
+	}
+	// Cross-product of children (FROM-list semantic), then filter
+	// selectivity per WHERE predicate. SELECT is the only operator
+	// in this cost table with > 1 child whose cardinality
+	// multiplies.
+	product := 1.0
+	for _, c := range child {
+		product *= c.Cardinality
+	}
+	numPreds := len(ex.GetPredicates())
+	sel := 1.0
+	if numPreds > 0 {
+		sel = math.Pow(FilterSelectivity, float64(numPreds))
+	}
+	out := product * sel
+	return Cost{Cardinality: out, CPU: sumCPU + product*SelectCPU}
+}
+
+// localCostDefault is the default arm of localCostUnclamped.
+func localCostDefault(e expressions.RelationalExpression, child []Cost, sumCPU float64, stats StatisticsProvider) Cost {
+	// Optional CostHinter override — opaque wrappers (e.g.
+	// physical-plan adapters) can supply their own cost via
+	// HintCost(child) without forcing properties.localCost to
+	// know about every concrete type. Wrappers around physical
+	// plans should hint a cost equivalent to or lower than the
+	// corresponding logical operator so cost-driven extraction
+	// prefers the physical plan.
+	if hinter, ok := e.(CostHinter); ok {
+		return hinter.HintCost(child, stats)
+	}
+	// Unknown operator — pessimistic. Drives the planner toward
+	// known-cost shapes when alternatives exist. Safe because the
+	// default doesn't underestimate any concrete operator.
+	in := LeafScanCardinality
+	if len(child) > 0 {
+		in = child[0].Cardinality
+	}
+	return Cost{Cardinality: in, CPU: sumCPU + in}
 }

@@ -124,6 +124,7 @@ func compatibilityCaller(pkg, filename string) bool {
 		"recordlayer/query/plan/cascades/values/value_arithmetic.go",
 		"recordlayer/query/plan/cascades/values/value_arithmetic_eval.go",
 		"recordlayer/query/plan/cascades/values/value_cast.go",
+		"recordlayer/query/plan/cascades/values/value_cast_targets.go",
 		"recordlayer/query/plan/cascades/values/value_column_name.go",
 		"recordlayer/query/plan/cascades/values/value_errors.go",
 		"recordlayer/query/plan/cascades/values/value_explain.go",
@@ -136,6 +137,9 @@ func compatibilityCaller(pkg, filename string) bool {
 		"recordlayer/query/plan/cascades/values/value_record.go",
 		"recordlayer/query/plan/cascades/values/value_scalar.go",
 		"recordlayer/query/plan/cascades/values/value_scalar_eval.go",
+		"recordlayer/query/plan/cascades/values/value_scalar_eval_control.go",
+		"recordlayer/query/plan/cascades/values/value_scalar_eval_numeric.go",
+		"recordlayer/query/plan/cascades/values/value_scalar_eval_text.go",
 		"recordlayer/query/plan/cascades/values/value_scalar_math.go",
 		"recordlayer/query/plan/cascades/values/uuid_parse.go",
 		"relational/parser/case_insensitive.go":

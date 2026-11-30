@@ -119,29 +119,8 @@ func (r *SplitSelectExtractIndependentQuantifiersRule) OnMatch(call *ExpressionR
 		return
 	}
 
-	// Step 3: Build a PartiallyOrderedSet over all quantifier aliases,
-	// with dependency edges from correlation analysis.
-	allAliases := map[values.CorrelationIdentifier]struct{}{}
-	for _, q := range quantifiers {
-		allAliases[q.GetAlias()] = struct{}{}
-	}
-
-	builder := combinatorics.NewBuilder[values.CorrelationIdentifier]()
-	for _, q := range quantifiers {
-		alias := q.GetAlias()
-		builder.Add(alias)
-		correlatedTo := quantifierCorrelationSet(q)
-		for dep := range correlatedTo {
-			if _, ok := allAliases[dep]; ok {
-				builder.AddDependency(alias, dep)
-			}
-		}
-	}
-	aliasesPartialOrder := builder.Build()
-
-	// Step 4: Compute eligible set — aliases with zero in-degree.
-	eligibleSet := aliasesPartialOrder.EligibleSet()
-	eligible := eligibleSet.EligibleElements()
+	// Step 3 & Step 4: Build dependency order and compute zero-in-degree eligible aliases.
+	eligible := eligibleSplitSelectAliases(quantifiers)
 
 	// Step 5: Partition quantifiers.
 	var lowerQuantifiers, upperQuantifiers []expressions.Quantifier
@@ -174,7 +153,42 @@ func (r *SplitSelectExtractIndependentQuantifiersRule) OnMatch(call *ExpressionR
 	}
 
 	// Step 6: Build the new expressions.
+	yieldSplitSelect(call, sel, lowerQuantifiers, upperQuantifiers)
+}
 
+func eligibleSplitSelectAliases(
+	quantifiers []expressions.Quantifier,
+) map[values.CorrelationIdentifier]struct{} {
+	// Step 3: Build a PartiallyOrderedSet over all quantifier aliases,
+	// with dependency edges from correlation analysis.
+	allAliases := map[values.CorrelationIdentifier]struct{}{}
+	for _, q := range quantifiers {
+		allAliases[q.GetAlias()] = struct{}{}
+	}
+
+	builder := combinatorics.NewBuilder[values.CorrelationIdentifier]()
+	for _, q := range quantifiers {
+		alias := q.GetAlias()
+		builder.Add(alias)
+		correlatedTo := quantifierCorrelationSet(q)
+		for dep := range correlatedTo {
+			if _, ok := allAliases[dep]; ok {
+				builder.AddDependency(alias, dep)
+			}
+		}
+	}
+	aliasesPartialOrder := builder.Build()
+
+	// Step 4: Compute eligible set — aliases with zero in-degree.
+	eligibleSet := aliasesPartialOrder.EligibleSet()
+	return eligibleSet.EligibleElements()
+}
+
+func yieldSplitSelect(
+	call *ExpressionRuleCall,
+	sel *expressions.SelectExpression,
+	lowerQuantifiers, upperQuantifiers []expressions.Quantifier,
+) {
 	// Inner SelectExpression: non-eligible quantifiers + all predicates
 	// + the original result value.
 	lowerSelect, err := expressions.NewSelectExpression(

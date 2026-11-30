@@ -49,65 +49,9 @@ func (r *ImplementInJoinRule) OnMatch(call *ImplementationRuleCall) {
 	}
 	selectExpr := call.Bindings.Get(r.matcher).(*expressions.SelectExpression)
 
-	if selectExpr.HasPredicates() {
+	explodeQuantifiers, innerRef, explodeAliases, explodeAliasMap, ok := extractInJoinInputs(selectExpr)
+	if !ok {
 		return
-	}
-
-	quantifiers := selectExpr.GetQuantifiers()
-	if len(quantifiers) < 2 {
-		return
-	}
-	// IN-join chains have no strict scalar compensation. A malformed/future
-	// strict+Explode shape must stay unimplemented rather than bypass the sole
-	// FirstOrDefault authority in ImplementNestedLoopJoinRule.
-	if hasStrictSingleQuantifier(quantifiers) {
-		return
-	}
-
-	resultValue := selectExpr.GetResultValue()
-
-	var explodeQuantifiers []expressions.Quantifier
-	var innerQuantifier expressions.Quantifier
-	hasInner := false
-
-	for _, q := range quantifiers {
-		ref := q.GetRangesOver()
-		if ref == nil {
-			return
-		}
-		if explode := getExplodeExpression(ref); explode != nil {
-			if !isSupportedExplodeValue(explode.GetCollectionValue()) {
-				return
-			}
-			explodeQuantifiers = append(explodeQuantifiers, q)
-		} else if !hasInner {
-			innerQuantifier = q
-			hasInner = true
-		} else {
-			return
-		}
-	}
-
-	if !hasInner || len(explodeQuantifiers) == 0 {
-		return
-	}
-
-	qov, ok := values.AsQuantifiedObjectValue(resultValue)
-	if !ok || qov.Correlation() != innerQuantifier.GetAlias() {
-		return
-	}
-
-	innerRef := innerQuantifier.GetRangesOver()
-	if innerRef == nil {
-		return
-	}
-
-	explodeAliasMap := make(map[values.CorrelationIdentifier]expressions.Quantifier, len(explodeQuantifiers))
-	explodeAliases := make(map[values.CorrelationIdentifier]struct{}, len(explodeQuantifiers))
-	for _, eq := range explodeQuantifiers {
-		alias := eq.GetAlias()
-		explodeAliasMap[alias] = eq
-		explodeAliases[alias] = struct{}{}
 	}
 
 	// ROLLED UP TO PropRichOrdering, and the roll-up is not tidiness — it is
@@ -137,21 +81,7 @@ func (r *ImplementInJoinRule) OnMatch(call *ImplementationRuleCall) {
 		return
 	}
 
-	requestedOrderings := call.GetRequestedOrderings()
-	if len(requestedOrderings) == 0 {
-		requestedOrderings = []*properties.RequestedOrdering{properties.PreserveOrdering()}
-	} else {
-		hasPreserve := false
-		for _, ro := range requestedOrderings {
-			if ro.IsPreserve() {
-				hasPreserve = true
-				break
-			}
-		}
-		if !hasPreserve {
-			requestedOrderings = append(requestedOrderings, properties.PreserveOrdering())
-		}
-	}
+	requestedOrderings := withPreserveRequestedOrdering(call.GetRequestedOrderings())
 
 	for _, partition := range partitions {
 		if call.CancellationErr() != nil {
@@ -193,72 +123,166 @@ func (r *ImplementInJoinRule) OnMatch(call *ImplementationRuleCall) {
 				// specific member no longer seeds a plan snapshot (RFC-184 W2), so
 				// only the iteration count is consulted here.
 				for range innerPlans {
-					if call.CancellationErr() != nil {
+					if !yieldInJoinChain(call, innerRef, innerExprs, orderedSources) {
 						return
-					}
-					currentRef := call.MemoizeFinalExpressionsFromOther(innerRef, innerExprs)
-
-					for i := len(orderedSources) - 1; i >= 0; i-- {
-						if call.CancellationErr() != nil {
-							return
-						}
-						source := orderedSources[i]
-						inValues := extractInValues(source.quantifier)
-						sorted := source.sorted
-						var comparand values.Value
-						if inValues == nil {
-							// A runtime source cannot back a sorted claim.
-							if comparand = inComparandOf(source.quantifier); comparand != nil {
-								sorted = false
-							}
-						}
-						if sorted && len(inValues) > 1 {
-							// Back the "sorted" claim with actually-sorted values —
-							// Java's SortedInValuesSource sorts in its constructor
-							// (InSource.sortValues); this is the Go analog at the
-							// point the claim is made. If the values genuinely can't
-							// be totally ordered (an incomparable pair the planner's
-							// type checking should have excluded), fall back to NOT
-							// claiming an ordering rather than shipping a false one.
-							if sv, ok := sortInJoinValues(inValues, source.reverse); ok {
-								inValues = sv
-							} else {
-								sorted = false
-							}
-						}
-						// The InJoin is its own cascades expression carrying the live
-						// currentRef inner edge (RFC-184 W2); its per-ordering winner
-						// resolves at extraction via ref.Winner(). No plan snapshot —
-						// the deferred-winner case.
-						inJoinPlan, err := plans.NewRecordQueryInJoinPlanFromQuantifierWithBindingAlias(
-							expressions.NewPhysicalQuantifier(currentRef),
-							source.bindingAlias, sorted, source.reverse)
-						if err != nil {
-							call.Fail(err)
-							return
-						}
-						if inValues != nil {
-							inJoinPlan = inJoinPlan.WithInValues(inValues)
-						} else if comparand != nil {
-							inJoinPlan = inJoinPlan.WithInComparand(comparand)
-						}
-						inJoinPlan = inJoinPlan.WithSourceKind(classifyInSourceKind(source.quantifier))
-						currentRef = call.MemoizeFinalExpression(inJoinPlan)
-					}
-
-					for _, m := range currentRef.AllMembers() {
-						if call.CancellationErr() != nil {
-							return
-						}
-						if _, ok := m.(physicalPlanExpression); !ok {
-							continue
-						}
-						call.YieldFinalExpression(m)
 					}
 				}
 			}
 		}
 	}
+}
+
+func extractInJoinInputs(selectExpr *expressions.SelectExpression) (
+	[]expressions.Quantifier,
+	*expressions.Reference,
+	map[values.CorrelationIdentifier]struct{},
+	map[values.CorrelationIdentifier]expressions.Quantifier,
+	bool,
+) {
+	if selectExpr.HasPredicates() {
+		return nil, nil, nil, nil, false
+	}
+
+	quantifiers := selectExpr.GetQuantifiers()
+	if len(quantifiers) < 2 {
+		return nil, nil, nil, nil, false
+	}
+	// IN-join chains have no strict scalar compensation. A malformed/future
+	// strict+Explode shape must stay unimplemented rather than bypass the sole
+	// FirstOrDefault authority in ImplementNestedLoopJoinRule.
+	if hasStrictSingleQuantifier(quantifiers) {
+		return nil, nil, nil, nil, false
+	}
+
+	resultValue := selectExpr.GetResultValue()
+
+	var explodeQuantifiers []expressions.Quantifier
+	var innerQuantifier expressions.Quantifier
+	hasInner := false
+
+	for _, q := range quantifiers {
+		ref := q.GetRangesOver()
+		if ref == nil {
+			return nil, nil, nil, nil, false
+		}
+		if explode := getExplodeExpression(ref); explode != nil {
+			if !isSupportedExplodeValue(explode.GetCollectionValue()) {
+				return nil, nil, nil, nil, false
+			}
+			explodeQuantifiers = append(explodeQuantifiers, q)
+		} else if !hasInner {
+			innerQuantifier = q
+			hasInner = true
+		} else {
+			return nil, nil, nil, nil, false
+		}
+	}
+
+	if !hasInner || len(explodeQuantifiers) == 0 {
+		return nil, nil, nil, nil, false
+	}
+
+	qov, ok := values.AsQuantifiedObjectValue(resultValue)
+	if !ok || qov.Correlation() != innerQuantifier.GetAlias() {
+		return nil, nil, nil, nil, false
+	}
+
+	innerRef := innerQuantifier.GetRangesOver()
+	if innerRef == nil {
+		return nil, nil, nil, nil, false
+	}
+
+	explodeAliasMap := make(map[values.CorrelationIdentifier]expressions.Quantifier, len(explodeQuantifiers))
+	explodeAliases := make(map[values.CorrelationIdentifier]struct{}, len(explodeQuantifiers))
+	for _, eq := range explodeQuantifiers {
+		alias := eq.GetAlias()
+		explodeAliasMap[alias] = eq
+		explodeAliases[alias] = struct{}{}
+	}
+	return explodeQuantifiers, innerRef, explodeAliases, explodeAliasMap, true
+}
+
+func withPreserveRequestedOrdering(requestedOrderings []*properties.RequestedOrdering) []*properties.RequestedOrdering {
+	if len(requestedOrderings) == 0 {
+		return []*properties.RequestedOrdering{properties.PreserveOrdering()}
+	}
+	for _, ro := range requestedOrderings {
+		if ro.IsPreserve() {
+			return requestedOrderings
+		}
+	}
+	return append(requestedOrderings, properties.PreserveOrdering())
+}
+
+func yieldInJoinChain(
+	call *ImplementationRuleCall,
+	innerRef *expressions.Reference,
+	innerExprs []expressions.RelationalExpression,
+	orderedSources []inJoinSource,
+) bool {
+	if call.CancellationErr() != nil {
+		return false
+	}
+	currentRef := call.MemoizeFinalExpressionsFromOther(innerRef, innerExprs)
+
+	for i := len(orderedSources) - 1; i >= 0; i-- {
+		if call.CancellationErr() != nil {
+			return false
+		}
+		source := orderedSources[i]
+		inValues := extractInValues(source.quantifier)
+		sorted := source.sorted
+		var comparand values.Value
+		if inValues == nil {
+			// A runtime source cannot back a sorted claim.
+			if comparand = inComparandOf(source.quantifier); comparand != nil {
+				sorted = false
+			}
+		}
+		if sorted && len(inValues) > 1 {
+			// Back the "sorted" claim with actually-sorted values —
+			// Java's SortedInValuesSource sorts in its constructor
+			// (InSource.sortValues); this is the Go analog at the
+			// point the claim is made. If the values genuinely can't
+			// be totally ordered (an incomparable pair the planner's
+			// type checking should have excluded), fall back to NOT
+			// claiming an ordering rather than shipping a false one.
+			if sv, ok := sortInJoinValues(inValues, source.reverse); ok {
+				inValues = sv
+			} else {
+				sorted = false
+			}
+		}
+		// The InJoin is its own cascades expression carrying the live
+		// currentRef inner edge (RFC-184 W2); its per-ordering winner
+		// resolves at extraction via ref.Winner(). No plan snapshot —
+		// the deferred-winner case.
+		inJoinPlan, err := plans.NewRecordQueryInJoinPlanFromQuantifierWithBindingAlias(
+			expressions.NewPhysicalQuantifier(currentRef),
+			source.bindingAlias, sorted, source.reverse)
+		if err != nil {
+			call.Fail(err)
+			return false
+		}
+		if inValues != nil {
+			inJoinPlan = inJoinPlan.WithInValues(inValues)
+		} else if comparand != nil {
+			inJoinPlan = inJoinPlan.WithInComparand(comparand)
+		}
+		inJoinPlan = inJoinPlan.WithSourceKind(classifyInSourceKind(source.quantifier))
+		currentRef = call.MemoizeFinalExpression(inJoinPlan)
+	}
+
+	for _, m := range currentRef.AllMembers() {
+		if call.CancellationErr() != nil {
+			return false
+		}
+		if _, ok := m.(physicalPlanExpression); !ok {
+			continue
+		}
+		call.YieldFinalExpression(m)
+	}
+	return true
 }
 
 type inJoinSource struct {
@@ -289,6 +313,36 @@ func (r *ImplementInJoinRule) enumerateSourceOrderingsForRequestedOrdering(
 	// only sound because the caller rolled its partitions up to
 	// PropRichOrdering — see the roll-up in OnMatch. Members of such a
 	// partition agree on every binding this function reads.
+	innerOrdering := firstPhysicalRichOrdering(innerExprs)
+	exhaustive := requestedOrdering != nil && requestedOrdering.IsExhaustive()
+
+	prefixes, available, consumed, ok := buildSortedInJoinPrefixes(
+		runCtx, innerOrdering, explodeAliases, explodeAliasMap, requestedOrdering, exhaustive,
+	)
+	if !ok {
+		return nil
+	}
+
+	if len(available) == 0 {
+		return filterSatisfyingInJoinPrefixes(prefixes, innerOrdering, consumed, requestedOrdering)
+	}
+
+	return appendRemainingInJoinSuffixes(
+		runCtx, prefixes, explodeQuantifiers, available, explodeAliasMap, exhaustive,
+	)
+}
+
+type inJoinOuterPart struct {
+	value     values.Value
+	sortOrder properties.ProvidedSortOrder
+}
+
+type inJoinPrefix struct {
+	sources []inJoinSource
+	parts   []inJoinOuterPart
+}
+
+func firstPhysicalRichOrdering(innerExprs []expressions.RelationalExpression) *properties.RichOrdering {
 	innerOrdering := properties.EmptyOrdering()
 	for _, expr := range innerExprs {
 		if ph, ok := expr.(physicalPlanExpression); ok {
@@ -298,18 +352,20 @@ func (r *ImplementInJoinRule) enumerateSourceOrderingsForRequestedOrdering(
 			break
 		}
 	}
+	return innerOrdering
+}
 
+func buildSortedInJoinPrefixes(
+	runCtx context.Context,
+	innerOrdering *properties.RichOrdering,
+	explodeAliases map[values.CorrelationIdentifier]struct{},
+	explodeAliasMap map[values.CorrelationIdentifier]expressions.Quantifier,
+	requestedOrdering *properties.RequestedOrdering,
+	exhaustive bool,
+) ([]inJoinPrefix, map[values.CorrelationIdentifier]struct{}, map[string]struct{}, bool) {
 	available := make(map[values.CorrelationIdentifier]struct{}, len(explodeAliases))
 	for alias := range explodeAliases {
 		available[alias] = struct{}{}
-	}
-	type outerPart struct {
-		value     values.Value
-		sortOrder properties.ProvidedSortOrder
-	}
-	type inJoinPrefix struct {
-		sources []inJoinSource
-		parts   []outerPart
 	}
 	prefixes := []inJoinPrefix{{}}
 	consumed := make(map[string]struct{})
@@ -318,15 +374,14 @@ func (r *ImplementInJoinRule) enumerateSourceOrderingsForRequestedOrdering(
 	if requestedOrdering != nil && !requestedOrdering.IsPreserve() {
 		parts = requestedOrdering.GetParts()
 	}
-	exhaustive := requestedOrdering != nil && requestedOrdering.IsExhaustive()
 	for i := 0; i < len(parts) && len(available) > 0; i++ {
 		if runCtx != nil && runCtx.Err() != nil {
-			return nil
+			return nil, nil, nil, false
 		}
 		part := parts[i]
 		key, bindings, ok := innerOrdering.BindingsFor(part.Value)
 		if !ok || len(bindings) == 0 || properties.SortOrderOf(bindings).IsDirectional() {
-			return nil
+			return nil, nil, nil, false
 		}
 		correlatedTo := make(map[values.CorrelationIdentifier]struct{})
 		for _, b := range bindings {
@@ -335,7 +390,7 @@ func (r *ImplementInJoinRule) enumerateSourceOrderingsForRequestedOrdering(
 			}
 		}
 		if len(correlatedTo) > 1 {
-			return nil
+			return nil, nil, nil, false
 		}
 		var explodeAlias values.CorrelationIdentifier
 		found := false
@@ -349,7 +404,7 @@ func (r *ImplementInJoinRule) enumerateSourceOrderingsForRequestedOrdering(
 			continue
 		}
 		if _, ok := available[explodeAlias]; !ok {
-			return nil
+			return nil, nil, nil, false
 		}
 		attempted := attemptedProvidedSortOrdersForAny(exhaustive)
 		if provided, directional := part.SortOrder.ToProvidedSortOrder(); directional {
@@ -365,8 +420,8 @@ func (r *ImplementInJoinRule) enumerateSourceOrderingsForRequestedOrdering(
 						reverse:      sortOrder.IsAnyDescending(),
 						quantifier:   explodeAliasMap[explodeAlias],
 					}),
-					parts: append(append([]outerPart(nil), prefix.parts...),
-						outerPart{value: part.Value, sortOrder: sortOrder}),
+					parts: append(append([]inJoinOuterPart(nil), prefix.parts...),
+						inJoinOuterPart{value: part.Value, sortOrder: sortOrder}),
 				})
 			}
 		}
@@ -375,24 +430,40 @@ func (r *ImplementInJoinRule) enumerateSourceOrderingsForRequestedOrdering(
 		consumed[key] = struct{}{}
 	}
 
-	var result [][]inJoinSource
-	if len(available) == 0 {
-		filteredInner := innerOrdering.WithoutKeys(consumed)
-		for _, prefix := range prefixes {
-			keys := make([]values.Value, len(prefix.parts))
-			bindingMap := make(map[values.Value][]properties.OrderingBinding, len(prefix.parts))
-			for i, p := range prefix.parts {
-				keys[i] = p.value
-				bindingMap[p.value] = []properties.OrderingBinding{properties.SortedBinding(p.sortOrder)}
-			}
-			outer := properties.NewRichOrdering(bindingMap, keys, properties.DistinctOverAllKeys())
-			if properties.ConcatOrderings(outer, filteredInner).Satisfies(requestedOrdering) {
-				result = append(result, prefix.sources)
-			}
-		}
-		return result
-	}
+	return prefixes, available, consumed, true
+}
 
+func filterSatisfyingInJoinPrefixes(
+	prefixes []inJoinPrefix,
+	innerOrdering *properties.RichOrdering,
+	consumed map[string]struct{},
+	requestedOrdering *properties.RequestedOrdering,
+) [][]inJoinSource {
+	var result [][]inJoinSource
+	filteredInner := innerOrdering.WithoutKeys(consumed)
+	for _, prefix := range prefixes {
+		keys := make([]values.Value, len(prefix.parts))
+		bindingMap := make(map[values.Value][]properties.OrderingBinding, len(prefix.parts))
+		for i, p := range prefix.parts {
+			keys[i] = p.value
+			bindingMap[p.value] = []properties.OrderingBinding{properties.SortedBinding(p.sortOrder)}
+		}
+		outer := properties.NewRichOrdering(bindingMap, keys, properties.DistinctOverAllKeys())
+		if properties.ConcatOrderings(outer, filteredInner).Satisfies(requestedOrdering) {
+			result = append(result, prefix.sources)
+		}
+	}
+	return result
+}
+
+func appendRemainingInJoinSuffixes(
+	runCtx context.Context,
+	prefixes []inJoinPrefix,
+	explodeQuantifiers []expressions.Quantifier,
+	available map[values.CorrelationIdentifier]struct{},
+	explodeAliasMap map[values.CorrelationIdentifier]expressions.Quantifier,
+	exhaustive bool,
+) [][]inJoinSource {
 	var remaining []values.CorrelationIdentifier
 	for _, q := range explodeQuantifiers {
 		if _, ok := available[q.GetAlias()]; ok {
@@ -409,6 +480,7 @@ func (r *ImplementInJoinRule) enumerateSourceOrderingsForRequestedOrdering(
 		}
 		attempted = attemptedProvidedSortOrdersForAny(true)
 	}
+	var result [][]inJoinSource
 	for _, prefix := range prefixes {
 		for _, perm := range permutations {
 			if runCtx != nil && runCtx.Err() != nil {

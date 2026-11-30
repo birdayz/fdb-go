@@ -135,21 +135,7 @@ func (r *ImplementInMemorySortRule) OnMatch(call *ImplementationRuleCall) {
 		return
 	}
 
-	planKeys := make([]plans.SortKey, len(sortKeys))
-	for i, sk := range sortKeys {
-		// ValueExpr ALWAYS drives the executor — the sort key Value carries its
-		// plan-time-baked ordinal (a childless baked output-column key, a
-		// CORRELATED/qualified leg reference, or a computed key) and evaluates
-		// against the positional row. Field is DISPLAY-ONLY (Explain + the
-		// ordering-hint name match). A key that somehow escaped the
-		// translator's bake fails loud at evaluation — never a name read.
-		field := values.ExplainValue(sk.Value)
-		nf := !sk.Reverse // default: ASC→true, DESC→false
-		if sk.NullsFirst != nil {
-			nf = *sk.NullsFirst
-		}
-		planKeys[i] = plans.SortKey{Field: field, Desc: sk.Reverse, NullsFirst: nf, ValueExpr: sk.Value}
-	}
+	planKeys := buildInMemorySortPlanKeys(sortKeys)
 
 	// Main arm: the sort ranges over the actual inner group (innerRef) via a LIVE
 	// edge, not a baked placeholder. GetInner resolves through planFromQuantifier
@@ -168,23 +154,62 @@ func (r *ImplementInMemorySortRule) OnMatch(call *ImplementationRuleCall) {
 		call.Fail(err)
 		return
 	}
-	physicalEdge, err := innerQ.RequireFlowedObjectValue()
-	if err != nil {
-		call.Fail(err)
+	if !yieldInMemorySortOverQuantifier(call, innerQ, planKeys, logicalEdge) {
 		return
 	}
-	primaryKeys, err := rebasePhysicalSortKeys(planKeys, logicalEdge, physicalEdge)
-	if err != nil {
-		call.Fail(err)
-		return
-	}
-	primarySort, err := plans.NewRecordQueryInMemorySortPlanFromQuantifier(innerQ, primaryKeys)
-	if err != nil {
-		call.Fail(err)
-		return
-	}
-	call.YieldFinalExpression(primarySort)
+	yieldSelectiveInMemorySortAlternatives(call, innerRef, planKeys, logicalEdge)
+}
 
+func buildInMemorySortPlanKeys(sortKeys []expressions.SortKey) []plans.SortKey {
+	planKeys := make([]plans.SortKey, len(sortKeys))
+	for i, sk := range sortKeys {
+		// ValueExpr ALWAYS drives the executor — the sort key Value carries its
+		// plan-time-baked ordinal (a childless baked output-column key, a
+		// CORRELATED/qualified leg reference, or a computed key) and evaluates
+		// against the positional row. Field is DISPLAY-ONLY (Explain + the
+		// ordering-hint name match). A key that somehow escaped the
+		// translator's bake fails loud at evaluation — never a name read.
+		field := values.ExplainValue(sk.Value)
+		nf := !sk.Reverse // default: ASC→true, DESC→false
+		if sk.NullsFirst != nil {
+			nf = *sk.NullsFirst
+		}
+		planKeys[i] = plans.SortKey{Field: field, Desc: sk.Reverse, NullsFirst: nf, ValueExpr: sk.Value}
+	}
+	return planKeys
+}
+
+func yieldInMemorySortOverQuantifier(
+	call *ImplementationRuleCall,
+	targetQ expressions.Quantifier,
+	planKeys []plans.SortKey,
+	logicalEdge values.QuantifiedObjectValue,
+) bool {
+	targetEdge, err := targetQ.RequireFlowedObjectValue()
+	if err != nil {
+		call.Fail(err)
+		return false
+	}
+	rebasedKeys, err := rebasePhysicalSortKeys(planKeys, logicalEdge, targetEdge)
+	if err != nil {
+		call.Fail(err)
+		return false
+	}
+	sortPlan, err := plans.NewRecordQueryInMemorySortPlanFromQuantifier(targetQ, rebasedKeys)
+	if err != nil {
+		call.Fail(err)
+		return false
+	}
+	call.YieldFinalExpression(sortPlan)
+	return true
+}
+
+func yieldSelectiveInMemorySortAlternatives(
+	call *ImplementationRuleCall,
+	innerRef *expressions.Reference,
+	planKeys []plans.SortKey,
+	logicalEdge values.QuantifiedObjectValue,
+) {
 	// Also yield InMemorySort alternatives for InJoin/InUnion members
 	// and restricted Fetch plans (index scans with bound predicates).
 	// These selective plans may have much lower cardinality than the
@@ -229,22 +254,9 @@ func (r *ImplementInMemorySortRule) OnMatch(call *ImplementationRuleCall) {
 		// frozen (QuantifierOverPlan) edge holding ph's plan; cost and extraction
 		// both resolve that one member (RFC-184 W2, no physicalInMemorySortWrapper).
 		alternativeQ := plans.QuantifierOverPlan(ph.GetRecordQueryPlan())
-		alternativeEdge, err := alternativeQ.RequireFlowedObjectValue()
-		if err != nil {
-			call.Fail(err)
+		if !yieldInMemorySortOverQuantifier(call, alternativeQ, planKeys, logicalEdge) {
 			return
 		}
-		alternativeKeys, err := rebasePhysicalSortKeys(planKeys, logicalEdge, alternativeEdge)
-		if err != nil {
-			call.Fail(err)
-			return
-		}
-		alternative, err := plans.NewRecordQueryInMemorySortPlanFromQuantifier(alternativeQ, alternativeKeys)
-		if err != nil {
-			call.Fail(err)
-			return
-		}
-		call.YieldFinalExpression(alternative)
 	}
 }
 
