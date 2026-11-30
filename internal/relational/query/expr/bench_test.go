@@ -48,6 +48,7 @@ func BenchmarkResolveIdentifier(b *testing.B) {
 	a, s := buildScopeForBench(b)
 	r := expr.New(a, s)
 	name := semantic.NewUnquoted("name")
+	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		_, _ = r.ResolveIdentifier(semantic.Identifier{}, name)
 	}
@@ -56,6 +57,7 @@ func BenchmarkResolveIdentifier(b *testing.B) {
 func BenchmarkResolveConstant_Int64(b *testing.B) {
 	a, s := buildScopeForBench(b)
 	r := expr.New(a, s)
+	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		_, _ = r.ResolveConstant(int64(42))
 	}
@@ -67,6 +69,7 @@ func BenchmarkWalkPredicate_Comparison(b *testing.B) {
 	a, s := buildScopeForBench(b)
 	r := expr.New(a, s)
 	ctx := parseWhereForBench(b, "SELECT * FROM users WHERE id = 1")
+	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		_, _ = r.WalkPredicate(ctx)
 	}
@@ -77,6 +80,7 @@ func BenchmarkWalkPredicate_AndChain(b *testing.B) {
 	a, s := buildScopeForBench(b)
 	r := expr.New(a, s)
 	ctx := parseWhereForBench(b, "SELECT * FROM users WHERE id = 1 AND name = 'bob' AND id = 1")
+	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		_, _ = r.WalkPredicate(ctx)
 	}
@@ -90,6 +94,7 @@ func BenchmarkWalkExpression_Aggregate(b *testing.B) {
 	a, s := buildScopeForBench(b)
 	r := expr.New(a, s)
 	ctx := parseWhereForBench(b, "SELECT * FROM users WHERE COUNT(*)")
+	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		_, _ = r.WalkExpression(ctx)
 	}
@@ -102,6 +107,7 @@ func BenchmarkWalkPredicate_Between(b *testing.B) {
 	a, s := buildScopeForBench(b)
 	r := expr.New(a, s)
 	ctx := parseWhereForBench(b, "SELECT * FROM users WHERE id BETWEEN 1 AND 10")
+	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		_, _ = r.WalkPredicate(ctx)
 	}
@@ -135,6 +141,7 @@ func BenchmarkResolveComparison(b *testing.B) {
 	r := expr.New(a, s)
 	lhs, _ := r.ResolveIdentifier(semantic.Identifier{}, semantic.NewUnquoted("id"))
 	rhs, _ := r.ResolveConstant(int64(5))
+	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
 		_, _ = r.ResolveComparison(predicates.ComparisonEquals, lhs, rhs)
 	}

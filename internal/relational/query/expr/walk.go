@@ -92,6 +92,17 @@ func (p walkPos) allowsComparisons() bool { return p != posPredicate }
 // with the existential binding live.
 func (p walkPos) isProjection() bool { return p == posProjection }
 
+// walkMode is what a walk below an expression carries: the syntactic position
+// plus whether array constructors admit NULL elements. It is passed down to
+// exactly the sub-walk it applies to, never stored on the Resolver.
+type walkMode struct {
+	pos walkPos
+	// allowNullArrayElements admits NULL array elements in the array
+	// constructors the walk reaches (the nullable-array read extension); see
+	// walkBinaryComparison.
+	allowNullArrayElements bool
+}
+
 func (r *Resolver) walkExpressionInner(ctx antlrgen.IExpressionContext, pos walkPos) (values.Value, error) {
 	if ctx == nil {
 		return nil, fmt.Errorf("expr.WalkExpression: nil context")
@@ -137,7 +148,7 @@ func (r *Resolver) walkExpressionInner(ctx antlrgen.IExpressionContext, pos walk
 		// The caller's position is PROPAGATED, not reset. A paren-unwrap inside
 		// walkAtom re-enters this function, and resetting here is what made `(x)`
 		// resolve differently from `x`.
-		return r.walkAtomInner(c.ExpressionAtom(), pos)
+		return r.walkAtomInner(c.ExpressionAtom(), walkMode{pos: pos})
 	case *antlrgen.LogicalExpressionContext:
 		pred, err := r.walkLogicalExpression(c)
 		if err != nil {
@@ -210,7 +221,7 @@ func (r *Resolver) walkExpressionInner(ctx antlrgen.IExpressionContext, pos walk
 // `(a > 3) + 1` and `(a > 3) LIKE 'x'` are type errors, and they must stay
 // errors.
 func (r *Resolver) walkAtom(atom antlrgen.IExpressionAtomContext) (values.Value, error) {
-	return r.walkFunctionOperand(atom, posPredicate)
+	return r.walkFunctionOperand(atom, walkMode{pos: posPredicate})
 }
 
 // walkOperand is THE operand walk — the Go analogue of the single
@@ -223,7 +234,7 @@ func (r *Resolver) walkAtom(atom antlrgen.IExpressionAtomContext) (values.Value,
 // bug four more times, and the shape of the bug was that each position decided
 // for itself what its operand meant.
 func (r *Resolver) walkOperand(atom antlrgen.IExpressionAtomContext) (values.Value, error) {
-	return r.walkFunctionOperand(atom, posOperand)
+	return r.walkFunctionOperand(atom, walkMode{pos: posOperand})
 }
 
 // walkFunctionOperand walks an atom that is about to become a FUNCTION
@@ -245,8 +256,8 @@ func (r *Resolver) walkOperand(atom antlrgen.IExpressionAtomContext) (values.Val
 // ARGUMENT that turns it back into a scalar. Projection position consumes
 // nothing, so there the record survives — which is precisely the Java
 // behaviour.
-func (r *Resolver) walkFunctionOperand(atom antlrgen.IExpressionAtomContext, pos walkPos) (values.Value, error) {
-	v, err := r.walkAtomInner(atom, pos)
+func (r *Resolver) walkFunctionOperand(atom antlrgen.IExpressionAtomContext, mode walkMode) (values.Value, error) {
+	v, err := r.walkAtomInner(atom, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -254,10 +265,11 @@ func (r *Resolver) walkFunctionOperand(atom antlrgen.IExpressionAtomContext, pos
 }
 
 // walkAtomInner dispatches concrete ExpressionAtom variants in the caller's
-// position. Returns a Value OR — where the position allows a comparison — a
+// mode (position). Returns a Value OR — where the position allows a comparison — a
 // predicate wrapped as a Value, since the grammar treats binary comparisons as
 // atoms but the analyzer surfaces them as predicates.
-func (r *Resolver) walkAtomInner(atom antlrgen.IExpressionAtomContext, pos walkPos) (values.Value, error) {
+func (r *Resolver) walkAtomInner(atom antlrgen.IExpressionAtomContext, mode walkMode) (values.Value, error) {
+	pos := mode.pos
 	if atom == nil {
 		return nil, fmt.Errorf("expr.walkAtom: nil atom")
 	}
@@ -294,7 +306,7 @@ func (r *Resolver) walkAtomInner(atom antlrgen.IExpressionAtomContext, pos walkP
 	case *antlrgen.ArrayConstructorExpressionAtomContext:
 		// `[1.0, 0.0, 0.0]` — a numeric array / vector literal (the query
 		// vector for a K-NN distance function).
-		return r.walkArrayConstructor(a.ArrayConstructor())
+		return r.walkArrayConstructor(a.ArrayConstructor(), mode.allowNullArrayElements)
 	case *antlrgen.FunctionCallExpressionAtomContext:
 		// Function call — aggregates (COUNT/SUM/MIN/MAX/AVG) +
 		// CAST/CONVERT (DataTypeFunctionCall) + the seed scalar set

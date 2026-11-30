@@ -15,6 +15,9 @@ import (
 	"strconv"
 	"strings"
 
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/descriptorpb"
+
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/internal/unicode15"
 	"fdb.dev/pkg/recordlayer"
@@ -38,20 +41,8 @@ func (b *Builder) Build() (*RecordLayerSchemaTemplate, error) {
 }
 
 func (b *Builder) build() (*RecordLayerSchemaTemplate, error) {
-	if len(b.errs) > 0 {
-		// The first deferred error is the one Java throws, as it is: its code
-		// and message, not its rendering folded into another's.
-		var first *api.Error
-		if errors.As(b.errs[0], &first) {
-			return nil, first
-		}
-		return nil, api.WrapError(api.ErrCodeInvalidSchemaTemplate, b.errs[0].Error(), b.errs[0])
-	}
-	if len(b.tables) == 0 {
-		return nil, api.NewError(api.ErrCodeInvalidSchemaTemplate, "schema template contains no tables")
-	}
-	if b.name == "" {
-		return nil, api.NewError(api.ErrCodeInvalidSchemaTemplate, "schema template name is required")
+	if err := b.validateForBuild(); err != nil {
+		return nil, err
 	}
 
 	// Resolve forward type references (CREATE TYPE AS STRUCT used before
@@ -68,6 +59,59 @@ func (b *Builder) build() (*RecordLayerSchemaTemplate, error) {
 		return nil, api.WrapErrorf(err, api.ErrCodeInvalidSchemaTemplate, "build file descriptor")
 	}
 
+	mdBuilder := b.newMetaDataBuilder(fd, fdp)
+	// NO record count key: the stored template bytes must match Java's, and
+	// Java's RecordMetadataSerializer never sets one — Java core marks
+	// getRecordCountKey @API(DEPRECATED), superseded by COUNT-type indexes.
+	// (Setting one here also bumped the metadata version past Java's.)
+	// Byte-golden-pinned. The cost model's per-type row counts went with
+	// it; the COUNT-index + CardinalitiesProperty replacement is booked in
+	// TODO.md.
+
+	for tableIdx, tbl := range b.tables {
+		if terr := b.registerTable(mdBuilder, tableIdx, tbl, containsNullableArray); terr != nil {
+			return nil, terr
+		}
+	}
+
+	md, err := mdBuilder.Build()
+	if err != nil {
+		code := api.ErrCodeInternalError
+		// Java's ExceptionUtil maps InvalidExpressionException itself to UNKNOWN.
+		// Do not inspect causes: a containing MetaDataException is a different class.
+		if _, ok := err.(*recordlayer.KeyExpressionError); ok {
+			code = api.ErrCodeUnknown
+		}
+		return nil, api.WrapErrorf(err, code, "build RecordMetaData")
+	}
+
+	return NewRecordLayerSchemaTemplateWithVersion(b.name, md, b.version)
+}
+
+// validateForBuild reports the deferred builder error, or a template that has
+// no tables or no name.
+func (b *Builder) validateForBuild() error {
+	if len(b.errs) > 0 {
+		// The first deferred error is the one Java throws, as it is: its code
+		// and message, not its rendering folded into another's.
+		var first *api.Error
+		if errors.As(b.errs[0], &first) {
+			return first
+		}
+		return api.WrapError(api.ErrCodeInvalidSchemaTemplate, b.errs[0].Error(), b.errs[0])
+	}
+	if len(b.tables) == 0 {
+		return api.NewError(api.ErrCodeInvalidSchemaTemplate, "schema template contains no tables")
+	}
+	if b.name == "" {
+		return api.NewError(api.ErrCodeInvalidSchemaTemplate, "schema template name is required")
+	}
+	return nil
+}
+
+// newMetaDataBuilder starts the RecordMetaData builder over the file
+// descriptor and registers the template's views, functions and stored queries.
+func (b *Builder) newMetaDataBuilder(fd protoreflect.FileDescriptor, fdp *descriptorpb.FileDescriptorProto) *recordlayer.RecordMetaDataBuilder {
 	// The union is Java's relational shape: a "RecordTypeUnion" message with
 	// the usage=UNION option (FileDescriptorSerializer.java:77-79). The
 	// ORIGINAL FileDescriptorProto is retained so RecordMetaData.ToProto()
@@ -100,167 +144,160 @@ func (b *Builder) build() (*RecordLayerSchemaTemplate, error) {
 	for _, name := range javaHashMapOrder(nil, b.storedQueryOrder) {
 		mdBuilder.AddStoredQuery(b.storedQueries[name])
 	}
-	// NO record count key: the stored template bytes must match Java's, and
-	// Java's RecordMetadataSerializer never sets one — Java core marks
-	// getRecordCountKey @API(DEPRECATED), superseded by COUNT-type indexes.
-	// (Setting one here also bumped the metadata version past Java's.)
-	// Byte-golden-pinned. The cost model's per-type row counts went with
-	// it; the COUNT-index + CardinalitiesProperty replacement is booked in
-	// TODO.md.
+	return mdBuilder
+}
 
-	for tableIdx, tbl := range b.tables {
-		// Record type names are STORAGE names (Java: the Type.Record storage
-		// name, ProtoUtils.toProtoBufCompliantName of the user name — they
-		// differ only for quoted identifiers carrying '$', '.' or "__").
-		storageName, nameErr := recordlayer.ToProtoBufCompliantName(tbl.name)
-		if nameErr != nil {
-			return nil, api.WrapErrorf(nameErr, api.ErrCodeInvalidSchemaTemplate,
-				"table %q", tbl.name)
-		}
-		// buildFileDescriptor() derives the proto message types from b.tables, so
-		// every table storage name should be present after SetRecords. Check
-		// existence via the nil-returning GetRecordTypes() map rather than
-		// GetRecordType(), which panics on a missing type: a name mismatch here is
-		// a descriptor-build bug, and Build() (which already returns an error)
-		// must surface it as a typed error — not a panic that the db/sql boundary
-		// recover turns into a generic "internal error" with no context.
-		if mdBuilder.GetRecordTypes()[storageName] == nil {
-			return nil, api.NewErrorf(api.ErrCodeInternalError,
-				"record type %q not found after SetRecords", storageName)
-		}
-		rt := mdBuilder.GetRecordType(storageName)
-		// Explicit record type key = the table's 0-based position in the
-		// builder's table order, exactly Java's RecordMetadataSerializer
-		// visit(Table): setRecordTypeKey(recordTypeCounter++). For DDL that
-		// order is Java's (MoveIndexedTablesToEnd), not declaration order.
-		// Stored metadata (and the record-store key prefix for
-		// non-intermingled tables), so it must match byte-for-byte.
-		rt.SetRecordTypeKey(int64(tableIdx))
-		// Index key expressions must match the stored descriptor shape: with
-		// the NullableArrayWrapper emitted, any field path through a nullable
-		// array gains the `values` hop (Java's NullableArrayUtils.wrapArray,
-		// applied by both of its index generators). Applied uniformly to
-		// every index root right before registration.
-		rtDesc := mdBuilder.GetRecordTypes()[storageName].Descriptor
-		addIndex := func(rl *recordlayer.Index) error {
-			if containsNullableArray {
-				wrapped, werr := recordlayer.KeyExpressionFromProto(
-					wrapArrayInternal(rl.RootExpression.ToKeyExpression(), rtDesc))
-				if werr != nil {
-					return api.WrapErrorf(werr, api.ErrCodeInvalidSchemaTemplate,
-						"table %q index %q: nullable-array wrap", tbl.name, rl.Name)
-				}
-				rl.RootExpression = wrapped
-			}
-			mdBuilder.AddIndex(storageName, rl)
-			return nil
-		}
-		pkExpr, err := buildPrimaryKeyExpression(tbl, b.intermingleTbls)
-		if err != nil {
-			return nil, api.WrapErrorf(err, api.ErrCodeInvalidSchemaTemplate,
-				"table %q primary key", tbl.name)
-		}
-		rt.SetPrimaryKey(pkExpr)
-
-		for _, idx := range tbl.indexes {
-			if idx.rootExpression != nil {
-				rl := recordlayer.NewIndex(idx.name, idx.rootExpression)
-				if idx.indexType != "" {
-					rl.Type = idx.indexType
-				}
-				// Java's generator builder ALWAYS writes the unique option —
-				// setUnique(isUnique) stores "true"/"false" alike
-				// (RecordLayerIndex.java:216-218, called unconditionally by
-				// both generators through MaterializedViewIndexGenerator.java:107).
-				// An omitted-when-false option is a stored-metadata divergence
-				// the D11 cross-engine comparison catches: Java's index carries
-				// unique=false where Go's carried nothing. It is written FIRST:
-				// the options are stored in insertion order, and the generator
-				// calls setUnique before the type-specific options (the permuted
-				// size, :174), so a permuted min/max index stores
-				// [unique, permutedSize].
-				rl.SetOption(recordlayer.IndexOptionUnique, strconv.FormatBool(idx.unique))
-				setOptionsSorted(rl, idx.options)
-				if idx.predicate != nil {
-					if perr := rl.SetPredicateProto(idx.predicate); perr != nil {
-						return nil, api.WrapErrorf(perr, api.ErrCodeInvalidSchemaTemplate,
-							"table %q index %q predicate", tbl.name, idx.name)
-					}
-				}
-				if aerr := addIndex(rl); aerr != nil {
-					return nil, aerr
-				}
-				continue
-			}
-			if idx.vector {
-				rl, idxErr := buildVectorIndex(idx)
-				if idxErr != nil {
-					return nil, api.WrapErrorf(idxErr, api.ErrCodeInvalidSchemaTemplate,
-						"table %q vector index %q", tbl.name, idx.name)
-				}
-				if aerr := addIndex(rl); aerr != nil {
-					return nil, aerr
-				}
-				continue
-			}
-			if idx.aggType != "" {
-				rl, idxErr := buildAggregateIndex(idx)
-				if idxErr != nil {
-					return nil, api.WrapErrorf(idxErr, api.ErrCodeInvalidSchemaTemplate,
-						"table %q aggregate index %q", tbl.name, idx.name)
-				}
-				if aerr := addIndex(rl); aerr != nil {
-					return nil, aerr
-				}
-				continue
-			}
-			if idx.cardinalityColumn != "" {
-				rl, idxErr := buildCardinalityIndex(idx)
-				if idxErr != nil {
-					return nil, api.WrapErrorf(idxErr, api.ErrCodeInvalidSchemaTemplate,
-						"table %q cardinality index %q", tbl.name, idx.name)
-				}
-				if idx.unique {
-					rl.SetUnique()
-				}
-				if aerr := addIndex(rl); aerr != nil {
-					return nil, aerr
-				}
-				continue
-			}
-			if idx.fanOutColumn != "" {
-				if aerr := addIndex(recordlayer.NewIndex(idx.name, recordlayer.FanOut(idx.fanOutColumn))); aerr != nil {
-					return nil, aerr
-				}
-				continue
-			}
-			keyExpr, idxErr := buildIndexKeyExpression(idx.columns)
-			if idxErr != nil {
-				return nil, api.WrapErrorf(idxErr, api.ErrCodeInvalidSchemaTemplate,
-					"table %q index %q", tbl.name, idx.name)
-			}
-			rl := recordlayer.NewIndex(idx.name, keyExpr)
-			if idx.unique {
-				rl.SetUnique()
-			}
-			if aerr := addIndex(rl); aerr != nil {
-				return nil, aerr
-			}
-		}
+// registerTable sets a table's record type key and primary key and registers
+// its indexes on the metadata builder.
+func (b *Builder) registerTable(mdBuilder *recordlayer.RecordMetaDataBuilder, tableIdx int, tbl tableSpec, containsNullableArray bool) error {
+	// Record type names are STORAGE names (Java: the Type.Record storage
+	// name, ProtoUtils.toProtoBufCompliantName of the user name — they
+	// differ only for quoted identifiers carrying '$', '.' or "__").
+	storageName, nameErr := recordlayer.ToProtoBufCompliantName(tbl.name)
+	if nameErr != nil {
+		return api.WrapErrorf(nameErr, api.ErrCodeInvalidSchemaTemplate,
+			"table %q", tbl.name)
 	}
-
-	md, err := mdBuilder.Build()
+	// buildFileDescriptor() derives the proto message types from b.tables, so
+	// every table storage name should be present after SetRecords. Check
+	// existence via the nil-returning GetRecordTypes() map rather than
+	// GetRecordType(), which panics on a missing type: a name mismatch here is
+	// a descriptor-build bug, and Build() (which already returns an error)
+	// must surface it as a typed error — not a panic that the db/sql boundary
+	// recover turns into a generic "internal error" with no context.
+	if mdBuilder.GetRecordTypes()[storageName] == nil {
+		return api.NewErrorf(api.ErrCodeInternalError,
+			"record type %q not found after SetRecords", storageName)
+	}
+	rt := mdBuilder.GetRecordType(storageName)
+	// Explicit record type key = the table's 0-based position in the
+	// builder's table order, exactly Java's RecordMetadataSerializer
+	// visit(Table): setRecordTypeKey(recordTypeCounter++). For DDL that
+	// order is Java's (MoveIndexedTablesToEnd), not declaration order.
+	// Stored metadata (and the record-store key prefix for
+	// non-intermingled tables), so it must match byte-for-byte.
+	rt.SetRecordTypeKey(int64(tableIdx))
+	reg := tableIndexRegistrar{
+		mdBuilder:             mdBuilder,
+		storageName:           storageName,
+		tableName:             tbl.name,
+		rtDesc:                mdBuilder.GetRecordTypes()[storageName].Descriptor,
+		containsNullableArray: containsNullableArray,
+	}
+	pkExpr, err := buildPrimaryKeyExpression(tbl, b.intermingleTbls)
 	if err != nil {
-		code := api.ErrCodeInternalError
-		// Java's ExceptionUtil maps InvalidExpressionException itself to UNKNOWN.
-		// Do not inspect causes: a containing MetaDataException is a different class.
-		if _, ok := err.(*recordlayer.KeyExpressionError); ok {
-			code = api.ErrCodeUnknown
-		}
-		return nil, api.WrapErrorf(err, code, "build RecordMetaData")
+		return api.WrapErrorf(err, api.ErrCodeInvalidSchemaTemplate,
+			"table %q primary key", tbl.name)
 	}
+	rt.SetPrimaryKey(pkExpr)
 
-	return NewRecordLayerSchemaTemplateWithVersion(b.name, md, b.version)
+	for _, idx := range tbl.indexes {
+		rl, ierr := buildTableIndex(tbl, idx)
+		if ierr != nil {
+			return ierr
+		}
+		if aerr := reg.add(rl); aerr != nil {
+			return aerr
+		}
+	}
+	return nil
+}
+
+// tableIndexRegistrar registers one table's indexes on the metadata builder.
+//
+// Index key expressions must match the stored descriptor shape: with the
+// NullableArrayWrapper emitted, any field path through a nullable array gains
+// the `values` hop (Java's NullableArrayUtils.wrapArray, applied by both of its
+// index generators). Applied uniformly to every index root right before
+// registration.
+type tableIndexRegistrar struct {
+	mdBuilder             *recordlayer.RecordMetaDataBuilder
+	storageName           string
+	tableName             string
+	rtDesc                protoreflect.MessageDescriptor
+	containsNullableArray bool
+}
+
+func (g tableIndexRegistrar) add(rl *recordlayer.Index) error {
+	if g.containsNullableArray {
+		wrapped, werr := recordlayer.KeyExpressionFromProto(
+			wrapArrayInternal(rl.RootExpression.ToKeyExpression(), g.rtDesc))
+		if werr != nil {
+			return api.WrapErrorf(werr, api.ErrCodeInvalidSchemaTemplate,
+				"table %q index %q: nullable-array wrap", g.tableName, rl.Name)
+		}
+		rl.RootExpression = wrapped
+	}
+	g.mdBuilder.AddIndex(g.storageName, rl)
+	return nil
+}
+
+// buildTableIndex materialises the record-layer index for one index spec of a
+// table, by the spec's kind.
+func buildTableIndex(tbl tableSpec, idx indexSpec) (*recordlayer.Index, error) {
+	switch {
+	case idx.rootExpression != nil:
+		rl := recordlayer.NewIndex(idx.name, idx.rootExpression)
+		if idx.indexType != "" {
+			rl.Type = idx.indexType
+		}
+		// Java's generator builder ALWAYS writes the unique option —
+		// setUnique(isUnique) stores "true"/"false" alike
+		// (RecordLayerIndex.java:216-218, called unconditionally by
+		// both generators through MaterializedViewIndexGenerator.java:107).
+		// An omitted-when-false option is a stored-metadata divergence
+		// the D11 cross-engine comparison catches: Java's index carries
+		// unique=false where Go's carried nothing. It is written FIRST:
+		// the options are stored in insertion order, and the generator
+		// calls setUnique before the type-specific options (the permuted
+		// size, :174), so a permuted min/max index stores
+		// [unique, permutedSize].
+		rl.SetOption(recordlayer.IndexOptionUnique, strconv.FormatBool(idx.unique))
+		setOptionsSorted(rl, idx.options)
+		if idx.predicate != nil {
+			if perr := rl.SetPredicateProto(idx.predicate); perr != nil {
+				return nil, api.WrapErrorf(perr, api.ErrCodeInvalidSchemaTemplate,
+					"table %q index %q predicate", tbl.name, idx.name)
+			}
+		}
+		return rl, nil
+	case idx.vector:
+		rl, idxErr := buildVectorIndex(idx)
+		if idxErr != nil {
+			return nil, api.WrapErrorf(idxErr, api.ErrCodeInvalidSchemaTemplate,
+				"table %q vector index %q", tbl.name, idx.name)
+		}
+		return rl, nil
+	case idx.aggType != "":
+		rl, idxErr := buildAggregateIndex(idx)
+		if idxErr != nil {
+			return nil, api.WrapErrorf(idxErr, api.ErrCodeInvalidSchemaTemplate,
+				"table %q aggregate index %q", tbl.name, idx.name)
+		}
+		return rl, nil
+	case idx.cardinalityColumn != "":
+		rl, idxErr := buildCardinalityIndex(idx)
+		if idxErr != nil {
+			return nil, api.WrapErrorf(idxErr, api.ErrCodeInvalidSchemaTemplate,
+				"table %q cardinality index %q", tbl.name, idx.name)
+		}
+		if idx.unique {
+			rl.SetUnique()
+		}
+		return rl, nil
+	case idx.fanOutColumn != "":
+		return recordlayer.NewIndex(idx.name, recordlayer.FanOut(idx.fanOutColumn)), nil
+	}
+	keyExpr, idxErr := buildIndexKeyExpression(idx.columns)
+	if idxErr != nil {
+		return nil, api.WrapErrorf(idxErr, api.ErrCodeInvalidSchemaTemplate,
+			"table %q index %q", tbl.name, idx.name)
+	}
+	rl := recordlayer.NewIndex(idx.name, keyExpr)
+	if idx.unique {
+		rl.SetUnique()
+	}
+	return rl, nil
 }
 
 // buildIndexKeyExpression combines index columns in their declared order.

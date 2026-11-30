@@ -73,7 +73,7 @@ func isMacroBooleanAtom(a antlrgen.IExpressionAtomContext) bool {
 	case *antlrgen.FunctionCallExpressionAtomContext:
 		return searchedCase(c) != nil
 	case *antlrgen.RecordConstructorExpressionAtomContext:
-		inner := parenthesizedExpression(c)
+		inner := unwrapParenExpression(c)
 		return inner != nil && isMacroBooleanShape(inner)
 	}
 	return false
@@ -86,24 +86,6 @@ func searchedCase(c *antlrgen.FunctionCallExpressionAtomContext) *antlrgen.CaseF
 		}
 	}
 	return nil
-}
-
-// parenthesizedExpression is the one unnamed expression of `(e)`, nil for
-// any other record constructor.
-func parenthesizedExpression(c *antlrgen.RecordConstructorExpressionAtomContext) antlrgen.IExpressionContext {
-	rc, ok := c.RecordConstructor().(*antlrgen.RecordConstructorContext)
-	if !ok || rc.OfTypeClause() != nil {
-		return nil
-	}
-	items := rc.AllExpressionWithOptionalName()
-	if len(items) != 1 {
-		return nil
-	}
-	item, ok := items[0].(*antlrgen.ExpressionWithOptionalNameContext)
-	if !ok || item.AS() != nil {
-		return nil
-	}
-	return item.Expression()
 }
 
 func (r *Resolver) macroValue(e antlrgen.IExpressionContext) (values.Value, error) {
@@ -197,11 +179,11 @@ func (r *Resolver) macroAtom(a antlrgen.IExpressionAtomContext) (values.Value, e
 			return r.macroCase(cs)
 		}
 	case *antlrgen.RecordConstructorExpressionAtomContext:
-		if inner := parenthesizedExpression(c); inner != nil && isMacroBooleanShape(inner) {
+		if inner := unwrapParenExpression(c); inner != nil && isMacroBooleanShape(inner) {
 			return r.macroValue(inner)
 		}
 	}
-	return r.walkAtomInner(a, posOperand)
+	return r.walkAtomInner(a, walkMode{pos: posOperand})
 }
 
 func (r *Resolver) macroPredicate(operand values.Value, p antlrgen.IPredicateContext) (values.Value, error) {

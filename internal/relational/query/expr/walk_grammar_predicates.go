@@ -296,16 +296,12 @@ func (r *Resolver) walkBinaryComparison(bc *antlrgen.BinaryComparisonPredicateCo
 	// array constructors of literals, one holding a NULL, builds them with
 	// nullable elements (`[1, NULL] = [1, NULL]` is TRUE) where Java refuses
 	// the NULL element. Every other NULL array element is refused.
-	if nullableArrayLiteralComparison(op, bc) {
-		saved := r.allowNullArrayElements
-		r.allowNullArrayElements = true
-		defer func() { r.allowNullArrayElements = saved }()
-	}
-	left, err := r.walkOperand(bc.GetLeft())
+	mode := walkMode{pos: posOperand, allowNullArrayElements: nullableArrayLiteralComparison(op, bc)}
+	left, err := r.walkFunctionOperand(bc.GetLeft(), mode)
 	if err != nil {
 		return nil, err
 	}
-	right, err := r.walkOperand(bc.GetRight())
+	right, err := r.walkFunctionOperand(bc.GetRight(), mode)
 	if err != nil {
 		return nil, err
 	}
