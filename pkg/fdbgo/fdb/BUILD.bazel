@@ -62,6 +62,7 @@ go_test(
         "ergonomic_test.go",
         "error_benchmark_test.go",
         "error_test.go",
+        "example_test.go",
         "fdb_test.go",
         "future_cancel_test.go",
         "future_pending_internal_test.go",

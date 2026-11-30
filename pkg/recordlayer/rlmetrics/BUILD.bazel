@@ -10,7 +10,10 @@ go_library(
 
 go_test(
     name = "rlmetrics_test",
-    srcs = ["rlmetrics_test.go"],
+    srcs = [
+        "example_test.go",
+        "rlmetrics_test.go",
+    ],
     deps = [
         ":rlmetrics",
         "//pkg/recordlayer",
