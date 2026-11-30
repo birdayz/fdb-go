@@ -1,6 +1,9 @@
 package values
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestReplace_NilValue(t *testing.T) {
 	t.Parallel()
@@ -744,5 +747,34 @@ func TestLegAwareRootOrdinal(t *testing.T) {
 	if got := LegAwareRootOrdinal(newFieldValueWithResolvedOrdinal("ID", 0, UnknownType), 0, noLegSeed, -42); got != -42 {
 		t.Errorf("a childless reference names no leg to rebase against, so fallbackOrd must "+
 			"stand; got %d", got)
+	}
+}
+
+// An array keeps its element type, so rebuilding `[(id)]` (a one-field record
+// element) around the scalar its flatten produces needs a scalar-to-record
+// promotion that does not exist. WithChildren fails closed with nil and
+// WithChildrenChecked keeps the reason; neither may return the array with its
+// OLD children, which would make the failed rewrite look like a no-op.
+func TestWithChildren_ArrayOfRecord_ScalarChildIsRefused(t *testing.T) {
+	t.Parallel()
+	record := NewRecordConstructorValue(RecordConstructorField{
+		Name: "ID", Value: &ConstantValue{Value: int64(1), Typ: NotNullLong},
+	})
+	arr, err := NewLightArrayConstructorValue([]Value{record})
+	if err != nil {
+		t.Fatalf("array: %v", err)
+	}
+	scalar := []Value{&ConstantValue{Value: int64(1), Typ: NotNullLong}}
+
+	if got := WithChildren(arr, scalar); got != nil {
+		t.Fatalf("WithChildren must fail closed with nil, got %v", got)
+	}
+	got, err := WithChildrenChecked(arr, scalar)
+	if got != nil || err == nil {
+		t.Fatalf("WithChildrenChecked must return the reason, got (%v, %v)", got, err)
+	}
+	var res *ResolutionError
+	if !errors.As(err, &res) || res.Code() != ReanchorResultTypeMismatch {
+		t.Fatalf("want a ReanchorResultTypeMismatch resolution error, got %T %v", err, err)
 	}
 }

@@ -154,7 +154,7 @@ func (r *Resolver) macroOperand(e antlrgen.IExpressionContext) (values.Value, er
 	if err != nil {
 		return nil, err
 	}
-	return functions.FlattenRecordWithOneField(v), nil
+	return functions.FlattenRecordWithOneField(v)
 }
 
 func (r *Resolver) macroAtomOperand(a antlrgen.IExpressionAtomContext) (values.Value, error) {
@@ -162,7 +162,7 @@ func (r *Resolver) macroAtomOperand(a antlrgen.IExpressionAtomContext) (values.V
 	if err != nil {
 		return nil, err
 	}
-	return functions.FlattenRecordWithOneField(v), nil
+	return functions.FlattenRecordWithOneField(v)
 }
 
 func (r *Resolver) macroAtom(a antlrgen.IExpressionAtomContext) (values.Value, error) {
@@ -194,7 +194,10 @@ func (r *Resolver) macroAtom(a antlrgen.IExpressionAtomContext) (values.Value, e
 }
 
 func (r *Resolver) macroPredicate(operand values.Value, p antlrgen.IPredicateContext) (values.Value, error) {
-	operand = functions.FlattenRecordWithOneField(operand)
+	operand, err := functions.FlattenRecordWithOneField(operand)
+	if err != nil {
+		return nil, err
+	}
 	switch c := p.(type) {
 	case *antlrgen.IsExpressionContext:
 		return r.macroIsPredicate(operand, c)

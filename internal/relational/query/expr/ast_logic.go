@@ -9,15 +9,25 @@ import (
 	"fdb.dev/internal/relational/ast"
 )
 
-// walkPredicateAST is walkPredicate.
+// walkPredicateAST is walkPredicate over an expression that is nobody's operand:
+// the whole clause, or the inside of a parenthesis.
 func (r *Resolver) walkPredicateAST(e ast.Expr) (predicates.QueryPredicate, error) {
+	return r.walkPredicateOperandAST(e, false)
+}
+
+// walkPredicateOperandAST is walkPredicate, told whether e is a direct operand
+// of NOT, AND, OR or XOR (the ANTLR walker reads that off the parent of the
+// context). A bare atom that is not an operand is nobody's function argument,
+// so a one-field record in it is not flattened; an operand's and a
+// parenthesised atom's is (walkPredicatedExpression).
+func (r *Resolver) walkPredicateOperandAST(e ast.Expr, operand bool) (predicates.QueryPredicate, error) {
 	if e == nil {
 		return nil, fmt.Errorf("expr.WalkPredicate: nil context")
 	}
 	switch c := e.(type) {
 	case *ast.UnaryExpr:
 		r.hit(famLogic, posPredicate)
-		child, err := r.walkPredicateAST(c.Operand())
+		child, err := r.walkPredicateOperandAST(c.Operand(), true)
 		if err != nil {
 			return nil, err
 		}
@@ -45,7 +55,18 @@ func (r *Resolver) walkPredicateAST(e ast.Expr) (predicates.QueryPredicate, erro
 			return nil, err
 		}
 	}
-	v, err := r.walkAtomAST(e)
+	var v values.Value
+	var err error
+	switch e.(type) {
+	case *ast.ParenExpr, *ast.RecordConstructorExpr:
+		v, err = r.walkAtomAST(e)
+	default:
+		if operand {
+			v, err = r.walkAtomAST(e)
+		} else {
+			v, err = r.walkAtomInnerAST(e, walkMode{pos: posPredicate})
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -76,7 +97,7 @@ func (r *Resolver) walkNotValueAST(c *ast.UnaryExpr, pos walkPos) (values.Value,
 		}
 		return &predicateValue{pred: r.ResolveNot(lifted)}, nil
 	}
-	child, err := r.walkPredicateAST(c.Operand())
+	child, err := r.walkPredicateOperandAST(c.Operand(), true)
 	if err != nil {
 		return nil, err
 	}
@@ -106,11 +127,11 @@ func bareValueAtomAST(e ast.Expr) ast.Expr {
 // flattened on the fly when the left side is already the same kind.
 func (r *Resolver) walkLogicalAST(b *ast.BinaryExpr, pos walkPos) (predicates.QueryPredicate, error) {
 	r.hit(famLogic, pos)
-	left, err := r.walkPredicateAST(b.Left())
+	left, err := r.walkPredicateOperandAST(b.Left(), true)
 	if err != nil {
 		return nil, err
 	}
-	right, err := r.walkPredicateAST(b.Right())
+	right, err := r.walkPredicateOperandAST(b.Right(), true)
 	if err != nil {
 		return nil, err
 	}

@@ -62,7 +62,11 @@ func (r *Resolver) walkScalarFunctionAST(f *ast.FuncCallExpr) (values.Value, err
 			}
 			return nil, err
 		}
-		args = append(args, functions.FlattenRecordWithOneField(v))
+		flat, err := functions.FlattenRecordWithOneField(v)
+		if err != nil {
+			return nil, err
+		}
+		args = append(args, flat)
 	}
 	return r.resolveScalarCall(name, args)
 }

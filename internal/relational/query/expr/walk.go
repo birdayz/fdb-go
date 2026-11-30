@@ -275,7 +275,7 @@ func (r *Resolver) walkFunctionOperand(atom antlrgen.IExpressionAtomContext, mod
 	if err != nil {
 		return nil, err
 	}
-	return functions.FlattenRecordWithOneField(v), nil
+	return functions.FlattenRecordWithOneField(v)
 }
 
 // walkAtomInner dispatches concrete ExpressionAtom variants in the caller's

@@ -175,8 +175,15 @@ func replaceLeavesOnceMaybeChecked(v Value, replaceFn func(Value) (Value, error)
 	return visit(v)
 }
 
-// WithChildren reconstructs a Value with new children. Array and non-leaf
-// field reconstruction failures return nil; unchanged leaves are retained.
+// WithChildren reconstructs a Value with new children. Array, promotion and
+// non-leaf field reconstruction failures return nil; unchanged leaves are
+// retained.
+//
+// A nil result is the failure signal, not "no value": the rebuild was refused
+// and the typed reason is dropped. A caller that surfaces the failure to a user,
+// or that cannot treat a missing Value as a safe outcome, must use
+// WithChildrenChecked, whose error carries the reason; one that can fail closed
+// (skip the rewrite, decline the match) must test for nil before using the result.
 func WithChildren(v Value, newChildren []Value) Value {
 	return withChildrenUnchecked(v, newChildren)
 }
@@ -251,7 +258,11 @@ func withChildrenUnchecked(v Value, newChildren []Value) Value {
 	case *UdfValue:
 		return vt.WithChildren(newChildren)
 	case *ArrayConstructorValue:
-		rebuilt, _ := withChildrenChecked(vt, newChildren)
+		// Fails closed with nil; WithChildrenChecked is the form that keeps why.
+		rebuilt, err := withChildrenChecked(vt, newChildren)
+		if err != nil {
+			return nil
+		}
 		return rebuilt
 	case *IndexOnlyAggregateValue:
 		return vt.WithChildren(newChildren)

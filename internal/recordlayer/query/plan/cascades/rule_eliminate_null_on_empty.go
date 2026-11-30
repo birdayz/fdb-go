@@ -224,6 +224,12 @@ func substituteAndCollapse(v values.Value, alias values.CorrelationIdentifier) v
 	rebuilt := v
 	if changed {
 		rebuilt = values.WithChildren(v, newChildren)
+		if rebuilt == nil {
+			// Not rebuildable around the substituted children (WithChildren fails
+			// closed with nil). Keeping v leaves the alias reference in place, so
+			// the fold stays non-constant and does not reject: the conservative side.
+			return v
+		}
 	}
 	// CollapseNullStrictValueOverNullValueRule: a null-strict value with a
 	// NullValue child yields NULL (preserving the result type).
