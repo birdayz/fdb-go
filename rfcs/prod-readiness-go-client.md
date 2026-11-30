@@ -62,7 +62,7 @@ wire correctness, API/feature completeness, operational robustness, test maturit
 ## 1. Wire correctness — STRONG (common path)
 
 The differential suite (`pkg/fdbgo/bench/`, 25 files, **54 `Test/FuzzDifferential*` functions** + the
-`libfdbc/differential_test.go` record-layer gold gate) runs the same operation through the pure-Go
+`tests/libfdbcdiff/differential_test.go` record-layer gold gate) runs the same operation through the pure-Go
 client and the real `libfdb_c` CGo binding against ONE shared FDB testcontainer and asserts
 byte-identical persisted state. Both clients pinned at API 730; reads pinned to one shared read version
 with a re-pin-on-1007 loop so MVCC-window staleness never yields a false mismatch. Many tests also pin

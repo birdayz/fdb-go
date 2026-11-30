@@ -1,6 +1,6 @@
 //go:build cgo && libfdbc
 
-package libfdbc_test
+package libfdbcdiff_test
 
 import (
 	"bytes"

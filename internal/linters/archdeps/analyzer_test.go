@@ -309,14 +309,14 @@ func TestRules(t *testing.T) {
 			want:     1,
 		},
 		{
-			name:     "R3 allowlisted libfdbc differential_test external pkg passes",
+			name:     "R3 libfdbc differential_test external pkg importing recordlayer fails",
 			pkgPath:  "fdb.dev/internal/fdbclient/libfdbc_test",
 			filename: "/execroot/_main/internal/fdbclient/libfdbc/differential_test.go",
 			src:      srcImporting("libfdbc_test", "fdb.dev/pkg/recordlayer"),
-			want:     0,
+			want:     1,
 		},
 		{
-			name:     "R3 allowlisted libfdbc differential_test importing relational fails",
+			name:     "R3 libfdbc differential_test importing relational fails",
 			pkgPath:  "fdb.dev/internal/fdbclient/libfdbc_test",
 			filename: "internal/fdbclient/libfdbc/differential_test.go",
 			src:      srcImporting("libfdbc_test", "fdb.dev/internal/relational/relapi"),

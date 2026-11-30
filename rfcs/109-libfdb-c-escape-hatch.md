@@ -253,7 +253,7 @@ transaction-internal or per-transaction:
     single-fragment degradation), the same scope boundary the RFC already draws around tenants.
 - **Phase C — build-tag switch + differential.** `fdbclient.Open` (build-tag-selected) +
   `recordlayer.NewFDBDatabaseWithBackend`. The differential gate is a record-layer test
-  (`pkg/fdbgo/libfdbc/differential_test.go`, `//go:build cgo && libfdbc`) against one real FDB:
+  (`tests/libfdbcdiff/differential_test.go`, `//go:build cgo && libfdbc`) against one real FDB:
   **cross-backend round-trip** (save through one backend, read through the other on the same subspace
   — the operator flip), **byte-identical keyspace** (same records saved through each backend on
   disjoint subspaces; the record + index keyspaces compared byte-for-byte through a neutral reader),

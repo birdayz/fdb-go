@@ -83,7 +83,7 @@ func TestLibFDBC_LocalityGetBoundaryKeys(t *testing.T) {
 	clusterFile := startCluster(t)
 
 	// Open libfdb_c FIRST so it sets the shared pure-Go facade API version to 730
-	// (see TestLibFDBC_RecordLayerDifferential).
+	// (see TestLibFDBC_RecordLayerDifferential in tests/libfdbcdiff).
 	cgoBackend, err := libfdbc.Open(clusterFile)
 	if err != nil {
 		t.Fatalf("open libfdb_c backend: %v", err)

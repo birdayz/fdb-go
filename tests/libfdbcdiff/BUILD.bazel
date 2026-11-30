@@ -1,0 +1,5 @@
+# The libfdb_c (cgo) differential is behind the `libfdbc` build tag and runs
+# from the libfdbc-differential CI job via `go test -tags libfdbc`, not Bazel.
+# gazelle:ignore
+
+package(default_visibility = ["//visibility:private"])

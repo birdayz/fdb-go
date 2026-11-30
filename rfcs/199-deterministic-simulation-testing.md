@@ -432,7 +432,7 @@ parallelism; real shard boundaries are the deferrable part — cf. §2's load-be
 
 **Payoff:** the *entire record + relational stack runs single-goroutine, no cluster, no Docker,
 seed-reproducible.* Validate against `chaos.StoreModel.Verify` and the existing
-`libfdbc/differential_test.go` shapes.
+`tests/libfdbcdiff/differential_test.go` shapes.
 
 **Differential note (Tier 1 — co-develop with the SSI detector, don't defer):** `Verify()` is
 store-vs-model (`chaos/model.go:18-21`) and **cannot** self-catch a SimFDB conflict-semantics
@@ -778,7 +778,7 @@ Land 0→1→2 before touching 3. Each tier is independently valuable and revert
   `chaos.StoreModel` is a shadow driven by the same op stream (`model.go:18-21`), so it checks
   SimFDB-vs-model, never SimFDB-vs-real; a systematic conflict-detect divergence (under- *or*
   over-conflict) is a false green, and the Elle oracle catches under-conflict only when the anomaly is
-  sampled. The two-backend harness is **not net-new** — `libfdbc/differential_test.go` already drives
+  sampled. The two-backend harness is **not net-new** — `tests/libfdbcdiff/differential_test.go` already drives
   two `BackendDatabase`s against one container and diffs persisted bytes/cross-reads, and
   `FuzzDifferential_ConflictOutcome` (`pkg/fdbgo/bench/differential_conflict_outcome_fuzz_test.go`) is already the
   exact commit/abort-agreement oracle (it caught the RFC-121 conflict-set bugs). SimFDB is a third

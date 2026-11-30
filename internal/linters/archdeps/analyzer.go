@@ -26,7 +26,7 @@
 //     and L4->L5 edges (baseline: r2Allow).
 //   - R3 (FDB Client _|_ Upper Layers): all files (prod and _test.go) under
 //     fdbClientRoots (L1/L2) must not import recordLayerRoots or relationalRoots
-//     (baseline: r3Allow).
+//     (empty baseline: r3Allow).
 //   - R4 (Core Runtime Prod _|_ Test/Harness/Sim/Linter): production files
 //     (!isTest) under coreRuntimeRoots (minus coreRuntimeExemptions: chaos,
 //     keystoretest) must not import r4ForbiddenRoots (baseline: r4Allow).
@@ -288,9 +288,7 @@ var (
 		"internal/recordlayer/query/plan/plans/load_by_keys.go":                            {"fdb.dev/pkg/fdbgo/fdb/tuple": true},
 		"internal/recordlayer/query/plan/plans/new_plans_test.go":                          {"fdb.dev/pkg/fdbgo/fdb/tuple": true},
 	}
-	r3Allow = map[string]map[string]bool{
-		"internal/fdbclient/libfdbc/differential_test.go": {"fdb.dev/pkg/recordlayer": true},
-	}
+	r3Allow = map[string]map[string]bool{}
 	r4Allow = map[string]map[string]bool{}
 	// r5Allow freezes the exact set of normalized packages allowed to import
 	// testify, ginkgo, gomega, or gomock (sorted alphabetically).
