@@ -170,8 +170,6 @@ var (
 		"fdb.dev/relational/core",
 		"fdb.dev/relational/sqldriver",
 	}
-	// relationalHarnessRoots are test/conformance harness subtrees under
-	// internal/relational/ that are NOT L6 core runtime packages.
 	// sqlASTRoot is the immutable SQL AST package tree (R10). Only sqlASTPackage
 	// itself is kept free of the parser; sqlASTRoot/parse lowers parse trees.
 	sqlASTRoot    = "fdb.dev/internal/relational/ast"
@@ -188,6 +186,8 @@ var (
 		"fdb.dev/internal/relational/parser",
 		"github.com/antlr4-go/antlr",
 	}
+	// relationalHarnessRoots are test/conformance harness subtrees under
+	// internal/relational/ that are NOT L6 core runtime packages.
 	relationalHarnessRoots = []string{
 		"fdb.dev/internal/relational/conformance",
 		"fdb.dev/internal/relational/sqltest",

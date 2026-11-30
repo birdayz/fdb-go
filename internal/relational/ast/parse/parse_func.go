@@ -22,7 +22,7 @@ func (l *lowerer) lowerFunctionCall(fc antlrgen.IFunctionCallContext) (ast.Expr,
 			return nil, err
 		}
 		name := ast.NewIdent(unicode15.ToUpperString(f.ScalarFunctionName().GetText()), false)
-		return ast.NewFuncCallExpr(ast.FuncCallExprParams{Name: name, Args: args, Span: l.span(f)}), nil
+		return ast.NewFuncCallExpr(ast.FuncCallExprParams{Kind: ast.FuncBuiltin, Name: name, Args: args, Span: l.span(f)}), nil
 	case *antlrgen.UserDefinedScalarFunctionCallContext:
 		nameNode := f.UserDefinedScalarFunctionName()
 		var name ast.Ident
@@ -36,7 +36,7 @@ func (l *lowerer) lowerFunctionCall(fc antlrgen.IFunctionCallContext) (ast.Expr,
 		if err != nil {
 			return nil, err
 		}
-		return ast.NewFuncCallExpr(ast.FuncCallExprParams{Name: name, Args: args, Span: l.span(f)}), nil
+		return ast.NewFuncCallExpr(ast.FuncCallExprParams{Kind: ast.FuncUserDefined, Name: name, Args: args, Span: l.span(f)}), nil
 	default:
 		return nil, l.unsupported("functionCall", fc, fmt.Sprintf("unhandled %T", fc))
 	}
@@ -48,6 +48,7 @@ func (l *lowerer) lowerAggregateFunc(awf antlrgen.IAggregateWindowedFunctionCont
 	}
 	name := ast.NewIdent(unicode15.ToUpperString(awf.GetFunctionName().GetText()), false)
 	fn := ast.FuncCallExprParams{
+		Kind:     ast.FuncAggregate,
 		Name:     name,
 		Star:     awf.GetStarArg() != nil,
 		Distinct: awf.DISTINCT() != nil,
@@ -123,7 +124,7 @@ func (l *lowerer) lowerNonAggregateFunc(nawf antlrgen.INonAggregateWindowedFunct
 	if err != nil {
 		return nil, err
 	}
-	return ast.NewFuncCallExpr(ast.FuncCallExprParams{Name: name, Args: args, Over: over, Span: l.span(nawf)}), nil
+	return ast.NewFuncCallExpr(ast.FuncCallExprParams{Kind: ast.FuncWindow, Name: name, Args: args, Over: over, Span: l.span(nawf)}), nil
 }
 
 func (l *lowerer) lowerOverClause(oc antlrgen.IOverClauseContext) (*ast.WindowSpec, error) {
@@ -179,7 +180,7 @@ func (l *lowerer) lowerSpecificFunction(sf antlrgen.ISpecificFunctionContext) (a
 	switch s := sf.(type) {
 	case *antlrgen.SimpleFunctionCallContext:
 		name := ast.NewIdent(unicode15.ToUpperString(s.GetStart().GetText()), false)
-		return ast.NewFuncCallExpr(ast.FuncCallExprParams{Name: name, Niladic: true, Span: l.span(s)}), nil
+		return ast.NewFuncCallExpr(ast.FuncCallExprParams{Kind: ast.FuncSpecific, Name: name, Niladic: true, Span: l.span(s)}), nil
 	case *antlrgen.DataTypeFunctionCallContext:
 		return liftExpr(l.lowerDataTypeFunc(s))
 	case *antlrgen.ValuesFunctionCallContext:
@@ -205,7 +206,7 @@ func (l *lowerer) lowerSpecificFunction(sf antlrgen.ISpecificFunctionContext) (a
 		if s.CharsetName() != nil {
 			cs = s.CharsetName().GetText()
 		}
-		return ast.NewFuncCallExpr(ast.FuncCallExprParams{Name: ast.NewIdent("CHAR", false), Args: args, UsingCharset: cs, Span: l.span(s)}), nil
+		return ast.NewFuncCallExpr(ast.FuncCallExprParams{Kind: ast.FuncSpecific, Name: ast.NewIdent("CHAR", false), Args: args, UsingCharset: cs, Span: l.span(s)}), nil
 	case *antlrgen.PositionFunctionCallContext:
 		sub, err := l.lowerStrOrExpr(s.GetPositionString(), s.GetPositionExpression())
 		if err != nil {

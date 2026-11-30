@@ -43,6 +43,24 @@ func (l *LiteralExpr) Charset() string      { return l.charset }
 func (l *LiteralExpr) Collate() string      { return l.collate }
 func (l *LiteralExpr) NotNull() bool        { return l.notNull }
 
+// KeywordExprParams carries the field values for NewKeywordExpr. Slices and
+// pointer fields are copied on construction.
+type KeywordExprParams struct {
+	Keyword string
+	Span    Span
+}
+
+// NewKeywordExpr builds an immutable KeywordExpr from p.
+func NewKeywordExpr(p KeywordExprParams) *KeywordExpr {
+	return &KeywordExpr{
+		keyword: p.Keyword,
+		span:    p.Span,
+	}
+}
+
+// Keyword returns the keyword text as written (upper-cased by lowering).
+func (k *KeywordExpr) Keyword() string { return k.keyword }
+
 // ColumnRefExprParams carries the field values for NewColumnRefExpr. Slices and
 // pointer fields are copied on construction.
 type ColumnRefExprParams struct {
@@ -428,6 +446,7 @@ func (w WindowSpec) HasParens() bool { return w.hasParens }
 // FuncCallExprParams carries the field values for NewFuncCallExpr. Slices and
 // pointer fields are copied on construction.
 type FuncCallExprParams struct {
+	Kind          FuncCallKind
 	Name          Ident
 	Niladic       bool
 	Star          bool
@@ -447,6 +466,7 @@ type FuncCallExprParams struct {
 // NewFuncCallExpr builds an immutable FuncCallExpr from p.
 func NewFuncCallExpr(p FuncCallExprParams) *FuncCallExpr {
 	return &FuncCallExpr{
+		kind:          p.Kind,
 		name:          p.Name,
 		niladic:       p.Niladic,
 		star:          p.Star,
@@ -464,6 +484,7 @@ func NewFuncCallExpr(p FuncCallExprParams) *FuncCallExpr {
 	}
 }
 
+func (f *FuncCallExpr) Kind() FuncCallKind           { return f.kind }
 func (f *FuncCallExpr) Name() Ident                  { return f.name }
 func (f *FuncCallExpr) Niladic() bool                { return f.niladic }
 func (f *FuncCallExpr) Star() bool                   { return f.star }

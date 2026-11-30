@@ -106,6 +106,17 @@ func (e *LiteralExpr) Pos() Span                   { return e.span }
 func (*LiteralExpr) isExpr()                       {}
 func (e *LiteralExpr) formatTo(b *strings.Builder) { formatLiteral(b, e) }
 
+// KeywordExpr is a bare keyword used as an option value (for example the
+// HNSW metric COSINE_METRIC). It is never a column reference.
+type KeywordExpr struct {
+	keyword string
+	span    Span
+}
+
+func (e *KeywordExpr) Pos() Span                   { return e.span }
+func (*KeywordExpr) isExpr()                       {}
+func (e *KeywordExpr) formatTo(b *strings.Builder) { b.WriteString(e.keyword) }
+
 // ColumnRefExpr represents a bare or qualified column reference.
 type ColumnRefExpr struct {
 	name QualifiedName
@@ -333,8 +344,44 @@ type WindowSpec struct {
 // Pos returns the source span of w.
 func (w WindowSpec) Pos() Span { return w.span }
 
+// FuncCallKind records which functionCall grammar alternative produced a
+// FuncCallExpr, so a binder never has to guess from the name: a user-defined
+// function may share its name with a built-in (written "upper"(x)).
+type FuncCallKind int
+
+const (
+	// FuncBuiltin is a built-in scalar function (scalarFunctionCall).
+	FuncBuiltin FuncCallKind = iota + 1
+	// FuncUserDefined is a user-defined scalar function (userDefinedScalarFunctionCall).
+	FuncUserDefined
+	// FuncAggregate is an aggregate, optionally windowed (aggregateWindowedFunction).
+	FuncAggregate
+	// FuncWindow is a window-only function such as LAG or ROW_NUMBER (nonAggregateWindowedFunction).
+	FuncWindow
+	// FuncSpecific is a specificFunction spelled as a call: CURRENT_DATE and friends, and CHAR.
+	FuncSpecific
+)
+
+func (k FuncCallKind) String() string {
+	switch k {
+	case FuncBuiltin:
+		return "builtin"
+	case FuncUserDefined:
+		return "user-defined"
+	case FuncAggregate:
+		return "aggregate"
+	case FuncWindow:
+		return "window"
+	case FuncSpecific:
+		return "specific"
+	default:
+		return "unknown"
+	}
+}
+
 // FuncCallExpr represents scalar, aggregate, window, and niladic SQL function calls.
 type FuncCallExpr struct {
+	kind          FuncCallKind
 	name          Ident
 	niladic       bool
 	star          bool

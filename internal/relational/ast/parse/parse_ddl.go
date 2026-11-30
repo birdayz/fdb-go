@@ -306,8 +306,7 @@ func (l *lowerer) lowerVectorIndexOptionVal(v antlrgen.IVectorIndexOptionValueCo
 	case v.BooleanLiteral() != nil:
 		return ast.NewLiteralExpr(ast.LiteralExprParams{Kind: ast.LitBool, BoolVal: v.BooleanLiteral().TRUE() != nil, Span: l.span(v)}), nil
 	case v.HnswMetric() != nil:
-		id := ast.NewIdent(unicode15.ToUpperString(v.HnswMetric().GetText()), false)
-		return ast.NewColumnRefExpr(ast.ColumnRefExprParams{Name: ast.NewQualifiedName(l.span(v), id), Span: l.span(v)}), nil
+		return ast.NewKeywordExpr(ast.KeywordExprParams{Keyword: unicode15.ToUpperString(v.HnswMetric().GetText()), Span: l.span(v)}), nil
 	default:
 		return nil, l.unsupported("vectorIndexOptionValue", v, v.GetText())
 	}
@@ -339,9 +338,9 @@ func (l *lowerer) lowerTextIndex(d *antlrgen.TextIndexDefinitionContext, span as
 			optName := ast.NewIdent(o.GetOptionName().GetText(), false)
 			var valExpr ast.Expr
 			if o.GetStringValue() != nil {
-				valExpr = ast.NewLiteralExpr(ast.LiteralExprParams{Kind: ast.LitString, StrVal: stripStringQuotes(o.GetStringValue().GetText()), Span: l.span(o)})
+				valExpr = ast.NewLiteralExpr(ast.LiteralExprParams{Kind: ast.LitString, StrVal: stripStringQuotes(o.GetStringValue().GetText()), Span: l.tokenSpan(o.GetStringValue())})
 			} else if o.GetIntValue() != nil {
-				valExpr = ast.NewLiteralExpr(ast.LiteralExprParams{Kind: ast.LitInt, NumText: o.GetIntValue().GetText(), Span: l.span(o)})
+				valExpr = ast.NewLiteralExpr(ast.LiteralExprParams{Kind: ast.LitInt, NumText: o.GetIntValue().GetText(), Span: l.tokenSpan(o.GetIntValue())})
 			}
 			opts = append(opts, ast.NewIndexOption(ast.IndexOptionParams{Name: optName, Value: valExpr, HasValue: true, Span: l.span(o)}))
 		}

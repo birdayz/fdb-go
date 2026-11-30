@@ -1,13 +1,18 @@
 package ast
 
 import (
+	"reflect"
 	"strconv"
 	"strings"
 )
 
-// Format renders any AST node into canonical SQL text.
+// Format renders any AST node into canonical SQL text. A nil Node, including
+// a typed nil pointer such as (*SelectQuery)(nil), formats as the empty string.
 func Format(n Node) string {
 	if n == nil {
+		return ""
+	}
+	if v := reflect.ValueOf(n); v.Kind() == reflect.Pointer && v.IsNil() {
 		return ""
 	}
 	var b strings.Builder

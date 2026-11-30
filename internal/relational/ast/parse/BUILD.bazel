@@ -31,6 +31,7 @@ go_test(
     name = "parse_test",
     srcs = [
         "corpus_test.go",
+        "followups_test.go",
         "kinds_test.go",
         "parse_test.go",
         "spans_test.go",

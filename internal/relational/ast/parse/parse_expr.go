@@ -213,7 +213,7 @@ func (l *lowerer) lowerConstant(c antlrgen.IConstantContext) (*ast.LiteralExpr, 
 	case *antlrgen.DecimalConstantContext:
 		return l.lowerDecimalLiteral(v.DecimalLiteral(), false)
 	case *antlrgen.NegativeDecimalConstantContext:
-		return l.lowerDecimalLiteral(v.DecimalLiteral(), true)
+		return l.lowerDecimalLiteralAt(v.DecimalLiteral(), true, l.span(v))
 	case *antlrgen.BytesConstantContext:
 		return l.lowerBytesLiteral(v.BytesLiteral())
 	case *antlrgen.BooleanConstantContext:
@@ -261,6 +261,12 @@ func (l *lowerer) lowerStringLiteral(sl antlrgen.IStringLiteralContext) (*ast.Li
 }
 
 func (l *lowerer) lowerDecimalLiteral(dl antlrgen.IDecimalLiteralContext, neg bool) (*ast.LiteralExpr, error) {
+	return l.lowerDecimalLiteralAt(dl, neg, l.span(dl))
+}
+
+// lowerDecimalLiteralAt lowers dl with an explicit span, so a negative
+// constant covers its '-' sign as well as the number.
+func (l *lowerer) lowerDecimalLiteralAt(dl antlrgen.IDecimalLiteralContext, neg bool, span ast.Span) (*ast.LiteralExpr, error) {
 	if dl == nil {
 		return nil, l.unsupported("decimalLiteral", nil, "nil decimalLiteral")
 	}
@@ -272,7 +278,7 @@ func (l *lowerer) lowerDecimalLiteral(dl antlrgen.IDecimalLiteralContext, neg bo
 	if neg {
 		text = "-" + text
 	}
-	return ast.NewLiteralExpr(ast.LiteralExprParams{Kind: kind, NumText: text, Span: l.span(dl)}), nil
+	return ast.NewLiteralExpr(ast.LiteralExprParams{Kind: kind, NumText: text, Span: span}), nil
 }
 
 func (l *lowerer) lowerBytesLiteral(bl antlrgen.IBytesLiteralContext) (*ast.LiteralExpr, error) {

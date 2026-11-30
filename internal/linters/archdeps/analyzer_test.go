@@ -875,7 +875,21 @@ func TestRules(t *testing.T) {
 			want:     0,
 		},
 		{
-			name:     "R10 ast test importing parse and parser passes",
+			name:     "R10 ast test importing parse passes",
+			pkgPath:  "fdb.dev/internal/relational/ast_test",
+			filename: "internal/relational/ast/ast_test.go",
+			src:      srcImporting("ast_test", "fdb.dev/internal/relational/ast/parse"),
+			want:     0,
+		},
+		{
+			name:     "R10 ast test importing parser passes",
+			pkgPath:  "fdb.dev/internal/relational/ast_test",
+			filename: "internal/relational/ast/ast_test.go",
+			src:      srcImporting("ast_test", "fdb.dev/internal/relational/parser"),
+			want:     0,
+		},
+		{
+			name:     "R10 ast test importing query passes (test files exempt)",
 			pkgPath:  "fdb.dev/internal/relational/ast_test",
 			filename: "internal/relational/ast/ast_test.go",
 			src:      srcImporting("ast_test", "fdb.dev/internal/relational/query"),

@@ -115,6 +115,32 @@ func TestFormatAndEqual(t *testing.T) {
 	}
 }
 
+func TestFormatTypedNilNodeIsEmpty(t *testing.T) {
+	t.Parallel()
+
+	var q *ast.SelectQuery
+	var e *ast.FuncCallExpr
+	for name, n := range map[string]ast.Node{"nil": nil, "typed nil query": q, "typed nil expr": e} {
+		if got := ast.Format(n); got != "" {
+			t.Errorf("Format(%s) = %q, want empty", name, got)
+		}
+	}
+}
+
+func TestFuncCallKindIsStoredAndNamed(t *testing.T) {
+	t.Parallel()
+
+	for _, k := range []ast.FuncCallKind{ast.FuncBuiltin, ast.FuncUserDefined, ast.FuncAggregate, ast.FuncWindow, ast.FuncSpecific} {
+		fc := ast.NewFuncCallExpr(ast.FuncCallExprParams{Kind: k, Name: ast.NewIdent("f", false)})
+		if fc.Kind() != k || k.String() == "unknown" {
+			t.Errorf("kind %d: Kind() = %d, String() = %q", k, fc.Kind(), k.String())
+		}
+	}
+	if got := ast.NewFuncCallExpr(ast.FuncCallExprParams{}).Kind(); got != 0 || got.String() != "unknown" {
+		t.Errorf("unset kind = %d %q, want 0 unknown", got, got.String())
+	}
+}
+
 func TestFormatSetOpsIntersectAndExcept(t *testing.T) {
 	t.Parallel()
 

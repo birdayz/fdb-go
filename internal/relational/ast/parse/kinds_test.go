@@ -23,7 +23,7 @@ var allNodeKinds = []string{
 	"DropDatabaseStmt", "DropSchemaStmt", "DropSchemaTemplateStmt", "DropTempFunctionStmt", "EnumDef",
 	"ExecuteContinuationStmt", "ExistsExpr", "ExplainStmt", "ExtractExpr", "FuncArg", "FuncCallExpr",
 	"FuncParamDef", "FuncReturnType", "FunctionDef", "GroupByItem", "InExpr", "IndexColumnSpec", "IndexDef",
-	"IndexHint", "IndexOption", "InlineValuesTable", "InsertStmt", "IsExpr", "JoinExpr", "LikeExpr",
+	"IndexHint", "IndexOption", "InlineValuesTable", "InsertStmt", "IsExpr", "JoinExpr", "KeywordExpr", "LikeExpr",
 	"LimitClause", "LiteralExpr", "NamedExpr", "OrderByItem", "ParamExpr", "ParenExpr", "ParenQuery",
 	"PositionExpr", "QualifiedName", "RecordConstructorExpr", "ResetQueryCacheStmt", "RollbackStmt",
 	"SelectExpr", "SelectQuery", "SelectStar", "SelectStmt", "SetQuery", "ShowDatabasesStmt",
