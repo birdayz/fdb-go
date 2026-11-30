@@ -210,7 +210,7 @@ func combineConcreteCostUnclamped(p plans.RecordQueryPlan, child []properties.Co
 		if len(child) < 2 {
 			return properties.Cost{}
 		}
-		// Same unique-key equality-join detection plans/cost.go's HintCost
+		// Same unique-key equality-join detection plans/cost_joins.go's HintCost
 		// uses (plans.NestedLoopJoinUniqueKeyConjuncts) — this walk and the
 		// memo's HintCost must feed properties.NestedLoopJoinCost the
 		// identical proof, or compareJoinOrdering's total-preorder guarantee

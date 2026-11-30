@@ -88,7 +88,7 @@ const PhysicalWrapperCostMultiplier = 0.9
 // `len(child) < 2` guards in the callers). It IS the genuine output of an
 // empty-relation operator — RecordQueryLimitPlan.HintCost's explicit
 // cardinality-0 for LIMIT 0, or RecordQueryInUnionPlan.HintCost's cost-0 for a
-// zero-length literal IN source (plan/plans/cost.go) — and must propagate
+// zero-length literal IN source (plan/plans/cost_joins.go) — and must propagate
 // unchanged: `SELECT * FROM t1, (SELECT * FROM t2 LIMIT 0)` joins to exactly
 // zero rows, not outerCard*LeafScanCardinality. Substituting LeafScanCardinality
 // for an exact zero silently turned a free empty join into the single most
@@ -141,7 +141,7 @@ func FlatMapCost(outer, inner Cost) Cost {
 // outerCard*LeafScanCardinality.
 //
 // uniqueKeyConjuncts is how many of numPreds conjuncts the caller has PROVEN
-// (plans/cost.go's nestedLoopJoinUniqueKeyConjuncts) to be a full equality
+// (plans/cost_joins.go's nestedLoopJoinUniqueKeyConjuncts) to be a full equality
 // bind on the inner leg's own UNIQUE key (primary key or a declared-UNIQUE
 // index), with each logical equality class proved to contain at most one raw
 // key. Signed-zero/NaN float classes, precision-cliff integer classes, nullable

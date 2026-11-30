@@ -213,7 +213,7 @@ func (p *RecordQueryInUnionPlan) IsReverse() bool                   { return p.r
 func (p *RecordQueryInUnionPlan) GetMaxSize() int                   { return p.maxSize }
 
 // GetInSources returns the LIVE slice; callers must not write through it. See
-// WithInSources for why sharing is broken at the write end rather than here: cost.go
+// WithInSources for why sharing is broken at the write end rather than here: cost_joins.go
 // reads these per costing call, so a defensive copy would sit in the planner's hot
 // loop.
 func (p *RecordQueryInUnionPlan) GetInSources() [][]any { return p.inSources }

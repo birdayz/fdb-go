@@ -70,7 +70,7 @@ func NewRecordQueryInMemorySortPlan(inner RecordQueryPlan, sortKeys []SortKey) (
 // ordering-agnostic). Cost (concretePlanCounts walks GetChildren → GetInner) and
 // extraction (rebuild recurses the same edge) therefore resolve the SAME member,
 // closing the cost-over-first / extract-over-best gap the wrapper carried
-// (plan_expression.go's planFromQuantifier note). The sort keys are copied so the
+// (plan_quantifiers.go's planFromQuantifier note). The sort keys are copied so the
 // provided ordering (HintOrdering) stays stable across relinks.
 func NewRecordQueryInMemorySortPlanFromQuantifier(innerQ expressions.Quantifier, sortKeys []SortKey) (*RecordQueryInMemorySortPlan, error) {
 	keys, err := reanchorSortKeysForInput(sortKeys, innerQ)

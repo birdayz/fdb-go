@@ -1093,7 +1093,7 @@ These affect runtime behavior and wire compatibility, NOT plan selection.
 | Gap | Category | Blocked on |
 |---|---|---|
 | Plan proto serialization: no Go code builds or reads `PRecordQueryPlan`, so the index plan's fetch method is not serialized either (its schema, `PRecordQueryIndexPlan.index_fetch_method` and `PlannerConfiguration.indexFetchMethod`, is pinned by `TestIndexFetchMethodWireNumbers`) | Wire format | Plan serialization infrastructure |
-| Value proto serialization is partial: `SerializationContext.ValueToProto`/`ValueFromProto` (`cascades/values/plan_serialization.go`, used for macro-function metadata) cover 18 of the 60 typed `PValue` variants in `record_query_plan.proto` (61 in the oneof; `PTautologicalValue` also via `additional_values`); the rest return "unsupported" | Wire format | Porting the remaining `PValue` variants |
+| Value proto serialization is partial: `SerializationContext.ValueToProto`/`ValueFromProto` (`cascades/values/plan_serialization_values.go`, used for macro-function metadata) cover 18 of the 60 typed `PValue` variants in `record_query_plan.proto` (61 in the oneof; `PTautologicalValue` also via `additional_values`); the rest return "unsupported" | Wire format | Porting the remaining `PValue` variants |
 | Comparison subclass types: `OpaqueEqualityComparison`, `MultiColumnComparison`, `InvertedFunctionComparison` | Index-specific | Niche index types not in core planner |
 
 ### Vector scan multi-partition fan-out — CLOSED (RFC-046, was TODO 9.5)

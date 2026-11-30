@@ -4130,7 +4130,7 @@ func (r *ImplementNestedLoopJoinRule) matchJoinPKPredicate(
 // let `inner.address.id` impersonate the table's real top-level `ID` — a
 // wrong-rows rewrite, not merely a worse plan. Same allowlist as
 // correlatedFieldOf (fk_chain_cardinality.go) and correlatedInnerField
-// (plans/cost.go).
+// (plans/cost_joins.go).
 //
 // Not-ok is the FAIL-CLOSED answer; every caller treats it as "cannot state
 // which leg this reads" and declines the rewrite.
