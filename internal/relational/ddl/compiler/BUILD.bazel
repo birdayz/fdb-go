@@ -1,0 +1,53 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+# gazelle:default_visibility //internal/relational/embedded:__pkg__
+
+package(default_visibility = ["//internal/relational/embedded:__pkg__"])
+
+go_library(
+    name = "compiler",
+    srcs = [
+        "ddl_index.go",
+        "ddl_normalizer.go",
+        "ddl_table.go",
+        "ddl_template.go",
+        "hooks.go",
+        "index_onsource.go",
+        "sliding_window_view.go",
+        "text_index_ddl.go",
+    ],
+    importpath = "fdb.dev/internal/relational/ddl/compiler",
+    visibility = ["//internal/relational/embedded:__pkg__"],
+    deps = [
+        "//internal/recordlayer/query/plan/cascades/predicates",
+        "//internal/recordlayer/query/plan/cascades/values",
+        "//internal/relational/functions",
+        "//internal/relational/metadata",
+        "//internal/relational/parser",
+        "//internal/relational/parser/gen",
+        "//internal/relational/query",
+        "//internal/relational/query/ddl",
+        "//internal/relational/query/expr",
+        "//internal/relational/query/logical",
+        "//internal/relational/relapi",
+        "//internal/unicode15",
+        "//pkg/recordlayer",
+        "//pkg/recordlayer/metadatapb",
+        "@com_github_antlr4_go_antlr_v4//:antlr",
+        "@org_golang_google_protobuf//proto",
+        "@org_golang_google_protobuf//reflect/protoreflect",
+    ],
+)
+
+go_test(
+    name = "compiler_test",
+    srcs = ["compiler_test.go"],
+    embed = [":compiler"],
+    deps = [
+        "//internal/relational/parser",
+        "//internal/relational/parser/gen",
+        "//internal/relational/query/logical",
+        "//internal/relational/relapi",
+        "//pkg/recordlayer",
+    ],
+)

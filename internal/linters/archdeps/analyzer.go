@@ -46,6 +46,11 @@
 //   - L6 (L6 Relational Core/API _|_ L7 SQL Driver in Prod): production files
 //     (!isTest) under relationalCoreAPIRoots (L6) must not import sqlDriverRoots
 //     (L7) (empty baseline: l6Allow).
+//   - R7 (DDL Compiler _|_ Embedded Orchestrator): all files (prod and _test.go)
+//     under ddlCompilerRoots (relational/ddl/compiler) must not import
+//     embeddedEngineRoots (relational/embedded) or sqlDriverRoots (empty
+//     baseline: r7Allow). The embedded engine imports the compiler, never the
+//     reverse; the compiler reaches the planner through its Hooks.
 package archdeps
 
 import (
@@ -88,6 +93,12 @@ var (
 		"fdb.dev/pkg/relational/sqldriver",
 		"fdb.dev/internal/relational/sqldriver",
 		"fdb.dev/relational/sqldriver",
+	}
+	ddlCompilerRoots = []string{
+		"fdb.dev/internal/relational/ddl/compiler",
+	}
+	embeddedEngineRoots = []string{
+		"fdb.dev/internal/relational/embedded",
 	}
 	plannerRoots = []string{
 		"fdb.dev/pkg/recordlayer/query/plan",
@@ -287,6 +298,7 @@ var (
 	}
 	l3Allow = map[string]map[string]bool{}
 	l6Allow = map[string]map[string]bool{}
+	r7Allow = map[string]map[string]bool{}
 )
 
 func run(pass *analysis.Pass) (any, error) {
@@ -304,6 +316,7 @@ func run(pass *analysis.Pass) (any, error) {
 	inR4 := withinAny(pkgPath, coreRuntimeRoots) && !withinAny(pkgPath, coreRuntimeExemptions)
 	inL0 := withinAny(pkgPath, r2AllowedLeaves)
 	inL3 := inR1 && !inL0 && !inR2 && !withinAny(pkgPath, executorRoots)
+	inR7 := withinAny(pkgPath, ddlCompilerRoots)
 	inL6 := withinAny(pkgPath, relationalCoreAPIRoots) && !withinAny(pkgPath, sqlDriverRoots) && !withinAny(pkgPath, relationalHarnessRoots)
 
 	for _, file := range pass.Files {
@@ -380,6 +393,14 @@ func run(pass *analysis.Pass) (any, error) {
 					Pos:     spec.Pos(),
 					End:     spec.End(),
 					Message: "archdeps (L3): storage production package " + pkgPath + " must not import planner/executor package " + imp,
+				})
+			}
+
+			if inR7 && (withinAny(imp, embeddedEngineRoots) || withinAny(imp, sqlDriverRoots)) && !isFileImportAllowed(r7Allow, filename, imp) {
+				pass.Report(analysis.Diagnostic{
+					Pos:     spec.Pos(),
+					End:     spec.End(),
+					Message: "archdeps (R7): DDL compiler package " + pkgPath + " must not import embedded engine or sqldriver package " + imp,
 				})
 			}
 

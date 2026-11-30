@@ -643,6 +643,50 @@ func TestRules(t *testing.T) {
 			want:     0,
 		},
 
+		// R7: DDL compiler _|_ embedded engine and SQL driver
+		{
+			name:     "R7 prod ddl compiler importing embedded fails",
+			pkgPath:  "fdb.dev/internal/relational/ddl/compiler",
+			filename: "internal/relational/ddl/compiler/ddl_template.go",
+			src:      srcImporting("compiler", "fdb.dev/internal/relational/embedded"),
+			want:     1,
+		},
+		{
+			name:     "R7 ddl compiler test importing embedded fails",
+			pkgPath:  "fdb.dev/internal/relational/ddl/compiler",
+			filename: "internal/relational/ddl/compiler/compiler_test.go",
+			src:      srcImporting("compiler", "fdb.dev/internal/relational/embedded"),
+			want:     1,
+		},
+		{
+			name:     "R7 ddl compiler test importing sqldriver fails",
+			pkgPath:  "fdb.dev/internal/relational/ddl/compiler",
+			filename: "internal/relational/ddl/compiler/hooks_test.go",
+			src:      srcImporting("compiler", "fdb.dev/pkg/relational/sqldriver"),
+			want:     1,
+		},
+		{
+			name:     "R7 ddl compiler importing relational leaves passes",
+			pkgPath:  "fdb.dev/internal/relational/ddl/compiler",
+			filename: "internal/relational/ddl/compiler/ddl_table.go",
+			src:      srcImporting("compiler", "fdb.dev/internal/relational/functions"),
+			want:     0,
+		},
+		{
+			name:     "R7 embedded importing ddl compiler passes",
+			pkgPath:  "fdb.dev/internal/relational/embedded",
+			filename: "internal/relational/embedded/ddl_compiler.go",
+			src:      srcImporting("embedded", "fdb.dev/internal/relational/ddl/compiler"),
+			want:     0,
+		},
+		{
+			name:     "R7 sibling ddl package importing embedded is not the compiler",
+			pkgPath:  "fdb.dev/internal/relational/ddl",
+			filename: "internal/relational/ddl/x.go",
+			src:      srcImporting("ddl", "fdb.dev/internal/relational/embedded"),
+			want:     0,
+		},
+
 		// External files skipped
 		{
 			name:     "external dependency file skipped",

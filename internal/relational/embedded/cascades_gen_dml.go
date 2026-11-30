@@ -196,10 +196,10 @@ func rejectUnsupportedDMLShapes(dml antlrgen.IDmlStatementContext) error {
 	// unsupported construct while its parse-tree distinction is still present.
 	// This runs before the explain-only split so every DML planning surface has
 	// identical correct-or-loud semantics.
-	if err := rejectWindowedAggregate(dml); err != nil {
+	if err := expr.RejectWindowedAggregate(dml); err != nil {
 		return err
 	}
-	return rejectArrayAggOrderBy(dml)
+	return expr.RejectArrayAggOrderBy(dml)
 }
 
 // dmlQueryBindings normalizes a DML statement's literals; an INSERT keeps its

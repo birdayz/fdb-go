@@ -5,36 +5,45 @@
 // Copyright 2021-2025 Apple Inc. and the FoundationDB project authors
 // Licensed under the Apache License, Version 2.0; translated to Go and modified.
 
-package embedded
+package compiler
 
 import (
 	"errors"
-	"strings"
 
 	"fdb.dev/internal/relational/functions"
 	"fdb.dev/internal/relational/metadata"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/relapi"
-	"fdb.dev/pkg/recordlayer"
 	"fdb.dev/pkg/recordlayer/metadatapb"
 	"github.com/antlr4-go/antlr/v4"
 )
 
-// buildSchemaTemplate is Go's one DDL front end, Java's
+// TemplateNameOf is a schema template's name as Java reads it: the uid
+// normalized as an identifier, at every statement that names a template
+// (DdlVisitor.visitUid at :495 CREATE SCHEMA TEMPLATE, :573 CREATE SCHEMA …
+// WITH TEMPLATE, :607 DROP SCHEMA TEMPLATE). An unquoted name folds to upper
+// case and a quoted one keeps its case without its quotes, so `create schema
+// template t1` stores the row and the records file Java's DDL writes (T1).
+func TemplateNameOf(text string) string {
+	return functions.NormalizeIdentifier(text)
+}
+
+// BuildSchemaTemplate is Go's one DDL front end, Java's
 // DdlVisitor.visitCreateSchemaTemplateStatement (:493-566): it builds the
 // schema template a CREATE SCHEMA TEMPLATE statement declares, and nothing
 // else. The execution path (execCreateSchemaTemplate) saves what it returns;
 // the tooling path (buildSchemaTemplateFromDDL, the planner harness and the
 // conformance oracle) returns it, so both build the same metadata by
 // construction (RFC-257 WS-J section 3.4; they were two copies that had
-// already diverged once, over WITH OPTIONS).
-func buildSchemaTemplate(s *antlrgen.CreateSchemaTemplateStatementContext) (*metadata.RecordLayerSchemaTemplate, error) {
+// already diverged once, over WITH OPTIONS). h supplies the query planner the
+// view, function and index bodies are compiled against.
+func BuildSchemaTemplate(s *antlrgen.CreateSchemaTemplateStatementContext, h Hooks) (*metadata.RecordLayerSchemaTemplate, error) {
 	// Java's AstNormalizer walks the whole statement before DdlVisitor builds
 	// any of it, so its faults win over every clause of the template.
 	if err := rejectNormalizerFaults(s); err != nil {
 		return nil, err
 	}
-	templateID := templateNameOf(s.SchemaTemplateId().GetText())
+	templateID := TemplateNameOf(s.SchemaTemplateId().GetText())
 	b := metadata.NewSchemaTemplateBuilder().SetName(templateID)
 
 	// WITH OPTIONS(...) — ENABLE_LONG_ROWS / INTERMINGLE_TABLES / STORE_ROW_VERSIONS.
@@ -67,7 +76,7 @@ func buildSchemaTemplate(s *antlrgen.CreateSchemaTemplateStatementContext) (*met
 	// template so far (DdlVisitor.java:551-558).
 	for _, clause := range s.AllTemplateClause() {
 		if fd := clause.SqlInvokedFunction(); fd != nil {
-			if err := registerFunction(fd, b); err != nil {
+			if err := registerFunction(fd, b, h); err != nil {
 				return nil, err
 			}
 		}
@@ -76,14 +85,14 @@ func buildSchemaTemplate(s *antlrgen.CreateSchemaTemplateStatementContext) (*met
 	// Views, in clause order, each compiled against the template so far.
 	for _, clause := range s.AllTemplateClause() {
 		if vd := clause.ViewDefinition(); vd != nil {
-			if err := registerView(vd, b); err != nil {
+			if err := registerView(vd, b, h); err != nil {
 				return nil, err
 			}
 		}
 	}
 
 	// Second pass: register indexes.
-	if err := registerTemplateIndexes(s, b); err != nil {
+	if err := registerTemplateIndexes(s, b, h); err != nil {
 		return nil, err
 	}
 	// Java generates every index first and then moves each index's table to the
@@ -154,22 +163,22 @@ func registerStoredQueries(s *antlrgen.CreateSchemaTemplateStatementContext, b *
 		var temps []string
 		if db := sq.DeclareBlock(); db != nil {
 			for _, df := range db.AllDeclaredFunction() {
-				temps = append(temps, "CREATE TEMPORARY FUNCTION "+ctxText(df.GetFunctionName())+
-					ctxText(df.SqlParameterDeclarationList())+" ON COMMIT DROP FUNCTION AS "+ctxText(df.GetFunctionBody()))
+				temps = append(temps, "CREATE TEMPORARY FUNCTION "+functions.CtxText(df.GetFunctionName())+
+					functions.CtxText(df.SqlParameterDeclarationList())+" ON COMMIT DROP FUNCTION AS "+functions.CtxText(df.GetFunctionBody()))
 			}
 		}
-		b.AddStoredQuery(functions.NormalizeIdentifier(sq.GetQueryName().GetText()), ctxText(sq.GetStoredQuery()), temps)
+		b.AddStoredQuery(functions.NormalizeIdentifier(sq.GetQueryName().GetText()), functions.CtxText(sq.GetStoredQuery()), temps)
 	}
 }
 
 // registerTemplateIndexes registers the template's indexes.
-func registerTemplateIndexes(s *antlrgen.CreateSchemaTemplateStatementContext, b *metadata.Builder) error {
+func registerTemplateIndexes(s *antlrgen.CreateSchemaTemplateStatementContext, b *metadata.Builder, h Hooks) error {
 	for _, clause := range s.AllTemplateClause() {
 		idxDef := clause.IndexDefinition()
 		if idxDef == nil {
 			continue
 		}
-		if err := parseIndexDefinition(idxDef, b); err != nil {
+		if err := parseIndexDefinition(idxDef, b, h); err != nil {
 			// Propagate a specific *api.Error (e.g. 0A000 for an unsupported INCLUDE /
 			// covering index) as its OWN SQLSTATE instead of masking it under 42F59. Java
 			// does not wrap in-template index errors either. A non-structured error wraps.
@@ -185,7 +194,7 @@ func registerTemplateIndexes(s *antlrgen.CreateSchemaTemplateStatementContext, b
 
 // registerView is Java's DdlVisitor.getViewMetadata: the query text as
 // written, no prepared parameters, compiled against the template so far.
-func registerView(vd antlrgen.IViewDefinitionContext, b *metadata.Builder) error {
+func registerView(vd antlrgen.IViewDefinitionContext, b *metadata.Builder, h Hooks) error {
 	name := functions.FullIdToName(vd.GetViewName())
 	q := vd.GetViewQuery()
 	if containsPreparedParameter(q) {
@@ -197,18 +206,18 @@ func registerView(vd antlrgen.IViewDefinitionContext, b *metadata.Builder) error
 		return err
 	}
 	if md := tmpl.Underlying(); md != nil {
-		parsed, err := parseQueryWithFunctions(definition, metaDataFunctions(md))
+		parsed, err := h.ParseQuery(definition, md)
 		if err != nil {
 			return err
 		}
 		// A sliding-window QUALIFY is kept by the vector index over the view
 		// (its RowNumberWindowPredicate), not evaluated; the rest compiles.
 		if _, rest, ok := slidingWindowQualify(parsed, definition); ok {
-			if parsed, err = parseQueryWithFunctions(rest, metaDataFunctions(md)); err != nil {
+			if parsed, err = h.ParseQuery(rest, md); err != nil {
 				return err
 			}
 		}
-		if _, err := NewPlanVisitorWithTemplate(md, b.Name()).VisitQuery(parsed); err != nil {
+		if _, _, err := h.PlanQuery(parsed, md, b.Name()); err != nil {
 			return err
 		}
 	}
@@ -219,11 +228,11 @@ func registerView(vd antlrgen.IViewDefinitionContext, b *metadata.Builder) error
 // table-valued function is stored as a RawSqlFunction, `CREATE ` plus the text
 // as written, after its body compiles against the template so far; a macro
 // (a RETURN or AS expression body) as its serialized body Value.
-func registerFunction(fd antlrgen.ISqlInvokedFunctionContext, b *metadata.Builder) error {
+func registerFunction(fd antlrgen.ISqlInvokedFunctionContext, b *metadata.Builder, h Hooks) error {
 	if containsPreparedParameter(fd) {
 		return api.NewError(api.ErrCodeSyntaxError, "found prepared parameter(s) in SQL statement")
 	}
-	if err := checkRoutineCharacteristics(fd.FunctionSpecification()); err != nil {
+	if err := CheckRoutineCharacteristics(fd.FunctionSpecification()); err != nil {
 		return err
 	}
 	tmpl, err := b.Build()
@@ -232,7 +241,7 @@ func registerFunction(fd antlrgen.ISqlInvokedFunctionContext, b *metadata.Builde
 	}
 	md := tmpl.Underlying()
 	if body, isMacro := fd.RoutineBody().(*antlrgen.UserDefinedMacroFunctionStatementBodyContext); isMacro {
-		macro, err := buildMacroFunction(fd.FunctionSpecification(), body, md, b.AuxiliaryStructDescriptor)
+		macro, err := h.BuildMacroFunction(fd.FunctionSpecification(), body, md, b.AuxiliaryStructDescriptor)
 		if err != nil {
 			return err
 		}
@@ -245,23 +254,18 @@ func registerFunction(fd antlrgen.ISqlInvokedFunctionContext, b *metadata.Builde
 	if fd.FunctionSpecification().ReturnsClause() != nil {
 		return api.NewError(api.ErrCodeUnsupportedOperation, "unsupported explicit return type for SQL table function")
 	}
-	fn, err := sqlFunctionOf(fd.FunctionSpecification(), fd.RoutineBody())
+	name, err := h.CompileSQLFunction(fd.FunctionSpecification(), fd.RoutineBody(), md, b.Name())
 	if err != nil {
 		return err
 	}
-	if md != nil {
-		if err := compileSQLFunction(fn, md, b.Name()); err != nil {
-			return err
-		}
-	}
-	name, definition := fn.name, "CREATE "+ctxText(fd)
+	definition := "CREATE " + functions.CtxText(fd)
 	return b.AddFunction(name, &metadatapb.PUserDefinedFunction{SpecificFunction: &metadatapb.PUserDefinedFunction_SqlFunction{
 		SqlFunction: &metadatapb.PRawSqlFunction{Name: &name, Definition: &definition},
 	}})
 }
 
-// checkRoutineCharacteristics is visitSqlInvokedFunction's validations.
-func checkRoutineCharacteristics(spec antlrgen.IFunctionSpecificationContext) error {
+// CheckRoutineCharacteristics is visitSqlInvokedFunction's validations.
+func CheckRoutineCharacteristics(spec antlrgen.IFunctionSpecificationContext) error {
 	props := spec.RoutineCharacteristics()
 	if nc := props.NullCallClause(); nc != nil && nc.RETURNS() != nil {
 		return api.NewError(api.ErrCodeUnsupportedOperation, "only CALLED ON NULL INPUT clause is supported")
@@ -273,25 +277,6 @@ func checkRoutineCharacteristics(spec antlrgen.IFunctionSpecificationContext) er
 		return api.NewError(api.ErrCodeUnsupportedOperation, "only sql-language functions are supported")
 	}
 	return nil
-}
-
-// compileSQLFunction plans the body with every parameter bound to a NULL of
-// its declared type, as Java compiles it against a typed parameter row.
-func compileSQLFunction(fn *sqlFunction, md *recordlayer.RecordMetaData, templateName string) error {
-	cols := make([]string, len(fn.params))
-	for i, p := range fn.params {
-		cols[i] = p.column("NULL", true)
-	}
-	sql := "SELECT * FROM (" + fn.body + ") AS F"
-	if len(cols) > 0 {
-		sql = "SELECT F.* FROM (SELECT " + strings.Join(cols, ", ") + ") AS P, (" + fn.body + ") AS F"
-	}
-	q, err := parseQueryWithFunctions(sql, metaDataFunctions(md))
-	if err != nil {
-		return err
-	}
-	_, err = NewPlanVisitorWithTemplate(md, templateName).VisitQuery(q)
-	return err
 }
 
 func containsPreparedParameter(n antlr.Tree) bool {

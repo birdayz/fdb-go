@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"fdb.dev/internal/relational/catalog"
+	"fdb.dev/internal/relational/ddl/compiler"
 	"fdb.dev/internal/relational/functions"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/relapi"
@@ -22,7 +23,8 @@ import (
 
 // DDL execution: CREATE / DROP DATABASE / SCHEMA / SCHEMA TEMPLATE.
 // Template (incl. view/function), table/column, and index DDL builders
-// live in ddl_template.go, ddl_table.go, and ddl_index.go.
+// live in internal/relational/ddl/compiler; ddl_compiler.go wires them to
+// this package's query planner.
 //
 // Every DDL statement resolves to an api.ConstantAction obtained
 // from c.sess.Factory and executed in its own auto-commit
@@ -76,16 +78,6 @@ func databasePathOf(text string) string {
 	return functions.NormalizeIdentifier(text)
 }
 
-// templateNameOf is a schema template's name as Java reads it: the uid
-// normalized as an identifier, at every statement that names a template
-// (DdlVisitor.visitUid at :495 CREATE SCHEMA TEMPLATE, :573 CREATE SCHEMA …
-// WITH TEMPLATE, :607 DROP SCHEMA TEMPLATE). An unquoted name folds to upper
-// case and a quoted one keeps its case without its quotes, so `create schema
-// template t1` stores the row and the records file Java's DDL writes (T1).
-func templateNameOf(text string) string {
-	return functions.NormalizeIdentifier(text)
-}
-
 func (c *EmbeddedConnection) execCreateDatabase(ctx context.Context, s *antlrgen.CreateDatabaseStatementContext) (int64, error) {
 	dbPath := databasePathOf(s.Path().GetText())
 	if err := validateDatabasePath(dbPath); err != nil {
@@ -123,7 +115,7 @@ func (c *EmbeddedConnection) execCreateSchema(ctx context.Context, s *antlrgen.C
 	if err := c.checkDDLDatabaseScope("CREATE SCHEMA", dbPath); err != nil {
 		return 0, err
 	}
-	templateID := templateNameOf(s.SchemaTemplateId().GetText())
+	templateID := compiler.TemplateNameOf(s.SchemaTemplateId().GetText())
 	action := c.sess.Factory.CreateSchema(dbPath, schemaName, templateID, *api.NoOptions())
 	return 0, c.runDDL(ctx, action)
 }
@@ -169,7 +161,7 @@ func (c *EmbeddedConnection) execDropSchemaTemplate(ctx context.Context, s *antl
 	if err := c.checkSchemaTemplateDDLAllowed("DROP SCHEMA TEMPLATE"); err != nil {
 		return 0, err
 	}
-	templateID := templateNameOf(s.Uid().GetText())
+	templateID := compiler.TemplateNameOf(s.Uid().GetText())
 	throwIfNotExist := s.IfExists() == nil
 	action := c.sess.Factory.DropSchemaTemplate(templateID, throwIfNotExist, *api.NoOptions())
 	return 0, c.runDDL(ctx, action)

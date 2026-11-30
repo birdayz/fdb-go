@@ -543,7 +543,7 @@ func selectOutputSlots(simpleTable *antlrgen.SimpleTableContext, expandStar star
 				qualifier, star = functions.NormalizeIdentifier(e.Uid().GetText()), true
 			}
 		case *antlrgen.SelectExpressionElementContext:
-			slot.alias = selectOutputAlias(e)
+			slot.alias = functions.SelectOutputAlias(e)
 			name, err := columnNameFromExpr(e.Expression(), "SELECT expression")
 			if err != nil {
 				name = canonicalTextOf(e.Expression())

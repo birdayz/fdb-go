@@ -5,7 +5,7 @@
 // Copyright 2021-2025 Apple Inc. and the FoundationDB project authors
 // Licensed under the Apache License, Version 2.0; translated to Go and modified.
 
-package embedded
+package compiler
 
 import (
 	"fmt"
@@ -24,18 +24,17 @@ import (
 	"fdb.dev/internal/unicode15"
 	"fdb.dev/pkg/recordlayer"
 	"fdb.dev/pkg/recordlayer/metadatapb"
-	"github.com/antlr4-go/antlr/v4"
 )
 
 // parseIndexDefinition handles a single CREATE INDEX clause within a schema template.
-func parseIndexDefinition(idxDef antlrgen.IIndexDefinitionContext, b *metadata.Builder) error {
+func parseIndexDefinition(idxDef antlrgen.IIndexDefinitionContext, b *metadata.Builder, h Hooks) error {
 	switch def := idxDef.(type) {
 	case *antlrgen.IndexOnSourceDefinitionContext:
-		return parseOnSourceIndexDefinition(def, b)
+		return parseOnSourceIndexDefinition(def, b, h)
 	case *antlrgen.IndexAsSelectDefinitionContext:
-		return parseAsSelectIndexDefinition(def, b)
+		return parseAsSelectIndexDefinition(def, b, h)
 	case *antlrgen.VectorIndexDefinitionContext:
-		return parseVectorIndexDefinition(def, b)
+		return parseVectorIndexDefinition(def, b, h)
 	case *antlrgen.TextIndexDefinitionContext:
 		return parseTextIndexDefinition(def, b)
 	default:
@@ -78,7 +77,7 @@ func rejectIndexOrderClause(specs []antlrgen.IIndexColumnSpecContext, kind, inde
 // (vector) column, the PARTITION BY columns form the HNSW partition prefix,
 // INCLUDE is unsupported, and the dimension count is derived from the
 // indexed column's VECTOR type (in metadata.Builder.AddVectorIndex).
-func parseVectorIndexDefinition(def *antlrgen.VectorIndexDefinitionContext, b *metadata.Builder) error {
+func parseVectorIndexDefinition(def *antlrgen.VectorIndexDefinitionContext, b *metadata.Builder, h Hooks) error {
 	indexName := functions.NormalizeIdentifier(def.GetIndexName().GetText())
 	// Match the sibling IndexOnSourceDefinition path, which registers and
 	// looks up the table by the raw (unnormalized) source text.
@@ -127,7 +126,7 @@ func parseVectorIndexDefinition(def *antlrgen.VectorIndexDefinitionContext, b *m
 
 	var predicate *metadatapb.Predicate
 	if !b.HasTable(tableName) {
-		table, mapping, window, err := plainProjectionView(b, tableName)
+		table, mapping, window, err := plainProjectionView(b, tableName, h)
 		if err != nil {
 			return err
 		}
@@ -151,7 +150,7 @@ func parseVectorIndexDefinition(def *antlrgen.VectorIndexDefinitionContext, b *m
 // plainProjectionView maps a view that plainly projects columns of one table
 // (no filter, no computation) to that table and its view-to-column names; a
 // vector index over it indexes the same records. Any other view is refused.
-func plainProjectionView(b *metadata.Builder, name string) (string, map[string]string, *metadatapb.Predicate, error) {
+func plainProjectionView(b *metadata.Builder, name string, h Hooks) (string, map[string]string, *metadatapb.Predicate, error) {
 	tmpl, err := b.Build()
 	if err != nil {
 		return "", nil, nil, err
@@ -160,7 +159,7 @@ func plainProjectionView(b *metadata.Builder, name string) (string, map[string]s
 	if md == nil {
 		return "", nil, nil, nil
 	}
-	view := findView(md, name)
+	view := metadata.FindView(md, name)
 	if view == nil {
 		return "", nil, nil, nil
 	}
@@ -174,7 +173,7 @@ func plainProjectionView(b *metadata.Builder, name string) (string, map[string]s
 			return "", nil, nil, err
 		}
 	}
-	op, err := NewPlanVisitorWithTemplate(md, b.Name()).VisitQuery(q)
+	op, _, err := h.PlanQuery(q, md, b.Name())
 	if err != nil {
 		return "", nil, nil, err
 	}
@@ -196,7 +195,8 @@ func plainProjectionView(b *metadata.Builder, name string) (string, map[string]s
 		if i < len(proj.Aliases) && proj.Aliases[i] != "" {
 			out = proj.Aliases[i]
 		}
-		mapping[unicode15.ToUpperString(out)] = parseColRef(unicode15.ToUpperString(col)).bare()
+		_, bare := functions.SplitColRef(unicode15.ToUpperString(col))
+		mapping[unicode15.ToUpperString(out)] = bare
 	}
 	return scan.Table, mapping, window, nil
 }
@@ -348,7 +348,7 @@ func vectorMetricName(m antlrgen.IHnswMetricContext) (string, error) {
 // (internal/relational/query/ddl) — value and aggregate forms alike; the
 // value/aggregate split is the generator's (RFC-202 D1, the internal branch
 // at MaterializedViewIndexGenerator.java:187).
-func parseAsSelectIndexDefinition(def *antlrgen.IndexAsSelectDefinitionContext, b *metadata.Builder) error {
+func parseAsSelectIndexDefinition(def *antlrgen.IndexAsSelectDefinitionContext, b *metadata.Builder, h Hooks) error {
 	indexName := functions.NormalizeIdentifier(def.GetIndexName().GetText())
 	qt := def.QueryTerm()
 	if qt == nil {
@@ -390,7 +390,7 @@ func parseAsSelectIndexDefinition(def *antlrgen.IndexAsSelectDefinitionContext, 
 	// it is subject to the identical correct-or-loud boundary; without this the
 	// generator would build a bare aggregate index from a windowed declaration
 	// and persist it.
-	if err := rejectWindowedAggregate(qt); err != nil {
+	if err := expr.RejectWindowedAggregate(qt); err != nil {
 		return fmt.Errorf("index %q: %w", indexName, err)
 	}
 	// The query resolves against the template being created, so a table it
@@ -398,10 +398,9 @@ func parseAsSelectIndexDefinition(def *antlrgen.IndexAsSelectDefinitionContext, 
 	// it against the catalog it is building (measured in
 	// conformance/ws_f_table_qualifier_conformance_test.go: `FROM <tmpl>.w`
 	// is accepted, `FROM S.w` refused).
-	visitor := NewPlanVisitorWithTemplate(md, b.Name())
-	op, err := visitor.VisitQueryTerm(qt)
+	op, resolvedTemplate, err := h.PlanQueryTerm(qt, md, b.Name())
 	if err == nil {
-		err = rejectArrayAggOrderBy(qt)
+		err = expr.RejectArrayAggOrderBy(qt)
 	}
 	if err != nil {
 		return fmt.Errorf("index %q: %w", indexName, err)
@@ -415,7 +414,7 @@ func parseAsSelectIndexDefinition(def *antlrgen.IndexAsSelectDefinitionContext, 
 	// cascades_generator.go) — column validation there is the source of
 	// UNDEFINED_COLUMN for `AS SELECT nonexistent_col` (Java pin:
 	// IndexTest.java:702-708). RFC-202 D4.
-	if err := runFromResolutionPostPasses(op, visitor.templateName, md, md); err != nil {
+	if err := h.RunFromResolutionPostPasses(op, resolvedTemplate, md, md); err != nil {
 		return fmt.Errorf("index %q: %w", indexName, err)
 	}
 
@@ -425,87 +424,4 @@ func parseAsSelectIndexDefinition(def *antlrgen.IndexAsSelectDefinitionContext, 
 	}
 	b.AddGeneratedIndex(gi.TableName, indexName, gi.Root, gi.IndexType, unique, gi.Options, gi.Predicate)
 	return nil
-}
-
-// rejectWindowedAggregate is the front-end pre-pass every surface that lowers a
-// parse tree into a logical plan must run. It exists as one function rather
-// than as an `if` repeated per call site because the OVER clause is destroyed
-// by lowering: a surface that forgets the check cannot recover the distinction
-// later, it can only produce a silently wrong plan. Index DDL is exactly that
-// case — `CREATE INDEX i AS SELECT SUM(v) OVER (PARTITION BY g) FROM t` used to
-// drop the OVER and PERSIST a global SUM index whose semantics are unrelated to
-// the declaration.
-func rejectWindowedAggregate(node antlr.Tree) error {
-	if err := validateArrayAggCalls(node); err != nil {
-		return err
-	}
-	if windowedAggregateInTree(node) {
-		return api.NewError(api.ErrCodeUnsupportedQuery,
-			"windowed aggregate (aggregate function with an OVER clause) is not supported")
-	}
-	return nil
-}
-
-// validateArrayAggCalls applies Java's visitAggregateWindowedFunction checks
-// that precede argument resolution: aggregator, OVER, LIMIT.
-func validateArrayAggCalls(node antlr.Tree) error {
-	if node == nil {
-		return nil
-	}
-	if awf, ok := node.(*antlrgen.AggregateWindowedFunctionContext); ok && awf.ARRAY_AGG() != nil {
-		if awf.DISTINCT() != nil {
-			return api.NewError(api.ErrCodeUnsupportedQuery, "aggregator DISTINCT is not supported")
-		}
-		if awf.OverClause() != nil {
-			return api.NewError(api.ErrCodeUnsupportedQuery, "an OVER clause is not supported for ARRAY_AGG()")
-		}
-		if _, _, err := expr.ArrayAggOptions(awf); err != nil {
-			return err
-		}
-	}
-	for i := 0; i < node.GetChildCount(); i++ {
-		if err := validateArrayAggCalls(node.GetChild(i)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// rejectArrayAggOrderBy runs after the logical build, because Java resolves
-// the arguments before refusing an in-call ORDER BY.
-func rejectArrayAggOrderBy(node antlr.Tree) error {
-	if node == nil {
-		return nil
-	}
-	if awf, ok := node.(*antlrgen.AggregateWindowedFunctionContext); ok && awf.ARRAY_AGG() != nil && awf.OrderByClause() != nil {
-		return api.NewError(api.ErrCodeUnsupportedQuery, "an ORDER BY clause is not supported for ARRAY_AGG()")
-	}
-	for i := 0; i < node.GetChildCount(); i++ {
-		if err := rejectArrayAggOrderBy(node.GetChild(i)); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// windowedAggregateInTree reports whether the parse tree contains an aggregate
-// function with an OVER clause (a windowed aggregate, e.g. `SUM(v) OVER (PARTITION
-// BY g)`). General window functions are unsupported (Java has no general window
-// operator either — only the vector ROW_NUMBER QUALIFY case works). Without this
-// check the aggregate planner silently DROPS the OVER clause and computes a bare
-// aggregate, returning WRONG results (a single SUM instead of per-partition
-// window values), so the query is rejected up front.
-func windowedAggregateInTree(node antlr.Tree) bool {
-	if node == nil {
-		return false
-	}
-	if awf, ok := node.(*antlrgen.AggregateWindowedFunctionContext); ok && awf.OverClause() != nil {
-		return true
-	}
-	for i := 0; i < node.GetChildCount(); i++ {
-		if windowedAggregateInTree(node.GetChild(i)) {
-			return true
-		}
-	}
-	return false
 }

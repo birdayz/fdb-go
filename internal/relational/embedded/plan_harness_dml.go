@@ -10,6 +10,7 @@ import (
 	"fdb.dev/internal/relational/parser"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query"
+	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/logical"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/internal/unicode15"
@@ -133,10 +134,10 @@ func planPhysicalDMLWithMetadata(
 	// Mirror planDML's parse-tree guard. OVER is lost during aggregate lowering,
 	// so the metadata-only harness must reject it before building the logical
 	// plan just like production does.
-	if err := rejectWindowedAggregate(dml); err != nil {
+	if err := expr.RejectWindowedAggregate(dml); err != nil {
 		return nil, err
 	}
-	if err := rejectArrayAggOrderBy(dml); err != nil {
+	if err := expr.RejectArrayAggOrderBy(dml); err != nil {
 		return nil, err
 	}
 

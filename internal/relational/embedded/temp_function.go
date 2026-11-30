@@ -10,6 +10,7 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	"fdb.dev/internal/relational/ddl/compiler"
 	"fdb.dev/internal/relational/functions"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/relapi"
@@ -30,7 +31,7 @@ func (c *EmbeddedConnection) execCreateTempFunction(ctx context.Context, ct *ant
 	}
 	tf := ct.TempSqlInvokedFunction()
 	spec := tf.FunctionSpecification()
-	if err := checkRoutineCharacteristics(spec); err != nil {
+	if err := compiler.CheckRoutineCharacteristics(spec); err != nil {
 		return 0, err
 	}
 	name := functions.FullIdToName(spec.GetSchemaQualifiedRoutineName())
@@ -62,7 +63,7 @@ func (c *EmbeddedConnection) execCreateTempFunction(ctx context.Context, ct *ant
 		if err := compileSQLFunction(fn, md, (&cascadesGenerator{c: c}).sessionTemplate()); err != nil {
 			return 0, err
 		}
-		definition := ctxText(ct)
+		definition := functions.CtxText(ct)
 		stored = &metadatapb.PUserDefinedFunction{SpecificFunction: &metadatapb.PUserDefinedFunction_SqlFunction{
 			SqlFunction: &metadatapb.PRawSqlFunction{Name: &name, Definition: &definition},
 		}}

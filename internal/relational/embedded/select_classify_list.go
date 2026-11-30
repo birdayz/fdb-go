@@ -83,13 +83,13 @@ func (st *selectClassifier) classifySlot(slot selectOutputSlot, selectIdx int) e
 func (st *selectClassifier) classifySelectExpression(e *antlrgen.SelectExpressionElementContext, selectOrdinal int) error {
 	if checkCountStar(e) && len(st.slots) == 1 {
 		st.countStar = true
-		st.countStarAlias = selectOutputAlias(e)
+		st.countStarAlias = functions.SelectOutputAlias(e)
 	} else if fn, argCol, argExpr, alias, isDistinct, argQual, argBare, argQualifier, argSegs, isAgg := extractAggFunc(e); isAgg {
 		if containsNestedAggregateInSelectElement(e, argExpr) {
 			return api.NewError(api.ErrCodeUnsupportedOperation,
 				"unsupported nested aggregate(s)")
 		}
-		ac := aggSelectCol{outName: alias, outputAliased: selectOutputAlias(e) != "", selectOrdinal: selectOrdinal, aggFunc: fn, aggArg: argCol, aggExpr: argExpr, aggDistinct: isDistinct, aggArgQualified: argQual, aggArgBare: argBare, aggArgQualifier: argQualifier, aggArgSegs: argSegs, visible: true}
+		ac := aggSelectCol{outName: alias, outputAliased: functions.SelectOutputAlias(e) != "", selectOrdinal: selectOrdinal, aggFunc: fn, aggArg: argCol, aggExpr: argExpr, aggDistinct: isDistinct, aggArgQualified: argQual, aggArgBare: argBare, aggArgQualifier: argQualifier, aggArgSegs: argSegs, visible: true}
 		if fn == "ARRAY_AGG" {
 			ac.aggIgnoreNulls, ac.aggLimit, ac.aggOrderBy = selectElementArrayAggOptions(e)
 		}
@@ -109,7 +109,7 @@ func (st *selectClassifier) classifySelectExpression(e *antlrgen.SelectExpressio
 			// name" via this empty-string convention. The
 			// JDBC name layer (jdbcColumnName) emits "_N"
 			// for anonymous-computed slots.
-			alias = selectOutputAlias(e)
+			alias = functions.SelectOutputAlias(e)
 			if alias != "" {
 				colName = alias
 			} else {

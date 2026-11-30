@@ -178,7 +178,7 @@ func extractAggFunc(e *antlrgen.SelectExpressionElementContext) (funcName, argCo
 	// SELECT-list-only overlay: an explicit `AS alias` on the SELECT element
 	// wins over the reconstructed default ("SUM(v)") as the output column
 	// name.
-	if alias := selectOutputAlias(e); alias != "" {
+	if alias := functions.SelectOutputAlias(e); alias != "" {
 		outName = alias
 	}
 	return fn, arg, aExpr, outName, isDistinct, argQual, argBare, argQualifier, argSegs, true

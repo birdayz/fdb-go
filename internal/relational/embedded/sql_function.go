@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"fdb.dev/internal/relational/functions"
+	"fdb.dev/internal/relational/metadata"
 	"fdb.dev/internal/relational/parser"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/expr"
@@ -64,7 +65,7 @@ func sqlFunctionOf(spec antlrgen.IFunctionSpecificationContext, routine antlrgen
 	if !ok {
 		return nil, api.NewErrorf(api.ErrCodeUnsupportedOperation, "function %s: only query bodies are supported", fn.name)
 	}
-	fn.body = ctxText(body.QueryTerm())
+	fn.body = functions.CtxText(body.QueryTerm())
 	seen := map[string]bool{}
 	if decls := spec.SqlParameterDeclarationList().SqlParameterDeclarations(); decls != nil {
 		for _, d := range decls.AllSqlParameterDeclaration() {
@@ -73,8 +74,8 @@ func sqlFunctionOf(spec antlrgen.IFunctionSpecificationContext, routine antlrgen
 			}
 			p := sqlFunctionParam{
 				name: functions.NormalizeIdentifier(d.GetSqlParameterName().GetText()),
-				uid:  ctxText(d.GetSqlParameterName()),
-				typ:  ctxText(d.GetParameterType()),
+				uid:  functions.CtxText(d.GetSqlParameterName()),
+				typ:  functions.CtxText(d.GetParameterType()),
 			}
 			p.structTyped = d.GetParameterType().TYPE() != nil
 			if seen[p.name] {
@@ -82,7 +83,7 @@ func sqlFunctionOf(spec antlrgen.IFunctionSpecificationContext, routine antlrgen
 			}
 			seen[p.name] = true
 			if d.GetParameterDefault() != nil {
-				p.def, p.hasDefault = ctxText(d.GetParameterDefault()), true
+				p.def, p.hasDefault = functions.CtxText(d.GetParameterDefault()), true
 				p.defIsNull = expr.IsBareNullLiteral(d.GetParameterDefault())
 			}
 			fn.params = append(fn.params, p)
@@ -113,7 +114,7 @@ func (c sqlFunctionCatalog) function(name string) (*sqlFunction, error) {
 // shadowsFunction reports a table or view of that name, which a bare FROM
 // name reads before a function (LogicalOperator.generateAccess).
 func (c sqlFunctionCatalog) shadowsFunction(name string) bool {
-	return c.md != nil && (c.md.GetRecordType(name) != nil || findView(c.md, name) != nil)
+	return c.md != nil && (c.md.GetRecordType(name) != nil || metadata.FindView(c.md, name) != nil)
 }
 
 // maxFunctionExpansionDepth bounds nested and (refused) recursive calls.
@@ -142,9 +143,9 @@ func expandSQLFunctions(sql string, tree antlr.Tree, catalog sqlFunctionCatalog)
 			if fn == nil {
 				continue
 			}
-			alias := ctxText(tf.TableFunctionName())
+			alias := functions.CtxText(tf.TableFunctionName())
 			if call.GetAlias() != nil {
-				alias = ctxText(call.GetAlias())
+				alias = functions.CtxText(call.GetAlias())
 			}
 			text, err := fn.invocation(tf, alias, len(edits)+1+depth*1000)
 			if err != nil {
@@ -165,9 +166,9 @@ func expandSQLFunctions(sql string, tree antlr.Tree, catalog sqlFunctionCatalog)
 			if fn == nil {
 				continue
 			}
-			alias := ctxText(item.TableName())
+			alias := functions.CtxText(item.TableName())
 			if item.GetAlias() != nil {
-				alias = ctxText(item.GetAlias())
+				alias = functions.CtxText(item.GetAlias())
 			}
 			text, err := fn.invocation(nil, alias, len(edits)+1+depth*1000)
 			if err != nil {
@@ -287,7 +288,7 @@ func (fn *sqlFunction) invocation(tf *antlrgen.TableFunctionContext, alias strin
 				if fn.param(key) == nil {
 					return "", notFound
 				}
-				argText[key] = ctxText(na.GetValue())
+				argText[key] = functions.CtxText(na.GetValue())
 				argNull[key] = expr.IsBareNullLiteral(na.GetValue())
 				order = append(order, key)
 			}
@@ -297,7 +298,7 @@ func (fn *sqlFunction) invocation(tf *antlrgen.TableFunctionContext, alias strin
 				return "", notFound
 			}
 			for i, a := range positional {
-				argText[fn.params[i].name] = ctxText(a)
+				argText[fn.params[i].name] = functions.CtxText(a)
 				argNull[fn.params[i].name] = expr.IsBareNullLiteral(a)
 				order = append(order, fn.params[i].name)
 			}
@@ -343,6 +344,25 @@ func (p *sqlFunctionParam) column(arg string, isNull bool) string {
 		arg = typed
 	}
 	return `"` + expr.SQLFunctionArgument + `"(` + arg + ", " + typed + ") AS " + p.uid
+}
+
+// compileSQLFunction plans the body with every parameter bound to a NULL of
+// its declared type, as Java compiles it against a typed parameter row.
+func compileSQLFunction(fn *sqlFunction, md *recordlayer.RecordMetaData, templateName string) error {
+	cols := make([]string, len(fn.params))
+	for i, p := range fn.params {
+		cols[i] = p.column("NULL", true)
+	}
+	sql := "SELECT * FROM (" + fn.body + ") AS F"
+	if len(cols) > 0 {
+		sql = "SELECT F.* FROM (SELECT " + strings.Join(cols, ", ") + ") AS P, (" + fn.body + ") AS F"
+	}
+	q, err := parseQueryWithFunctions(sql, metaDataFunctions(md))
+	if err != nil {
+		return err
+	}
+	_, err = NewPlanVisitorWithTemplate(md, templateName).VisitQuery(q)
+	return err
 }
 
 // parseQueryWithFunctions parses a query, expanding its SQL function calls.

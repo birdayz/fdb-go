@@ -5,13 +5,11 @@
 // Copyright 2021-2025 Apple Inc. and the FoundationDB project authors
 // Licensed under the Apache License, Version 2.0; translated to Go and modified.
 
-package embedded
+package compiler
 
 import (
 	"fmt"
 	"strings"
-
-	"github.com/antlr4-go/antlr/v4"
 
 	"google.golang.org/protobuf/reflect/protoreflect"
 
@@ -88,7 +86,7 @@ func parseOnSourceColSpec(spec antlrgen.IIndexColumnSpecContext) (onSourceIndexe
 // Mirrors DdlVisitor.visitIndexOnSourceDefinition (DdlVisitor.java:223-257):
 // build the metadata registered so far, parse key and INCLUDE columns, and
 // run the OnSourceIndexGenerator port below.
-func parseOnSourceIndexDefinition(def *antlrgen.IndexOnSourceDefinitionContext, b *metadata.Builder) error {
+func parseOnSourceIndexDefinition(def *antlrgen.IndexOnSourceDefinitionContext, b *metadata.Builder, h Hooks) error {
 	decl, err := parseOnSourceIndexDecl(def)
 	if err != nil {
 		return err
@@ -108,8 +106,8 @@ func parseOnSourceIndexDefinition(def *antlrgen.IndexOnSourceDefinitionContext, 
 	}
 	rt := lookupOnSourceRecordType(def, md, decl.tableName)
 	if rt == nil || rt.Descriptor == nil {
-		if view := findView(md, decl.tableName); view != nil {
-			return onViewIndexDefinition(def, decl.indexName, decl.unique, decl.useLegacyExtremum, decl.keyCols, decl.valueCols, view, md, b)
+		if view := metadata.FindView(md, decl.tableName); view != nil {
+			return onViewIndexDefinition(def, decl.indexName, decl.unique, decl.useLegacyExtremum, decl.keyCols, decl.valueCols, view, md, b, h)
 		}
 		return api.NewErrorf(api.ErrCodeInvalidSchemaTemplate,
 			"index %q references unknown table %q", decl.indexName, decl.tableName)
@@ -362,15 +360,6 @@ func resolveOnSourceColumn(
 	return fv, nil
 }
 
-func findView(md *recordlayer.RecordMetaData, name string) *metadatapb.PView {
-	for _, v := range md.Views() {
-		if unicode15.EqualFold(v.GetName(), name) {
-			return v
-		}
-	}
-	return nil
-}
-
 // onViewIndexDefinition is OnSourceIndexGenerator over a view source: the
 // view's own select with its projection replaced by the key and INCLUDE
 // columns, sorted by the keys, planned and generated as the AS-SELECT form is.
@@ -378,7 +367,7 @@ func findView(md *recordlayer.RecordMetaData, name string) *metadatapb.PView {
 // select cannot be re-projected that way (a star, a set operation) is read
 // as `SELECT cols FROM view ORDER BY keys` instead.
 func onViewIndexDefinition(def *antlrgen.IndexOnSourceDefinitionContext, indexName string, unique, legacyExtremum bool,
-	keyCols []onSourceIndexedColumn, valueCols []string, view *metadatapb.PView, md *recordlayer.RecordMetaData, b *metadata.Builder,
+	keyCols []onSourceIndexedColumn, valueCols []string, view *metadatapb.PView, md *recordlayer.RecordMetaData, b *metadata.Builder, h Hooks,
 ) error {
 	specs := def.IndexColumnList().AllIndexColumnSpec()
 	items := make([]string, 0, len(specs)+len(valueCols))
@@ -386,9 +375,9 @@ func onViewIndexDefinition(def *antlrgen.IndexOnSourceDefinitionContext, indexNa
 	order := make([]string, 0, len(specs))
 	for _, spec := range specs {
 		sc := spec.(*antlrgen.IndexColumnSpecContext)
-		items = append(items, ctxText(sc.GetColumnName()))
+		items = append(items, functions.CtxText(sc.GetColumnName()))
 		names = append(names, functions.NormalizeIdentifier(sc.GetColumnName().GetText()))
-		order = append(order, ctxText(sc))
+		order = append(order, functions.CtxText(sc))
 	}
 	if inc, ok := def.IncludeClause().(*antlrgen.IncludeClauseContext); ok && inc.UidList() != nil {
 		keySet := map[string]bool{}
@@ -397,26 +386,25 @@ func onViewIndexDefinition(def *antlrgen.IndexOnSourceDefinitionContext, indexNa
 		}
 		for _, uid := range inc.UidList().AllUid() {
 			if name := functions.NormalizeIdentifier(uid.GetText()); !keySet[name] {
-				items = append(items, ctxText(uid))
+				items = append(items, functions.CtxText(uid))
 				names = append(names, name)
 			}
 		}
 	}
 	sql, ok := reprojectView(view.GetDefinition(), names)
 	if !ok {
-		sql = "SELECT " + strings.Join(items, ", ") + " FROM " + ctxText(def.GetSource())
+		sql = "SELECT " + strings.Join(items, ", ") + " FROM " + functions.CtxText(def.GetSource())
 	}
 	sql += " ORDER BY " + strings.Join(order, ", ")
 	q, err := parser.ParseView(sql)
 	if err != nil {
 		return err
 	}
-	visitor := NewPlanVisitorWithTemplate(md, b.Name())
-	op, err := visitor.VisitQuery(q)
+	op, resolvedTemplate, err := h.PlanQuery(q, md, b.Name())
 	if err != nil {
 		return fmt.Errorf("index %q: %w", indexName, err)
 	}
-	if err := runFromResolutionPostPasses(op, visitor.templateName, md, md); err != nil {
+	if err := h.RunFromResolutionPostPasses(op, resolvedTemplate, md, md); err != nil {
 		return fmt.Errorf("index %q: %w", indexName, err)
 	}
 	gi, err := queryddl.Generate(op, md, queryddl.Options{UseLegacyExtremumEver: legacyExtremum})
@@ -425,10 +413,6 @@ func onViewIndexDefinition(def *antlrgen.IndexOnSourceDefinitionContext, indexNa
 	}
 	b.AddGeneratedIndex(gi.TableName, indexName, gi.Root, gi.IndexType, unique, gi.Options, gi.Predicate)
 	return nil
-}
-
-func ctxText(t antlr.ParserRuleContext) string {
-	return t.GetStart().GetInputStream().GetText(t.GetStart().GetStart(), t.GetStop().GetStop())
 }
 
 // reprojectView rewrites a view's `SELECT items rest` to select, in order, the
@@ -452,7 +436,7 @@ func reprojectView(definition string, names []string) (string, bool) {
 		if !ok {
 			return "", false
 		}
-		name := selectOutputAlias(e)
+		name := functions.SelectOutputAlias(e)
 		if name == "" {
 			if p, ok := e.Expression().(*antlrgen.PredicatedExpressionContext); ok && p.Predicate() == nil {
 				if a, ok := p.ExpressionAtom().(*antlrgen.FullColumnNameExpressionAtomContext); ok {
@@ -462,7 +446,7 @@ func reprojectView(definition string, names []string) (string, bool) {
 			}
 		}
 		if name != "" {
-			byName[name] = ctxText(e)
+			byName[name] = functions.CtxText(e)
 		}
 	}
 	items := make([]string, len(names))

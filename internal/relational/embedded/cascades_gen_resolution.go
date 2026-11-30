@@ -22,7 +22,7 @@ import (
 // runFromResolutionPostPasses is the SINGLE ordered sequence of mandatory
 // FROM-resolution post-passes over a freshly built logical plan. It has
 // exactly two callers — the production query path (buildCascadesPlan) and the
-// AS-SELECT index DDL front end (parseAsSelectIndexDefinition), which must
+// AS-SELECT index DDL front end (ddl/compiler's parseAsSelectIndexDefinition), which must
 // stay behaviourally identical (RFC-202 D4: the index's SELECT is planned by
 // the ordinary front end). Add a sixth pass HERE, never at one call site —
 // a pass added to only one side silently forks the two pipelines.

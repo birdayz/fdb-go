@@ -130,68 +130,6 @@ func columnNameFromExpr(expr antlrgen.IExpressionContext, context string) (strin
 	}
 }
 
-// selectOutputAlias mirrors Java ExpressionVisitor.visitSelectExpressionElement:
-// a trailing identifier names the SELECT output only when introduced by AS.
-// FROM and GROUP BY names have separate grammar contracts.
-func selectOutputAlias(e *antlrgen.SelectExpressionElementContext) string {
-	if e.AS() == nil || e.Uid() == nil {
-		return starRecordName(e)
-	}
-	return functions.NormalizeIdentifier(e.Uid().GetText())
-}
-
-// starRecordName is the name Java's visitRecordConstructor gives `(T.*)` (the
-// qualifier) and `(*)` (the sole FROM source; none when there are several).
-func starRecordName(e *antlrgen.SelectExpressionElementContext) string {
-	p, ok := e.Expression().(*antlrgen.PredicatedExpressionContext)
-	if !ok || p.Predicate() != nil {
-		return ""
-	}
-	atom, ok := p.ExpressionAtom().(*antlrgen.RecordConstructorExpressionAtomContext)
-	if !ok {
-		return ""
-	}
-	rc, ok := atom.RecordConstructor().(*antlrgen.RecordConstructorContext)
-	if !ok || rc.STAR() == nil {
-		return ""
-	}
-	if rc.Uid() != nil {
-		return functions.NormalizeIdentifier(rc.Uid().GetText())
-	}
-	st, _ := e.GetParent().GetParent().(*antlrgen.SimpleTableContext)
-	if st == nil || st.FromClause() == nil {
-		return ""
-	}
-	sources := st.FromClause().TableSources().AllTableSource()
-	if len(sources) != 1 {
-		return ""
-	}
-	base, ok := sources[0].(*antlrgen.TableSourceBaseContext)
-	if !ok || len(base.AllJoinPart()) > 0 {
-		return ""
-	}
-	switch item := base.TableSourceItem().(type) {
-	case *antlrgen.AtomTableItemContext:
-		if item.GetAlias() != nil {
-			return functions.NormalizeIdentifier(item.GetAlias().GetText())
-		}
-		uids := item.TableName().FullId().AllUid()
-		return functions.NormalizeIdentifier(uids[len(uids)-1].GetText())
-	case *antlrgen.SubqueryTableItemContext:
-		return functions.NormalizeIdentifier(item.GetAlias().GetText())
-	case *antlrgen.TableValuedFunctionContext:
-		if item.GetAlias() != nil {
-			return functions.NormalizeIdentifier(item.GetAlias().GetText())
-		}
-	case *antlrgen.InlineTableItemContext:
-		if def, ok := item.InlineTableDefinition().(*antlrgen.InlineTableDefinitionContext); ok {
-			uids := def.TableName().FullId().AllUid()
-			return functions.NormalizeIdentifier(uids[len(uids)-1].GetText())
-		}
-	}
-	return ""
-}
-
 // selectExprToColumnName extracts a plain column name and optional alias from a
 // SelectExpressionElementContext. Returns (colName, alias, error).
 func selectExprToColumnName(e *antlrgen.SelectExpressionElementContext) (string, string, error) {
@@ -199,7 +137,7 @@ func selectExprToColumnName(e *antlrgen.SelectExpressionElementContext) (string,
 	if err != nil {
 		return "", "", err
 	}
-	alias := selectOutputAlias(e)
+	alias := functions.SelectOutputAlias(e)
 	return colName, alias, nil
 }
 
