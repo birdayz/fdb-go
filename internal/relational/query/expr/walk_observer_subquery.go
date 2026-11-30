@@ -16,9 +16,9 @@ import (
 // Everything here runs on the walking goroutine and is reached only when an
 // observer is installed.
 
-// SubqueryCall is one call an observed walk made to its SubqueryPlanner, with
+// subqueryCall is one call an observed walk made to its SubqueryPlanner, with
 // the answer.
-type SubqueryCall struct {
+type subqueryCall struct {
 	// Scalar is a BuildScalar call, else BuildExists.
 	Scalar bool
 	Query  antlrgen.IQueryContext
@@ -31,7 +31,7 @@ type SubqueryCall struct {
 	Pins []int
 }
 
-func (c SubqueryCall) name() string {
+func (c subqueryCall) name() string {
 	if c.Scalar {
 		return "BuildScalar"
 	}
@@ -42,7 +42,7 @@ func (c SubqueryCall) name() string {
 // length of the walk and keeps its calls.
 type subqueryRecorder struct {
 	inner SubqueryPlanner
-	calls []SubqueryCall
+	calls []subqueryCall
 	// pinned reads the statement's pinned set; nil when there is no table.
 	pinned func() []int
 }
@@ -50,14 +50,14 @@ type subqueryRecorder struct {
 func (s *subqueryRecorder) BuildExists(q antlrgen.IQueryContext) (values.CorrelationIdentifier, values.Type, error) {
 	before := s.pins()
 	alias, typ, err := s.inner.BuildExists(q)
-	s.calls = append(s.calls, SubqueryCall{Query: q, Alias: alias, Type: typ, Err: err, Pins: s.newPins(before)})
+	s.calls = append(s.calls, subqueryCall{Query: q, Alias: alias, Type: typ, Err: err, Pins: s.newPins(before)})
 	return alias, typ, err
 }
 
 func (s *subqueryRecorder) BuildScalar(q antlrgen.IQueryContext) (values.CorrelationIdentifier, values.Type, error) {
 	before := s.pins()
 	alias, typ, err := s.inner.BuildScalar(q)
-	s.calls = append(s.calls, SubqueryCall{Scalar: true, Query: q, Alias: alias, Type: typ, Err: err, Pins: s.newPins(before)})
+	s.calls = append(s.calls, subqueryCall{Scalar: true, Query: q, Alias: alias, Type: typ, Err: err, Pins: s.newPins(before)})
 	return alias, typ, err
 }
 
@@ -109,7 +109,7 @@ func (r *Resolver) recordSubqueries(rp *Replay, o *WalkObserver) (restore func()
 // with the recorded one at the same place in the sequence, and notes the first
 // way the AST walk's calls differ from the recorded ones.
 type subqueryReplay struct {
-	calls   []SubqueryCall
+	calls   []subqueryCall
 	offsets *TokenOffsets
 	// table is the bindings the replay pins into, as the calls did; nil for none.
 	table *Bindings
@@ -126,7 +126,7 @@ func (s *subqueryReplay) BuildScalar(q ast.QueryExpr) (values.CorrelationIdentif
 }
 
 func (s *subqueryReplay) take(scalar bool, q ast.QueryExpr) (values.CorrelationIdentifier, values.Type, error) {
-	got := SubqueryCall{Scalar: scalar}
+	got := subqueryCall{Scalar: scalar}
 	if s.next >= len(s.calls) {
 		return s.diverge("AST call #%d is %s, but the walk made %d calls", s.next+1, got.name(), len(s.calls))
 	}

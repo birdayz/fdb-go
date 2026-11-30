@@ -50,9 +50,14 @@ type WalkResult struct {
 // WalkObserver sees every call of the exported entry points, for the
 // differential harness in exprshadow. The walker recurses through the
 // unexported walk*Entry functions, never the exported ones, so only calls from
-// outside the walk are reported, with no per-Resolver state; a walk of a nil
-// context is not reported. Walks of other Resolvers, such as a subquery
-// planner's, are reported when they finish.
+// outside the walk are reported; a walk of a nil context is not reported. The
+// only state an observed walk writes on its Resolver is subqueryPlanner, and
+// only when it has one: it is wrapped in a recorder when the walk starts and
+// put back when the walk returns (also when it panics), on the walking
+// goroutine. That is no new hazard: a walk may write the Resolver's
+// positional-parameter counter, so a Resolver with a planner is walked by one
+// goroutine at a time, and Replay reads none of it. Walks of other Resolvers,
+// such as a subquery planner's, are reported when they finish.
 //
 // Before, when set, runs before the walk and returns state that Done finds in
 // res.Replay.State. Done runs after the walk, on the walking goroutine, and
@@ -99,9 +104,10 @@ func (r *Resolver) observeValue(o *WalkObserver, kind WalkKind, ctx antlrgen.IEx
 		return walk(ctx)
 	}
 	rp := o.before(r, kind, ctx)
-	restore := r.recordSubqueries(rp, o)
-	v, err := walk(ctx)
-	restore()
+	v, err := func() (values.Value, error) {
+		defer r.recordSubqueries(rp, o)()
+		return walk(ctx)
+	}()
 	rp.Ordinal = r.nextOrdinal
 	o.Done(kind, ctx, WalkResult{Value: v, Err: err, Replay: rp})
 	return v, err
@@ -114,9 +120,10 @@ func (r *Resolver) observePredicate(o *WalkObserver, ctx antlrgen.IExpressionCon
 	}
 	rp := o.before(r, WalkKindPredicate, ctx)
 	_, rp.where = ctx.GetParent().(antlrgen.IWhereExprContext)
-	restore := r.recordSubqueries(rp, o)
-	p, err := r.walkPredicateEntry(ctx)
-	restore()
+	p, err := func() (predicates.QueryPredicate, error) {
+		defer r.recordSubqueries(rp, o)()
+		return r.walkPredicateEntry(ctx)
+	}()
 	rp.Ordinal = r.nextOrdinal
 	o.Done(WalkKindPredicate, ctx, WalkResult{Predicate: p, Err: err, Replay: rp})
 	return p, err

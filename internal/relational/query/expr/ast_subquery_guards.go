@@ -105,7 +105,7 @@ func WhereExistsInScalarPositionAST(e ast.Expr) bool {
 // AST: whether any WHERE clause under n has an EXISTS in scalar position. A
 // scalar subquery and the list or subquery of an IN have their own WHERE
 // clauses, which are not n's; the left operand of an IN is. n itself is
-// descended into whatever it is.
+// descended into, except that an IN as n is read as its left operand alone.
 func AnyWhereExistsInScalarPositionAST(n ast.Node) bool {
 	if n == nil {
 		return false
