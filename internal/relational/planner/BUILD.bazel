@@ -307,6 +307,7 @@ go_test(
         "planner_error_test.go",
         "planner_options_index_fetch_method_test.go",
         "planner_options_test.go",
+        "predicated_aggregate_arg_test.go",
         "primary_key_translation_test.go",
         "proj_col_ref_test.go",
         "push_filter_covered_columns_test.go",
@@ -652,6 +653,7 @@ go_test(
         "ast_inspect_diff_test.go",
         "ast_inspect_text.go",
         "ast_inspect_walk.go",
+        "predicated_aggregate_arg_test.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [

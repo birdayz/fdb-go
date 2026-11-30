@@ -1835,6 +1835,34 @@ OUTPUT slot by ordinal (SortKey.Pos carried through the union lift;
 translateSort bakes the slot). Both are Go read-side extensions on a surface
 where Java's own behavior is non-standard; wire compat is untouched.
 
+## Positional ORDER BY / GROUP BY: only a bare integer is a position; predicated aggregates
+
+A position is a bare positive integer literal. `ORDER BY 1 IS NULL, b`, `ORDER BY 2 IN (1)` and
+`GROUP BY 1 IS NULL` are expressions over a constant (a sort key that orders nothing, a group key
+that groups everything), not positions 1 and 2; the planner and the plan-cache binding program read
+the same test (`selectListPosition`). Java has no positions at all and cannot plan an ORDER BY over
+an unindexed column (0AF00), so the rows are Go's alone; `GROUP BY 1 IS NULL` with a bare `g` selected
+is 42803 in both. A trailing ORDER BY over a UNION treats a predicated integer as any other expression
+(42703, not a union result column).
+
+A predicate around an aggregate's argument (`COUNT(a IS NULL)`) is part of the argument, and one around
+a whole aggregate (`SUM(a) IS NULL`, `COUNT(*) IN (0)`) is applied to its value, as in Java
+(`conformance/predicated_aggregate_arg_java_probe_test.go`, live 4.14.2.0). Measured differences that
+remain, all on shapes Java mishandles or does not plan:
+
+- `COUNT(*) IN (0)` and `COUNT(*) IN (5)`: Java fails evaluating the aggregate at plan time (XXXXX
+  "unable to eval an aggregation function with eval()") and answers no row over an empty table. Go
+  answers `false`/`true` (and `true` over an empty table). `COUNT(*) IS NULL`, `BETWEEN` and
+  `SUM(a) IS NULL` agree.
+- `SUM`/`MIN`/`MAX` of a boolean argument (`SUM(a IS NULL)`): both refuse at plan time with "unable to
+  encapsulate aggregate operation due to type mismatch(es)"; Java XX000, Go 0A000, as for SUM over a
+  STRING.
+- An IN list over a NULL operand: Java answers false (`a IN (1, 5)` over NULL is false, `NOT IN` over
+  NULL is false), Go the SQL-standard NULL. It is visible through `COUNT(a IN (1, 5))` (Java 5, Go 3);
+  a WHERE answers the same rows.
+- Grouped forms (`GROUP BY g` with `COUNT(a IS NULL)`, HAVING, ORDER BY over it) fall under "GROUP BY
+  over unordered input": Java 0AF00 without an aggregate index, Go answers.
+
 ## Record-key continuation upgrade — Unreleased (post-v0.2.0)
 
 `ScanRecordKeys` now follows Java 4.14.2.0's physical-map → adjacent-dedup →

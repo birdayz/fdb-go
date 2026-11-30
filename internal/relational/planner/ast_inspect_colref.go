@@ -64,7 +64,7 @@ func astShapeOf(e ast.Expr) astShape {
 
 // astAtomOf is the expressionAtom of a predicated expression: e itself for an
 // atom, the tested operand for a predicate, and nil for an expression that has
-// no atom. It is the read the legacy code makes of a PredicatedExpression
+// no atom. It is the read walkScalarSubqueries makes of a PredicatedExpression
 // without looking at its predicate.
 func astAtomOf(e ast.Expr) ast.Expr {
 	switch x := e.(type) {
@@ -78,6 +78,17 @@ func astAtomOf(e ast.Expr) ast.Expr {
 		return x.Expr()
 	}
 	if astShapeOf(e) == shapeExpression {
+		return nil
+	}
+	return e
+}
+
+// astUnpredicatedAtom is unpredicatedAtom: e when it is an expression atom
+// alone, and nil for a predicate (IS, IN, BETWEEN, LIKE) or an expression with
+// no atom. A predicate changes the value of the operand it tests.
+func astUnpredicatedAtom(e ast.Expr) ast.Expr {
+	switch astShapeOf(e) {
+	case shapePredicate, shapeExpression:
 		return nil
 	}
 	return e
@@ -155,10 +166,10 @@ func (s astSource) selectExprToColumnNameAST(item *ast.SelectExpr, block *ast.Se
 }
 
 // selectListPositionAST is selectListPosition: the positive integer literal of
-// a positional GROUP BY or ORDER BY item. Like the legacy check it reads the
-// atom of a predicated item, so "1 IN (2, 3)" is position 1.
+// a positional GROUP BY or ORDER BY item. Only the literal alone is a position,
+// so "1 IN (2, 3)" is an expression over a constant.
 func selectListPositionAST(e ast.Expr) (int64, bool) {
-	lit, ok := astAtomOf(e).(*ast.LiteralExpr)
+	lit, ok := astUnpredicatedAtom(e).(*ast.LiteralExpr)
 	if !ok || (lit.Kind() != ast.LitInt && lit.Kind() != ast.LitFloat) {
 		return 0, false
 	}

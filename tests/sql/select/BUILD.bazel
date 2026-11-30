@@ -55,6 +55,7 @@ go_test(
         "pagination_limit_fdb_test.go",
         "paren_operand_flatten_fdb_test.go",
         "positional_row_render_test.go",
+        "predicated_position_order_by_fdb_test.go",
         "qualified_nested_accessor_fdb_test.go",
         "qualified_nested_accessor_matrix_fdb_test.go",
         "quoted_dot_nested_label_fdb_test.go",
