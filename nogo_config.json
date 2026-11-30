@@ -39,6 +39,11 @@
       "external/": "third-party dependencies"
     }
   },
+  "structsize": {
+    "exclude_files": {
+      "external/": "third-party dependencies"
+    }
+  },
   "typeimmutable": {
     "exclude_files": {
       "internal/pb/": "generated protobuf code",

@@ -122,6 +122,7 @@ nogo(
         "//internal/linters/noemptyiface",
         "//internal/linters/norecover",
         "//internal/linters/archdeps",
+        "//internal/linters/structsize",
         "//internal/linters/typeimmutable",
         "//internal/linters/unicodepin",
         # staticcheck SA analyzers

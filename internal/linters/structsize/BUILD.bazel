@@ -1,0 +1,18 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+package(default_visibility = ["//:__pkg__"])
+
+go_library(
+    name = "structsize",
+    srcs = ["analyzer.go"],
+    importpath = "fdb.dev/internal/linters/structsize",
+    visibility = ["//:__pkg__"],
+    deps = ["@org_golang_x_tools//go/analysis"],
+)
+
+go_test(
+    name = "structsize_test",
+    srcs = ["analyzer_test.go"],
+    embed = [":structsize"],
+    deps = ["@org_golang_x_tools//go/analysis"],
+)

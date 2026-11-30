@@ -98,6 +98,9 @@ success does not establish correctness or authorize a merge.
   Java exception classes with Go structs carrying the relevant log context;
   use `errors.As` and preserve wrapping with `%w`.
 - Keep code simple. Prefer direct implementations to premature abstractions.
+- The `structsize` nogo analyzer caps production files at 800 lines and
+  top-level functions at 120 lines, with no allowlist; test and generated files
+  are exempt. Split or decompose instead of adding an exception.
 - Preserve protobuf field presence, open enums and unknown fields. Use the
   complete upstream proto definitions; `proto/apple/` mirrors Java's protos.
 - Comments explain a non-obvious reason in one or two lines. Do not add reviewer
