@@ -298,6 +298,7 @@ var compatibilityFiles = []struct {
 	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_arithmetic.go"},
 	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_arithmetic_eval.go"},
 	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_cast.go"},
+	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_cast_targets.go"},
 	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_column_name.go"},
 	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_errors.go"},
 	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_explain.go"},
@@ -310,6 +311,9 @@ var compatibilityFiles = []struct {
 	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_record.go"},
 	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_scalar.go"},
 	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_scalar_eval.go"},
+	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_scalar_eval_control.go"},
+	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_scalar_eval_numeric.go"},
+	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_scalar_eval_text.go"},
 	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/value_scalar_math.go"},
 	{"fdb.dev/internal/recordlayer/query/plan/cascades/values", "internal/recordlayer/query/plan/cascades/values/uuid_parse.go"},
 	{"fdb.dev/internal/relational/parser", "internal/relational/parser/case_insensitive.go"},
@@ -317,8 +321,8 @@ var compatibilityFiles = []struct {
 
 func TestCompatibilityCallerMutations(t *testing.T) {
 	t.Parallel()
-	if len(compatibilityFiles) != 29 {
-		t.Fatalf("compatibility caller controls = %d, want 29", len(compatibilityFiles))
+	if len(compatibilityFiles) != 33 {
+		t.Fatalf("compatibility caller controls = %d, want 33", len(compatibilityFiles))
 	}
 	for _, caller := range compatibilityFiles {
 		t.Run(caller.file, func(t *testing.T) {
@@ -397,14 +401,14 @@ func f() { strings.TrimSpace() }
 // valuesSplitFiles are the files values.go was split into; together they keep
 // the direct-use policy over everything values.go held.
 var valuesSplitFiles = []string{
-	"values", "value_aggregate", "value_arithmetic", "value_arithmetic_eval", "value_cast", "value_column_name", "value_errors", "value_explain", "value_field", "value_field_path", "value_field_proto", "value_literal", "value_promote", "value_quantified", "value_record", "value_scalar", "value_scalar_eval", "value_scalar_math",
+	"values", "value_aggregate", "value_arithmetic", "value_arithmetic_eval", "value_cast", "value_cast_targets", "value_column_name", "value_errors", "value_explain", "value_field", "value_field_path", "value_field_proto", "value_literal", "value_promote", "value_quantified", "value_record", "value_scalar", "value_scalar_eval", "value_scalar_eval_control", "value_scalar_eval_numeric", "value_scalar_eval_text", "value_scalar_math",
 }
 
 func TestCompatibilityCallerCoversSplitValuesFiles(t *testing.T) {
 	t.Parallel()
 	const pkg = "fdb.dev/internal/recordlayer/query/plan/cascades/values"
-	if len(valuesSplitFiles) != 18 {
-		t.Fatalf("split values files = %d, want 18", len(valuesSplitFiles))
+	if len(valuesSplitFiles) != 22 {
+		t.Fatalf("split values files = %d, want 22", len(valuesSplitFiles))
 	}
 	for _, name := range valuesSplitFiles {
 		filename := "internal/recordlayer/query/plan/cascades/values/" + name + ".go"
