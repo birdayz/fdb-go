@@ -39,6 +39,7 @@ func TestFuzzFoundArrayOfUntypedEmptyArrays(t *testing.T) {
 	shapes := []string{
 		"SELECT [[]] FROM users", "SELECT [[], []] FROM users", "SELECT [[], [1]] FROM users", "SELECT [[1], []] FROM users",
 		"SELECT [[], 1] FROM users", "SELECT [1, []] FROM users", "SELECT [[], 'a'] FROM users",
+		"SELECT [(1, []), (1, 2)] FROM users", "SELECT [(1, 2), (1, [])] FROM users", "SELECT [[(1, [])], [(1, 2)]] FROM users",
 	}
 	for _, sql := range shapes {
 		r := newResolver(t)
@@ -51,5 +52,23 @@ func TestFuzzFoundArrayOfUntypedEmptyArrays(t *testing.T) {
 	rep := Snapshot()
 	if rep.Shadow.TotalMismatches() != 0 || rep.Skipped() != 0 || rep.Count(Paired) != len(shapes) {
 		t.Errorf("paired %d, mismatches %d, skipped %d:\n%s", rep.Count(Paired), rep.Shadow.TotalMismatches(), rep.Skipped(), rep)
+	}
+}
+
+// A record pair whose first field pair without a maximum has no NONE side stops
+// there, as Java's maximumType returns null: CANNOT_CONVERT_TYPE, even with a
+// [] in a later field, and a [] that its NONE arm resolves fails on nothing.
+func TestUntypedEmptyArrayBesideAnIncompatibleFieldIsCannotConvert(t *testing.T) {
+	withHarness(t)
+	for _, sql := range []string{"SELECT [(1, []), ('a', 2)] FROM users", "SELECT [([], 'a'), ([1], 1)] FROM users"} {
+		r := newResolver(t)
+		_, err := r.WalkExpression(firstExpr(t, sql))
+		var apiErr *api.Error
+		if !errors.As(err, &apiErr) || apiErr.Code != api.ErrCodeCannotConvertType {
+			t.Errorf("%s: %v, want CANNOT_CONVERT_TYPE", sql, err)
+		}
+	}
+	if rep := Snapshot(); rep.Shadow.TotalMismatches() != 0 || rep.Skipped() != 0 {
+		t.Errorf("mismatches %d, skipped %d:\n%s", rep.Shadow.TotalMismatches(), rep.Skipped(), rep)
 	}
 }

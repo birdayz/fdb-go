@@ -228,15 +228,52 @@ func refuseUntypedEmptyArrayElement(children []values.Value) error {
 
 // arrayElementTypeError is the refusal of two element types with no common
 // type. Java's Type.maximumType verifies that neither side is unresolved
-// (Verify on None.isUnresolved()), so a pair with the untyped empty array `[]`
-// beside a non-array element (`[[], 1]`, `[1, []]`) is INTERNAL_ERROR (XX000);
-// any other pair is SemanticException INCOMPATIBLE_TYPE, CANNOT_CONVERT_TYPE.
+// (Verify on None.isUnresolved()) where its NONE arms do not apply, so a pair
+// that reaches the untyped empty array `[]` beside a non-array type is
+// INTERNAL_ERROR (XX000): `[[], 1]`, `[1, []]`, and the same inside records and
+// arrays (`[(1, []), (1, 2)]`, `[[(1, [])], [(1, 2)]]`). Any other pair is
+// SemanticException INCOMPATIBLE_TYPE, CANNOT_CONVERT_TYPE.
 func arrayElementTypeError(a, b values.Type) error {
-	if isNoneType(a) || isNoneType(b) {
+	if maximumReachesNone(a, b) {
 		return untypedEmptyArrayElementError()
 	}
 	return api.NewErrorf(api.ErrCodeCannotConvertType,
 		"could not resolve a common element type for the array literal")
+}
+
+// maximumReachesNone reports whether Java's Type.maximumType of a and b, which
+// has no result, fails on its Verify of an unresolved NONE side rather than
+// returning null. It follows maximumType's recursion: a record pair of one
+// arity fails on its first field pair without a maximum, a pair of non-erased
+// arrays on its element types.
+func maximumReachesNone(a, b values.Type) bool {
+	if a == nil || b == nil || values.MaximumType(a, b) != nil {
+		return false
+	}
+	if isNoneType(a) || isNoneType(b) {
+		return true
+	}
+	if a.Code() != b.Code() {
+		return false
+	}
+	switch a.Code() {
+	case values.TypeCodeArray:
+		aa, ok1 := a.(*values.ArrayType)
+		ab, ok2 := b.(*values.ArrayType)
+		return ok1 && ok2 && !aa.IsErased() && !ab.IsErased() && maximumReachesNone(aa.ElementType, ab.ElementType)
+	case values.TypeCodeRecord:
+		ra, ok1 := a.(*values.RecordType)
+		rb, ok2 := b.(*values.RecordType)
+		if !ok1 || !ok2 || len(ra.Fields) != len(rb.Fields) {
+			return false
+		}
+		for i := range ra.Fields {
+			if values.MaximumType(ra.Fields[i].FieldType, rb.Fields[i].FieldType) == nil {
+				return maximumReachesNone(ra.Fields[i].FieldType, rb.Fields[i].FieldType)
+			}
+		}
+	}
+	return false
 }
 
 func isNoneType(t values.Type) bool { return t != nil && t.Code() == values.TypeCodeNone }

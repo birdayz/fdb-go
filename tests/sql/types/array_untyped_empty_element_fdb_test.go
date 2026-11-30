@@ -40,6 +40,9 @@ func TestFDB_ArrayUntypedEmptyElement(t *testing.T) {
 		"SELECT [[1], []] FROM T",
 		"SELECT [[], 1] FROM T",
 		"SELECT [1, []] FROM T",
+		"SELECT [(1, []), (1, 2)] FROM T",
+		"SELECT [(1, 2), (1, [])] FROM T",
+		"SELECT [[(1, [])], [(1, 2)]] FROM T",
 	} {
 		rows, err := db.QueryContext(ctx, q)
 		if err == nil {
