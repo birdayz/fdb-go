@@ -43,6 +43,13 @@ import (
 // Everything else returns UnsupportedExpressionShapeError so the
 // caller can fall back to the existing logical-builder path.
 func (r *Resolver) WalkExpression(ctx antlrgen.IExpressionContext) (values.Value, error) {
+	if o := walkObserver.Load(); o != nil {
+		return r.observeValue(o, WalkKindExpression, ctx, r.walkExpressionEntry)
+	}
+	return r.walkExpressionEntry(ctx)
+}
+
+func (r *Resolver) walkExpressionEntry(ctx antlrgen.IExpressionContext) (values.Value, error) {
 	return r.walkExpressionInner(ctx, posPredicate)
 }
 
@@ -50,6 +57,13 @@ func (r *Resolver) WalkExpression(ctx antlrgen.IExpressionContext) (values.Value
 // BinaryComparisonPredicate as ExpressionAtom — comparison expressions
 // like `a = b`, `x IS DISTINCT FROM NULL` that appear in SELECT lists.
 func (r *Resolver) WalkExpressionForProjection(ctx antlrgen.IExpressionContext) (values.Value, error) {
+	if o := walkObserver.Load(); o != nil {
+		return r.observeValue(o, WalkKindProjection, ctx, r.walkProjectionEntry)
+	}
+	return r.walkProjectionEntry(ctx)
+}
+
+func (r *Resolver) walkProjectionEntry(ctx antlrgen.IExpressionContext) (values.Value, error) {
 	return r.walkExpressionInner(ctx, posProjection)
 }
 

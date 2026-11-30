@@ -215,6 +215,8 @@ go_test(
         "equality_prefix_pins_per_coordinate_test.go",
         "ever_aggregate_harness_test.go",
         "exists_in_on_plan_test.go",
+        "exprshadow_identity_corpus_test.go",
+        "exprshadow_identity_test.go",
         "fanout_exists_ordering_test.go",
         "float_order_by_sort_retention_test.go",
         "float_ordering_claim_plan_test.go",
@@ -343,7 +345,11 @@ go_test(
         "vector_plan_test.go",
         "version_index_covering_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        # keep: TestExprShadowIdentityOverCorpus walks both SQL corpora
+        "//internal/relational/conformance/yamsql:testdata",  # keep
+        "//third_party/apple/fdb-record-layer:yamsql_corpus",  # keep
+    ],
     embed = [":planner"],
     embedsrcs = [
         "agg_output_cols_nullability_test.go",
@@ -622,6 +628,8 @@ go_test(
         "qualifier_recovery_census_main_test.go",
         "post_sort_strip.go",
         "proj_item.go",
+        "exprshadow_identity_corpus_test.go",
+        "exprshadow_identity_test.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [
@@ -636,6 +644,7 @@ go_test(
         "//internal/recordlayer/query/plan/cascades/values",
         "//internal/recordlayer/query/plan/plans",
         "//internal/recordlayer/vectorcodec",
+        "//internal/relational/ast",
         "//internal/relational/conformance/coveringleaf",
         "//internal/relational/executor",
         "//internal/relational/metadata",
@@ -643,6 +652,7 @@ go_test(
         "//internal/relational/parser/gen",
         "//internal/relational/query",
         "//internal/relational/query/expr",
+        "//internal/relational/query/expr/exprshadow",
         "//internal/relational/query/logical",
         "//internal/relational/query/semantic",
         "//internal/relational/queryfixtures",
@@ -657,6 +667,7 @@ go_test(
         "//pkg/recordlayer/vectorindex",
         "@com_github_antlr4_go_antlr_v4//:antlr",
         "@com_github_google_uuid//:uuid",
+        "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_google_protobuf//encoding/prototext",
         "@org_golang_google_protobuf//proto",
         "@org_golang_google_protobuf//reflect/protodesc",

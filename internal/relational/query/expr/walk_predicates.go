@@ -31,6 +31,13 @@ import (
 // Other shapes (BETWEEN, IN, LIKE, IS NULL via grammar's Predicate
 // node; NOT; XOR) return UnsupportedExpressionShapeError.
 func (r *Resolver) WalkPredicate(ctx antlrgen.IExpressionContext) (predicates.QueryPredicate, error) {
+	if o := walkObserver.Load(); o != nil {
+		return r.observePredicate(o, ctx)
+	}
+	return r.walkPredicateEntry(ctx)
+}
+
+func (r *Resolver) walkPredicateEntry(ctx antlrgen.IExpressionContext) (predicates.QueryPredicate, error) {
 	pred, err := r.walkPredicate(ctx)
 	if err != nil || ctx == nil {
 		return pred, err

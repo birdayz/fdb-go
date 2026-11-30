@@ -81,6 +81,9 @@ type Resolver struct {
 	subqueryPlanner SubqueryPlanner
 	// macroParams binds a macro body's parameter names while it is resolved.
 	macroParams []macroParam
+	// observing is set while an observed walk (walk_observer.go) runs, so the
+	// walker's re-entries of its own entry points are not reported.
+	observing bool
 }
 
 type macroParam struct {

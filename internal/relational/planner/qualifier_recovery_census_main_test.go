@@ -7,6 +7,7 @@ import (
 	"os"
 	"testing"
 
+	"fdb.dev/internal/relational/query/expr/exprshadow"
 	"fdb.dev/internal/testinstruments/querycensus"
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
@@ -43,13 +44,35 @@ import (
 func TestMain(m *testing.M) {
 	querycensus.ResetQualifierRecoveryCensus()
 	querycensus.SetLegIdentityCensusEnabled(true)
+	exprshadow.Install()
 	code := m.Run()
 	querycensus.SetLegIdentityCensusEnabled(false)
 
 	if failed := assertPlannerQualifierRecoveryCensus(os.Stderr); failed && code == 0 {
 		code = 1
 	}
+	if failed := reportExprShadow(os.Stderr); failed && code == 0 {
+		code = 1
+	}
 	os.Exit(code)
+}
+
+// reportExprShadow prints the pairing tallies of every walker call this
+// package's tests made, keeps them as a test artifact, and reports whether the
+// pairing floor failed: no call on text that lowers to an AST may lack an AST
+// expression at its span. The floor holds over any -test.run population.
+func reportExprShadow(w io.Writer) bool {
+	rep := exprshadow.Snapshot()
+	fmt.Fprint(w, rep.String())
+	if err := rep.WriteArtifact("exprshadow_planner"); err != nil {
+		fmt.Fprintf(w, "exprshadow: write artifact: %v\n", err)
+		return true
+	}
+	if msg := rep.FloorFailures(); msg != "" {
+		fmt.Fprint(w, msg)
+		return true
+	}
+	return false
 }
 
 // plannerQualifierRecoveryFloors watches collapse at the live sites reached by
