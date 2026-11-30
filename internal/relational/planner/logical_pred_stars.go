@@ -24,17 +24,12 @@ func hasProjectionStar(sq *selectQuery) bool {
 	if sq == nil {
 		return false
 	}
-	for _, col := range sq.projCols {
-		if col.star {
-			return true
-		}
-	}
-	return false
+	return hasStarItem(sq.projItems)
 }
 
 // expandProjectionStars replaces typed star projection slots (* or a.*)
 // with explicit column names from the matching source table. Modifies
-// sq.projCols, sq.projAliases, sq.projExprs, sq.projStarQualifiers in place.
+// sq.projItems in place.
 //
 // A `<qualifier>.*` over a lateral array unnest alias (`SELECT V.* FROM t,
 // t.arr AS V`) is expanded to the unnest's element column(s) (and the ordinal
@@ -53,38 +48,18 @@ func expandProjectionStars(sq *selectQuery, md *recordlayer.RecordMetaData, temp
 	}
 	// A successful empty expansion is an explicit zero-column projection,
 	// not the nil marker that elides SELECT *.
-	newCols := make([]projCol, 0, len(sq.projCols))
-	var newAliases, newQuals []string
-	var newExprs []antlrgen.IExpressionContext
-	for i, col := range sq.projCols {
-		qual := ""
-		if i < len(sq.projStarQualifiers) {
-			qual = sq.projStarQualifiers[i]
-		}
-		if !col.star {
-			newCols = append(newCols, col)
-			alias := ""
-			if i < len(sq.projAliases) {
-				alias = sq.projAliases[i]
-			}
-			newAliases = append(newAliases, alias)
-			var expression antlrgen.IExpressionContext
-			if i < len(sq.projExprs) {
-				expression = sq.projExprs[i]
-			}
-			newExprs = append(newExprs, expression)
-			newQuals = append(newQuals, "")
+	newItems := make([]projItem, 0, len(sq.projItems))
+	for _, item := range sq.projItems {
+		if !item.isStar() {
+			newItems = append(newItems, item)
 			continue
 		}
-		columns, err := starColumnsFromScopeChecked(resolver, qual)
+		columns, err := starColumnsFromScopeChecked(resolver, item.starQualifier)
 		if err != nil {
 			return err
 		}
 		for _, column := range columns {
-			newCols = append(newCols, column)
-			newAliases = append(newAliases, column.bare)
-			newExprs = append(newExprs, nil)
-			newQuals = append(newQuals, "")
+			newItems = append(newItems, columnItem(column, column.bare))
 		}
 	}
 	// Keep the output-slot contract in lockstep with the projection expansion.
@@ -111,7 +86,7 @@ func expandProjectionStars(sq *selectQuery, md *recordlayer.RecordMetaData, temp
 		}
 	}
 	sq.selectSlots = slots
-	sq.projCols, sq.projAliases, sq.projExprs, sq.projStarQualifiers = newCols, newAliases, newExprs, newQuals
+	sq.projItems = newItems
 	return nil
 }
 
@@ -119,7 +94,7 @@ func expandProjectionStars(sq *selectQuery, md *recordlayer.RecordMetaData, temp
 // from the physical row. Projection elision requires the same names and ordinal
 // mapping, not merely a SELECT *: a CTE can expose K,K over physical K,K_2.
 func expandBareStarFromScope(sq *selectQuery, md *recordlayer.RecordMetaData, templateName string, cteScopes map[string]semantic.ScopeSource) (bool, error) {
-	if sq == nil || md == nil || sq.projCols != nil || sq.projQualifier != "" || sq.countStar || len(sq.aggCols) > 0 {
+	if sq == nil || md == nil || sq.projItems != nil || sq.projQualifier != "" || sq.countStar || len(sq.aggCols) > 0 {
 		return false, nil
 	}
 	resolver, err := buildSelectScopeChecked(sq, md, templateName, cteScopes)
@@ -141,13 +116,7 @@ func expandBareStarFromScope(sq *selectQuery, md *recordlayer.RecordMetaData, te
 	if err != nil {
 		return false, err
 	}
-	sq.projCols = columns
-	sq.projAliases = make([]string, len(columns))
-	for i, column := range columns {
-		sq.projAliases[i] = column.bare
-	}
-	sq.projExprs = make([]antlrgen.IExpressionContext, len(columns))
-	sq.projStarQualifiers = make([]string, len(columns))
+	sq.projItems = columnItems(columns, func(c projCol) string { return c.bare })
 	return true, nil
 }
 
@@ -365,10 +334,7 @@ func starExpanderFor(fs *fromSource, md *recordlayer.RecordMetaData, templateNam
 // as a mixed projection. Both forms must use the visible source's carried row,
 // including derived/CTE outputs, rather than interpreting its alias as a table.
 func normalizeSoleQualifiedStar(sq *selectQuery) {
-	sq.projCols = []projCol{{star: true, name: "*", bare: "*"}}
-	sq.projAliases = []string{""}
-	sq.projExprs = []antlrgen.IExpressionContext{nil}
-	sq.projStarQualifiers = []string{sq.projQualifier}
+	sq.projItems = []projItem{starItem(projCol{name: "*", bare: "*"}, sq.projQualifier)}
 	sq.projQualifier = ""
 }
 

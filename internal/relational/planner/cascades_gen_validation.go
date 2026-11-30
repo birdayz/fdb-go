@@ -355,8 +355,8 @@ func findUnsupportedFunctionInSelectQuery(sq *selectQuery) string {
 	if sq == nil {
 		return ""
 	}
-	for _, expr := range sq.projExprs {
-		if fn := findUnsupportedFunctionInParseTree(expr); fn != "" {
+	for _, item := range sq.projItems {
+		if fn := findUnsupportedFunctionInParseTree(item.expr); fn != "" {
 			return fn
 		}
 	}

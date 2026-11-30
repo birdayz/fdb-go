@@ -23,7 +23,7 @@ import (
 //
 // The SELECT loop silently reclassifies a bare-column element as
 // `aggSelectCol{groupCol: ...}` when aggregates are in the list —
-// checking projCols alone misses those. Walk cls.aggCols for entries
+// checking projItems alone misses those. Walk cls.aggCols for entries
 // that are neither aggregates nor outExprs (bare group column
 // references) and for outExprs that reference columns: both are GR1
 // violations when there's no GROUP BY.
@@ -89,26 +89,24 @@ func (cls *selectClassification) applyHavingAndQualify(simpleTable *antlrgen.Sim
 // Redirect aggCols groupCol entries that came from a SELECT-list
 // expression (`v/10 AS bucket`) to point at the matching GROUP BY
 // expression text, so the proto path's groupExprByName check fires
-// and skips the FD lookup. Walks selectExprsSnapshot to find the
+// and skips the FD lookup. Walks selectItemsSnapshot to find the
 // original projExpr for each groupCol entry; matches against
 // cls.groupBy[] by GetText. Idempotent — runs once after both
 // SELECT-list reclassification (if any) and GROUP BY parsing.
 func (st *selectClassifier) redirectGroupColsToGroupByExprs() {
 	cls := st.cls
-	if len(cls.aggCols) > 0 && len(cls.groupBy) > 0 && len(st.selectExprsSnapshot) > 0 {
+	if len(cls.aggCols) > 0 && len(cls.groupBy) > 0 && len(st.selectItemsSnapshot) > 0 {
 		for ai, ac := range cls.aggCols {
 			if ac.groupCol == "" {
 				continue
 			}
 			// Look up the original projExpr by alias / position in the snapshot.
 			var origExpr antlrgen.IExpressionContext
-			for si, alias := range st.selectAliasesSnapshot {
-				if alias != ac.groupCol {
+			for _, snap := range st.selectItemsSnapshot {
+				if snap.alias != ac.groupCol {
 					continue
 				}
-				if si < len(st.selectExprsSnapshot) {
-					origExpr = st.selectExprsSnapshot[si]
-				}
+				origExpr = snap.expr
 				break
 			}
 			if origExpr == nil {
@@ -162,7 +160,7 @@ func (cls *selectClassification) routeOutExprsToGroupKeys() {
 // alias (if any) propagates so `SELECT COUNT(*) AS n FROM t GROUP BY g`
 // emits the column as `n`. The visible aggCol is the complete public-output
 // contract: buildSelectShell records its native aggregate ordinal and builds
-// the one reshaping projection. Synthesizing a parallel projCols entry here
+// the one reshaping projection. Synthesizing a projItems entry here
 // would add a second, ordinary projection without aggregate ordinals and
 // sever that exact slot contract (notably inside a UNION-derived table).
 func (cls *selectClassification) demoteCountStarForGroupBy() {
@@ -189,7 +187,7 @@ func (cls *selectClassification) demoteCountStarForGroupBy() {
 // -> GROUP BY is silently ignored. The HAVING / ORDER BY resolver already
 // looks up aggregates by their reconstructed output name ("COUNT(*)",
 // "SUM(v)"), so matching aggCols entries make the evaluation round-trip.
-// If projCols still holds plain columns at this point, reclassify them
+// If projItems still holds plain columns at this point, reclassify them
 // as group-by references in aggCols (mirror of the SELECT-list-aggregate
 // path's existing reclassification).
 func (st *selectClassifier) harvestHavingOrderByAggregates() error {
@@ -281,17 +279,18 @@ func (cls *selectClassification) appendOrderByWrapperAggregates(newAggs []aggSel
 
 func (st *selectClassifier) demoteProjColsForHarvest() {
 	cls := st.cls
-	if len(cls.aggCols) == 0 && len(st.projCols) > 0 {
-		// No SELECT-list aggregates yet; demote the plain projCols
+	if len(cls.aggCols) == 0 && len(st.projItems) > 0 {
+		// No SELECT-list aggregates yet; demote the plain projItems
 		// to group-by references so the aggregate pipeline knows
 		// how to surface them in each output row. When the projExpr
 		// matches a GROUP BY expression by text (e.g. `SELECT v/10
 		// AS bucket ... GROUP BY v/10`), point groupCol at the
 		// matching groupBy[] string so the proto path's
 		// groupExprByName check fires and skips the FD lookup.
-		prepended := make([]aggSelectCol, 0, len(st.projCols)+len(cls.aggCols))
-		for i, c := range st.projCols {
-			out := st.projAliases[i]
+		prepended := make([]aggSelectCol, 0, len(st.projItems)+len(cls.aggCols))
+		for _, item := range st.projItems {
+			c := item.col
+			out := item.alias
 			if out == "" {
 				out = c.name
 			}
@@ -300,9 +299,9 @@ func (st *selectClassifier) demoteProjColsForHarvest() {
 			inheritedName := gcBare
 			gcQual, gcQualified := c.qualifier, c.qualified
 			gcSegs := c.segs
-			if i < len(st.projExprs) && st.projExprs[i] != nil {
+			if item.expr != nil {
 				inheritedName = ""
-				projText := canonicalTextOf(st.projExprs[i])
+				projText := canonicalTextOf(item.expr)
 				matched := false
 				for _, gn := range cls.groupBy {
 					if gn.expr != nil && projText == gn.display {
@@ -316,16 +315,13 @@ func (st *selectClassifier) demoteProjColsForHarvest() {
 				if !matched {
 					// A constant or another expression is evaluated over the
 					// aggregated row, as at the SELECT-list and GROUP BY sites.
-					prepended = append(prepended, aggSelectCol{outName: out, selectOrdinal: c.selectOrdinal, outExpr: st.projExprs[i], outputAliased: st.projAliases[i] != "", visible: true})
+					prepended = append(prepended, aggSelectCol{outName: out, selectOrdinal: c.selectOrdinal, outExpr: item.expr, outputAliased: item.alias != "", visible: true})
 					continue
 				}
 			}
-			prepended = append(prepended, aggSelectCol{outName: out, selectOrdinal: c.selectOrdinal, groupCol: gc, groupColValue: c.bound, outputInheritedName: inheritedName, groupColBare: gcBare, groupColQualifier: gcQual, groupColQualified: gcQualified, groupColSegs: gcSegs, outputAliased: st.projAliases[i] != "", visible: true})
+			prepended = append(prepended, aggSelectCol{outName: out, selectOrdinal: c.selectOrdinal, groupCol: gc, groupColValue: c.bound, outputInheritedName: inheritedName, groupColBare: gcBare, groupColQualifier: gcQual, groupColQualified: gcQualified, groupColSegs: gcSegs, outputAliased: item.alias != "", visible: true})
 		}
 		cls.aggCols = append(prepended, cls.aggCols...)
-		cls.projCols = nil
-		cls.projAliases = nil
-		cls.projExprs = nil
-		cls.projStarQualifiers = nil
+		cls.projItems = nil
 	}
 }

@@ -465,9 +465,9 @@ func buildSelectShell(op logical.LogicalOperator, sq *selectQuery, stripPrefix s
 		op = newPostSortStripProject(op, sq.postSortStrip)
 	}
 
-	// Projection: skip when the projection is SELECT * (projCols is
+	// Projection: skip when the projection is SELECT * (projItems is
 	// nil per the selectQuery doc).
-	if sq.projCols != nil {
+	if sq.projItems != nil {
 		op = buildShellProjection(op, sq, strip)
 	}
 
@@ -562,8 +562,8 @@ func shellSortKey(ob orderByClause, sq *selectQuery, strip func(string) string) 
 	// ORDER BY 1` must sort by id, never the SCORE column).
 	// Rebase to the item's UNDERLYING text; Pos still rides along
 	// for output-slot baking where the input IS a projection.
-	if ob.pos >= 1 && ob.pos <= len(sq.projCols) && sq.projCols[ob.pos-1].name != "" {
-		expr = strip(sq.projCols[ob.pos-1].name)
+	if ob.pos >= 1 && ob.pos <= len(sq.projItems) && sq.projItems[ob.pos-1].col.name != "" {
+		expr = strip(sq.projItems[ob.pos-1].col.name)
 		// Rebased to the underlying projection text — segments
 		// follow the same internal-name rule.
 		ob.bare, ob.qualifier, ob.qualified, ob.segs = expr, "", false, nil
@@ -607,21 +607,19 @@ func shellSortKey(ob orderByClause, sq *selectQuery, strip func(string) string) 
 
 // buildShellProjection wraps op in the select-list LogicalProject.
 func buildShellProjection(op logical.LogicalOperator, sq *selectQuery, strip func(string) string) logical.LogicalOperator {
-	projs := make([]string, len(sq.projCols))
-	aliases := make([]string, len(sq.projCols))
-	computed := make([]bool, len(sq.projCols))
-	refs := make([]logical.ColumnRef, len(sq.projCols))
-	for i, col := range sq.projCols {
-		projs[i] = strip(col.name)
-		refs[i] = projColRef(col, projs[i])
-		if sq.projExprs != nil && i < len(sq.projExprs) && sq.projExprs[i] != nil {
-			projs[i] = strings.TrimSpace(canonicalTextOf(sq.projExprs[i]))
+	projs := make([]string, len(sq.projItems))
+	aliases := make([]string, len(sq.projItems))
+	computed := make([]bool, len(sq.projItems))
+	refs := make([]logical.ColumnRef, len(sq.projItems))
+	for i, item := range sq.projItems {
+		projs[i] = strip(item.col.name)
+		refs[i] = projColRef(item.col, projs[i])
+		if item.expr != nil {
+			projs[i] = strings.TrimSpace(canonicalTextOf(item.expr))
 			computed[i] = true
 			refs[i] = logical.ColumnRef{}
 		}
-		if sq.projAliases != nil && i < len(sq.projAliases) {
-			aliases[i] = sq.projAliases[i]
-		}
+		aliases[i] = item.alias
 	}
 	proj := logical.NewProject(op, projs, aliases)
 	proj.IsComputed = computed

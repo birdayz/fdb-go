@@ -202,7 +202,7 @@ func groupKeysEquivalent(a, b logical.GroupKey) bool {
 // column names from the SELECT list, used for positional reference
 // resolution. aggCols is the aggregate classification from
 // classifySelectElements, used as a fallback when the SELECT list
-// was reclassified (projCols nil, aggCols non-nil).
+// was reclassified (projItems nil, aggCols non-nil).
 func (v *PlanVisitor) visitOrderBy(op logical.LogicalOperator, simpleTable *antlrgen.SimpleTableContext, selectCols, selectAliases []string, aggCols []aggSelectCol, stripPrefix string, groupBy []string, groupByAliases map[string]int, postSortStrip []postSortStripSlot) logical.LogicalOperator {
 	orderByCtx := simpleTable.OrderByClause()
 	if orderByCtx == nil {
@@ -571,23 +571,25 @@ func (v *PlanVisitor) visitLimit(op logical.LogicalOperator, simpleTable *antlrg
 // grouping and ordering. Aggregate queries publish their projection through
 // visitSelectGroupBy instead.
 func (v *PlanVisitor) visitFinalProjection(op logical.LogicalOperator, cls *selectClassification, hasAggregate bool, stripPrefix string) logical.LogicalOperator {
-	if hasAggregate || len(cls.projCols) == 0 {
+	if hasAggregate || len(cls.projItems) == 0 {
 		return op
 	}
-	projs := make([]string, len(cls.projCols))
-	aliases := append([]string(nil), cls.projAliases...)
+	projs := make([]string, len(cls.projItems))
+	aliases := make([]string, len(cls.projItems))
 	computed := make([]bool, len(projs))
 	refs := make([]logical.ColumnRef, len(projs))
-	for i, col := range cls.projCols {
-		if col.star {
+	for i, item := range cls.projItems {
+		aliases[i] = item.alias
+		if item.isStar() {
 			// A parse-only star is expanded once a source scope is available.
 			continue
 		}
-		if cls.projExprs[i] != nil {
-			projs[i] = canonicalTextOf(cls.projExprs[i])
+		if item.expr != nil {
+			projs[i] = canonicalTextOf(item.expr)
 			computed[i] = true
 			continue
 		}
+		col := item.col
 		rendered := col.name
 		if stripPrefix != "" && strings.HasPrefix(unicode15.ToUpperString(rendered), stripPrefix) {
 			rendered = rendered[len(stripPrefix):]

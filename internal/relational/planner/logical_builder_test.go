@@ -243,7 +243,7 @@ func TestBuildLogicalPlan_SelectColsOrder(t *testing.T) {
 	if op == nil {
 		t.Fatal("expected non-nil LogicalOperator")
 	}
-	// Project at top (projCols set), then Sort, then Scan.
+	// Project at top (projItems set), then Sort, then Scan.
 	want := "Project(ID, NAME)\n  Sort(ID DESC)\n    Scan(T)"
 	if got := op.Explain(""); got != want {
 		t.Fatalf("got %q, want %q", got, want)

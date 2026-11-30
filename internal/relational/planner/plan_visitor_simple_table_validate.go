@@ -169,7 +169,8 @@ func (v *PlanVisitor) validateGroupingAndProjectionExprs(sq *selectQuery, resolv
 	// (7) Detect overflow numeric literals and correlated-subquery
 	// rejections in projection expressions.
 	for _, resolver := range selectListResolvers(resolver, sq, v.md) {
-		for _, e := range sq.projExprs {
+		for _, item := range sq.projItems {
+			e := item.expr
 			if e == nil {
 				continue
 			}

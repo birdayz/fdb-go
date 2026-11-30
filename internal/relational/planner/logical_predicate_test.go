@@ -2102,7 +2102,7 @@ func TestProjectionKeepsScalarQOVSQLName(t *testing.T) {
 			proj := logical.NewProject(logical.NewScan("QARR", "", ""), []string{"v"}, nil)
 			proj.ProjectedValues = []values.Value{value}
 			sq := &selectQuery{}
-			sq.projCols = []projCol{{name: "v", bare: "v"}}
+			sq.projItems = []projItem{columnItem(projCol{name: "v", bare: "v"}, "")}
 			publishInheritedProjectionNames(proj, sq)
 			if len(proj.Aliases) != 1 || proj.Aliases[0] != "v" {
 				t.Fatalf("SQL names = %v, want [v], not quantifier binding %q", proj.Aliases, binding)

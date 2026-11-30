@@ -157,8 +157,8 @@ func (v *PlanVisitor) classifySimpleTable(simpleTable *antlrgen.SimpleTableConte
 	v.moveCorrelatedGroupColumns(cls, fs, simpleTable, expandStar)
 
 	// Validate unsupported functions before building the plan.
-	for _, expr := range cls.projExprs {
-		if fn := findUnsupportedFunctionInParseTree(expr); fn != "" {
+	for _, item := range cls.projItems {
+		if fn := findUnsupportedFunctionInParseTree(item.expr); fn != "" {
 			return nil, nil, "", api.NewError(api.ErrCodeUnsupportedQuery,
 				"Unsupported operator "+fn)
 		}
@@ -259,7 +259,7 @@ func (v *PlanVisitor) visitSimpleTableClauses(op logical.LogicalOperator, simple
 func (v *PlanVisitor) expandStarsAndRebuild(op logical.LogicalOperator, sq *selectQuery, simpleTable *antlrgen.SimpleTableContext, queryCTEScopes map[string]semantic.ScopeSource) (logical.LogicalOperator, bool, error) {
 	// (1) Expand qualified stars (a.*) in the projection list.
 	needRebuild := false
-	if sq.projQualifier != "" && sq.projCols == nil {
+	if sq.projQualifier != "" && sq.projItems == nil {
 		normalizeSoleQualifiedStar(sq)
 		needRebuild = true
 	}

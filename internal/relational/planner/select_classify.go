@@ -36,18 +36,15 @@ func classifySelectElements(simpleTable *antlrgen.SimpleTableContext, expandStar
 	}
 
 	cls := &selectClassification{
-		selectSlots:        st.slots,
-		selectCols:         st.selectCols,
-		selectAliases:      st.selectAliases,
-		projCols:           st.projCols,
-		projAliases:        st.projAliases,
-		projExprs:          st.projExprs,
-		projStarQualifiers: st.projStarQualifiers,
-		projQualifier:      st.projQualifier,
-		countStar:          st.countStar,
-		countStarAlias:     st.countStarAlias,
-		aggCols:            st.aggCols,
-		distinct:           simpleTable.DISTINCT() != nil,
+		selectSlots:    st.slots,
+		selectCols:     st.selectCols,
+		selectAliases:  st.selectAliases,
+		projItems:      st.projItems,
+		projQualifier:  st.projQualifier,
+		countStar:      st.countStar,
+		countStarAlias: st.countStarAlias,
+		aggCols:        st.aggCols,
+		distinct:       simpleTable.DISTINCT() != nil,
 	}
 	st.cls = cls
 
@@ -112,27 +109,23 @@ func classifySelectElements(simpleTable *antlrgen.SimpleTableContext, expandStar
 }
 
 // selectClassifier holds the mutable state classifySelectElements threads
-// through its stages. The proj* slices are parallel (index-aligned).
+// through its stages.
 type selectClassifier struct {
-	expandStar         starExpander
-	slots              []selectOutputSlot
-	selectCols         []string
-	selectAliases      []string
-	projCols           []projCol
-	projAliases        []string                      // parallel to projCols
-	projExprs          []antlrgen.IExpressionContext // parallel to projCols; nil entry = plain column
-	projStarQualifiers []string                      // parallel to projCols; non-empty = <qualifier>.* slot
-	countStar          bool
-	countStarAlias     string
-	aggCols            []aggSelectCol
-	projQualifier      string // non-empty when SELECT list is *only* <qualifier>.*
-	// Snapshots of projAliases / projExprs taken right after the SELECT
-	// element loop, before any reclassification clears them. Downstream
-	// GROUP BY / ORDER BY parsers consult these to resolve alias
-	// references (e.g. `GROUP BY bucket` where bucket is `v/10 AS bucket`).
-	selectAliasesSnapshot []string
-	selectExprsSnapshot   []antlrgen.IExpressionContext
-	cls                   *selectClassification
+	expandStar     starExpander
+	slots          []selectOutputSlot
+	selectCols     []string
+	selectAliases  []string
+	projItems      []projItem
+	countStar      bool
+	countStarAlias string
+	aggCols        []aggSelectCol
+	projQualifier  string // non-empty when SELECT list is *only* <qualifier>.*
+	// Snapshot of projItems taken right after the SELECT element loop, before
+	// any reclassification clears them. Downstream GROUP BY / ORDER BY parsers
+	// consult it to resolve alias references (e.g. `GROUP BY bucket` where
+	// bucket is `v/10 AS bucket`).
+	selectItemsSnapshot []projItem
+	cls                 *selectClassification
 }
 
 // selectColsAndAliases returns the SELECT output names and aliases, or nil

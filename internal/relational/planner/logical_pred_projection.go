@@ -105,21 +105,22 @@ func recordProjectionNameAuthorship(proj *logical.LogicalProject, sq *selectQuer
 		proj.SQLNameAuthored = authored
 		return nil
 	}
-	if len(sq.projCols) != len(authored) {
+	if len(sq.projItems) != len(authored) {
 		return api.NewErrorf(api.ErrCodeInternalError,
-			"projection name provenance: %d output items for %d slots", len(sq.projCols), len(authored))
+			"projection name provenance: %d output items for %d slots", len(sq.projItems), len(authored))
 	}
-	for i, col := range sq.projCols {
+	for i, item := range sq.projItems {
+		col := item.col
 		switch {
-		case col.star:
+		case item.isStar():
 		case col.bound != nil:
 			authored[i] = col.sqlAuthored
-		case i < len(sq.projAliases) && sq.projAliases[i] != "":
+		case item.alias != "":
 			authored[i] = true
-		case i < len(sq.projExprs) && sq.projExprs[i] != nil:
+		case item.expr != nil:
 			// An un-aliased expression item: only a bare column reference
 			// inherits a name (splitColumnRef walks the typed tree).
-			if bare, qualifier, qualified, segs := splitColumnRef(sq.projExprs[i]); len(segs) > 0 {
+			if bare, qualifier, qualified, segs := splitColumnRef(item.expr); len(segs) > 0 {
 				authored[i] = resolvesAuthored(bare, qualifier, qualified, segs)
 			}
 		default:
@@ -132,13 +133,14 @@ func recordProjectionNameAuthorship(proj *logical.LogicalProject, sq *selectQuer
 
 // publishInheritedProjectionNames preserves Expression.fromColumn's inherited
 // SQL name after resolution. Output aliases are names, not evidence of SELECT
-// AS syntax; that fact stays in sq.projAliases and aggregate outputAliased.
+// AS syntax; that fact stays in projItem.alias and aggregate outputAliased.
 func publishInheritedProjectionNames(proj *logical.LogicalProject, sq *selectQuery) {
 	if proj == nil {
 		return
 	}
 	var names []string
-	for i, col := range sq.projCols {
+	for i, item := range sq.projItems {
+		col := item.col
 		if i >= len(proj.Projections) || i >= len(proj.ProjectedValues) || proj.ProjectedValues[i] == nil {
 			continue
 		}
@@ -167,7 +169,7 @@ func publishInheritedProjectionNames(proj *logical.LogicalProject, sq *selectQue
 			}
 			name = values.OrdinalFieldName(i)
 		}
-		if i < len(sq.projExprs) && sq.projExprs[i] != nil {
+		if item.expr != nil {
 			continue
 		}
 		if i < len(proj.Aliases) && proj.Aliases[i] != "" || i < len(proj.AliasMinted) && proj.AliasMinted[i] {
@@ -197,8 +199,8 @@ func validateSelectOutputNames(sq *selectQuery) error {
 		}
 		return nil
 	}
-	for _, name := range sq.projAliases {
-		if err := validate(name); err != nil {
+	for _, item := range sq.projItems {
+		if err := validate(item.alias); err != nil {
 			return err
 		}
 	}
@@ -227,8 +229,7 @@ func resolveProjectionValues(op logical.LogicalOperator, sq *selectQuery, md *re
 	}
 
 	// Regular projections.
-	exprs := sq.projExprs
-	if len(exprs) == 0 {
+	if len(sq.projItems) == 0 {
 		return nil
 	}
 	return resolveRegularProjection(proj, sq, md, templateName, cteScopes, subqPlanner)
@@ -321,7 +322,6 @@ func publishAggregateDraftValues(proj *logical.LogicalProject, agg *logical.Logi
 // resolveRegularProjection resolves the regular (non-aggregate) projection
 // expressions into proj's slots.
 func resolveRegularProjection(proj *logical.LogicalProject, sq *selectQuery, md *recordlayer.RecordMetaData, templateName string, cteScopes map[string]semantic.ScopeSource, subqPlanner *subqueryClause) error {
-	exprs := sq.projExprs
 	resolver := buildProjectionResolverWithCTEScopes(sq, md, templateName, cteScopes)
 	if resolver == nil {
 		return nil
@@ -332,10 +332,11 @@ func resolveRegularProjection(proj *logical.LogicalProject, sq *selectQuery, md 
 	vals := make([]values.Value, len(proj.Projections))
 	copy(vals, proj.ProjectedValues)
 	aggSlots := make([]bool, len(proj.Projections))
-	for i, e := range exprs {
+	for i, item := range sq.projItems {
 		if i >= len(vals) {
 			break
 		}
+		e := item.expr
 		if e == nil {
 			bindProjectionSourceRow(resolver, proj, sq, vals, i)
 			continue
@@ -373,8 +374,8 @@ func resolveRegularProjection(proj *logical.LogicalProject, sq *selectQuery, md 
 // source to the row.
 func bindProjectionSourceRow(resolver *expr.Resolver, proj *logical.LogicalProject, sq *selectQuery, vals []values.Value, i int) {
 	// A bare name that is no column but a FROM source is the row.
-	if i < len(sq.projCols) && !sq.projCols[i].star && sq.projCols[i].bound == nil && !sq.projCols[i].qualified {
-		if v, err := resolver.ResolveIdentifier(semantic.Identifier{}, semantic.FromNormalized(sq.projCols[i].bare)); err == nil {
+	if i < len(sq.projItems) && !sq.projItems[i].isStar() && sq.projItems[i].col.bound == nil && !sq.projItems[i].col.qualified {
+		if v, err := resolver.ResolveIdentifier(semantic.Identifier{}, semantic.FromNormalized(sq.projItems[i].col.bare)); err == nil {
 			if row, ok := v.(*values.RecordConstructorValue); ok {
 				vals[i] = row
 				if i < len(proj.IsComputed) {

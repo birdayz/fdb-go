@@ -142,26 +142,25 @@ func semanticColumnFromValidatedExactType(name string, typ values.Type) (semanti
 }
 
 func projectionOutputNames(sq *selectQuery) []string {
-	if sq == nil || sq.projCols == nil {
+	if sq == nil || sq.projItems == nil {
 		return nil
 	}
 	// A `<qualifier>.*` item is ONE sentinel slot here and EVERY column of that
 	// source in the built body, so a name list drawn from these slots has the
 	// wrong width for a mixed star (`SELECT a.*, b.y`) and the exact derivation
 	// declines it. The body's own labels are the authority for such a list.
-	for _, col := range sq.projCols {
-		if col.star {
-			return nil
-		}
+	if hasStarItem(sq.projItems) {
+		return nil
 	}
-	names := make([]string, len(sq.projCols))
-	for i, column := range sq.projCols {
+	names := make([]string, len(sq.projItems))
+	for i, item := range sq.projItems {
+		column := item.col
 		name := column.bare
-		if name == "" && column.bound == nil && (i >= len(sq.projExprs) || sq.projExprs[i] == nil) {
+		if name == "" && column.bound == nil && item.expr == nil {
 			name = column.name
 		}
-		if i < len(sq.projAliases) && sq.projAliases[i] != "" {
-			name = sq.projAliases[i]
+		if item.alias != "" {
+			name = item.alias
 		}
 		names[i] = name
 	}
