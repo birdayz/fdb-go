@@ -6,7 +6,9 @@ go_library(
     name = "expr",
     srcs = [
         "ast_atoms.go",
+        "ast_constructors.go",
         "ast_logic.go",
+        "ast_predicates.go",
         "ast_replay.go",
         "ast_walk.go",
         "bindings.go",
@@ -60,6 +62,7 @@ go_library(
 go_test(
     name = "expr_test",
     srcs = [
+        "ast_walk_pr4_test.go",
         "ast_walk_test.go",
         "bench_test.go",
         "bindings_test.go",

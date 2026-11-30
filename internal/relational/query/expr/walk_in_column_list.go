@@ -56,6 +56,12 @@ func (r *Resolver) resolveInAgainstColumnList(
 	if err != nil {
 		return nil, err
 	}
+	return r.resolveInAgainstColumn(p.NOT() != nil, lhsVal, listVal)
+}
+
+// resolveInAgainstColumn is the type test and the comparison of
+// resolveInAgainstColumnList, once the probe and the list column are walked.
+func (r *Resolver) resolveInAgainstColumn(negated bool, lhsVal, listVal values.Value) (predicates.QueryPredicate, error) {
 	lt := listVal.Type()
 	if lt == nil || lt.Code() != values.TypeCodeArray {
 		// Java's wording, verbatim — the two engines answer the same question
@@ -96,7 +102,7 @@ func (r *Resolver) resolveInAgainstColumnList(
 		Type:    predicates.ComparisonIn,
 		Operand: listVal,
 	})
-	if p.NOT() != nil {
+	if negated {
 		return r.ResolveNot(inPred), nil
 	}
 	return inPred, nil

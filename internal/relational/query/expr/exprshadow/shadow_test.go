@@ -21,7 +21,7 @@ func shadowOf(t *testing.T) ShadowReport {
 func TestShadowMatchesAPortedWalkAndTalliesItsFamilies(t *testing.T) {
 	withHarness(t)
 	r := newResolver(t)
-	if _, err := r.WalkPredicate(whereExpr(t, "SELECT id FROM users WHERE (id = 1 AND active) OR NOT active")); err != nil {
+	if _, err := r.WalkPredicate(whereExpr(t, "SELECT id FROM users WHERE (id = 1 AND active) OR NOT active OR id IN (1, 2) AND [1, 2][0] + 1 = 3 AND (id, 2) IS NULL")); err != nil {
 		t.Fatal(err)
 	}
 	sh := shadowOf(t)
@@ -42,7 +42,7 @@ func TestShadowMatchesAPortedWalkAndTalliesItsFamilies(t *testing.T) {
 func TestShadowTalliesAnUnportedWalkAsSkippedNeverMatched(t *testing.T) {
 	withHarness(t)
 	r := newResolver(t)
-	for _, sql := range []string{"SELECT id + 1 FROM users", "SELECT id IN (1, 2) FROM users"} {
+	for _, sql := range []string{"SELECT upper(id) FROM users", "SELECT CASE WHEN active THEN 1 END FROM users"} {
 		if _, err := r.WalkExpression(firstExpr(t, sql)); err != nil {
 			t.Fatal(err)
 		}
@@ -51,8 +51,8 @@ func TestShadowTalliesAnUnportedWalkAsSkippedNeverMatched(t *testing.T) {
 	if sh.Compared[expr.WalkKindExpression] != 0 || sh.Matched[expr.WalkKindExpression] != 0 {
 		t.Errorf("an unported walk was counted: compared %v matched %v", sh.Compared, sh.Matched)
 	}
-	if sh.Skipped[SkipCell{expr.WalkKindExpression, "arithmetic-bitwise"}] != 1 || sh.Skipped[SkipCell{expr.WalkKindExpression, "is-in-between-like"}] != 1 {
-		t.Errorf("skipped %v, want one arithmetic and one predicate-grammar", sh.Skipped)
+	if sh.Skipped[SkipCell{expr.WalkKindExpression, "function"}] != 1 || sh.Skipped[SkipCell{expr.WalkKindExpression, "case"}] != 1 {
+		t.Errorf("skipped %v, want one function and one case", sh.Skipped)
 	}
 	if msg := Snapshot().FloorFailures(); msg != "" {
 		t.Errorf("a skipped call failed the floors: %s", msg)
@@ -171,5 +171,30 @@ func TestFamilyFloorNeedsEveryPortedFamilyInEveryComparedKind(t *testing.T) {
 	rep.Compared = map[expr.WalkKind]int{expr.WalkKindProjection: 0}
 	if msg := rep.FamilyFloorFailures(5); msg != "" {
 		t.Errorf("an uncalled entry kind fails: %s", msg)
+	}
+}
+
+func TestFamilyFloorExemptionsExcuseAnEmptyCellAndFailWhenStale(t *testing.T) {
+	rep := ShadowReport{Compared: map[expr.WalkKind]int{expr.WalkKindPredicate: 3}, Hits: map[HitCell]int{}}
+	for _, fam := range expr.PortedFamilies() {
+		rep.Hits[HitCell{expr.WalkKindPredicate, fam, "predicate"}] = 1
+	}
+	rep.Hits[HitCell{expr.WalkKindPredicate, "array", "predicate"}] = 0
+	array := []FloorExemption{{expr.WalkKindPredicate, "array"}}
+	if msg := rep.FamilyFloorFailuresExcept(1, nil); !strings.Contains(msg, `family "array" reached 0 times`) {
+		t.Errorf("an empty cell passed without an exemption: %q", msg)
+	}
+	if msg := rep.FamilyFloorFailuresExcept(1, array); msg != "" {
+		t.Errorf("an exempt empty cell failed: %q", msg)
+	}
+	// The exemption names one cell: another empty cell still fails.
+	rep.Hits[HitCell{expr.WalkKindPredicate, "record", "predicate"}] = 0
+	if msg := rep.FamilyFloorFailuresExcept(1, array); !strings.Contains(msg, `family "record" reached 0 times`) || strings.Contains(msg, "array") {
+		t.Errorf("an exemption excused another cell: %q", msg)
+	}
+	rep.Hits[HitCell{expr.WalkKindPredicate, "record", "predicate"}] = 1
+	rep.Hits[HitCell{expr.WalkKindPredicate, "array", "predicate"}] = 1
+	if msg := rep.FamilyFloorFailuresExcept(1, array); !strings.Contains(msg, "exemption is stale") {
+		t.Errorf("a satisfied exemption did not fail: %q", msg)
 	}
 }

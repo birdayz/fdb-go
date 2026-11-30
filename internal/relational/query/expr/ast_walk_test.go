@@ -106,9 +106,15 @@ func walkBoth(t *testing.T, kind expr.WalkKind, ctx antlrgen.IExpressionContext,
 // resolvers, through walkBoth.
 func whereBoth(t *testing.T, where string, setup func(r *expr.Resolver)) (notPorted []*expr.NotPortedError) {
 	t.Helper()
+	return whereBothIn(t, where, buildScope, setup)
+}
+
+// whereBothIn is whereBoth over the scope build makes.
+func whereBothIn(t *testing.T, where string, build func(*testing.T) (*semantic.Analyzer, *semantic.Scope), setup func(r *expr.Resolver)) (notPorted []*expr.NotPortedError) {
+	t.Helper()
 	sql := "SELECT * FROM users u WHERE " + where
 	for _, kind := range walkKinds {
-		a, s := buildScope(t)
+		a, s := build(t)
 		r, rAST := expr.New(a, s), expr.New(a, s)
 		if setup != nil {
 			setup(r)
@@ -156,7 +162,7 @@ func TestASTWalkerMatchesTheANTLRWalkerOnThePortedFamilies(t *testing.T) {
 		"id IS DISTINCT FROM 1", "id IS NOT DISTINCT FROM ?", "name = ?foo", "id = nosuch", "nosuch = ?", "? = nosuch",
 		"id = name", "name = 1", "id >= 1.5", "id = 5000000000", "(id = 1) = (name = 'x')", "(id = 1) = TRUE", "id = NULL", "NULL = NULL",
 		"active = TRUE", "TRUE = TRUE", "1 = 1", "'a' = 'a'", "id = id", "u = u", "users = users", "(id, name) = (id, name)",
-		"id = 1 AND name = 'x' OR active", "id = 1 = TRUE", "id < 2 IS NULL",
+		"id = 1 AND name = 'x' OR active", "id = 1 = TRUE",
 	}
 	for _, where := range wheres {
 		t.Run(where, func(t *testing.T) {
@@ -174,33 +180,27 @@ func TestASTWalkerMatchesTheANTLRWalkerOnThePortedFamilies(t *testing.T) {
 
 // isExpectedUnported lists the snippets of the test above whose node kinds a
 // later PR ports.
-func isExpectedUnported(where string) bool {
-	switch where {
-	case "(id) + 1 = 2", "(id, name) = (id, name)", "id < 2 IS NULL":
-		return true
-	}
-	return false
-}
+func isExpectedUnported(string) bool { return false }
 
 // A node kind the AST walker does not walk fails with a *NotPortedError that
 // names its family, in each entry kind, never with a guess.
 func TestASTWalkerRefusesUnportedKindsWithTheirFamily(t *testing.T) {
 	t.Parallel()
 	cases := []struct{ where, family string }{
-		{"id + 1 = 2", "arithmetic-bitwise"},
-		{"id IN (1, 2)", "is-in-between-like"},
-		{"id BETWEEN 1 AND 2", "is-in-between-like"},
-		{"name LIKE 'a%'", "is-in-between-like"},
-		{"name IS NULL", "is-in-between-like"},
-		{"id = [1]", "array"},
+		{"id + upper(name) = 2", "function"},
+		{"id IN (1, upper(name))", "function"},
+		{"upper(name) BETWEEN 'a' AND 'b'", "function"},
+		{"upper(name) LIKE 'a%'", "function"},
+		{"upper(name) IS NULL", "function"},
+		{"id = [upper(name)]", "function"},
+		{"[1][upper(name)] = 1", "function"},
+		{"(id, upper(name)) = (1, 'a')", "function"},
 		{"upper(name) = 'A'", "function"},
 		{"count(id) = 1", "function"},
 		{"cast(id AS STRING) = '1'", "function"},
 		{"CASE WHEN active THEN TRUE ELSE FALSE END", "case"},
 		{"EXISTS (SELECT 1 FROM users)", "exists-subquery"},
 		{"id = (SELECT 1)", "exists-subquery"},
-		{"(id, name) = (1, 'x')", "record"},
-		{"name[1] = 1", "subscript"},
 	}
 	for _, c := range cases {
 		t.Run(c.where, func(t *testing.T) {

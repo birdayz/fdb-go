@@ -8,6 +8,21 @@ import (
 	"fdb.dev/internal/relational/query/expr/exprshadow"
 )
 
+// unreachedFamilies are the cells of the family floor the corpus cannot fill
+// yet: it writes arrays, subscripts and record constructors in a projection
+// only inside a CAST or a function call, whose walks the AST walker skips until
+// functions are ported. Each is dropped (the floor fails when it is stale) once
+// it is reached.
+var unreachedFamilies = []exprshadow.FloorExemption{
+	{Kind: expr.WalkKindPredicate, Family: "array"},
+	{Kind: expr.WalkKindPredicate, Family: "subscript"},
+	{Kind: expr.WalkKindExpression, Family: "array"},
+	{Kind: expr.WalkKindExpression, Family: "subscript"},
+	{Kind: expr.WalkKindProjection, Family: "array"},
+	{Kind: expr.WalkKindProjection, Family: "subscript"},
+	{Kind: expr.WalkKindProjection, Family: "record"},
+}
+
 // TestExprShadowPairsWalkerCallsOverYamsqlCorpus plans the whole yamsql corpus
 // through the real planner with the expr differential harness installed, and
 // requires every walker call to pair with an AST expression: no call may be on
@@ -53,7 +68,7 @@ func TestExprShadowPairsWalkerCallsOverYamsqlCorpus(t *testing.T) {
 
 	// The AST walker walks every PR3 family in every entry kind the corpus calls,
 	// and the comparison is not vacuous: most calls it could compare, it did.
-	if msg := rep.Shadow.FamilyFloorFailures(1); msg != "" {
+	if msg := rep.Shadow.FamilyFloorFailuresExcept(1, unreachedFamilies); msg != "" {
 		t.Errorf("%s", msg)
 	}
 	const minMatched = 2000

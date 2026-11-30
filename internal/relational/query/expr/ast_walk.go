@@ -35,8 +35,8 @@ func (r *Resolver) WalkExpressionForProjectionAST(e ast.Expr) (values.Value, err
 // astFamily groups the AST expression kinds by the PR that ports them.
 type astFamily string
 
-// The families of the AST expression kinds. The first six are walked; every
-// other family fails with a *NotPortedError that names it.
+// The families of the AST expression kinds. The families up to famRecord are
+// walked; every other family fails with a *NotPortedError that names it.
 const (
 	famLiteral    astFamily = "literal"
 	famParam      astFamily = "param"
@@ -58,7 +58,10 @@ const (
 
 // PortedFamilies names the families the AST walker walks.
 func PortedFamilies() []string {
-	return []string{string(famLiteral), string(famParam), string(famColumn), string(famParen), string(famLogic), string(famComparison)}
+	return []string{
+		string(famLiteral), string(famParam), string(famColumn), string(famParen), string(famLogic), string(famComparison),
+		string(famPredicate), string(famArithmetic), string(famArray), string(famSubscript), string(famRecord),
+	}
 }
 
 // NotPortedError reports a node kind the AST walker does not walk yet. The
@@ -160,7 +163,11 @@ func (r *Resolver) walkExpressionInnerAST(e ast.Expr, pos walkPos) (values.Value
 	case *ast.UnaryExpr:
 		return r.walkNotValueAST(c, pos)
 	case *ast.IsExpr, *ast.InExpr, *ast.LikeExpr, *ast.BetweenExpr:
-		return nil, notPorted(famPredicate, e)
+		pred, err := r.walkGrammarPredicateAST(c, pos)
+		if err != nil {
+			return nil, err
+		}
+		return &predicateValue{pred: pred}, nil
 	case *ast.ExistsExpr:
 		return nil, notPorted(famSubquery, e)
 	}
@@ -236,7 +243,13 @@ func (r *Resolver) walkAtomInnerAST(atom ast.Expr, mode walkMode) (values.Value,
 			// below the atom level: no atom of the ANTLR grammar.
 			return nil, unsupportedShape(a)
 		}
-		return nil, notPorted(famArithmetic, a)
+		return r.walkBinaryAtomAST(a, pos)
+	case *ast.ArrayConstructorExpr:
+		return r.walkArrayConstructorAST(a, mode)
+	case *ast.SubscriptExpr:
+		return r.walkSubscriptAST(a, pos)
+	case *ast.RecordConstructorExpr:
+		return r.walkRecordConstructorAST(a, pos)
 	case *ast.UnaryExpr, *ast.IsExpr, *ast.InExpr, *ast.LikeExpr, *ast.BetweenExpr, *ast.ExistsExpr, *ast.KeywordExpr:
 		return nil, unsupportedShape(a)
 	}

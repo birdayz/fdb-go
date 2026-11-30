@@ -268,14 +268,35 @@ func (r ShadowReport) HitsOf(kind expr.WalkKind, family string) int {
 // have at least one compared call. An entry kind is not required to have any:
 // whether the corpus calls it is the lane's own floor.
 func (r ShadowReport) FamilyFloorFailures(minHits int) string {
+	return r.FamilyFloorFailuresExcept(minHits, nil)
+}
+
+// FloorExemption excuses one cell of the family floor: a corpus lane whose
+// corpus reaches the family in that entry kind only under a node the AST
+// walker does not walk yet, so the walks are skipped and the cell stays empty.
+type FloorExemption struct {
+	Kind   expr.WalkKind
+	Family string
+}
+
+// FamilyFloorFailuresExcept is FamilyFloorFailures with the exempt cells not
+// required. An exemption the corpus now satisfies fails instead, so that it
+// is removed when the node it waited for is ported.
+func (r ShadowReport) FamilyFloorFailuresExcept(minHits int, exempt []FloorExemption) string {
 	var msgs []string
 	for _, kind := range allKinds {
 		if r.Compared[kind] == 0 {
 			continue
 		}
 		for _, fam := range expr.PortedFamilies() {
-			if n := r.HitsOf(kind, fam); n < minHits {
-				msgs = append(msgs, fmt.Sprintf("%s: family %q reached %d times in %d compared calls, want at least %d", kind, fam, n, r.Compared[kind], minHits))
+			n := r.HitsOf(kind, fam)
+			switch {
+			case !slices.Contains(exempt, FloorExemption{kind, fam}):
+				if n < minHits {
+					msgs = append(msgs, fmt.Sprintf("%s: family %q reached %d times in %d compared calls, want at least %d", kind, fam, n, r.Compared[kind], minHits))
+				}
+			case n >= minHits:
+				msgs = append(msgs, fmt.Sprintf("%s: family %q reached %d times, so its floor exemption is stale", kind, fam, n))
 			}
 		}
 	}

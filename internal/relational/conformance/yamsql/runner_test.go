@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"fdb.dev/internal/relational/conformance/yamsql"
+	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/expr/exprshadow"
 	_ "fdb.dev/pkg/relational/sqldriver"
 	foundationdbtc "fdb.dev/pkg/testcontainers/foundationdb"
@@ -18,10 +19,23 @@ import (
 
 var clusterFilePath string
 
+// unreachedFamilies are the cells of the family floor this corpus cannot fill
+// yet: it writes arrays, subscripts and record constructors only inside a CAST
+// or a function call, whose walks the AST walker skips until functions are
+// ported. Each is dropped (the floor fails when it is stale) once it is reached.
+var unreachedFamilies = []exprshadow.FloorExemption{
+	{Kind: expr.WalkKindPredicate, Family: "array"},
+	{Kind: expr.WalkKindPredicate, Family: "subscript"},
+	{Kind: expr.WalkKindExpression, Family: "array"},
+	{Kind: expr.WalkKindExpression, Family: "subscript"},
+	{Kind: expr.WalkKindProjection, Family: "subscript"},
+	{Kind: expr.WalkKindProjection, Family: "record"},
+}
+
 // TestMain links the expr differential harness: every expression the corpus
 // plans is walked by the AST walker too, and the two walkers must agree.
 func TestMain(m *testing.M) {
-	os.Exit(exprshadow.Wrap("exprshadow_yamsql", 1, func() int { return runTests(m) }))
+	os.Exit(exprshadow.WrapExcept("exprshadow_yamsql", 1, unreachedFamilies, func() int { return runTests(m) }))
 }
 
 func runTests(m *testing.M) (code int) {

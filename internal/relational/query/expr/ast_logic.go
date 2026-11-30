@@ -30,7 +30,7 @@ func (r *Resolver) walkPredicateAST(e ast.Expr) (predicates.QueryPredicate, erro
 			return r.walkBinaryComparisonAST(c, posPredicate)
 		}
 	case *ast.IsExpr, *ast.InExpr, *ast.LikeExpr, *ast.BetweenExpr:
-		return nil, notPorted(famPredicate, e)
+		return r.walkGrammarPredicateAST(e, posPredicate)
 	case *ast.ExistsExpr:
 		return nil, notPorted(famSubquery, e)
 	case *ast.ParenExpr:
@@ -130,9 +130,10 @@ func (r *Resolver) walkLogicalAST(b *ast.BinaryExpr, pos walkPos) (predicates.Qu
 func (r *Resolver) walkBinaryComparisonAST(b *ast.BinaryExpr, pos walkPos) (predicates.QueryPredicate, error) {
 	r.hit(famComparison, pos)
 	op := comparisonTypeOfAST(b.Op())
-	// The nullable-array mode (walkMode.allowNullArrayElements) belongs to the
-	// array constructor, which the AST walker does not walk yet.
-	mode := walkMode{pos: posOperand}
+	// The approved nullable-array read extension: a comparison between two array
+	// constructors of literals, one holding a NULL, builds them with nullable
+	// elements.
+	mode := walkMode{pos: posOperand, allowNullArrayElements: nullableArrayLiteralComparisonAST(op, b)}
 	left, err := r.walkFunctionOperandAST(b.Left(), mode)
 	if err != nil {
 		return nil, err
