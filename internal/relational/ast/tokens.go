@@ -1,6 +1,7 @@
 package ast
 
 import (
+	"slices"
 	"sort"
 	"strings"
 
@@ -88,8 +89,13 @@ func (t *Tokens) SourceText(span Span) string {
 	return t.src[s:e]
 }
 
-// Within returns the tokens that lie entirely inside span.
-func (t *Tokens) Within(span Span) []Token {
+// Within returns a copy of the tokens that lie entirely inside span; the
+// table itself stays immutable.
+func (t *Tokens) Within(span Span) []Token { return slices.Clone(t.within(span)) }
+
+// within returns the tokens inside span as a view of the table's storage, for
+// read-only internal use.
+func (t *Tokens) within(span Span) []Token {
 	lo := sort.Search(len(t.toks), func(i int) bool { return t.toks[i].Span.Start.Offset >= span.Start.Offset })
 	hi := lo
 	for hi < len(t.toks) && t.toks[hi].Span.End.Offset <= span.End.Offset {
@@ -127,7 +133,7 @@ type Substitute func(offset int) (text string, end int, ok bool)
 // the same tokens; docs on each style say which path.
 func (t *Tokens) TokenText(span Span, style TokenStyle, sub Substitute) string {
 	var b strings.Builder
-	toks := t.Within(span)
+	toks := t.within(span)
 	first := true
 	write := func(s string) {
 		if style == StyleCache && !first {

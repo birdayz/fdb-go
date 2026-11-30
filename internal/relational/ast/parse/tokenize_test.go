@@ -128,6 +128,11 @@ func TestSourceTextAndWithin(t *testing.T) {
 	if n := len(toks.Within(plus.Pos())); n != 3 {
 		t.Errorf("%d tokens inside the expression, want 3", n)
 	}
+	inside := toks.Within(plus.Pos())
+	inside[0] = ast.Token{}
+	if again := toks.Within(plus.Pos()); again[0] == (ast.Token{}) {
+		t.Error("Within aliases the token table's storage")
+	}
 	if got := toks.SourceText(ast.Span{End: ast.Position{Offset: len(sql) + 1}}); got != "" {
 		t.Errorf("out-of-range span rendered %q", got)
 	}
