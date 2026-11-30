@@ -24,13 +24,16 @@ type Cell struct {
 type Report struct {
 	Cells    []Cell
 	Examples map[Outcome][]Example
+	// Bindings is the binding replay: the token-keyed and the offset-keyed
+	// bindings compared (bindings.go).
+	Bindings BindingReport
 }
 
 // Snapshot returns the tallies so far.
 func Snapshot() Report {
 	mu.Lock()
 	defer mu.Unlock()
-	r := Report{Examples: map[Outcome][]Example{}}
+	r := Report{Examples: map[Outcome][]Example{}, Bindings: bindingSnapshot()}
 	for k, n := range cells {
 		r.Cells = append(r.Cells, Cell{Kind: k.kind, Outcome: k.outcome, ASTKind: k.astKind, N: n})
 	}
@@ -116,6 +119,7 @@ func (r Report) Summary() string {
 func (r Report) String() string {
 	var b strings.Builder
 	b.WriteString(r.Summary())
+	b.WriteString(r.Bindings.String())
 	b.WriteString("paired, per entry kind and AST expression kind:\n")
 	for _, c := range r.Cells {
 		if c.Outcome == Paired {
@@ -172,6 +176,9 @@ func (r Report) FloorFailures() string {
 	}
 	if n := r.Count(LowerFailed); n != 0 {
 		msgs = append(msgs, fmt.Sprintf("%d walker calls are on a full statement that ParseSQL fails to lower (not as unsupported syntax)", n))
+	}
+	if msg := r.Bindings.floorFailure(); msg != "" {
+		msgs = append(msgs, msg)
 	}
 	if len(msgs) == 0 {
 		return ""

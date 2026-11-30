@@ -51,3 +51,41 @@ func TestExprShadowPairsWalkerCallsOverYamsqlCorpus(t *testing.T) {
 		}
 	}
 }
+
+// TestExprShadowBindingReplayOverBoundYamsqlCorpus plans the yamsql corpus as
+// production does, with its literals and parameters bound to statement-pool
+// references, and requires the token-keyed and the offset-keyed bindings to
+// agree at every site the walker and the statements reach: no mismatch, no
+// bound token without an entry, no entry without a bound token.
+//
+// Not parallel, for the reason of the test above.
+func TestExprShadowBindingReplayOverBoundYamsqlCorpus(t *testing.T) {
+	if !exprshadow.Enabled() {
+		t.Skip("FDB_EXPR_SHADOW=off: the harness observes nothing")
+	}
+	exprshadow.Reset()
+	exprshadow.Install()
+	t.Cleanup(func() {
+		exprshadow.Uninstall()
+		exprshadow.Reset()
+	})
+
+	if _, _, err := explaindiff.CollectBoundLiterals(corpusDir); err != nil {
+		t.Fatalf("collect corpus: %v", err)
+	}
+	rep := exprshadow.Snapshot()
+	rep.Dump(t, "exprshadow_yamsql_bound")
+	rep.RequireFloors(t)
+	b := rep.Bindings
+	t.Logf("%s", b)
+	if b.Total() != 0 {
+		t.Errorf("%d binding mismatches", b.Total())
+	}
+	// The floor is vacuous unless the corpus binds: literals as pool
+	// references, parameters, and walker calls over both.
+	const minPooled, minStatements, minCalls = 1000, 500, 1000
+	if b.Pooled < minPooled || b.Statements < minStatements || b.Calls < minCalls || b.Bound <= b.Pooled || b.Entries < minPooled {
+		t.Errorf("replay population too small: %d calls, %d bound sites (%d pooled), %d statements, %d entries; want at least %d pooled, %d statements, %d calls",
+			b.Calls, b.Bound, b.Pooled, b.Statements, b.Entries, minPooled, minStatements, minCalls)
+	}
+}

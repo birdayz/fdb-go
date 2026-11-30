@@ -49,11 +49,15 @@ func Enabled() bool {
 func Install() {
 	if Enabled() {
 		expr.SetWalkObserverForTesting(&expr.WalkObserver{Done: observe})
+		expr.SetBindingsObserverForTesting(&expr.BindingsObserver{Bound: bindingBound, Released: bindingReleased})
 	}
 }
 
 // Uninstall removes the observer. The tallies are kept until Reset.
-func Uninstall() { expr.SetWalkObserverForTesting(nil) }
+func Uninstall() {
+	expr.SetWalkObserverForTesting(nil)
+	expr.SetBindingsObserverForTesting(nil)
+}
 
 // maxExamples bounds the unpaired examples kept per outcome for reports.
 const maxExamples = 20
@@ -87,6 +91,9 @@ func observe(kind expr.WalkKind, ctx antlrgen.IExpressionContext, _ expr.WalkRes
 	key := cellKey{kind: kind, outcome: outcome}
 	if e != nil {
 		key.astKind = kindName(e)
+		if text, ok := TextOf(ctx); ok {
+			checkCall(ctx, e, text)
+		}
 	}
 	var ex *Example
 	if outcome != Paired {
@@ -127,4 +134,5 @@ func Reset() {
 	defer mu.Unlock()
 	clear(cells)
 	clear(examples)
+	resetBindings()
 }
