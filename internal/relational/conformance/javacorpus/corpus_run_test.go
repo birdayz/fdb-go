@@ -14,13 +14,19 @@ import (
 	"fdb.dev/internal/recordlayer/keystoretest"
 	"fdb.dev/internal/relational/conformance/javacorpus"
 	"fdb.dev/internal/relational/conformance/javayamsql"
+	"fdb.dev/internal/relational/query/expr/exprshadow"
 	_ "fdb.dev/pkg/relational/sqldriver"
 	foundationdbtc "fdb.dev/pkg/testcontainers/foundationdb"
 )
 
 var clusterFilePath string
 
-func TestMain(m *testing.M) { os.Exit(runTests(m)) }
+func TestMain(m *testing.M) {
+	os.Exit(exprshadow.Lane{
+		Name: "exprshadow_javacorpus", MinCalls: 10000, Macros: exprshadow.MacroFloor{MinCalls: 10},
+		Ran: func() bool { return clusterFilePath != "" },
+	}.Run(func() int { return runTests(m) }))
+}
 
 func runTests(m *testing.M) (code int) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)

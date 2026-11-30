@@ -1,0 +1,4 @@
+go test fuzz v1
+string("SELECT [0]   % []   []                                               FROM \"00000\"")
+uint16(11)
+uint32(71328)

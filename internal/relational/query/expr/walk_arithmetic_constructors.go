@@ -185,6 +185,11 @@ func (r *Resolver) walkArrayConstructor(ac antlrgen.IArrayConstructorContext, al
 		}
 		children = append(children, v)
 	}
+	// The untyped empty array `[]` has the type NONE, which has no nullable form
+	// to promote the elements to: `[[]]` is refused, not a panic of the promotion.
+	if elemType != nil && elemType.Code() == values.TypeCodeNone {
+		return nil, api.NewError(api.ErrCodeUnsupportedOperation, "An ARRAY value cannot have an untyped empty array as an element")
+	}
 	// injectPromotions: compare with nullability normalized away, as
 	// Java compares child.getResultType().nullable() against
 	// elementType.nullable(). PromoteValue rejects an Unknown target,

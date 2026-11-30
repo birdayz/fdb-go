@@ -585,7 +585,7 @@ verify:
     # already stale — "5" predated the cascades scope, which alone resolves to 7.
     echo "=== Race detector (see race-all: does NOT cover relational/..., unlike the PR gate) ==="
     just race-all
-    echo "=== Fuzz smoke (5 targets, 10s each) ==="
+    echo "=== Fuzz smoke (6 targets, 10s each) ==="
     # Routed through //cmd/fuzzrun: Go's fuzz
     # coordinator intermittently reports a clean -fuzztime expiry as
     # "context deadline exceeded" (golang/go#72104). A shorter budget narrows that
@@ -606,6 +606,10 @@ verify:
         -test.fuzzcachedir=/tmp/fuzz_verify -test.fuzztime=10s
     "$FUZZRUN" -label FuzzRYWCache -- bazelisk run //internal/fdbgo/client:client_test -- \
         -test.run='^$' -test.fuzz='^FuzzRYWCache$' \
+        -test.fuzzcachedir=/tmp/fuzz_verify -test.fuzztime=10s
+    # The ANTLR/AST expression walker differential: no FDB, seeded by the yamsql corpus.
+    "$FUZZRUN" -label FuzzExprWalkers -- bazelisk run //internal/relational/query/expr/exprshadow:exprshadow_test -- \
+        -test.run='^$' -test.fuzz='^FuzzExprWalkers$' \
         -test.fuzzcachedir=/tmp/fuzz_verify -test.fuzztime=10s
     echo "=== All verification passed ==="
 

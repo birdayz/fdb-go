@@ -40,17 +40,18 @@ var clusterFilePath string
 
 // Main is the TestMain of the SQL end-to-end suites. It links the expr
 // differential harness: every expression the suite plans is walked by the AST
-// walker too, and the two walkers must agree.
-func Main(m *testing.M) {
-	os.Exit(exprshadow.Wrap("exprshadow_sqltest", 0, func() int { return runTests(m) }))
-}
+// walker too, and the two walkers must agree. The suite must reach the walker
+// at all once the cluster ran it.
+func Main(m *testing.M) { MainLane(m, exprshadow.Lane{MinCalls: 1}) }
 
-// MainMacros is Main for a suite whose corpus defines and calls macros: it also
-// requires the macro body walks the floor names, once the cluster ran them.
-func MainMacros(m *testing.M, floor exprshadow.MacroFloor) {
-	os.Exit(exprshadow.WrapMacros("exprshadow_sqltest", 0,
-		func() (exprshadow.MacroFloor, bool) { return floor, clusterFilePath != "" },
-		func() int { return runTests(m) }))
+// MainLane is Main with the floors of the suite's own corpus: the walker calls
+// it makes, the families it reaches, and the macro bodies it walks, each
+// required once the cluster ran the suite. The harness name and the cluster
+// condition are the lane's.
+func MainLane(m *testing.M, lane exprshadow.Lane) {
+	lane.Name = "exprshadow_sqltest"
+	lane.Ran = func() bool { return clusterFilePath != "" }
+	os.Exit(lane.Run(func() int { return runTests(m) }))
 }
 
 func runTests(m *testing.M) (code int) {

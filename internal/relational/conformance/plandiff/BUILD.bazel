@@ -64,6 +64,7 @@ go_test(
     ],
     deps = [
         "//internal/relational/keyspace",
+        "//internal/relational/query/expr/exprshadow",
         "//internal/relational/relapi",
         "//pkg/testcontainers/foundationdb",
     ],

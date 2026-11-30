@@ -295,6 +295,20 @@ func (r ShadowReport) FamilyFloorFailuresExcept(minHits int, exempt []FloorExemp
 	return strings.Join(msgs, "\n")
 }
 
+// namedFamilyFailures describes each (entry kind, family) of want that compared
+// calls reached fewer than minHits times.
+func (r ShadowReport) namedFamilyFailures(minHits int, want map[expr.WalkKind][]string) string {
+	var msgs []string
+	for _, kind := range allKinds {
+		for _, fam := range want[kind] {
+			if n := r.HitsOf(kind, fam); n < minHits {
+				msgs = append(msgs, fmt.Sprintf("%s: family %q reached %d times in %d compared calls, want at least %d", kind, fam, n, r.Compared[kind], minHits))
+			}
+		}
+	}
+	return strings.Join(msgs, "\n")
+}
+
 func (r ShadowReport) floorFailure() string {
 	if n := r.TotalMismatches(); n != 0 {
 		return fmt.Sprintf("%d mismatches between the ANTLR walker and the AST walker", n)

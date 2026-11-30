@@ -166,6 +166,8 @@ go_test(
         "//internal/recordlayer/vectorcodec",
         "//internal/relational/embedded",
         "//internal/relational/metadata",
+        "//internal/relational/query/expr",
+        "//internal/relational/query/expr/exprshadow",
         "//internal/relational/queryfixtures",
         "//internal/relational/relapi",
         "//internal/relational/resultset",

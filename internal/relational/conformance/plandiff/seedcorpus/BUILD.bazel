@@ -55,6 +55,7 @@ go_test(
     ],
     deps = [
         "//internal/relational/conformance/plandiff",
+        "//internal/relational/query/expr/exprshadow",
         "//pkg/testcontainers/foundationdb",
     ],
 )

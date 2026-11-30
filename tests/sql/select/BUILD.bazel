@@ -77,6 +77,8 @@ go_test(
         "//internal/recordlayer/query/plan/plans",
         "//internal/relational/embedded",
         "//internal/relational/metadata",
+        "//internal/relational/query/expr",
+        "//internal/relational/query/expr/exprshadow",
         "//internal/relational/relapi",
         "//internal/relational/sqltest/testkit",
         "//pkg/fdbgo/fdb",
