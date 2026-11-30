@@ -32,7 +32,7 @@ func c3ExistsFilter(j *logical.LogicalJoin, alias string) *logical.LogicalFilter
 // c3TranslateFlatten translates the filter and returns the resulting select.
 func c3TranslateFlatten(t *testing.T, tr *cascadesTranslator, f *logical.LogicalFilter) *expressions.SelectExpression {
 	t.Helper()
-	ref := tr.translateRef(f)
+	ref := tr.translateRef(translateCtx{}, f)
 	if ref == nil {
 		t.Fatalf("translation failed: %v", tr.translateErr)
 	}
@@ -67,9 +67,9 @@ func c3AssertOrdinalSeed(t *testing.T, sel *expressions.SelectExpression) {
 // c3AssertDeclines asserts the flatten DECLINED loudly: the translation is nil
 // and a translate error names the cause (there is no name-model anchored
 // fallback left for the decline to fall to).
-func c3AssertDeclines(t *testing.T, tr *cascadesTranslator, f *logical.LogicalFilter) {
+func c3AssertDeclines(t *testing.T, tr *cascadesTranslator, tc translateCtx, f *logical.LogicalFilter) {
 	t.Helper()
-	if ref := tr.translateRef(f); ref != nil {
+	if ref := tr.translateRef(tc, f); ref != nil {
 		t.Fatalf("declined flatten shape translated (%T) — must decline loudly", ref.Members()[0])
 	}
 	if tr.translateErr == nil {
@@ -102,7 +102,7 @@ func TestFlattenGateArm(t *testing.T) {
 		tr := newGateTranslator(t)
 		nested := inner(scan("Order", "o"), scan("Customer", "c"))
 		j := inner(nested, scan("TypedRecord", "tr"))
-		c3AssertDeclines(t, tr, c3ExistsFilter(j, "q$e"))
+		c3AssertDeclines(t, tr, translateCtx{}, c3ExistsFilter(j, "q$e"))
 	})
 
 	t.Run("duplicate existential alias declines", func(t *testing.T) {
@@ -128,7 +128,7 @@ func TestFlattenGateArm(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				tr := newGateTranslator(t)
-				c3AssertDeclines(t, tr, mk())
+				c3AssertDeclines(t, tr, translateCtx{}, mk())
 			})
 		}
 	})
@@ -136,9 +136,8 @@ func TestFlattenGateArm(t *testing.T) {
 	t.Run("enclosed flatten declines", func(t *testing.T) {
 		t.Parallel()
 		tr := newGateTranslator(t)
-		tr.inInnerCluster = true
 		j := inner(scan("Order", "o"), scan("Customer", "c"))
-		c3AssertDeclines(t, tr, c3ExistsFilter(j, "q$e"))
+		c3AssertDeclines(t, tr, translateCtx{inInnerCluster: true}, c3ExistsFilter(j, "q$e"))
 	})
 }
 
@@ -194,8 +193,7 @@ func TestEnclosedUnnestDeclines(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			tr := newGateTranslator(t)
-			tr.inInnerCluster = true
-			if ref := tr.translateRef(mk()); ref != nil {
+			if ref := tr.translateRef(translateCtx{inInnerCluster: true}, mk()); ref != nil {
 				t.Fatalf("enclosed unnest translated (%T) — the deleted name-model residual must decline", ref.Members()[0])
 			}
 			if tr.translateErr == nil {

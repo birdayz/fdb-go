@@ -29,10 +29,10 @@ func TestExistsRiderLegGates(t *testing.T) {
 	tr.cteScope = tr.cteScope.With(testCTEProducer("D", body))
 	j := logical.NewJoin(scan("Order", "o"), logical.NewScan("D", "d"), logical.JoinInner, "")
 
-	if got := tr.clusterArity(j); got != 2 {
+	if got := tr.clusterArity(translateCtx{}, j); got != 2 {
 		t.Fatalf("clusterArity(join with EXISTS-rider leg) = %d, want 2 (the rider filter is transparent)", got)
 	}
-	dec := tr.ordinalWedgeGate(j)
+	dec := tr.ordinalWedgeGate(translateCtx{}, j)
 	if !dec.Gated || dec.Arity != 2 {
 		t.Fatalf("wedgeGate = gated=%v arity=%d (%q), want gated arity-2", dec.Gated, dec.Arity, dec.Reason)
 	}
@@ -51,10 +51,10 @@ func TestScalarRiderLegGates(t *testing.T) {
 	tr.cteScope = tr.cteScope.With(testCTEProducer("D", body))
 	j := logical.NewJoin(scan("Order", "o"), logical.NewScan("D", "d"), logical.JoinInner, "")
 
-	if got := tr.clusterArity(j); got != 2 {
+	if got := tr.clusterArity(translateCtx{}, j); got != 2 {
 		t.Fatalf("clusterArity(join with scalar-rider leg) = %d, want 2", got)
 	}
-	if dec := tr.ordinalWedgeGate(j); !dec.Gated {
+	if dec := tr.ordinalWedgeGate(translateCtx{}, j); !dec.Gated {
 		t.Fatalf("wedgeGate not gated (%q), want gated", dec.Reason)
 	}
 }
@@ -74,10 +74,10 @@ func TestCorrelatedScalarRiderStaysPoisoned(t *testing.T) {
 	tr.cteScope = tr.cteScope.With(testCTEProducer("D", body))
 	j := logical.NewJoin(scan("Order", "o"), logical.NewScan("D", "d"), logical.JoinInner, "")
 
-	if got := tr.clusterArity(j); got != arityPoison {
+	if got := tr.clusterArity(translateCtx{}, j); got != arityPoison {
 		t.Fatalf("clusterArity(join with correlated-scalar-rider leg) = %d, want poison %d", got, arityPoison)
 	}
-	if dec := tr.ordinalWedgeGate(j); dec.Gated {
+	if dec := tr.ordinalWedgeGate(translateCtx{}, j); dec.Gated {
 		t.Fatalf("wedgeGate gated a correlated-scalar-rider leg (%q) — must stay name-model", dec.Reason)
 	}
 }

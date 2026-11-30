@@ -56,7 +56,7 @@ func TestStarBodyBoundaryInputOrdinalsSkipShadowedBottomColumn(t *testing.T) {
 	tr := newChainedSpineTranslator(t)
 	u, _ := rawBoundProtoUnnest(t, tr.md, "T4", "T4", []string{"T4", "SARR"}, "SUB", "", "SARR")
 	body := inner(scan("T4", "T4"), u)
-	columns, ok := tr.derivedBodyStarOrdinalLeg(body)
+	columns, ok := tr.derivedBodyStarOrdinalLeg(translateCtx{}, body)
 	if !ok {
 		t.Fatal("colliding star body was not admitted")
 	}
@@ -66,7 +66,7 @@ func TestStarBodyBoundaryInputOrdinalsSkipShadowedBottomColumn(t *testing.T) {
 	if got := []string{columns[0].Name, columns[1].Name, columns[2].Name}; !slices.Equal(got, []string{"ID", "SARR", "SUB"}) {
 		t.Fatalf("boundary columns = %v, want [ID SARR SUB]", got)
 	}
-	ordinals, mapped := tr.starBodyBoundaryInputOrdinals(body, columns)
+	ordinals, mapped := tr.starBodyBoundaryInputOrdinals(translateCtx{}, body, columns)
 	if !mapped {
 		t.Fatal("shadow-deduplicated boundary did not map to the raw ordinal row")
 	}
@@ -112,7 +112,7 @@ func TestClusterArity_Shapes(t *testing.T) {
 		}), 1}, // uncorrelated scalar = root-context binding, transparent
 	}
 	for _, tc := range cases {
-		if got := tr.clusterArity(tc.op); got != tc.want {
+		if got := tr.clusterArity(translateCtx{}, tc.op); got != tc.want {
 			t.Errorf("clusterArity(%s) = %d, want %d", tc.name, got, tc.want)
 		}
 	}
@@ -132,21 +132,21 @@ func TestClusterArity_FlatteningEvasion(t *testing.T) {
 	tr.cteScope = tr.cteScope.With(testCTEProducer("T2", inner(scan("TypedRecord", "t"), scan("Order", "o2"))))
 
 	evasion := inner(scan("t1", "t1"), scan("t2", "t2"))
-	if got := tr.clusterArity(evasion); got != 4 {
+	if got := tr.clusterArity(translateCtx{}, evasion); got != 4 {
 		t.Fatalf("flattening-evasion cluster arity = %d, want 4 (2-way at translation, 4-way post-flattening)", got)
 	}
 	// The shape GATES: arity >= 2 is the whole rule now. A 2-way seed
 	// mis-typed by post-translation flattening is legal composition today —
 	// the derived bodies seed their own ordinal RCs and SelectMergeRule
 	// composes them via translateValueCorrelations + the fuse arm.
-	d := tr.ordinalWedgeGateDecide(evasion)
+	d := tr.ordinalWedgeGateDecide(translateCtx{}, evasion)
 	if !d.Gated || d.Arity != 4 {
 		t.Fatalf("flattening shape must gate at arity 4: %+v", d)
 	}
 
 	// Control: ONE derived join consumed alone stays a maximal 2-way cluster.
 	solo := scan("t1", "t1")
-	if got := tr.clusterArity(solo); got != 2 {
+	if got := tr.clusterArity(translateCtx{}, solo); got != 2 {
 		t.Fatalf("solo derived-join scan arity = %d, want 2", got)
 	}
 
@@ -177,7 +177,7 @@ func TestWedgeGate_Translation(t *testing.T) {
 	run := func(t *testing.T, root logical.LogicalOperator, j *logical.LogicalJoin) wedgeGateDecision {
 		t.Helper()
 		tr := newGateTranslator(t)
-		tr.translateRef(root)
+		tr.translateRef(translateCtx{}, root)
 		d, ok := tr.wedgeGate[j]
 		if !ok {
 			t.Fatalf("no gate decision recorded for the join (translation never reached its seed)")
@@ -202,7 +202,7 @@ func TestWedgeGate_Translation(t *testing.T) {
 		nested := inner(scan("Order", "o"), scan("Customer", "c"))
 		root := inner(nested, scan("TypedRecord", "t"))
 		tr := newGateTranslator(t)
-		tr.translateRef(root)
+		tr.translateRef(translateCtx{}, root)
 		if d, ok := tr.wedgeGate[root]; !ok || !d.Gated || d.Arity != 3 {
 			t.Fatalf("3-way root: %+v (ok=%v), want gated arity 3 (flat N-way seed)", d, ok)
 		}
@@ -221,7 +221,7 @@ func TestWedgeGate_Translation(t *testing.T) {
 		preserved := inner(scan("Customer", "c"), scan("TypedRecord", "t"))
 		root := logical.NewJoin(preserved, scan("Order", "o"), logical.JoinLeft, "")
 		tr := newGateTranslator(t)
-		tr.translateRef(root)
+		tr.translateRef(translateCtx{}, root)
 		if d, ok := tr.wedgeGate[root]; !ok || !d.Gated {
 			t.Fatalf("LEFT-outer box: %+v (ok=%v), want recorded and GATED", d, ok)
 		}
@@ -232,7 +232,7 @@ func TestWedgeGate_Translation(t *testing.T) {
 		nullSide := inner(scan("Customer", "c2"), scan("TypedRecord", "t2"))
 		root2 := logical.NewJoin(scan("Order", "o2"), nullSide, logical.JoinLeft, "")
 		tr2 := newGateTranslator(t)
-		tr2.translateRef(root2)
+		tr2.translateRef(translateCtx{}, root2)
 		if d, ok := tr2.wedgeGate[nullSide]; !ok || !d.Gated {
 			t.Fatalf("2-way in the NULL-SUPPLYING leg: %+v (ok=%v), want gated (fresh cluster — the null-on-empty subselect is never merged)", d, ok)
 		}
@@ -244,7 +244,7 @@ func TestWedgeGate_Translation(t *testing.T) {
 		// rewritten, never merged — it gates.
 		root := logical.NewJoin(scan("Order", "o"), scan("Customer", "c"), logical.JoinFull, "")
 		tr := newGateTranslator(t)
-		tr.translateRef(root)
+		tr.translateRef(translateCtx{}, root)
 		if d, ok := tr.wedgeGate[root]; !ok || !d.Gated {
 			t.Fatalf("FULL-outer box over scans: %+v (ok=%v), want gated (genuinely opaque)", d, ok)
 		}
@@ -259,7 +259,7 @@ func TestWedgeGate_Translation(t *testing.T) {
 		nested := inner(scan("Customer", "c"), scan("TypedRecord", "t"))
 		root := logical.NewJoin(scan("Order", "o"), nested, logical.JoinFull, "")
 		tr := newGateTranslator(t)
-		tr.translateRef(root)
+		tr.translateRef(translateCtx{}, root)
 		if d, ok := tr.wedgeGate[root]; !ok || !d.Gated {
 			t.Fatalf("FULL box with a GATED join leg: %+v (ok=%v), want gated", d, ok)
 		}
@@ -287,7 +287,7 @@ func TestWedgeGate_Translation(t *testing.T) {
 			box := logical.NewJoin(scan("Order", "d"), scan("Customer", "e"), kind, "")
 			root := inner(box, scan("TypedRecord", "E$BOX"))
 			tr := newGateTranslator(t)
-			tr.translateRef(root)
+			tr.translateRef(translateCtx{}, root)
 			d, ok := tr.wedgeGate[box]
 			if !ok {
 				t.Fatalf("kind %v: no gate decision recorded for the enclosed box", kind)
@@ -311,7 +311,7 @@ func TestWedgeGate_Translation(t *testing.T) {
 		ab := inner(scan("Order", "o"), scan("Customer", "c"))
 		root := logical.NewJoin(ab, scan("TypedRecord", "t"), logical.JoinLeft, "")
 		tr := newGateTranslator(t)
-		tr.translateRef(root)
+		tr.translateRef(translateCtx{}, root)
 		if d, ok := tr.wedgeGate[root]; !ok || !d.Gated {
 			t.Fatalf("joined-preserved LEFT box: %+v (ok=%v), want recorded and GATED", d, ok)
 		}
@@ -325,7 +325,7 @@ func TestWedgeGate_Translation(t *testing.T) {
 		threeWay := inner(inner(scan("Order", "o"), scan("Customer", "c")), scan("TypedRecord", "t"))
 		root := logical.NewJoin(threeWay, scan("Order", "o2"), logical.JoinFull, "")
 		tr := newGateTranslator(t)
-		tr.translateRef(root)
+		tr.translateRef(translateCtx{}, root)
 		if d, ok := tr.wedgeGate[root]; !ok || !d.Gated {
 			t.Fatalf("FULL box over a GATED 3-way leg: %+v (ok=%v), want gated", d, ok)
 		}
@@ -338,7 +338,7 @@ func TestWedgeGate_Translation(t *testing.T) {
 			logical.NewScan("d", ""), false)
 		root3 := logical.NewJoin(scan("Order", "o4"), derivedJoin, logical.JoinFull, "")
 		tr3 := newGateTranslator(t)
-		tr3.translateRef(root3)
+		tr3.translateRef(translateCtx{}, root3)
 		if d, ok := tr3.wedgeGate[root3]; !ok || !d.Gated {
 			t.Fatalf("FULL box over a DERIVED-wrapped GATING join leg: %+v (ok=%v), want gated", d, ok)
 		}
@@ -364,7 +364,7 @@ func TestWedgeGate_Translation(t *testing.T) {
 			ExistsSubqueries: []logical.ExistsSubquery{{Alias: values.NamedCorrelationIdentifier("e"), Plan: subJoin}},
 		}
 		tr := newGateTranslator(t)
-		tr.translateRef(f)
+		tr.translateRef(translateCtx{}, f)
 		// The SUBQUERY join roots a fresh cluster and gates, unchanged.
 		if d, ok := tr.wedgeGate[subJoin]; !ok || !d.Gated {
 			t.Fatalf("2-way join inside an EXISTS subquery: %+v (ok=%v), want gated (fresh cluster)", d, ok)
@@ -390,7 +390,7 @@ func TestWedgeGate_Translation(t *testing.T) {
 			ExistsSubqueries: []logical.ExistsSubquery{{Alias: values.NamedCorrelationIdentifier("e"), Plan: sub}},
 		}, false)
 		tr := newGateTranslator(t)
-		tr.translateRef(cte)
+		tr.translateRef(translateCtx{}, cte)
 		if d, ok := tr.wedgeGate[bodyJoin]; !ok || d.Gated {
 			t.Fatalf("derived join leg of a WHERE-EXISTS select: %+v (ok=%v), want recorded and NOT gated (enclosed by the existential flatten)", d, ok)
 		}
@@ -415,7 +415,7 @@ func TestWedgeGate_Translation(t *testing.T) {
 			{Alias: values.NamedCorrelationIdentifier("e"), Plan: scan("TypedRecord", "t")},
 		}
 		tr := newGateTranslator(t)
-		if ref := tr.translateRef(agg); ref != nil {
+		if ref := tr.translateRef(translateCtx{}, agg); ref != nil {
 			t.Fatal("HAVING-EXISTS must be untranslatable (Java parity) — a plan here would put existential quantifiers above the aggregate with no gate coverage")
 		}
 	})
@@ -468,10 +468,10 @@ func TestWalkArmParity(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := tr.ordinalEligible(tc.op); got != tc.wantEligible {
+			if got := tr.ordinalEligible(translateCtx{}, tc.op); got != tc.wantEligible {
 				t.Errorf("ordinalEligible(%s) = %v, want %v", tc.name, got, tc.wantEligible)
 			}
-			if got := tr.clusterArity(tc.op); got != tc.wantArity {
+			if got := tr.clusterArity(translateCtx{}, tc.op); got != tc.wantArity {
 				t.Errorf("clusterArity(%s) = %d, want %d", tc.name, got, tc.wantArity)
 			}
 		})
@@ -491,9 +491,9 @@ func TestWalkArmParity(t *testing.T) {
 func TestWhereMergeBakesLegRelative(t *testing.T) {
 	t.Parallel()
 	tr := newGateTranslator(t)
-	customerType := tr.ordinalLegType(scan("Customer", "c"))
-	orderType := tr.ordinalLegType(scan("Order", "o"))
-	typedType := tr.ordinalLegType(scan("TypedRecord", "t"))
+	customerType := tr.ordinalLegType(translateCtx{}, scan("Customer", "c"))
+	orderType := tr.ordinalLegType(translateCtx{}, scan("Order", "o"))
+	typedType := tr.ordinalLegType(translateCtx{}, scan("TypedRecord", "t"))
 	if customerType == nil || orderType == nil || typedType == nil {
 		t.Fatal("leg types must derive from metadata")
 	}
@@ -520,7 +520,7 @@ func TestWhereMergeBakesLegRelative(t *testing.T) {
 	}
 	filter := logical.NewFilterWithPredicate(root, pred, "c.customer_id = t.id")
 
-	ref := tr.translateRef(filter)
+	ref := tr.translateRef(translateCtx{}, filter)
 	if ref == nil {
 		t.Fatal("Filter over the gated 3-way cluster must translate")
 	}
@@ -582,9 +582,9 @@ func TestWhereMergeBakesLegRelative(t *testing.T) {
 func TestBoxLegBakeResolvesLeafLocal(t *testing.T) {
 	t.Parallel()
 	tr := newGateTranslator(t)
-	orderType := tr.ordinalLegType(scan("Order", "o"))
-	customerType := tr.ordinalLegType(scan("Customer", "c"))
-	typedType := tr.ordinalLegType(scan("TypedRecord", "t"))
+	orderType := tr.ordinalLegType(translateCtx{}, scan("Order", "o"))
+	customerType := tr.ordinalLegType(translateCtx{}, scan("Customer", "c"))
+	typedType := tr.ordinalLegType(translateCtx{}, scan("TypedRecord", "t"))
 	if orderType == nil || customerType == nil || typedType == nil {
 		t.Fatal("leg types must derive from metadata")
 	}
@@ -608,7 +608,7 @@ func TestBoxLegBakeResolvesLeafLocal(t *testing.T) {
 	}
 	root := logical.NewJoinWithPredicate(box, scan("TypedRecord", "t"), logical.JoinInner, pred)
 
-	ref := tr.translateRef(root)
+	ref := tr.translateRef(translateCtx{}, root)
 	if ref == nil {
 		t.Fatal("the gated join over a FULL box leg must translate")
 	}
@@ -670,10 +670,10 @@ func TestGatedJoinLegTypes_BuriedConsistency(t *testing.T) {
 	// (SRC ⋈ AUX) LEFT AUX2 — the preserved leg is a cluster burying SRC.
 	j := logical.NewJoin(inner(scan("SRC", "s"), scan("AUX", "x")),
 		scan("AUX2", "y"), logical.JoinLeft, "")
-	if d := tr.ordinalWedgeGateDecide(j); !d.Gated {
+	if d := tr.ordinalWedgeGateDecide(translateCtx{}, j); !d.Gated {
 		t.Fatalf("fixture must gate, got %+v", d)
 	}
-	legTypes := tr.gatedJoinLegTypes(j)
+	legTypes := tr.gatedJoinLegTypes(translateCtx{}, j)
 	// The buried source S must have a window: box-corr = the cluster's
 	// binding (its rightmost leaf X), offset 0 within the cluster concat.
 	s, ok := legTypes["S"]
@@ -684,7 +684,7 @@ func TestGatedJoinLegTypes_BuriedConsistency(t *testing.T) {
 		t.Fatalf("buried S window = {corr %q offset %d leaf %v concat %v} — want a box-corr window into the cluster concat", s.bakeCorr, s.leafOffset, s.leafTyp, s.typ)
 	}
 	// And it must AGREE with the seed map's entry bit-for-bit.
-	_, seedTypes, _ := tr.ordinalJoinSeedFields(tr.legsOfGatedJoin(j))
+	_, seedTypes, _ := tr.ordinalJoinSeedFields(translateCtx{}, tr.legsOfGatedJoin(j))
 	seedS, ok := seedTypes["S"]
 	if !ok {
 		t.Fatal("seed legTypes lacks buried S — fixture invalid")
@@ -714,10 +714,10 @@ func TestClusterCTEPropertyReadsDoNotPublishBindings(t *testing.T) {
 				tr := newGateTranslator(t)
 				tr.cteScope = tr.cteScope.With(test.producer)
 				if property == "eligibility" {
-					if got := tr.ordinalEligible(input); got != test.eligible {
+					if got := tr.ordinalEligible(translateCtx{}, input); got != test.eligible {
 						t.Fatalf("eligibility = %t, want %t under this reader's registry", got, test.eligible)
 					}
-				} else if got := tr.clusterArity(input); got != test.arity {
+				} else if got := tr.clusterArity(translateCtx{}, input); got != test.arity {
 					t.Fatalf("arity = %d, want %d under this reader's registry", got, test.arity)
 				}
 				if body.Source.Resolved() || result.Source.Resolved() || input.DefiningRegistry().Lookup("C") != nil {

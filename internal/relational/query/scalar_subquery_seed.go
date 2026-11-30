@@ -53,8 +53,8 @@ import (
 // widenLegTypesFromPlan (DIVERGENT baked types). With the unique id the two
 // correlations are distinct and JOIN-inners ordinalize. The RC field's label is
 // the scalar output title; identities never become part of that display label.
-func (t *cascadesTranslator) scalarSubqueryOrdinalSeed(outerAlias string, outerOp logical.LogicalOperator, innerColumns []values.Field, innerCorr values.CorrelationIdentifier, scalarCol string) values.Value {
-	outerType := t.ordinalLegType(outerOp)
+func (t *cascadesTranslator) scalarSubqueryOrdinalSeed(tc translateCtx, outerAlias string, outerOp logical.LogicalOperator, innerColumns []values.Field, innerCorr values.CorrelationIdentifier, scalarCol string) values.Value {
+	outerType := t.ordinalLegType(tc, outerOp)
 	if outerType == nil {
 		return nil // decline → caller loud-declines
 	}

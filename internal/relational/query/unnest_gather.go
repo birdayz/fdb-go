@@ -8,9 +8,6 @@
 package query
 
 import (
-	"fmt"
-	"strings"
-
 	"fdb.dev/internal/recordlayer/query/plan/cascades/expressions"
 	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
@@ -41,6 +38,38 @@ import (
 // residual and is LOUD-rejected downstream (0AF00 "join did not ordinalize"),
 // never silently wrong.
 
+// unnestGather is a gathered unnest translation: the flat select, plus — when
+// the gathered seed's outer is a non-INNER box — the legTypes map the seed was
+// built with (translateGatheredUnnestCluster's non-INNER arm). It travels up
+// the call path by value to the WHERE-merge arm that bakes against it: the
+// seed⟺merge ONE-AUTHORITY LAW — the conjunct must bake over the EXACT map the
+// seed used (the box-as-one-leg buried windows, bakeCorr = the $BOX
+// quantifier), never a re-derived map (gatedJoinLegTypes would decompose the
+// box into top-level legs keyed by aliases the gathered select does not bind).
+// A carried record is a reachability FACT where re-derivation is a
+// reachability argument. A nil expr is a decline.
+type unnestGather struct {
+	expr        expressions.RelationalExpression
+	boxLegTypes map[string]bakeLegType
+}
+
+// enclosedGatherProbe is the flat select translateFilter's enclosed-gather
+// PROBE built for the ORIGINAL join root join, handed down to the dispatch
+// (translateEnclosedUnnestGather via translateJoinGather), which returns sel
+// for that exact join instead of translating the whole cluster a second time.
+// It is consumed by the one translateJoinGather call it is passed to (the
+// probe runs immediately before the dispatch on the same tree), so no entry
+// can survive a decline elsewhere and be read as a wrong-tree translation.
+// This also closes the latent side-state hazard both W5 impl reviews flagged:
+// a discarded probe translation re-runs translateRef per leg, which is pure
+// ONLY while ordinalEligible bars subquery-bearing legs (a scalar-subquery leg
+// would double-append t.scalarSubqueries — the translateUnnestJoin
+// call-ordering hazard).
+type enclosedGatherProbe struct {
+	join *logical.LogicalJoin
+	sel  expressions.RelationalExpression
+}
+
 // unnestTrailing is the unnestPos for the ROOT form: the unnest follows every
 // plain leg in FROM order (`FROM A, B, A.arr AS x`), so the element fields and
 // the Explode quantifier append last.
@@ -60,29 +89,120 @@ const unnestTrailing = -1
 // FROM order — the seed assert accepts leg runs in any order, and every
 // downstream consumer resolves by span offset, not run position.
 func (t *cascadesTranslator) translateGatheredUnnestCluster(
+	tc translateCtx,
 	j *logical.LogicalJoin,
 	u *logical.LogicalUnnest,
 	innerCorr values.CorrelationIdentifier,
 	elementType values.Type,
 	unnestPos int,
-) expressions.RelationalExpression {
+) unnestGather {
 	leftJoin, isJoin := j.Left.(*logical.LogicalJoin)
 	if !isJoin {
-		return nil // single-source outer — the single-source binary seed owns it
+		return unnestGather{} // single-source outer — the single-source binary seed owns it
 	}
 	// The left cluster must be a GATED-if-fresh cluster (the enclosure-free
 	// probe, side-effect-free Decide — the ordinalEligible pattern): an
 	// ungated cluster flows name-model rows the baked collection read cannot
 	// consume, so it falls through to the fail-open name-model residual.
-	prev := t.inInnerCluster
-	t.inInnerCluster = false
-	d := t.ordinalWedgeGateDecide(leftJoin)
-	t.inInnerCluster = prev
-	if !d.Gated {
-		return nil
+	if !t.gatheredLeftClusterGated(tc, leftJoin) {
+		return unnestGather{}
 	}
 
-	var legs []clusterLeg
+	legs, fields, legTypes, ok := t.gatheredClusterLegSeed(tc, leftJoin)
+	if !ok {
+		return unnestGather{}
+	}
+
+	collection, ok := gatheredUnnestCollection(j, u, legTypes)
+	if !ok {
+		return unnestGather{}
+	}
+
+	// Legs translate FRESH (legs of a GATED parent gate
+	// independently); the Explode is one more ordinary quantifier, correlated
+	// to its owner by the baked collection itself.
+	quantifiers, sourceAliases, ok := t.gatheredLegQuantifiers(tc, legs)
+	if !ok {
+		return unnestGather{}
+	}
+
+	// The unnest's FROM position: quantifier index + seed-field offset (the
+	// sum of the preceding legs' run widths). Out-of-range = trailing.
+	if unnestPos < 0 || unnestPos > len(legs) {
+		unnestPos = len(legs)
+	}
+	fieldsAt := 0
+	for i := 0; i < unnestPos; i++ {
+		// BINDING-keyed, matching ordinalJoinSeedFields' map — an alias
+		// lookup would nil-miss a duplicate leg's entry and panic on .typ
+		// (the seed and this consumer must share ONE key discipline).
+		fieldsAt += len(legTypes[legs[i].binding].typ.Fields)
+	}
+
+	explode, err := unnestExplode(collection, u)
+	if err != nil {
+		t.setTranslateErr(err)
+		return unnestGather{}
+	}
+	explodeQ := expressions.NamedForEachQuantifier(innerCorr, expressions.InitialOf(explode))
+	quantifiers = append(quantifiers[:unnestPos:unnestPos],
+		append([]expressions.Quantifier{explodeQ}, quantifiers[unnestPos:]...)...)
+	sourceAliases = append(sourceAliases[:unnestPos:unnestPos],
+		append([]string{innerCorr.Name()}, sourceAliases[unnestPos:]...)...)
+
+	// Seed RV: the flat ordinal leg runs + the unnest inner fields (the
+	// element/ordinal branch shared with the single-source seed) at the
+	// unnest's FROM position. The assert runs only for the full-baked shape
+	// (AS+AT); the mixed direct-QOV element and the AT-only partial run
+	// legitimately skip it — exactly the single-source seed's rule.
+	rc, ok := gatheredSeedRecord(fields, fieldsAt, innerCorr, u, elementType)
+	if !ok {
+		return unnestGather{} // degenerate no-AS/no-AT — name-model residual
+	}
+
+	preds := gatheredClusterPreds(j, leftJoin, u, legTypes)
+
+	// RECORD the seed's legTypes for the BOX-outer arm, keyed by the
+	// unnest-join node — the WHERE-merge arm bakes the filter's box-leg
+	// conjunct over THIS map (the seed and the merge must share one
+	// authority: the box select has only 2 quantifiers, indistinguishable by
+	// count from the binary name-model select, and a re-derived map would
+	// key the box's legs by aliases this select does not bind). Written only
+	// on SUCCESS (every decline above returns before this point).
+	var boxLegTypes map[string]bakeLegType
+	if leftJoin.Kind != logical.JoinInner {
+		boxLegTypes = legTypes
+	}
+
+	seedSel, err := expressions.NewSelectExpressionWithJoinType(
+		rc,
+		quantifiers,
+		preds,
+		sourceAliases,
+		expressions.JoinInner,
+	)
+	if err != nil {
+		t.setTranslateErr(err)
+		return unnestGather{}
+	}
+	return unnestGather{expr: seedSel, boxLegTypes: boxLegTypes}
+}
+
+// gatheredLeftClusterGated reports whether the left cluster is a GATED-if-fresh
+// cluster, probed enclosure-free.
+func (t *cascadesTranslator) gatheredLeftClusterGated(tc translateCtx, leftJoin *logical.LogicalJoin) bool {
+	d := t.ordinalWedgeGateDecide(tc.withInnerCluster(false), leftJoin)
+	return d.Gated
+}
+
+// gatheredClusterLegSeed collects the gathered cluster's legs and their ordinal
+// seed fields and leg types; ok=false declines.
+func (t *cascadesTranslator) gatheredClusterLegSeed(tc translateCtx, leftJoin *logical.LogicalJoin) (
+	legs []clusterLeg,
+	fields []values.RecordConstructorField,
+	legTypes map[string]bakeLegType,
+	ok bool,
+) {
 	if leftJoin.Kind != logical.JoinInner {
 		// A non-EXISTS WHERE conjunct on a box leg (unnestBoxLegConjunct): the
 		// box gathered as ONE OPAQUE leg still carries a BURIED window for every
@@ -99,8 +219,8 @@ func (t *cascadesTranslator) translateGatheredUnnestCluster(
 		// unreachable under EXISTS — translateUnnestJoin gates it on
 		// !unnestUnderExistential — so a non-None verdict here always reflects a
 		// plain non-EXISTS WHERE.)
-		if t.unnestBoxLegConjunct == boxConjUnbakeable {
-			return nil
+		if tc.unnestBoxLegConjunct == boxConjUnbakeable {
+			return nil, nil, nil, false
 		}
 		// A gated OUTER box as the unnest's left: the box is ONE OPAQUE leg —
 		// its legs are never gathered into the flat inner select (the flat
@@ -115,9 +235,9 @@ func (t *cascadesTranslator) translateGatheredUnnestCluster(
 	} else {
 		legs = t.legsOfGatedJoin(leftJoin)
 	}
-	fields, legTypes, _ := t.ordinalJoinSeedFields(legs)
+	fields, legTypes, _ = t.ordinalJoinSeedFields(tc, legs)
 	if fields == nil {
-		return nil // a leg untranslatable — same decline rule as the seed
+		return nil, nil, nil, false // a leg untranslatable — same decline rule as the seed
 	}
 
 	// EVERY dup column name GATHERS via the RAW seed (NO decline, NO wrap) — shared ACROSS
@@ -145,7 +265,17 @@ func (t *cascadesTranslator) translateGatheredUnnestCluster(
 	// first-match), and the outer WHERE bakes for free (bakeGatedJoinPredicates fires
 	// on the SelectExpression). This retires the collapse AND the ALIAS.COL name keys
 	// (the name-model residue).
+	return legs, fields, legTypes, true
+}
 
+// gatheredUnnestCollection builds the Explode's collection: baked at its
+// owning leg's window, or the bound collection itself when an enclosing query
+// owns it; ok=false declines.
+func gatheredUnnestCollection(
+	j *logical.LogicalJoin,
+	u *logical.LogicalUnnest,
+	legTypes map[string]bakeLegType,
+) (values.Value, bool) {
 	// The OWNING source: the legTypes map IS the owner index — a PLAIN leg's
 	// own window keyed by its binding (== UPPER alias for the FROM-order
 	// first match; a later duplicate's minted binding is unreachable by
@@ -156,20 +286,20 @@ func (t *cascadesTranslator) translateGatheredUnnestCluster(
 	// to the old leg-local bake verbatim (offset 0, own type, own binding).
 	owner, _, array := boundUnnestCollection(u)
 	if owner == nil {
-		return nil
+		return nil, false
 	}
 	// A collection an enclosing query owns reads no leg of this cluster: the
 	// Explode is correlated to the outer query by the bound collection itself
 	// (unnestSeedCollection). Any other foreign owner declines.
 	collection := u.CorrelatedCollection
 	if !unnestOwnedByLeft(j.Left, u) && !u.EnclosingOwner {
-		return nil
+		return nil, false
 	}
 	if unnestOwnedByLeft(j.Left, u) {
 		seg0 := owner.Correlation().Name()
 		ownerWindow, isOwner := legTypes[seg0]
 		if !isOwner || ownerWindow.typ == nil || ownerWindow.leafTyp == nil {
-			return nil
+			return nil, false
 		}
 		ownerCorr := seg0
 		if ownerWindow.bakeCorr != "" {
@@ -177,69 +307,50 @@ func (t *cascadesTranslator) translateGatheredUnnestCluster(
 		}
 		ownerQOV, err := values.NewQuantifiedObjectValue(values.NamedCorrelationIdentifier(ownerCorr), ownerWindow.typ)
 		if err != nil {
-			return nil
+			return nil, false
 		}
 		collection = resolveBoundSeedCollection(ownerQOV, u, ownerWindow.leafOffset, false)
 	}
 	if collection == nil {
-		return nil
+		return nil, false
 	}
 	if !collection.Type().Equals(array) {
-		return nil
+		return nil, false
 	}
+	return collection, true
+}
 
-	// Legs translate FRESH (legs of a GATED parent gate
-	// independently); the Explode is one more ordinary quantifier, correlated
-	// to its owner by the baked collection itself.
-	prevEnclosure := t.inInnerCluster
-	t.inInnerCluster = false
+// gatheredLegQuantifiers translates each leg fresh into its own ForEach
+// quantifier and source alias; ok=false declines.
+func (t *cascadesTranslator) gatheredLegQuantifiers(tc translateCtx, legs []clusterLeg) ([]expressions.Quantifier, []string, bool) {
+	legTc := tc.withInnerCluster(false)
 	quantifiers := make([]expressions.Quantifier, 0, len(legs)+1)
 	sourceAliases := make([]string, 0, len(legs)+1)
 	for _, leg := range legs {
-		ref := t.translateRef(leg.op)
+		ref := t.translateRef(legTc, leg.op)
 		if ref == nil {
-			t.inInnerCluster = prevEnclosure
-			return nil
+			return nil, nil, false
 		}
 		quantifiers = append(quantifiers, expressions.NamedForEachQuantifier(
 			values.NamedCorrelationIdentifier(leg.binding), ref,
 		))
 		sourceAliases = append(sourceAliases, leg.binding)
 	}
-	t.inInnerCluster = prevEnclosure
+	return quantifiers, sourceAliases, true
+}
 
-	// The unnest's FROM position: quantifier index + seed-field offset (the
-	// sum of the preceding legs' run widths). Out-of-range = trailing.
-	if unnestPos < 0 || unnestPos > len(legs) {
-		unnestPos = len(legs)
-	}
-	fieldsAt := 0
-	for i := 0; i < unnestPos; i++ {
-		// BINDING-keyed, matching ordinalJoinSeedFields' map — an alias
-		// lookup would nil-miss a duplicate leg's entry and panic on .typ
-		// (the seed and this consumer must share ONE key discipline).
-		fieldsAt += len(legTypes[legs[i].binding].typ.Fields)
-	}
-
-	explode, err := unnestExplode(collection, u)
-	if err != nil {
-		t.setTranslateErr(err)
-		return nil
-	}
-	explodeQ := expressions.NamedForEachQuantifier(innerCorr, expressions.InitialOf(explode))
-	quantifiers = append(quantifiers[:unnestPos:unnestPos],
-		append([]expressions.Quantifier{explodeQ}, quantifiers[unnestPos:]...)...)
-	sourceAliases = append(sourceAliases[:unnestPos:unnestPos],
-		append([]string{innerCorr.Name()}, sourceAliases[unnestPos:]...)...)
-
-	// Seed RV: the flat ordinal leg runs + the unnest inner fields (the
-	// element/ordinal branch shared with the single-source seed) at the
-	// unnest's FROM position. The assert runs only for the full-baked shape
-	// (AS+AT); the mixed direct-QOV element and the AT-only partial run
-	// legitimately skip it — exactly the single-source seed's rule.
+// gatheredSeedRecord builds the seed RV: the flat ordinal leg runs + the unnest
+// inner fields at the unnest's FROM position (fieldsAt); ok=false declines.
+func gatheredSeedRecord(
+	fields []values.RecordConstructorField,
+	fieldsAt int,
+	innerCorr values.CorrelationIdentifier,
+	u *logical.LogicalUnnest,
+	elementType values.Type,
+) (*values.RecordConstructorValue, bool) {
 	innerFields, fullBaked, ok := unnestSeedInnerFields(innerCorr, u, elementType)
 	if !ok {
-		return nil // degenerate no-AS/no-AT — name-model residual
+		return nil, false
 	}
 	fields = append(fields[:fieldsAt:fieldsAt],
 		append(innerFields, fields[fieldsAt:]...)...)
@@ -247,7 +358,16 @@ func (t *cascadesTranslator) translateGatheredUnnestCluster(
 	if fullBaked {
 		values.AssertOrdinalJoinSeed(rc)
 	}
+	return rc, true
+}
 
+// gatheredClusterPreds collects the flat select's predicates, baked over the
+// seed's legTypes.
+func gatheredClusterPreds(
+	j, leftJoin *logical.LogicalJoin,
+	u *logical.LogicalUnnest,
+	legTypes map[string]bakeLegType,
+) []predicates.QueryPredicate {
 	// Predicates: the cluster root's OWN ON conjunct (gatherInnerClusterPreds
 	// deliberately skips its argument's own ON — "the root's own ON is the
 	// caller's") + the nested inner joins' ON conjuncts + the unnest join's
@@ -292,308 +412,7 @@ func (t *cascadesTranslator) translateGatheredUnnestCluster(
 		preds = append(preds, gatherInnerClusterPreds(leftJoin)...)
 	}
 	preds = bakeGatedJoinPredicates(preds, legTypes)
-
-	// RECORD the seed's legTypes for the BOX-outer arm, keyed by the
-	// unnest-join node — the WHERE-merge arm bakes the filter's box-leg
-	// conjunct over THIS map (the seed and the merge must share one
-	// authority: the box select has only 2 quantifiers, indistinguishable by
-	// count from the binary name-model select, and a re-derived map would
-	// key the box's legs by aliases this select does not bind). Written only
-	// on SUCCESS (every decline above returns before this point).
-	if leftJoin.Kind != logical.JoinInner {
-		if t.unnestGatherBoxLegTypes == nil {
-			t.unnestGatherBoxLegTypes = make(map[*logical.LogicalJoin]map[string]bakeLegType)
-		}
-		t.unnestGatherBoxLegTypes[j] = legTypes
-	}
-
-	seedSel, err := expressions.NewSelectExpressionWithJoinType(
-		rc,
-		quantifiers,
-		preds,
-		sourceAliases,
-		expressions.JoinInner,
-	)
-	if err != nil {
-		t.setTranslateErr(err)
-		return nil
-	}
-	return seedSel
-}
-
-// fieldValueReferencesInner reports whether a seed field's VALUE reads the unnest's
-// Explode inner correlation (a bare QOV(inner) for a scalar element, or ofOrdinal
-// over QOV(inner) for a with-ordinality element/ordinal). It is the seed's OWN
-// definition of "which field is the element"; translateAggregate uses it to locate
-// the ELEMENT/ordinal field(s) and bake a grouped element read POSITIONALLY at that
-// slot (element-first — winning the bare namespace over a same-named outer column,
-// the name-model shadow), and slotInGatheredSeed consults the resulting element slots.
-func fieldValueReferencesInner(v values.Value, inner values.CorrelationIdentifier) bool {
-	if qov, ok := values.AsQuantifiedObjectValue(v); ok {
-		return qov.Correlation() == inner
-	}
-	if field, ok := values.AsFieldValue(v); ok {
-		if qov, isQOV := values.AsQuantifiedObjectValue(field.ChildValue()); isQOV {
-			return qov.Correlation() == inner
-		}
-	}
-	return false
-}
-
-// bakeGatheredGroupValue rewrites a GROUP-BY key / aggregate operand Value into a
-// POSITIONAL read over the un-collapsed gathered seed. It
-// RECURSES the value tree (values.Replace) so a compound operand — `SUM(A.K+B.K)`,
-// `SUM(A.K*2)` — bakes each nested FieldValue LEAF that names a seed slot (a
-// top-level-only bake would leave a dup column in the operand reading first-match
-// = silent wrong rows). Each leaf: a qualified (`FieldValue{Field:"K",Child:QOV("B")}`),
-// flat-dotted (`FieldValue{Field:"A.K"}`), or bare/element (`FieldValue{Field:"EL"}`)
-// column that names a slot becomes a resolved-ordinal read there; a literal, `*`, or a
-// reference the seed doesn't carry passes through unchanged (name-model, resolved
-// elsewhere). This is the group-by twin of bakeGatedJoinPredicates — the
-// qualifier-honoring positional read that replaces the wrap's name key.
-//
-// Two of those three bake. The flat-dotted shape DECLINES (slotInGatheredSeed's
-// first arm): its qualifier is text with no identifier behind it, and this walk
-// selects a leg window by correlation. It is still recognized here — `qualified`
-// is set for it — because a dotted reference must not fall into the BARE
-// namespace, which is the fail-open that made `A.K` read a same-named element.
-//
-// That last sentence describes what the flag does NOW. It did not describe what
-// the flag did when it was written: the flag reached only the bare-LEG scan, while
-// the element arm beside it was ungated, so a qualified read whose correlation
-// failed to select a window still read the element. The flag gates the whole bare
-// namespace today because slotInGatheredSeed declines every unresolved qualified
-// read before either bare arm — see the gate there.
-func bakeGatheredGroupValue(
-	v values.Value,
-	windows map[values.CorrelationIdentifier]values.OrdinalSeedLegWindow,
-	elementSlots map[string]int,
-	seedQOV values.Value,
-) (values.Value, error) {
-	if _, ok := values.AsQuantifiedObjectValue(seedQOV); !ok {
-		return nil, fmt.Errorf("gathered group value has no exact seed owner")
-	}
-	var bindErr error
-	bakedValue := values.Replace(v, func(node values.Value) values.Value {
-		if bindErr != nil {
-			return node
-		}
-		fv, isFV := values.AsFieldValue(node)
-		// A source-relative baked ref names a seed slot like its lazy twin —
-		// re-bake it here; only machinery-owned baked nodes are final.
-		// SourceRelativeBaked() requires len(Accessors) == 1, so a multi-accessor element MEMBER is skipped here; measured NOT to reproduce the sibling silent drop (TestFDB_UnnestElementMemberInGather), classification still owed (TODO.md).
-		if !isFV || fv.Path().Len() != 1 || fv.Path().IsFrontierPinned() {
-			return node
-		}
-		qualified, col := false, unicode15.ToUpperString(fv.DisplayName())
-		// corr is the reference's OWN correlation where it has one, and the zero
-		// identifier where the qualifier was sliced out of the NAME instead. The
-		// leg window is selected by the correlation, so only the arm that has one
-		// can select a leg.
-		//
-		// `qualified` still tracks BOTH, and carrying the dotted arm in it is what
-		// makes the resolver SAFE. It gates the ENTIRE bare namespace of
-		// slotInGatheredSeed — the element arm and the bare-leg scan alike.
-		// Dropping the flag on the dotted arm would send `A.K` into that namespace,
-		// where the element-first fallback answers whenever the two share a leaf name. A
-		// dotted reference is not a bare one whether or not its qualifier resolves;
-		// that is the whole content of the flag.
-		//
-		// The standing seed-window reader census pins the dotted arm's population:
-		// its QUALIFIED-NO-IDENTITY class is a hard zero, so a producer that starts
-		// routing flat-dotted names here reads RED instead of silently declining the
-		// gather to the name model.
-		var corr values.CorrelationIdentifier
-		if qov, ok := values.AsQuantifiedObjectValue(fv.ChildValue()); ok {
-			qualified, corr = true, qov.Correlation()
-		} else if dot := strings.IndexByte(col, '.'); dot >= 0 {
-			qualified, col = true, col[dot+1:]
-		}
-		if slot, ok := slotInGatheredSeed(windows, elementSlots, corr, col, qualified); ok {
-			baked, err := values.ResolveFieldOrdinals(seedQOV, []int{slot})
-			if err != nil {
-				bindErr = fmt.Errorf("gathered seed slot %d: %w", slot, err)
-				return node
-			}
-			if fv.ResultType() == nil || baked.Type() == nil || !fv.ResultType().Equals(baked.Type()) {
-				bindErr = fmt.Errorf("gathered seed slot %d changes the source field type", slot)
-				return node
-			}
-			return baked
-		}
-		return node
-	})
-	if bindErr != nil {
-		return nil, bindErr
-	}
-	return bakedValue, nil
-}
-
-// slotInGatheredSeed resolves a group-by key / operand reference to its flat slot in
-// the gathered seed. It has TWO namespaces and they do not overlap.
-//
-// A QUALIFIED read is answered by its qualifier's leg window or not at all: the
-// leg routes through its [Offset,Width) window from the SHARED authority
-// OrdinalSeedLegWindows (agreeing bit-for-bit with the executor spans by the
-// cross-agreement fixture), and every way of failing that lookup declines.
-//
-// A BARE read gets the element-first namespace: the ELEMENT wins (so an element AS
-// alias shadowing a leg column reads the element), its slot being its rc index
-// located via the seed's OWN element predicate (fieldValueReferencesInner) — a
-// single distinguished field, NOT a layout window (rc-index↔slot is the substrate,
-// no drift) — and a bare LEG column resolves only when exactly one leg carries it.
-//
-// Element-first is a BARE-namespace rule only: the element never answers a
-// qualified reference it does not name.
-func slotInGatheredSeed(windows map[values.CorrelationIdentifier]values.OrdinalSeedLegWindow, elementSlots map[string]int, corr values.CorrelationIdentifier, col string, qualified bool) (int, bool) {
-	// A QUALIFIED read with NO correlation DECLINES here, before anything else.
-	// This is the flat-dotted arm (`FieldValue{Field:"A.K"}`), whose qualifier was
-	// sliced out of the NAME: there is no identifier to select a leg window with,
-	// so the leg lookup below cannot run. Falling through would FAIL OPEN — the
-	// element-first fallback would answer with the ELEMENT's slot whenever the
-	// element and the qualified leg column share a leaf name, so `A.K` silently
-	// read the element instead of A's K. The qualifier is not advisory; a read
-	// that states one and cannot be resolved BY it must resolve to nothing.
-	//
-	// A decline, not a text route. Re-keying by the sliced qualifier would mint a
-	// CorrelationIdentifier out of a column name — the forgery RFC-197 exists to
-	// remove — and the sibling walk (rebaseLegRefsToBox) declines the identical
-	// shape for the identical reason. The real answer is CQ-52: the parser HAS
-	// the qualifier/leaf segments and joins them only for this site to split them
-	// back apart. Until it hands them over, this shape goes to the name model.
-	if qualified && corr.IsZero() {
-		if h := values.Census(); h != nil {
-			h.SeedWindowRead(values.SeedWindowSiteGatheredGroupSlot,
-				values.SeedWindowQualifiedNoIdentity)
-		}
-		return 0, false
-	}
-	// A QUALIFIED read whose CORRELATION names a LEG window resolves to THAT leg's
-	// column — the qualifier wins (`U.V` is U's V, never the element, even when the
-	// element AS alias is also `V`). This precedes element-first so an explicit leg
-	// qualifier is never shadowed by a same-named element.
-	if !corr.IsZero() {
-		w, isLeg := windows[corr]
-		if h := values.Census(); h != nil {
-			h.SeedWindowLookup(values.SeedWindowSiteGatheredGroupSlot, isLeg)
-		}
-		// This site's CONTRACT is a flat slot index into the gathered seed's row,
-		// and a NESTED leg has none: its column lives one level down, reachable
-		// only by descending. LegKindUnset is refused for a different reason — a
-		// window that reached a slot resolver without a stated kind is a producer
-		// bug, and the key it would have resolved is better unresolved than
-		// resolved to a guess.
-		//
-		// Neither refusal happens HERE. Failing this condition only leaves the
-		// block; the decline that answers for it is the `qualified` gate below,
-		// which owns every way a qualified read can fail to resolve.
-		if isLeg && w.Kind == values.LegKindFlatRun {
-			if idx, found := w.Typ.FieldIndexUnique(col); found {
-				return w.Offset + idx, true
-			}
-		}
-	}
-	// A QUALIFIED read that its own qualifier could not resolve DECLINES, and this
-	// is the GENERAL form of the rule the no-correlation arm states at the top of
-	// this function: a reference that names a source is answered BY that source or
-	// not at all; falling through into the element/bare arms below would let
-	// `U.V` silently read the ELEMENT's `V`. Three shapes fail the lookup above,
-	// and they are NOT equally reachable:
-	//
-	//   - LIVE — a correlation no window is filed under (an existential inner's
-	//     quantifier, say) — the same shape bakeUnnestElementRefOrdinal dodges
-	//     at the PRODUCER; this gate covers every other producer;
-	//   - LIVE — a FLAT window that declares `col` TWICE, so FieldIndexUnique
-	//     picks nothing: a leg window's Typ is a leg-concat for a clustered box
-	//     run and may legitimately repeat a leaf name;
-	//   - DEFENSIVE at THIS call site — a window whose Kind cannot be
-	//     flat-addressed (LegKindNested, LegKindUnset), per the block above. No
-	//     nested window can exist here at all: LegKindNested is stamped in exactly
-	//     one place, positionalMergeWindows, which is reachable only through
-	//     `acceptNested && IsPositionalMergeRC` — and the windows here come from
-	//     gatheredSeedBakeContext, which calls OrdinalSeedLegWindows with
-	//     acceptNested=false. So the kind is never minted on this path, rather
-	//     than being minted and then filtered. (The neighbouring
-	//     `leg.Kind == LegKindNested && !acceptNested` refusal is a different
-	//     mechanism — it governs SUB-legs of a box run — and is not what makes
-	//     this arm unreachable.)
-	//     Every window that survives to this function is stamped LegKindFlatRun.
-	//     The dispatch stays because the refusal must be by KIND and not by luck
-	//     of which entry point the caller picked — but it is a contract guard,
-	//     not a class with production traffic, and the difference matters to
-	//     anyone reasoning about what the gate below actually catches.
-	//
-	// Java answers the same way structurally rather than by a rule: each
-	// quantifier is bound under its OWN alias (RecordQueryFlatMapPlan.java:135,140)
-	// and the unnest element lives on the Explode's own quantifier
-	// (LogicalOperator.java:318-329), so there is no shared namespace a qualified
-	// read could fall into.
-	//
-	// ONE gate, not one per arm. The arms below are the BARE namespace and nothing
-	// else, and carry no `!qualified` guard of their own: two encodings of one
-	// rule invite a reader to assume an arm carries a guard it does not.
-	//
-	// IT DOES NOT SWALLOW THE ELEMENT-QUALIFIED READ, and that is worth stating
-	// because `qualified` is set for ANY FieldValue over a QuantifiedObjectValue —
-	// not only for a dotted spelling — so this line reads like a gate on a
-	// namespace the ELEMENT legitimately owns. The corpus really does mint an
-	// element-qualified key: `FROM GD, GD.ARR AS V GROUP BY V` groups on
-	// FieldValue(QOV(V), V), so the grouping is the ELEMENT and not a later
-	// same-named column. It resolves above this gate, in the leg arm, because
-	// OrdinalSeedLegWindows files the unnest element under its OWN correlation —
-	// a synthesized one-column flat run for a scalar element, an ordinary leg run
-	// for a record one. The gate is therefore reachable only by a qualifier that
-	// names NO source in the seed, which is the whole of its intent. That
-	// invariant lives in the producer, not here, so it is pinned there:
-	// TestGatheredSeed_ElementQualifiedReadIsServedByItsOwnLegWindow drives all
-	// three arms off a real seed, and TestFDB_ArrayUnnestOrdinality/R19b pins the
-	// end-to-end consequence — the group key bakes to the element's slot rather
-	// than degrading to the name model.
-	if qualified {
-		return 0, false
-	}
-	// A BARE read: the ELEMENT wins the bare namespace (element-first — an element
-	// AS alias shadowing a later leg column reads the element, matching the
-	// name-model shadow the un-collapse preserves). Element-first is a rule about
-	// the BARE namespace only; a qualified read never arrives here.
-	if slot, ok := elementSlots[col]; ok {
-		return slot, true
-	}
-	// A BARE LEG column that is neither the element nor an alias-qualified read — e.g.
-	// GROUP BY over a SELECT-* CTE/derived source, where the CTE output column `AID`
-	// carries no `A.` qualifier. Resolve it against the leg windows when exactly ONE leg
-	// carries it (unambiguous). An ambiguous bare column (a dup-named `K` present in two
-	// legs) declines here → name-model, exactly as an unqualified dup would be ambiguous
-	// in SQL. Map order is irrelevant: a unique hit is order-independent; >1 declines.
-	//
-	// It carried its own `!qualified` guard until the single gate above took over.
-	// The guard was real here and ABSENT on the element arm above, which is
-	// precisely how the fall-through hid: two bare arms, one gated, and a reader
-	// checking either one drew the wrong conclusion about the other.
-	slot, hits := 0, 0
-	for _, w := range windows {
-		// THE CENSUS CANNOT SEE THIS ARM. It is not a keyed read — it ranges
-		// every window instead of selecting one — so the seed-window reader
-		// census records nothing here, and this line is exactly as dangerous as
-		// the five keyed sites: it does offset arithmetic.
-		//
-		// A NESTED window must not contribute a hit, for the same reason the
-		// qualified gate above declines one: `w.Offset + idx` is not this leg's
-		// column, and worse, a nested contribution would ALSO move `hits` — so a
-		// column present in one flat leg and one nested leg would go from a
-		// unique resolution to an ambiguous decline, or a nested-only column
-		// would resolve to a slot in a neighbouring leg.
-		if w.Kind != values.LegKindFlatRun {
-			continue
-		}
-		if idx, found := w.Typ.FieldIndexUnique(col); found {
-			slot, hits = w.Offset+idx, hits+1
-		}
-	}
-	if hits == 1 {
-		return slot, true
-	}
-	return 0, false
+	return preds
 }
 
 // gatherLegsWithBuriedUnnest walks j's direct inner-join spine collecting the
@@ -709,19 +528,18 @@ func (t *cascadesTranslator) rotateEnclosedUnnest(j *logical.LogicalJoin) (rebui
 // class: rotate (rotateEnclosedUnnest), then hand the root form to the
 // shared gathered builder. Fail-open — nil falls back to the caller's
 // name-model paths.
-func (t *cascadesTranslator) translateEnclosedUnnestGather(j *logical.LogicalJoin) expressions.RelationalExpression {
-	if t.inInnerCluster || t.unnestUnderExistential {
+func (t *cascadesTranslator) translateEnclosedUnnestGather(tc translateCtx, j *logical.LogicalJoin, probe *enclosedGatherProbe) expressions.RelationalExpression {
+	if tc.inInnerCluster || tc.unnestUnderExistential {
 		return nil
 	}
-	// The translateFilter probe already built this select — consume it
-	// (once) instead of translating the cluster a second time.
-	if sel, cached := t.enclosedGatherCache[j]; cached {
-		delete(t.enclosedGatherCache, j)
-		return sel
+	// The translateFilter probe already built this select — use it instead of
+	// translating the cluster a second time.
+	if probe != nil && probe.join == j {
+		return probe.sel
 	}
 	rebuilt, u, elementType, unnestPos, ok := t.rotateEnclosedUnnest(j)
 	if !ok {
 		return nil
 	}
-	return t.translateGatheredUnnestCluster(rebuilt, u, unnestSourceCorrelation(u), elementType, unnestPos)
+	return t.translateGatheredUnnestCluster(tc, rebuilt, u, unnestSourceCorrelation(u), elementType, unnestPos).expr
 }

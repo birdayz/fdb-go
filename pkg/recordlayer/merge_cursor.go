@@ -249,73 +249,19 @@ func (c *intersectionCursor[T]) OnNext(ctx context.Context) (RecordCursorResult[
 		if err := ctx.Err(); err != nil {
 			return RecordCursorResult[T]{}, err
 		}
-
-		// Pull a fresh value for every child whose current one is stale — the
-		// first pull (needsAdvance seeded true at construction) or one already
-		// delivered/discarded by a PRIOR call to this method (consume() marks
-		// it). Java: whenAll(cursorStates) at the top of
-		// computeNextResultStates' loop body (IntersectionCursorBase.java:113),
-		// where MergeCursorState.getOnNextFuture only actually pulls when its
-		// memoized onNextFuture is null (MergeCursorState.java:66-74) — exactly
-		// the transitions consume()/advance() track here via needsAdvance. This
-		// is what makes a match's read-ahead LAZY: the row delivered by a PRIOR
-		// call marked its children needsAdvance and returned immediately
-		// without pulling (see the allMatch branch below) — the pull, and any
-		// error it can produce, happens here, on the FOLLOWING call, never
-		// bundled with the row it followed.
-		for _, child := range c.children {
-			if child.needsAdvance {
-				if err := child.advance(ctx); err != nil {
-					return RecordCursorResult[T]{}, err
-				}
-			}
+		if err := advanceMergeChildren(ctx, c.children); err != nil {
+			return RecordCursorResult[T]{}, err
+		}
+		if res, stopped, err := intersectionNoNextResult[T, T](c.children); err != nil {
+			return RecordCursorResult[T]{}, err
+		} else if stopped {
+			c.lastNoNext = &res
+			return res, nil
 		}
 
-		// Check if any child is exhausted
-		for _, child := range c.children {
-			if !child.hasResult {
-				reason := weakestNoNextReason(c.children)
-				if reason.IsSourceExhausted() {
-					res := NewResultNoNext[T](SourceExhausted, &EndContinuation{})
-					c.lastNoNext = &res
-					return res, nil
-				}
-				cont, contErr := c.buildContinuation()
-				if contErr != nil {
-					return RecordCursorResult[T]{}, contErr
-				}
-				res := NewResultNoNext[T](reason, cont)
-				c.lastNoNext = &res
-				return res, nil
-			}
-		}
-
-		// Find maximum key
-		maxKey := c.children[0].comparisonKey
-		for _, child := range c.children[1:] {
-			cmp, cmpErr := compareKeys(child.comparisonKey, maxKey)
-			if cmpErr != nil {
-				return RecordCursorResult[T]{}, cmpErr
-			}
-			if c.reverse {
-				cmp = -cmp
-			}
-			if cmp > 0 {
-				maxKey = child.comparisonKey
-			}
-		}
-
-		// Check if all children agree on the max key
-		allMatch := true
-		for _, child := range c.children {
-			eq, eqErr := compareKeys(child.comparisonKey, maxKey)
-			if eqErr != nil {
-				return RecordCursorResult[T]{}, eqErr
-			}
-			if eq != 0 {
-				allMatch = false
-				break
-			}
+		maxKey, allMatch, err := intersectionMaxKeyAndMatch(c.children, c.reverse)
+		if err != nil {
+			return RecordCursorResult[T]{}, err
 		}
 
 		if allMatch {
@@ -343,27 +289,111 @@ func (c *intersectionCursor[T]) OnNext(ctx context.Context) (RecordCursorResult[
 			return NewResultWithValue[T](result.GetValue(), cont), nil
 		}
 
-		// Discard all non-maximal children — Java
-		// (IntersectionCursorBase.computeNextResultStates) consumes each
-		// discarded row first, so the child's cached continuation advances past
-		// it — a stop mid-catch-up resumes from the last discard, not the last
-		// match. Nothing has been decided yet at this point (no value is being
-		// returned to the caller from this iteration), so marking them
-		// needsAdvance and re-pulling at the top of the next loop iteration —
-		// still within this SAME OnNext call — is exactly as immediate as
-		// pulling inline, and any error still propagates from this call.
-		for _, child := range c.children {
-			neq, neqErr := compareKeys(child.comparisonKey, maxKey)
-			if neqErr != nil {
-				return RecordCursorResult[T]{}, neqErr
-			}
-			if neq != 0 {
-				if err := child.discardTo(ctx, maxKey); err != nil {
-					return RecordCursorResult[T]{}, err
-				}
+		if err := discardNonMaximalChildren(ctx, c.children, maxKey); err != nil {
+			return RecordCursorResult[T]{}, err
+		}
+	}
+}
+
+// advanceMergeChildren pulls a fresh value for every child whose current one is stale — the
+// first pull (needsAdvance seeded true at construction) or one already
+// delivered/discarded by a PRIOR call to OnNext (consume() marks
+// it). Java: whenAll(cursorStates) at the top of
+// computeNextResultStates' loop body (IntersectionCursorBase.java:113),
+// where MergeCursorState.getOnNextFuture only actually pulls when its
+// memoized onNextFuture is null (MergeCursorState.java:66-74) — exactly
+// the transitions consume()/advance() track here via needsAdvance. This
+// is what makes a match's read-ahead LAZY: the row delivered by a PRIOR
+// call marked its children needsAdvance and returned immediately
+// without pulling (see the allMatch branch in OnNext) — the pull, and any error
+// it can produce, happens here, on the FOLLOWING call, never bundled with the
+// row it followed. Shared by intersectionCursor and intersectionMultiCursor.
+func advanceMergeChildren[T any](ctx context.Context, children []*mergeChildState[T]) error {
+	for _, child := range children {
+		if child.needsAdvance {
+			if err := child.advance(ctx); err != nil {
+				return err
 			}
 		}
 	}
+	return nil
+}
+
+// intersectionNoNextResult checks if any child is exhausted or hit an out-of-band limit.
+// Distinguish exhaustion (truly done → END) from an out-of-band limit
+// (Scan/Byte/Time → checkpoint and propagate the reason so the caller can resume) —
+// a bare END here would silently terminate the intersection on a limit-page and
+// drop the remaining groups (RFC-071).
+func intersectionNoNextResult[T, R any](children []*mergeChildState[T]) (RecordCursorResult[R], bool, error) {
+	for _, child := range children {
+		if !child.hasResult {
+			reason := weakestNoNextReason(children)
+			if reason.IsSourceExhausted() {
+				return NewResultNoNext[R](SourceExhausted, &EndContinuation{}), true, nil
+			}
+			cont, contErr := buildIntersectionContinuation(children)
+			if contErr != nil {
+				return RecordCursorResult[R]{}, false, contErr
+			}
+			return NewResultNoNext[R](reason, cont), true, nil
+		}
+	}
+	return RecordCursorResult[R]{}, false, nil
+}
+
+// intersectionMaxKeyAndMatch finds the maximum comparison key across children
+// and reports whether all children agree on it.
+func intersectionMaxKeyAndMatch[T any](children []*mergeChildState[T], reverse bool) (tuple.Tuple, bool, error) {
+	// Find maximum key
+	maxKey := children[0].comparisonKey
+	for _, child := range children[1:] {
+		cmp, cmpErr := compareKeys(child.comparisonKey, maxKey)
+		if cmpErr != nil {
+			return nil, false, cmpErr
+		}
+		if reverse {
+			cmp = -cmp
+		}
+		if cmp > 0 {
+			maxKey = child.comparisonKey
+		}
+	}
+
+	// Check if all children agree on the max key
+	for _, child := range children {
+		eq, eqErr := compareKeys(child.comparisonKey, maxKey)
+		if eqErr != nil {
+			return nil, false, eqErr
+		}
+		if eq != 0 {
+			return maxKey, false, nil
+		}
+	}
+	return maxKey, true, nil
+}
+
+// discardNonMaximalChildren discards all non-maximal children toward maxKey — Java
+// (IntersectionCursorBase.computeNextResultStates) consumes each
+// discarded row first, so the child's cached continuation advances past
+// it — a stop mid-catch-up resumes from the last discard, not the last
+// match. Nothing has been decided yet at this point (no value is being
+// returned to the caller from this iteration), so marking them
+// needsAdvance and re-pulling at the top of the next loop iteration —
+// still within this SAME OnNext call — is exactly as immediate as
+// pulling inline, and any error still propagates from this call.
+func discardNonMaximalChildren[T any](ctx context.Context, children []*mergeChildState[T], maxKey tuple.Tuple) error {
+	for _, child := range children {
+		neq, neqErr := compareKeys(child.comparisonKey, maxKey)
+		if neqErr != nil {
+			return neqErr
+		}
+		if neq != 0 {
+			if err := child.discardTo(ctx, maxKey); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // weakestNoNextReason returns the weakest reason among stopped children.
@@ -617,70 +647,19 @@ func (c *intersectionMultiCursor[T]) OnNext(ctx context.Context) (RecordCursorRe
 			return RecordCursorResult[[]T]{}, err
 		}
 
-		// Pull a fresh value for every child whose current one is stale — see
-		// intersectionCursor.OnNext for the full rationale (Java's whenAll(...)
-		// at the top of computeNextResultStates, mirrored here via
-		// needsAdvance). This keeps the read-ahead pull lazy: it happens on the
-		// call AFTER a match/discard marked a child stale, never bundled with
-		// the row that marked it.
-		for _, child := range c.children {
-			if child.needsAdvance {
-				if err := child.advance(ctx); err != nil {
-					return RecordCursorResult[[]T]{}, err
-				}
-			}
+		if err := advanceMergeChildren(ctx, c.children); err != nil {
+			return RecordCursorResult[[]T]{}, err
+		}
+		if res, stopped, err := intersectionNoNextResult[T, []T](c.children); err != nil {
+			return RecordCursorResult[[]T]{}, err
+		} else if stopped {
+			c.lastNoNext = &res
+			return res, nil
 		}
 
-		// If any child has no result, the intersection can produce no more on
-		// this pass. Distinguish exhaustion (truly done → END) from an
-		// out-of-band limit (Scan/Byte/Time → checkpoint and propagate the
-		// reason so the caller can resume), mirroring intersectionCursor — a
-		// bare END here would silently terminate the intersection on a
-		// limit-page and drop the remaining groups (RFC-071).
-		for _, child := range c.children {
-			if !child.hasResult {
-				reason := weakestNoNextReason(c.children)
-				if reason.IsSourceExhausted() {
-					res := NewResultNoNext[[]T](SourceExhausted, &EndContinuation{})
-					c.lastNoNext = &res
-					return res, nil
-				}
-				cont, contErr := buildIntersectionContinuation(c.children)
-				if contErr != nil {
-					return RecordCursorResult[[]T]{}, contErr
-				}
-				res := NewResultNoNext[[]T](reason, cont)
-				c.lastNoNext = &res
-				return res, nil
-			}
-		}
-
-		// Find the maximum comparison key.
-		maxKey := c.children[0].comparisonKey
-		for _, child := range c.children[1:] {
-			cmp, cmpErr := compareKeys(child.comparisonKey, maxKey)
-			if cmpErr != nil {
-				return RecordCursorResult[[]T]{}, cmpErr
-			}
-			if c.reverse {
-				cmp = -cmp
-			}
-			if cmp > 0 {
-				maxKey = child.comparisonKey
-			}
-		}
-
-		// Check if all children agree on the max key.
-		allMatch := true
-		for _, child := range c.children {
-			eq, eqErr := compareKeys(child.comparisonKey, maxKey)
-			if eqErr != nil {
-				return RecordCursorResult[[]T]{}, eqErr
-			}
-			if eq != 0 {
-				allMatch = false
-				break
-			}
+		maxKey, allMatch, err := intersectionMaxKeyAndMatch(c.children, c.reverse)
+		if err != nil {
+			return RecordCursorResult[[]T]{}, err
 		}
 
 		if allMatch {
@@ -706,24 +685,8 @@ func (c *intersectionMultiCursor[T]) OnNext(ctx context.Context) (RecordCursorRe
 			return NewResultWithValue[[]T](results, cont), nil
 		}
 
-		// Discard all non-maximal children toward the max key. Java
-		// (IntersectionCursorBase.computeNextResultStates) consumes each
-		// discarded row first, so the child's cached continuation advances
-		// past it — a stop mid-catch-up resumes from the last discard, not
-		// the last match. Same shape as the binary intersectionCursor: nothing
-		// has been decided yet, so marking needsAdvance and re-pulling at the
-		// top of the next loop iteration (still this same OnNext call) is exactly
-		// as immediate as pulling inline.
-		for _, child := range c.children {
-			neq, neqErr := compareKeys(child.comparisonKey, maxKey)
-			if neqErr != nil {
-				return RecordCursorResult[[]T]{}, neqErr
-			}
-			if neq != 0 {
-				if err := child.discardTo(ctx, maxKey); err != nil {
-					return RecordCursorResult[[]T]{}, err
-				}
-			}
+		if err := discardNonMaximalChildren(ctx, c.children, maxKey); err != nil {
+			return RecordCursorResult[[]T]{}, err
 		}
 	}
 }

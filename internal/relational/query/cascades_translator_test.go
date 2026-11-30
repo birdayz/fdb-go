@@ -180,7 +180,7 @@ func TestLegColumns_NamingConsistentWithAnchoredRecord(t *testing.T) {
 	}
 
 	// (1) Scan → bare metadata columns, spelled as the descriptor declares them.
-	scanCols := names(tr.legColumns(logical.NewScan("Order", "O")))
+	scanCols := names(tr.legColumns(translateCtx{}, logical.NewScan("Order", "O")))
 	for _, c := range []string{"order_id", "price", "quantity"} {
 		if !scanCols[c] {
 			t.Errorf("scan leg missing bare column %q; got %v", c, scanCols)
@@ -188,11 +188,11 @@ func TestLegColumns_NamingConsistentWithAnchoredRecord(t *testing.T) {
 	}
 
 	// (2) Filter / limit preserve the inner scan's columns.
-	filterCols := names(tr.legColumns(logical.NewFilter(logical.NewScan("Order", "O"), "price > 1")))
+	filterCols := names(tr.legColumns(translateCtx{}, logical.NewFilter(logical.NewScan("Order", "O"), "price > 1")))
 	if len(filterCols) != len(scanCols) {
 		t.Errorf("filter leg columns %v != scan leg columns %v (filter must preserve shape)", filterCols, scanCols)
 	}
-	limitCols := names(tr.legColumns(logical.NewLimit(logical.NewScan("Order", "O"), 10, 0)))
+	limitCols := names(tr.legColumns(translateCtx{}, logical.NewLimit(logical.NewScan("Order", "O"), 10, 0)))
 	if len(limitCols) != len(scanCols) {
 		t.Errorf("limit leg columns %v != scan leg columns %v (limit must preserve shape)", limitCols, scanCols)
 	}
@@ -203,7 +203,7 @@ func TestLegColumns_NamingConsistentWithAnchoredRecord(t *testing.T) {
 	// name-model RC's own resolution convenience; propagating them would make a
 	// parent re-qualify them into spurious "_2" keys — the nested-parity bug).
 	join := logical.NewJoin(logical.NewScan("Order", "O"), logical.NewScan("Customer", "C"), logical.JoinInner, "")
-	joinLegCols := tr.legColumns(join)
+	joinLegCols := tr.legColumns(translateCtx{}, join)
 	gotNames := names(joinLegCols)
 	// Expected = each leg's columns qualified by its alias (dotted verbatim).
 	wantDotted := map[string]bool{}
@@ -211,8 +211,8 @@ func TestLegColumns_NamingConsistentWithAnchoredRecord(t *testing.T) {
 		alias string
 		cols  []values.Field
 	}{
-		{"O", tr.legColumns(logical.NewScan("Order", "O"))},
-		{"C", tr.legColumns(logical.NewScan("Customer", "C"))},
+		{"O", tr.legColumns(translateCtx{}, logical.NewScan("Order", "O"))},
+		{"C", tr.legColumns(translateCtx{}, logical.NewScan("Customer", "C"))},
 	} {
 		for _, c := range leg.cols {
 			name := strings.ToUpper(c.Name)
@@ -245,7 +245,7 @@ func TestLegColumns_NamingConsistentWithAnchoredRecord(t *testing.T) {
 	// (3b) NESTED join — the outer leg is itself a join, so its already-qualified
 	// (dotted) names propagate VERBATIM into the parent's leg columns.
 	nested := logical.NewJoin(join, logical.NewScan("TypedRecord", "TR"), logical.JoinInner, "")
-	nestedCols := names(tr.legColumns(nested))
+	nestedCols := names(tr.legColumns(translateCtx{}, nested))
 	if !nestedCols["O.PRICE"] || !nestedCols["C.PRICE"] {
 		t.Errorf("nested join must propagate the inner join's qualified O.PRICE/C.PRICE verbatim; got %v", nestedCols)
 	}
@@ -255,26 +255,26 @@ func TestLegColumns_NamingConsistentWithAnchoredRecord(t *testing.T) {
 
 	// (4) Row-shape-preserving shapes (sort / distinct) now ANCHOR via their inner
 	// (RFC-077 7.6 step 2), preserving the inner scan's column set.
-	distinctCols := names(tr.legColumns(logical.NewDistinct(logical.NewScan("Order", "O"))))
+	distinctCols := names(tr.legColumns(translateCtx{}, logical.NewDistinct(logical.NewScan("Order", "O"))))
 	if len(distinctCols) != len(scanCols) {
 		t.Errorf("distinct leg columns %v != inner scan columns %v (distinct is row-shape-preserving)", distinctCols, scanCols)
 	}
-	sortCols := names(tr.legColumns(logical.NewSort(logical.NewScan("Order", "O"), nil)))
+	sortCols := names(tr.legColumns(translateCtx{}, logical.NewSort(logical.NewScan("Order", "O"), nil)))
 	if len(sortCols) != len(scanCols) {
 		t.Errorf("sort leg columns %v != inner scan columns %v (sort is row-shape-preserving)", sortCols, scanCols)
 	}
 
 	// (5) Genuinely-unsupported shapes (DML / nil) → nil.
-	if tr.legColumns(logical.NewInsert("Order", nil, nil)) != nil {
+	if tr.legColumns(translateCtx{}, logical.NewInsert("Order", nil, nil)) != nil {
 		t.Error("insert leg must derive nil columns (not a row-producing join leg)")
 	}
-	if tr.legColumns(nil) != nil {
+	if tr.legColumns(translateCtx{}, nil) != nil {
 		t.Error("nil leg must derive nil columns")
 	}
 
 	// (5) nil-md translator derives nil for a scan (no typing source) → a join
 	// over it is untranslatable (the opaque-merge fallback was retired, RFC-077 7.6).
-	if (&cascadesTranslator{}).legColumns(logical.NewScan("Order", "O")) != nil {
+	if (&cascadesTranslator{}).legColumns(translateCtx{}, logical.NewScan("Order", "O")) != nil {
 		t.Error("nil-md leg columns must be nil (no typing source)")
 	}
 }
@@ -293,7 +293,7 @@ func TestLegColumns_NestedNoSpuriousKeys(t *testing.T) {
 	inner := logical.NewJoin(logical.NewScan("Order", "O"), logical.NewScan("Customer", "C"), logical.JoinInner, "")
 	outer := logical.NewJoin(inner, logical.NewScan("TypedRecord", "TR"), logical.JoinInner, "")
 
-	cols := tr.legColumns(outer)
+	cols := tr.legColumns(translateCtx{}, outer)
 	if cols == nil {
 		t.Fatal("3-way nested join leg schema must be derivable")
 	}
@@ -335,7 +335,7 @@ func TestLegColumns_PositionalProjectionPreservesExactType(t *testing.T) {
 	project.ProjectedValues = []values.Value{nil}
 	project.AggregateOutputOrdinals = []int{0}
 
-	cols := tr.legColumns(project)
+	cols := tr.legColumns(translateCtx{}, project)
 	if len(cols) != 1 {
 		t.Fatalf("positional projection columns = %v, want one exact aggregate slot", cols)
 	}
@@ -347,7 +347,7 @@ func TestLegColumns_PositionalProjectionPreservesExactType(t *testing.T) {
 func TestTranslateScan(t *testing.T) {
 	t.Parallel()
 	scan := logical.NewScan("Order", "")
-	ref, _ := TranslateToCascadesWithSubqueries(scan, demoMetaData(t))
+	ref, _ := translateWithSubqueriesForTest(scan, demoMetaData(t))
 	ref = queryBody(t, ref)
 	if ref == nil {
 		t.Fatal("expected non-nil reference")
@@ -365,7 +365,7 @@ func TestTranslateFilterOverScan(t *testing.T) {
 	t.Parallel()
 	scan := logical.NewScan("orders", "")
 	filter := logical.NewFilter(scan, "price > 10")
-	ref := TranslateToCascades(filter)
+	ref := translateForTest(filter)
 	if ref != nil {
 		t.Fatal("expected nil: text-only predicate must not translate")
 	}
@@ -379,7 +379,7 @@ func TestTranslateLimit(t *testing.T) {
 	// inner ranges over the scan.
 	scan := logical.NewScan("Order", "")
 	limit := logical.NewLimit(scan, 10, 5)
-	ref, _ := TranslateToCascadesWithSubqueries(limit, demoMetaData(t))
+	ref, _ := translateWithSubqueriesForTest(limit, demoMetaData(t))
 	ref = queryBody(t, ref)
 	if ref == nil {
 		t.Fatal("expected non-nil reference")
@@ -406,7 +406,7 @@ func TestTranslateUnion(t *testing.T) {
 	scanA := logical.NewScan("Order", "A")
 	scanB := logical.NewScan("Order", "B")
 	union := logical.NewUnion([]logical.LogicalOperator{scanA, scanB}, false)
-	ref, _ := TranslateToCascadesWithSubqueries(union, demoMetaData(t))
+	ref, _ := translateWithSubqueriesForTest(union, demoMetaData(t))
 	ref = queryBody(t, ref)
 	if ref == nil {
 		t.Fatal("expected non-nil reference")
@@ -421,7 +421,7 @@ func TestTranslateDistinctUnion(t *testing.T) {
 	scanA := logical.NewScan("A", "")
 	scanB := logical.NewScan("B", "")
 	union := logical.NewUnion([]logical.LogicalOperator{scanA, scanB}, true)
-	ref := TranslateToCascades(union)
+	ref := translateForTest(union)
 	if ref != nil {
 		t.Fatal("expected nil: UNION DISTINCT is rejected (Java alignment)")
 	}
@@ -435,7 +435,7 @@ func TestTranslateSort(t *testing.T) {
 		{Expr: "PRICE", Dir: logical.SortAsc, Value: exactTestField(t, row, 2)},
 		{Expr: "ORDER_ID", Dir: logical.SortDesc, Value: exactTestField(t, row, 0)},
 	})
-	ref, _ := TranslateToCascadesWithSubqueries(sort, demoMetaData(t))
+	ref, _ := translateWithSubqueriesForTest(sort, demoMetaData(t))
 	if ref == nil {
 		t.Fatal("expected non-nil reference")
 	}
@@ -546,7 +546,7 @@ func TestTranslateProject(t *testing.T) {
 	scan := logical.NewScan("Order", "O")
 	proj := logical.NewProject(scan, []string{"ORDER_ID", "PRICE"}, []string{"", "cost"})
 	proj.InputOrdinals = []int{0, 2}
-	ref, _ := TranslateToCascadesWithSubqueries(proj, demoMetaData(t))
+	ref, _ := translateWithSubqueriesForTest(proj, demoMetaData(t))
 	ref = queryBody(t, ref)
 	if ref == nil {
 		t.Fatal("expected non-nil reference")
@@ -631,7 +631,7 @@ func TestTranslateJoin(t *testing.T) {
 	left := logical.NewScan("Order", "")
 	right := logical.NewScan("Customer", "")
 	join := logical.NewJoin(left, right, logical.JoinInner, "")
-	ref, _ := TranslateToCascadesWithSubqueries(join, demoMetaData(t))
+	ref, _ := translateWithSubqueriesForTest(join, demoMetaData(t))
 	ref = queryBody(t, ref)
 	if ref == nil {
 		t.Fatal("expected non-nil reference")
@@ -658,7 +658,7 @@ func TestTranslateJoin(t *testing.T) {
 	// the N-leg ordinal seed (Java flattens inner joins at translation;
 	// nested binaries are never seeded).
 	three := logical.NewJoin(join, logical.NewScan("TypedRecord", ""), logical.JoinInner, "")
-	ref3, _ := TranslateToCascadesWithSubqueries(three, demoMetaData(t))
+	ref3, _ := translateWithSubqueriesForTest(three, demoMetaData(t))
 	ref3 = queryBody(t, ref3)
 	if ref3 == nil {
 		t.Fatal("expected non-nil reference for the 3-way")
@@ -680,11 +680,11 @@ func TestTranslateJoin(t *testing.T) {
 // TestTranslateJoinNilMd pins the RFC-077 7.6 contract: without metadata a join's
 // leg columns are not derivable, so the join is untranslatable (the opaque-seed
 // fallback was retired). Production always passes md; only the catalog-free
-// TranslateToCascades wrapper (tests) can hit this.
+// nil-md entry (tests) can hit this.
 func TestTranslateJoinNilMd(t *testing.T) {
 	t.Parallel()
 	join := logical.NewJoin(logical.NewScan("Order", ""), logical.NewScan("Customer", ""), logical.JoinInner, "")
-	if ref := TranslateToCascades(join); ref != nil {
+	if ref := translateForTest(join); ref != nil {
 		t.Fatalf("expected nil reference for a nil-md join (no derivable leg columns), got %T", ref.Members()[0])
 	}
 }
@@ -707,7 +707,7 @@ func TestTranslateJoinWithExists_NilMdUntranslatable(t *testing.T) {
 			{Alias: values.NamedCorrelationIdentifier("E"), Plan: logical.NewScan("TypedRecord", "TR")},
 		},
 	}
-	if got := tr.translateJoinWithExists(join, filter); got != nil {
+	if got := tr.translateJoinWithExists(translateCtx{}, join, filter); got != nil {
 		t.Fatalf("nil-md join+EXISTS must be untranslatable (nil), got %T", got)
 	}
 }
@@ -728,7 +728,7 @@ func TestTranslateJoinWithExists_NonInnerDeclines(t *testing.T) {
 				{Alias: values.NamedCorrelationIdentifier("E"), Plan: logical.NewScan("TypedRecord", "TR")},
 			},
 		}
-		if got := tr.translateJoinWithExists(join, filter); got != nil {
+		if got := tr.translateJoinWithExists(translateCtx{}, join, filter); got != nil {
 			t.Fatalf("kind %v must decline the INNER-only flatten, got %T", kind, got)
 		}
 	}
@@ -736,7 +736,7 @@ func TestTranslateJoinWithExists_NonInnerDeclines(t *testing.T) {
 
 func TestTranslateNil(t *testing.T) {
 	t.Parallel()
-	ref := TranslateToCascades(nil)
+	ref := translateForTest(nil)
 	if ref != nil {
 		t.Fatal("expected nil for nil input")
 	}
@@ -751,7 +751,7 @@ func TestTranslateAggregate(t *testing.T) {
 		{Func: "COUNT", Operand: "*", Star: true},
 	}, []string{"total", "cnt"}, false)
 	agg.AggregateOperands = []values.Value{exactTestField(t, row, 2), nil}
-	ref, _ := TranslateToCascadesWithSubqueries(agg, demoMetaData(t))
+	ref, _ := translateWithSubqueriesForTest(agg, demoMetaData(t))
 	ref = queryBody(t, ref)
 	if ref == nil {
 		t.Fatal("expected non-nil reference for aggregate")
@@ -778,7 +778,7 @@ func TestTranslateAggregateNoGroup(t *testing.T) {
 	t.Parallel()
 	scan := logical.NewScan("Order", "")
 	agg := logical.NewAggregate(scan, nil, []logical.AggregateCall{{Func: "COUNT", Operand: "*", Star: true}}, []string{"cnt"}, false)
-	ref, _ := TranslateToCascadesWithSubqueries(agg, demoMetaData(t))
+	ref, _ := translateWithSubqueriesForTest(agg, demoMetaData(t))
 	ref = queryBody(t, ref)
 	if ref == nil {
 		t.Fatal("expected non-nil reference for scalar aggregate")
@@ -859,7 +859,7 @@ func TestTranslateDistinct(t *testing.T) {
 	t.Parallel()
 	scan := logical.NewScan("Order", "")
 	dist := logical.NewDistinct(scan)
-	ref, _ := TranslateToCascadesWithSubqueries(dist, demoMetaData(t))
+	ref, _ := translateWithSubqueriesForTest(dist, demoMetaData(t))
 	ref = queryBody(t, ref)
 	if ref == nil {
 		t.Fatal("expected non-nil reference for DISTINCT")
@@ -875,7 +875,7 @@ func TestTranslateNestedSortFilterScan(t *testing.T) {
 	filter := logical.NewFilter(scan, "active = true")
 	sort := logical.NewSort(filter, []logical.SortKey{{Expr: "id", Dir: logical.SortAsc}})
 	limit := logical.NewLimit(sort, 20, 0)
-	ref := TranslateToCascades(limit)
+	ref := translateForTest(limit)
 	if ref != nil {
 		t.Fatal("expected nil: text-only predicate in nested tree must not translate")
 	}
@@ -887,7 +887,7 @@ func TestTranslateCTEInlines(t *testing.T) {
 	main := logical.NewScan("expensive", "")
 	cte := logical.NewCTE("expensive", body, main, false)
 
-	ref, _ := TranslateToCascadesWithSubqueries(cte, demoMetaData(t))
+	ref, _ := translateWithSubqueriesForTest(cte, demoMetaData(t))
 	ref = queryBody(t, ref)
 	if ref == nil {
 		t.Fatal("expected non-nil reference for non-recursive CTE")
@@ -910,7 +910,7 @@ func TestTranslateCTEWithFilter(t *testing.T) {
 	)
 	cte := logical.NewCTE("expensive", body, main, false)
 
-	ref := TranslateToCascades(cte)
+	ref := translateForTest(cte)
 	if ref != nil {
 		t.Fatal("expected nil: CTE body with text-only predicate must not translate")
 	}
@@ -925,7 +925,7 @@ func TestTranslateCTEChained(t *testing.T) {
 	bodyB.Source = logical.CTEScanSource(cteA.CTEProducer)
 	cteB := logical.NewCTE("B", bodyB, cteA, false)
 
-	ref, _ := TranslateToCascadesWithSubqueries(cteB, demoMetaData(t))
+	ref, _ := translateWithSubqueriesForTest(cteB, demoMetaData(t))
 	ref = queryBody(t, ref)
 	if ref == nil {
 		t.Fatal("expected non-nil reference for chained CTEs")
@@ -948,7 +948,7 @@ func TestTranslateCTEOuterTextFilterBailsToNaive(t *testing.T) {
 	main := logical.NewFilter(logical.NewScan("expensive", ""), "id > 5")
 	cte := logical.NewCTE("expensive", body, main, false)
 
-	ref := TranslateToCascades(cte)
+	ref := translateForTest(cte)
 	if ref != nil {
 		t.Fatal("expected nil — text-only filter on CTE reference should bail to naive")
 	}
@@ -963,7 +963,7 @@ func TestTranslateCTEShadowsTableName(t *testing.T) {
 	main.InputOrdinals = []int{0}
 	cte := logical.NewCTE("Order", body, main, false)
 
-	ref, _ := TranslateToCascadesWithSubqueries(cte, demoMetaData(t))
+	ref, _ := translateWithSubqueriesForTest(cte, demoMetaData(t))
 	ref = queryBody(t, ref)
 	if ref == nil {
 		t.Fatal("expected non-nil reference when CTE name shadows table name")
@@ -996,7 +996,7 @@ func TestTranslateCTEMultipleReferences(t *testing.T) {
 	join := logical.NewJoin(left, right, logical.JoinInner, "")
 	cte := logical.NewCTE("p", body, join, false)
 
-	ref, _ := TranslateToCascadesWithSubqueries(cte, demoMetaData(t))
+	ref, _ := translateWithSubqueriesForTest(cte, demoMetaData(t))
 	ref = queryBody(t, ref)
 	if ref == nil {
 		t.Fatal("expected non-nil reference for CTE with double reference")
@@ -1015,7 +1015,7 @@ func TestTranslateCTEMultipleReferences(t *testing.T) {
 	// poisons indistinguishable leg correlations, and there is no name-model
 	// fallback to fall back to.
 	dupJoin := logical.NewJoin(logical.NewScan("p", ""), logical.NewScan("p", ""), logical.JoinInner, "")
-	if dupRef, _ := TranslateToCascadesWithSubqueries(logical.NewCTE("p", body, dupJoin, false), demoMetaData(t)); dupRef != nil {
+	if dupRef, _ := translateWithSubqueriesForTest(logical.NewCTE("p", body, dupJoin, false), demoMetaData(t)); dupRef != nil {
 		t.Fatal("dup-aliased CTE double reference must decline loudly (gate dup poison, no name-model fallback)")
 	}
 }
@@ -1024,7 +1024,7 @@ func TestTranslateAggregateWithHavingReturnsNil(t *testing.T) {
 	t.Parallel()
 	scan := logical.NewScan("orders", "")
 	agg := logical.NewAggregate(scan, []logical.GroupKey{{Display: "REGION", Bare: "REGION"}}, []logical.AggregateCall{{Func: "SUM", Operand: "PRICE", BareColumn: true}}, []string{"total"}, true)
-	ref := TranslateToCascades(agg)
+	ref := translateForTest(agg)
 	if ref != nil {
 		t.Fatal("expected nil — aggregate with HAVING should bail to naive")
 	}
@@ -1184,7 +1184,7 @@ func BenchmarkTranslateCTEInline(b *testing.B) {
 
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		ref := TranslateToCascades(cte)
+		ref := translateForTest(cte)
 		if ref == nil {
 			b.Fatal("unexpected nil")
 		}
@@ -1195,7 +1195,7 @@ func BenchmarkTranslateSimpleScan(b *testing.B) {
 	scan := logical.NewScan("Product", "")
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		ref := TranslateToCascades(scan)
+		ref := translateForTest(scan)
 		if ref == nil {
 			b.Fatal("unexpected nil")
 		}
@@ -1208,7 +1208,7 @@ func TestTranslateRecursiveCTEReturnsNil(t *testing.T) {
 	main := logical.NewScan("recursive_cte", "")
 	cte := logical.NewCTE("recursive_cte", body, main, true)
 
-	ref := TranslateToCascades(cte)
+	ref := translateForTest(cte)
 	if ref != nil {
 		t.Fatal("expected nil for recursive CTE (not yet supported)")
 	}
@@ -1352,7 +1352,7 @@ func FuzzTranslateToCascades(f *testing.F) {
 			op = logical.NewProject(op, []string{col}, nil)
 		}
 
-		TranslateToCascades(op)
+		translateForTest(op)
 	})
 }
 
@@ -1443,7 +1443,7 @@ func TestLegColumns_CTEScopeResolvesBody(t *testing.T) {
 
 	// Without a shadow, "Order" anchors from metadata (non-nil).
 	plain := &cascadesTranslator{md: md, cteScope: testCTERegistry(map[string]logical.LogicalOperator{})}
-	realCols := plain.legColumns(logical.NewScan("Order", ""))
+	realCols := plain.legColumns(translateCtx{}, logical.NewScan("Order", ""))
 	if realCols == nil {
 		t.Fatal("setup: a real table must derive columns from metadata")
 	}
@@ -1455,7 +1455,7 @@ func TestLegColumns_CTEScopeResolvesBody(t *testing.T) {
 		md:       md,
 		cteScope: testCTERegistry(map[string]logical.LogicalOperator{"ORDER": body}),
 	}
-	cols := shadowed.legColumns(logical.NewScan("Order", ""))
+	cols := shadowed.legColumns(translateCtx{}, logical.NewScan("Order", ""))
 	if len(cols) != 1 || cols[0].Name != "OID" {
 		t.Errorf("CTE-shadowed leg must derive the BODY's output columns [OID]; got %v", cols)
 	}
@@ -1468,7 +1468,7 @@ func TestLegColumns_CTEScopeResolvesBody(t *testing.T) {
 		md:       md,
 		cteScope: testCTERegistry(map[string]logical.LogicalOperator{"ORDER": selfBody}),
 	}
-	if got := selfShadowed.legColumns(logical.NewScan("Order", "")); len(got) != len(realCols) {
+	if got := selfShadowed.legColumns(translateCtx{}, logical.NewScan("Order", "")); len(got) != len(realCols) {
 		t.Errorf("self-referential CTE body must resolve to the real table's columns (no recursion); got %v want %d cols", got, len(realCols))
 	}
 
@@ -1479,7 +1479,7 @@ func TestLegColumns_CTEScopeResolvesBody(t *testing.T) {
 		cteScope:     logical.CTERegistry{}.With(recursiveProducer),
 		cteExprScope: map[*logical.CTEProducer]expressions.RelationalExpression{recursiveProducer: nil},
 	}
-	if cols := exprShadowed.legColumns(logical.NewScan("Order", "")); cols != nil {
+	if cols := exprShadowed.legColumns(translateCtx{}, logical.NewScan("Order", "")); cols != nil {
 		t.Errorf("cteExprScope-shadowed name must NOT anchor (recursive-CTE body unreadable); got %v", cols)
 	}
 }
@@ -1559,9 +1559,8 @@ func TestPullUpToOutputField_PointerIdentityPreferred(t *testing.T) {
 }
 
 // TestTranslateUnnest_NilMetadataIsCleanError pins that the
-// metadata-less translation path (TranslateToCascades / the nil-md
-// TranslateToCascadesWithSubqueries, used by scalar-subquery / DML translation
-// and unit tests) must NOT panic when handed a LogicalJoin whose Right is a
+// metadata-less translation path (TranslateToCascadesWithError with nil
+// md, used by metadata-free unit tests) must NOT panic when handed a LogicalJoin whose Right is a
 // LogicalUnnest. Classifying a lateral array unnest requires the outer source's
 // proto descriptor (resolveRecordType → t.md); with t.md == nil the translator
 // declines CLEANLY with ErrCodeUnsupportedQuery rather than dereferencing nil
@@ -1571,8 +1570,8 @@ func TestTranslateUnnest_NilMetadataIsCleanError(t *testing.T) {
 	unnest := &logical.LogicalUnnest{Segments: []string{"T1", "ARR1"}, Alias: "V"}
 	join := logical.NewJoin(logical.NewScan("T1", ""), unnest, logical.JoinInner, "")
 
-	// 1. TranslateToCascades (the bare nil-md entry) must not panic.
-	if ref := TranslateToCascades(join); ref != nil {
+	// 1. The bare nil-md entry must not panic.
+	if ref := translateForTest(join); ref != nil {
 		t.Fatalf("nil-md unnest: expected untranslatable (nil ref), got %v", ref)
 	}
 
@@ -1700,7 +1699,7 @@ func TestAggregateOutputColumns_DupNameConflictingTypes(t *testing.T) {
 	}
 
 	// Conflicting codes → the key stays Unknown (correct-or-unknown).
-	fields := tr.aggregateOutputColumns(mkAgg(values.NullableInt, values.TypeString))
+	fields := tr.aggregateOutputColumns(translateCtx{}, mkAgg(values.NullableInt, values.TypeString))
 	if len(fields) < 1 {
 		t.Fatalf("no output fields")
 	}
@@ -1709,7 +1708,7 @@ func TestAggregateOutputColumns_DupNameConflictingTypes(t *testing.T) {
 	}
 
 	// Agreeing codes → the shared type flows.
-	fields = tr.aggregateOutputColumns(mkAgg(values.NullableInt, values.NullableInt))
+	fields = tr.aggregateOutputColumns(translateCtx{}, mkAgg(values.NullableInt, values.NullableInt))
 	if fields[0].FieldType == nil || fields[0].FieldType.Code() != values.TypeCodeInt {
 		t.Errorf("same-typed dup-name key typed %v, want INT", fields[0].FieldType)
 	}
@@ -1718,7 +1717,7 @@ func TestAggregateOutputColumns_DupNameConflictingTypes(t *testing.T) {
 	// typed duplicate must not overwrite it (the name is indeterminate,
 	// not first-come-typed). Before the matched-bool split, UnknownType
 	// doubled as the not-yet-seen sentinel and the INT duplicate won.
-	fields = tr.aggregateOutputColumns(mkAgg(values.UnknownType, values.NullableInt))
+	fields = tr.aggregateOutputColumns(translateCtx{}, mkAgg(values.UnknownType, values.NullableInt))
 	if fields[0].FieldType == nil || fields[0].FieldType.Code() != values.TypeCodeUnknown {
 		t.Errorf("unknown-then-typed dup-name key typed %v, want Unknown", fields[0].FieldType)
 	}
@@ -1732,7 +1731,7 @@ func TestTranslateWherePreservesFilterForGraphConsumers(t *testing.T) {
 	scan := logical.NewScan("Order", "O")
 	pred := predicates.NewComparisonPredicate(exactTestNamedField(t, "O", "price", values.NullableInt), predicates.Comparison{Type: predicates.ComparisonGreaterThan, Operand: &values.ConstantValue{Value: int32(10)}})
 	filter := logical.NewFilterWithPredicate(scan, pred, "")
-	ref, _ := TranslateToCascadesWithSubqueries(filter, demoMetaData(t))
+	ref, _ := translateWithSubqueriesForTest(filter, demoMetaData(t))
 	ref = queryBody(t, ref)
 	if ref == nil {
 		t.Fatal("typed WHERE did not translate")
@@ -1783,4 +1782,14 @@ func queryBody(t *testing.T, ref *expressions.Reference) *expressions.Reference 
 		}
 	}
 	return body
+}
+
+func translateForTest(op logical.LogicalOperator) *expressions.Reference {
+	ref, _, _ := TranslateToCascadesWithError(op, nil)
+	return ref
+}
+
+func translateWithSubqueriesForTest(op logical.LogicalOperator, md *recordlayer.RecordMetaData) (*expressions.Reference, []ScalarSubqueryPlan) {
+	ref, subs, _ := TranslateToCascadesWithError(op, md)
+	return ref, subs
 }

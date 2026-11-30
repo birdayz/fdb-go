@@ -29,187 +29,229 @@ func (r *Resolver) walkGrammarPredicate(atom antlrgen.IExpressionAtomContext, pr
 	}
 	switch p := pred.(type) {
 	case *antlrgen.IsExpressionContext:
-		lhs, err := r.walkOperand(atom)
-		if err != nil {
-			return nil, err
-		}
-		switch {
-		case p.NULL_LITERAL() != nil:
-			if p.NOT() != nil {
-				return r.ResolveIsNotNull(lhs)
-			}
-			return r.ResolveIsNull(lhs)
-		case p.TRUE() != nil:
-			return r.resolveIsBoolean(lhs, true, p.NOT() != nil)
-		case p.FALSE() != nil:
-			return r.resolveIsBoolean(lhs, false, p.NOT() != nil)
-		}
-		return nil, &UnsupportedExpressionShapeError{Shape: "IS expression with no recognised literal"}
+		return r.walkIsPredicate(atom, p)
 	case *antlrgen.InPredicateContext:
-		// `x IN (a, b, c)` via the Expressions branch of InList.
-		// Subquery / parameter / single-column forms not wired yet.
-		il := p.InList()
-		if il == nil {
-			return nil, &UnsupportedExpressionShapeError{Shape: "InPredicate with nil InList"}
-		}
-		ilc, ok := il.(*antlrgen.InListContext)
-		if !ok {
-			return nil, &UnsupportedExpressionShapeError{Shape: fmt.Sprintf("InList ctx %T", il)}
-		}
-		exprs := ilc.Expressions()
-		if exprs == nil {
-			if ilc.QueryExpressionBody() != nil {
-				return nil, &UnsupportedExpressionShapeError{Shape: "IN with subquery"}
-			}
-			// A bare COLUMN REFERENCE as the whole list — `b IN xs`, with NO
-			// brackets. This is a distinct grammar alternative from
-			// `b IN (xs)`, which is the expressions branch carrying one item.
-			if fcn := ilc.FullColumnName(); fcn != nil {
-				return r.resolveInAgainstColumnList(p, atom, fcn)
-			}
-			// `x IN ?`: the parameter is bound to an ARRAY, whose elements are
-			// the list.
-			if pp, ok := ilc.PreparedStatementParameter().(*antlrgen.PreparedStatementParameterContext); ok && pp != nil {
-				if bound, ok := BoundParameter(pp.GetStart()); ok {
-					arr, ok := bound.(*values.ConstantValue)
-					elems, isSlice := any(nil), false
-					if ok {
-						elems, isSlice = arr.Value.([]any)
-					}
-					if !isSlice {
-						return nil, api.NewError(api.ErrCodeInvalidArgumentForFunction,
-							"IN ? requires an ARRAY parameter")
-					}
-					lhsVal, err := r.walkOperand(atom)
-					if err != nil {
-						return nil, err
-					}
-					elemType := values.TypeUnknown
-					if at, ok := arr.Typ.(*values.ArrayType); ok && at.ElementType != nil {
-						elemType = values.WithNullability(at.ElementType, false)
-					}
-					list := make([]values.Value, 0, len(elems.([]any)))
-					for _, el := range elems.([]any) {
-						if el == nil {
-							return nil, errNullArrayElement()
-						}
-						list = append(list, &values.ConstantValue{Value: el, Typ: elemType})
-					}
-					inPred, err := r.ResolveIn(lhsVal, list)
-					if err != nil {
-						return nil, err
-					}
-					if p.NOT() != nil {
-						return r.ResolveNot(inPred), nil
-					}
-					return inPred, nil
-				}
-			}
-			return nil, &InColumnRefError{}
-		}
-		ec, ok := exprs.(*antlrgen.ExpressionsContext)
-		if !ok {
-			return nil, &UnsupportedExpressionShapeError{Shape: fmt.Sprintf("Expressions ctx %T", exprs)}
-		}
-		lhsVal, err := r.walkOperand(atom)
-		if err != nil {
-			return nil, err
-		}
-		list := make([]values.Value, 0, len(ec.AllExpression()))
-		for _, e := range ec.AllExpression() {
-			// An item is a function argument (operand position), so a
-			// comparison is a boolean value: `d IN (3 < 4)`.
-			v, err := r.walkExpressionInner(e, posOperand)
-			if err != nil {
-				return nil, err
-			}
-			// Each ITEM is a function argument on Java's side: the list becomes
-			// resolveFunction("__internal_array", items…)
-			// (ExpressionVisitor.java:656), which flattens single-item records
-			// like every other resolveFunction call. The left operand above
-			// already flattens via walkOperand; the items did not, so
-			// `b IN ((10), 20)` built a one-field record for the first item and
-			// died with 0AF00 "a comparison operand of complex type (record) is
-			// not supported" where Java answers the same rows as `IN (10, 20)`.
-			v = functions.FlattenRecordWithOneField(v)
-			// A bare NULL item is Java's AstNormalizer rejection (42809); any
-			// other NULL item — parenthesised, or a bound NULL — is an ARRAY
-			// element that cannot be NULL (0A000).
-			if IsBareNullLiteral(e) {
-				return nil, &InListNullError{}
-			}
-			if isNullConstant(v) {
-				return nil, errNullArrayElement()
-			}
-			list = append(list, v)
-		}
-		inPred, err := r.resolveInList(lhsVal, list, inListIsLiteral(ec))
-		if err != nil {
-			return nil, err
-		}
-		if p.NOT() != nil {
-			return r.ResolveNot(inPred), nil
-		}
-		return inPred, nil
+		return r.walkInPredicate(atom, p)
 	case *antlrgen.LikePredicateContext:
-		// Java's visitLikePredicate (ExpressionVisitor.java:695-710): the
-		// pattern is an ordinary constant, the escape its one token decoded,
-		// an absent ESCAPE a NULL escape.
-		lhsVal, err := r.walkAtom(atom)
-		if err != nil {
-			return nil, err
-		}
-		patVal, err := r.walkConstant(p.GetPattern())
-		if err != nil {
-			return nil, err
-		}
-		var escText any
-		if escTok := p.GetEscape(); escTok != nil {
-			escText = stripStringLiteral(escTok.GetText())
-		}
-		escVal, err := r.ResolveConstant(escText)
-		if err != nil {
-			return nil, err
-		}
-		like, err := r.ResolveLike(lhsVal, patVal, escVal)
-		if err != nil {
-			return nil, err
-		}
-		if p.NOT() != nil {
-			return r.ResolveNot(like), nil
-		}
-		return like, nil
+		return r.walkLikePredicate(atom, p)
 	case *antlrgen.BetweenComparisonPredicateContext:
-		// `x BETWEEN lo AND hi` → x >= lo AND x <= hi.
-		// `x NOT BETWEEN lo AND hi` → NOT (x >= lo AND x <= hi),
-		// which the NotComparisonRewrite rule will canonicalise.
-		lhsVal, err := r.walkOperand(atom)
-		if err != nil {
-			return nil, err
-		}
-		loVal, err := r.walkOperand(p.GetLeft())
-		if err != nil {
-			return nil, err
-		}
-		hiVal, err := r.walkOperand(p.GetRight())
-		if err != nil {
-			return nil, err
-		}
-		lowerBound, err := r.ResolveComparison(predicates.ComparisonGreaterThanEq, lhsVal, loVal)
-		if err != nil {
-			return nil, err
-		}
-		upperBound, err := r.ResolveComparison(predicates.ComparisonLessThanOrEq, lhsVal, hiVal)
-		if err != nil {
-			return nil, err
-		}
-		between := r.ResolveAnd(lowerBound, upperBound)
-		if p.NOT() != nil {
-			return r.ResolveNot(between), nil
-		}
-		return between, nil
+		return r.walkBetweenPredicate(atom, p)
 	}
 	return nil, &UnsupportedExpressionShapeError{Shape: fmt.Sprintf("grammar Predicate %T", pred)}
+}
+
+// walkIsPredicate resolves `x IS [NOT] NULL | TRUE | FALSE`.
+func (r *Resolver) walkIsPredicate(atom antlrgen.IExpressionAtomContext, p *antlrgen.IsExpressionContext) (predicates.QueryPredicate, error) {
+	lhs, err := r.walkOperand(atom)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case p.NULL_LITERAL() != nil:
+		if p.NOT() != nil {
+			return r.ResolveIsNotNull(lhs)
+		}
+		return r.ResolveIsNull(lhs)
+	case p.TRUE() != nil:
+		return r.resolveIsBoolean(lhs, true, p.NOT() != nil)
+	case p.FALSE() != nil:
+		return r.resolveIsBoolean(lhs, false, p.NOT() != nil)
+	}
+	return nil, &UnsupportedExpressionShapeError{Shape: "IS expression with no recognised literal"}
+}
+
+// walkInPredicate resolves `x [NOT] IN (...)`; the list forms other than a
+// plain expression list are dispatched from here.
+func (r *Resolver) walkInPredicate(atom antlrgen.IExpressionAtomContext, p *antlrgen.InPredicateContext) (predicates.QueryPredicate, error) {
+	// `x IN (a, b, c)` via the Expressions branch of InList.
+	// Subquery / parameter / single-column forms not wired yet.
+	il := p.InList()
+	if il == nil {
+		return nil, &UnsupportedExpressionShapeError{Shape: "InPredicate with nil InList"}
+	}
+	ilc, ok := il.(*antlrgen.InListContext)
+	if !ok {
+		return nil, &UnsupportedExpressionShapeError{Shape: fmt.Sprintf("InList ctx %T", il)}
+	}
+	exprs := ilc.Expressions()
+	if exprs == nil {
+		return r.walkInWithoutExpressions(atom, p, ilc)
+	}
+	ec, ok := exprs.(*antlrgen.ExpressionsContext)
+	if !ok {
+		return nil, &UnsupportedExpressionShapeError{Shape: fmt.Sprintf("Expressions ctx %T", exprs)}
+	}
+	return r.walkInExpressionList(atom, p, ec)
+}
+
+// walkInWithoutExpressions resolves an IN list that is not an expression list:
+// a subquery, a bare column reference, or a bound ARRAY parameter.
+func (r *Resolver) walkInWithoutExpressions(atom antlrgen.IExpressionAtomContext, p *antlrgen.InPredicateContext, ilc *antlrgen.InListContext) (predicates.QueryPredicate, error) {
+	if ilc.QueryExpressionBody() != nil {
+		return nil, &UnsupportedExpressionShapeError{Shape: "IN with subquery"}
+	}
+	// A bare COLUMN REFERENCE as the whole list — `b IN xs`, with NO
+	// brackets. This is a distinct grammar alternative from
+	// `b IN (xs)`, which is the expressions branch carrying one item.
+	if fcn := ilc.FullColumnName(); fcn != nil {
+		return r.resolveInAgainstColumnList(p, atom, fcn)
+	}
+	// `x IN ?`: the parameter is bound to an ARRAY, whose elements are
+	// the list.
+	if pp, ok := ilc.PreparedStatementParameter().(*antlrgen.PreparedStatementParameterContext); ok && pp != nil {
+		if inPred, handled, err := r.walkInBoundArray(atom, p, pp); handled {
+			return inPred, err
+		}
+	}
+	return nil, &InColumnRefError{}
+}
+
+// walkInBoundArray resolves `x IN ?` over a bound ARRAY parameter; handled is
+// false when the parameter is not bound.
+func (r *Resolver) walkInBoundArray(atom antlrgen.IExpressionAtomContext, p *antlrgen.InPredicateContext, pp *antlrgen.PreparedStatementParameterContext) (predicates.QueryPredicate, bool, error) {
+	bound, ok := BoundParameter(pp.GetStart())
+	if !ok {
+		return nil, false, nil
+	}
+	arr, ok := bound.(*values.ConstantValue)
+	elems, isSlice := any(nil), false
+	if ok {
+		elems, isSlice = arr.Value.([]any)
+	}
+	if !isSlice {
+		return nil, true, api.NewError(api.ErrCodeInvalidArgumentForFunction,
+			"IN ? requires an ARRAY parameter")
+	}
+	lhsVal, err := r.walkOperand(atom)
+	if err != nil {
+		return nil, true, err
+	}
+	elemType := values.TypeUnknown
+	if at, ok := arr.Typ.(*values.ArrayType); ok && at.ElementType != nil {
+		elemType = values.WithNullability(at.ElementType, false)
+	}
+	list := make([]values.Value, 0, len(elems.([]any)))
+	for _, el := range elems.([]any) {
+		if el == nil {
+			return nil, true, errNullArrayElement()
+		}
+		list = append(list, &values.ConstantValue{Value: el, Typ: elemType})
+	}
+	inPred, err := r.ResolveIn(lhsVal, list)
+	if err != nil {
+		return nil, true, err
+	}
+	if p.NOT() != nil {
+		return r.ResolveNot(inPred), true, nil
+	}
+	return inPred, true, nil
+}
+
+// walkInExpressionList resolves `x [NOT] IN (e1, e2, ...)`.
+func (r *Resolver) walkInExpressionList(atom antlrgen.IExpressionAtomContext, p *antlrgen.InPredicateContext, ec *antlrgen.ExpressionsContext) (predicates.QueryPredicate, error) {
+	lhsVal, err := r.walkOperand(atom)
+	if err != nil {
+		return nil, err
+	}
+	list := make([]values.Value, 0, len(ec.AllExpression()))
+	for _, e := range ec.AllExpression() {
+		// An item is a function argument (operand position), so a
+		// comparison is a boolean value: `d IN (3 < 4)`.
+		v, err := r.walkExpressionInner(e, posOperand)
+		if err != nil {
+			return nil, err
+		}
+		// Each ITEM is a function argument on Java's side: the list becomes
+		// resolveFunction("__internal_array", items…)
+		// (ExpressionVisitor.java:656), which flattens single-item records
+		// like every other resolveFunction call. The left operand above
+		// already flattens via walkOperand; the items did not, so
+		// `b IN ((10), 20)` built a one-field record for the first item and
+		// died with 0AF00 "a comparison operand of complex type (record) is
+		// not supported" where Java answers the same rows as `IN (10, 20)`.
+		v = functions.FlattenRecordWithOneField(v)
+		// A bare NULL item is Java's AstNormalizer rejection (42809); any
+		// other NULL item — parenthesised, or a bound NULL — is an ARRAY
+		// element that cannot be NULL (0A000).
+		if IsBareNullLiteral(e) {
+			return nil, &InListNullError{}
+		}
+		if isNullConstant(v) {
+			return nil, errNullArrayElement()
+		}
+		list = append(list, v)
+	}
+	inPred, err := r.resolveInList(lhsVal, list, inListIsLiteral(ec))
+	if err != nil {
+		return nil, err
+	}
+	if p.NOT() != nil {
+		return r.ResolveNot(inPred), nil
+	}
+	return inPred, nil
+}
+
+// walkLikePredicate resolves `x [NOT] LIKE pattern [ESCAPE e]`.
+func (r *Resolver) walkLikePredicate(atom antlrgen.IExpressionAtomContext, p *antlrgen.LikePredicateContext) (predicates.QueryPredicate, error) {
+	// Java's visitLikePredicate (ExpressionVisitor.java:695-710): the
+	// pattern is an ordinary constant, the escape its one token decoded,
+	// an absent ESCAPE a NULL escape.
+	lhsVal, err := r.walkAtom(atom)
+	if err != nil {
+		return nil, err
+	}
+	patVal, err := r.walkConstant(p.GetPattern())
+	if err != nil {
+		return nil, err
+	}
+	var escText any
+	if escTok := p.GetEscape(); escTok != nil {
+		escText = stripStringLiteral(escTok.GetText())
+	}
+	escVal, err := r.ResolveConstant(escText)
+	if err != nil {
+		return nil, err
+	}
+	like, err := r.ResolveLike(lhsVal, patVal, escVal)
+	if err != nil {
+		return nil, err
+	}
+	if p.NOT() != nil {
+		return r.ResolveNot(like), nil
+	}
+	return like, nil
+}
+
+// walkBetweenPredicate resolves `x [NOT] BETWEEN lo AND hi`.
+func (r *Resolver) walkBetweenPredicate(atom antlrgen.IExpressionAtomContext, p *antlrgen.BetweenComparisonPredicateContext) (predicates.QueryPredicate, error) {
+	// `x BETWEEN lo AND hi` → x >= lo AND x <= hi.
+	// `x NOT BETWEEN lo AND hi` → NOT (x >= lo AND x <= hi),
+	// which the NotComparisonRewrite rule will canonicalise.
+	lhsVal, err := r.walkOperand(atom)
+	if err != nil {
+		return nil, err
+	}
+	loVal, err := r.walkOperand(p.GetLeft())
+	if err != nil {
+		return nil, err
+	}
+	hiVal, err := r.walkOperand(p.GetRight())
+	if err != nil {
+		return nil, err
+	}
+	lowerBound, err := r.ResolveComparison(predicates.ComparisonGreaterThanEq, lhsVal, loVal)
+	if err != nil {
+		return nil, err
+	}
+	upperBound, err := r.ResolveComparison(predicates.ComparisonLessThanOrEq, lhsVal, hiVal)
+	if err != nil {
+		return nil, err
+	}
+	between := r.ResolveAnd(lowerBound, upperBound)
+	if p.NOT() != nil {
+		return r.ResolveNot(between), nil
+	}
+	return between, nil
 }
 
 // resolveIsBoolean desugars `x IS [NOT] TRUE` and `x IS [NOT] FALSE`
@@ -254,16 +296,12 @@ func (r *Resolver) walkBinaryComparison(bc *antlrgen.BinaryComparisonPredicateCo
 	// array constructors of literals, one holding a NULL, builds them with
 	// nullable elements (`[1, NULL] = [1, NULL]` is TRUE) where Java refuses
 	// the NULL element. Every other NULL array element is refused.
-	if nullableArrayLiteralComparison(op, bc) {
-		saved := r.allowNullArrayElements
-		r.allowNullArrayElements = true
-		defer func() { r.allowNullArrayElements = saved }()
-	}
-	left, err := r.walkOperand(bc.GetLeft())
+	mode := walkMode{pos: posOperand, allowNullArrayElements: nullableArrayLiteralComparison(op, bc)}
+	left, err := r.walkFunctionOperand(bc.GetLeft(), mode)
 	if err != nil {
 		return nil, err
 	}
-	right, err := r.walkOperand(bc.GetRight())
+	right, err := r.walkFunctionOperand(bc.GetRight(), mode)
 	if err != nil {
 		return nil, err
 	}

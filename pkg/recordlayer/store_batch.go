@@ -74,6 +74,87 @@ func (store *FDBRecordStore) SaveRecordBatchWithOptions(
 	if err := store.ensureStoreStateLoadedErr(); err != nil {
 		return nil, fmt.Errorf("load store state: %w", err)
 	}
+	if err := store.validateBatchRecordStrings(records); err != nil {
+		return nil, err
+	}
+	if store.omitUnsplitRecordSuffix() {
+		return store.saveLegacyRecordBatch(records, options)
+	}
+
+	tx := store.context.Transaction()
+	pending, err := store.prepareBatchPending(tx, records)
+	if err != nil {
+		return nil, err
+	}
+	countKey, countFDBKey := store.batchRecordCountKey()
+
+	// --- Phase 2: Collect futures + save each record ---
+	// By now FDB has pipelined all N ranges over the wire. Collecting them
+	// costs ~1 round trip total instead of N sequential round trips.
+
+	// Lazy-load store state before acquiring lock (Build() path, matches Java).
+	if err := store.ensureStoreStateLoadedErr(); err != nil {
+		return nil, fmt.Errorf("load store state: %w", err)
+	}
+	// Hold stateMu.RLock for the entire batch to avoid per-record lock/unlock.
+	// The update lock is the same for every record, so it is validated once, in
+	// the first record's turn, after that record's existing value is decoded:
+	// each record saves as SaveRecord saves it (Java's saveTypedRecord loads the
+	// old record, then validates the lock), so a batch whose first record the
+	// store cannot read fails that decode, not the lock.
+	store.stateMu.RLock()
+	defer store.stateMu.RUnlock()
+	store.indexStateView.maintenance.RLock()
+	defer store.indexStateView.maintenance.RUnlock()
+
+	if err := store.collectBatchExistingRecordsLocked(pending); err != nil {
+		return nil, err
+	}
+
+	// Prefetch TEXT bunch reads into the transaction cache before applying any record
+	// (store_batch_text_prefetch.go).
+	var tokens textTokenCache // this batch's alone: other saves on the store run beside it
+	if !options.skipTextPrefetch {
+		tokens = store.prefetchBatchTextTokens(pending)
+	}
+
+	written := options.indexWriteSet()
+	results, insertCount, err := store.applyBatchPendingSavesLocked(tx, pending, countKey, countFDBKey, written, tokens)
+	if err != nil {
+		return nil, err
+	}
+
+	// Batch record count: single atomic ADD for all inserts
+	if countFDBKey != nil && insertCount > 0 {
+		var buf [8]byte
+		binary.LittleEndian.PutUint64(buf[:], uint64(insertCount))
+		tx.AddBytes(countFDBKey, buf[:])
+	}
+
+	if err := store.addBatchIndexWriteConflicts(written); err != nil {
+		return nil, err
+	}
+	return results, nil
+}
+
+type batchPendingRecord struct {
+	record     proto.Message
+	write      proto.Message // what the save serializes (asJavaForSave)
+	recordType *RecordType
+	primaryKey tuple.Tuple
+	unsplitKey fdb.Key // pre-computed, reused for save
+	load       pendingStoreRecordLoad
+	oldExists  bool
+	oldSize    sizeInfo
+	oldType    *RecordType
+	oldRecord  proto.Message
+	oldWire    *recordWire
+	oldVersion *FDBRecordVersion
+	version    *FDBRecordVersion
+	previous   int // previous occurrence of this primary key, or -1
+}
+
+func (store *FDBRecordStore) validateBatchRecordStrings(records []proto.Message) error {
 	// Every record is checked before the first is written, so a bad one late
 	// in the batch leaves none of it in the transaction.
 	for i, record := range records {
@@ -83,54 +164,44 @@ func (store *FDBRecordStore) SaveRecordBatchWithOptions(
 		// The type by descriptor first, as each save resolves it ahead of the record's contents.
 		rt, err := store.metaData.GetRecordTypeForDescriptor(record.ProtoReflect().Descriptor())
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if err := rt.checkUTF8Strings(record); err != nil {
-			return nil, fmt.Errorf("record %d: %w", i, &RecordSerializationError{Cause: err})
+			return fmt.Errorf("record %d: %w", i, &RecordSerializationError{Cause: err})
 		}
 	}
-	if store.omitUnsplitRecordSuffix() {
-		if err := store.checkLegacyBatchCollation(records); err != nil {
-			return nil, err
-		}
-		results := make([]*FDBStoredRecord[proto.Message], len(records))
-		written := options.indexWriteSet()
-		for i, rec := range records {
-			saved, err := store.saveRecordInternal(rec, RecordExistenceCheckNone, nil, VersionstampSaveBehaviorDefault, false, nil, nil, written)
-			if err != nil {
-				return nil, fmt.Errorf("record %d: %w", i, err)
-			}
-			results[i] = saved
-		}
-		if err := store.addBatchIndexWriteConflicts(written); err != nil {
-			return nil, err
-		}
-		return results, nil
-	}
+	return nil
+}
 
-	tx := store.context.Transaction()
+func (store *FDBRecordStore) saveLegacyRecordBatch(
+	records []proto.Message,
+	options BatchSaveOptions,
+) ([]*FDBStoredRecord[proto.Message], error) {
+	if err := store.checkLegacyBatchCollation(records); err != nil {
+		return nil, err
+	}
+	results := make([]*FDBStoredRecord[proto.Message], len(records))
+	written := options.indexWriteSet()
+	for i, rec := range records {
+		saved, err := store.saveRecordInternal(rec, RecordExistenceCheckNone, nil, VersionstampSaveBehaviorDefault, false, nil, nil, written)
+		if err != nil {
+			return nil, fmt.Errorf("record %d: %w", i, err)
+		}
+		results[i] = saved
+	}
+	if err := store.addBatchIndexWriteConflicts(written); err != nil {
+		return nil, err
+	}
+	return results, nil
+}
+
+// --- Phase 1: Extract PKs and issue all record ranges (non-blocking) ---
+func (store *FDBRecordStore) prepareBatchPending(
+	tx fdb.WritableTransaction,
+	records []proto.Message,
+) ([]batchPendingRecord, error) {
 	recordsSubspace := store.recordsSubspace
-	splitEnabled := store.metaData.IsSplitLongRecords()
-
-	// --- Phase 1: Extract PKs and issue all record ranges (non-blocking) ---
-	type pendingRecord struct {
-		record     proto.Message
-		write      proto.Message // what the save serializes (asJavaForSave)
-		recordType *RecordType
-		primaryKey tuple.Tuple
-		unsplitKey fdb.Key // pre-computed, reused for save
-		load       pendingStoreRecordLoad
-		oldExists  bool
-		oldSize    sizeInfo
-		oldType    *RecordType
-		oldRecord  proto.Message
-		oldWire    *recordWire
-		oldVersion *FDBRecordVersion
-		version    *FDBRecordVersion
-		previous   int // previous occurrence of this primary key, or -1
-	}
-
-	pending := make([]pendingRecord, len(records))
+	pending := make([]batchPendingRecord, len(records))
 	lastForKey := make(map[string]int, len(records))
 
 	for i, record := range records {
@@ -192,7 +263,7 @@ func (store *FDBRecordStore) SaveRecordBatchWithOptions(
 			load = store.startAuthoritativeRecordLoad(tx, primaryKey)
 		}
 
-		pending[i] = pendingRecord{
+		pending[i] = batchPendingRecord{
 			record:     record,
 			write:      write,
 			recordType: recordType,
@@ -203,43 +274,25 @@ func (store *FDBRecordStore) SaveRecordBatchWithOptions(
 			previous:   previous,
 		}
 	}
+	return pending, nil
+}
 
-	// Pre-compute the record count FDB key (same for all records in batch).
-	var countFDBKey []byte
+// batchRecordCountKey pre-computes the record count FDB key (same for all records in batch).
+func (store *FDBRecordStore) batchRecordCountKey() (KeyExpression, []byte) {
 	countKey := store.metaData.GetRecordCountKey()
 	if countKey != nil && !store.isRecordCountDisabled() {
 		// For EmptyKey (ungrouped count), the key is always the same.
 		// For grouped counts, we'd need per-record evaluation — fall back to per-record.
 		if _, ok := countKey.(*EmptyKeyExpression); ok {
 			countSubspace := store.subspace.Sub(RecordCountKey)
-			countFDBKey = countSubspace.Pack(tuple.Tuple{})
+			return countKey, countSubspace.Pack(tuple.Tuple{})
 		}
 	}
+	return countKey, nil
+}
 
-	// --- Phase 2: Collect futures + save each record ---
-	// By now FDB has pipelined all N ranges over the wire. Collecting them
-	// costs ~1 round trip total instead of N sequential round trips.
-
-	results := make([]*FDBStoredRecord[proto.Message], len(records))
-	var insertCount int64
-
-	// Lazy-load store state before acquiring lock (Build() path, matches Java).
-	if err := store.ensureStoreStateLoadedErr(); err != nil {
-		return nil, fmt.Errorf("load store state: %w", err)
-	}
-	// Hold stateMu.RLock for the entire batch to avoid per-record lock/unlock.
-	// The update lock is the same for every record, so it is validated once, in
-	// the first record's turn, after that record's existing value is decoded:
-	// each record saves as SaveRecord saves it (Java's saveTypedRecord loads the
-	// old record, then validates the lock), so a batch whose first record the
-	// store cannot read fails that decode, not the lock.
-	store.stateMu.RLock()
-	defer store.stateMu.RUnlock()
-	store.indexStateView.maintenance.RLock()
-	defer store.indexStateView.maintenance.RUnlock()
+func (store *FDBRecordStore) collectBatchExistingRecordsLocked(pending []batchPendingRecord) error {
 	lockChecked := false
-	written := options.indexWriteSet()
-
 	for i := range pending {
 		p := &pending[i]
 
@@ -247,14 +300,14 @@ func (store *FDBRecordStore) SaveRecordBatchWithOptions(
 		if p.previous >= 0 {
 			p.oldExists, p.oldType = true, pending[p.previous].recordType
 			if err := store.checkRecordWriteCollationLocked(false, p.recordType, p.oldType); err != nil {
-				return nil, fmt.Errorf("record %d: %w", i, err)
+				return fmt.Errorf("record %d: %w", i, err)
 			}
 			continue
 		}
 		var oldsizeInfo sizeInfo
 		oldValue, oldVersion, err := p.load.finishAuthoritative(&oldsizeInfo)
 		if err != nil {
-			return nil, fmt.Errorf("record %d: existing record load: %w", i, err)
+			return fmt.Errorf("record %d: existing record load: %w", i, err)
 		}
 		oldRecordExists := oldValue != nil
 		// Each record saves as SaveRecord saves it: the existing record is
@@ -266,47 +319,59 @@ func (store *FDBRecordStore) SaveRecordBatchWithOptions(
 		if oldRecordExists {
 			oldRT, oldMsg, oldWire, err = store.deserializeAndDiscover(oldValue)
 			if err != nil {
-				return nil, &RecordDeserializationError{PrimaryKey: p.primaryKey, Cause: err}
+				return &RecordDeserializationError{PrimaryKey: p.primaryKey, Cause: err}
 			}
 		}
 		if oldRecordExists {
 			p.oldVersion, err = p.load.finishVersion(oldVersion)
 			if err != nil {
-				return nil, fmt.Errorf("record %d: load old record version: %w", i, err)
+				return fmt.Errorf("record %d: load old record version: %w", i, err)
 			}
 		} else if err := p.load.finishRetiredVersionErrors(); err != nil {
-			return nil, fmt.Errorf("record %d: load old record version: %w", i, err)
+			return fmt.Errorf("record %d: load old record version: %w", i, err)
 		}
 		if !lockChecked {
 			if err := store.validateRecordUpdateAllowedLocked(); err != nil {
-				return nil, err
+				return err
 			}
 			lockChecked = true
 		}
 
 		if err := store.checkRecordWriteCollationLocked(!oldRecordExists, p.recordType, oldRT); err != nil {
-			return nil, fmt.Errorf("record %d: %w", i, err)
+			return fmt.Errorf("record %d: %w", i, err)
 		}
 		p.oldExists, p.oldSize = oldRecordExists, oldsizeInfo
 		p.oldType, p.oldRecord, p.oldWire = oldRT, oldMsg, oldWire
 	}
+	return nil
+}
 
-	// Prefetch TEXT bunch reads into the transaction cache before applying any record
-	// (store_batch_text_prefetch.go).
-	var tokens textTokenCache // this batch's alone: other saves on the store run beside it
-	if !options.skipTextPrefetch {
-		tokens = make(textTokenCache, len(pending))
-		news := make([]*FDBStoredRecord[proto.Message], len(pending))
-		olds := make([]*FDBStoredRecord[proto.Message], len(pending))
-		for i := range pending {
-			p := &pending[i]
-			news[i] = &FDBStoredRecord[proto.Message]{PrimaryKey: p.primaryKey, RecordType: p.recordType, Record: p.record, Store: store}
-			if p.previous < 0 && p.oldExists {
-				olds[i] = &FDBStoredRecord[proto.Message]{PrimaryKey: p.primaryKey, RecordType: p.oldType, Record: p.oldRecord, wire: p.oldWire, Store: store}
-			}
+func (store *FDBRecordStore) prefetchBatchTextTokens(pending []batchPendingRecord) textTokenCache {
+	tokens := make(textTokenCache, len(pending))
+	news := make([]*FDBStoredRecord[proto.Message], len(pending))
+	olds := make([]*FDBStoredRecord[proto.Message], len(pending))
+	for i := range pending {
+		p := &pending[i]
+		news[i] = &FDBStoredRecord[proto.Message]{PrimaryKey: p.primaryKey, RecordType: p.recordType, Record: p.record, Store: store}
+		if p.previous < 0 && p.oldExists {
+			olds[i] = &FDBStoredRecord[proto.Message]{PrimaryKey: p.primaryKey, RecordType: p.oldType, Record: p.oldRecord, wire: p.oldWire, Store: store}
 		}
-		store.prefetchBatchTextBunches(news, olds, tokens)
 	}
+	store.prefetchBatchTextBunches(news, olds, tokens)
+	return tokens
+}
+
+func (store *FDBRecordStore) applyBatchPendingSavesLocked(
+	tx fdb.WritableTransaction,
+	pending []batchPendingRecord,
+	countKey KeyExpression,
+	countFDBKey []byte,
+	written indexWriteSet,
+	tokens textTokenCache,
+) ([]*FDBStoredRecord[proto.Message], int64, error) {
+	splitEnabled := store.metaData.IsSplitLongRecords()
+	results := make([]*FDBStoredRecord[proto.Message], len(pending))
+	var insertCount int64
 
 	// No record mutation precedes the whole batch's collation preflight.
 	for i := range pending {
@@ -327,46 +392,16 @@ func (store *FDBRecordStore) SaveRecordBatchWithOptions(
 		// Serialize; the batch's strings were checked before the first write.
 		data, err := serializeUnionOverChecked(p.write, p.recordType, priorRecordInner(oldRT, oldWire, p.recordType))
 		if err != nil {
-			return nil, &RecordSerializationError{Cause: err}
+			return nil, 0, &RecordSerializationError{Cause: err}
 		}
 		storedBytes, err := store.writeStoredRecord(data, p.recordType, p.primaryKey)
 		if err != nil {
-			return nil, fmt.Errorf("record %d: %w", i, err)
+			return nil, 0, fmt.Errorf("record %d: %w", i, err)
 		}
 
-		physicalPresent, finishPhysical, err := p.load.beginPhysicalMutation(oldRecordExists, &oldsizeInfo)
+		newsizeInfo, err := store.writeBatchRecordPhysical(tx, p, i, storedBytes, splitEnabled, oldRecordExists, &oldsizeInfo)
 		if err != nil {
-			return nil, fmt.Errorf("record %d: %w", i, err)
-		}
-		var newsizeInfo sizeInfo
-		savedVersion := p.version
-		err = func() error {
-			defer finishPhysical()
-			// A prefetched absence may have changed during a serializer callback.
-			if !physicalPresent && len(storedBytes) <= splitRecordSize {
-				tx.SetBytes(p.unsplitKey, storedBytes)
-				newsizeInfo.KeyCount = 1
-				newsizeInfo.KeySize = len(p.unsplitKey)
-				newsizeInfo.ValueSize = len(storedBytes)
-			} else {
-				var oldsizeInfoPtr *sizeInfo
-				if physicalPresent {
-					oldsizeInfoPtr = &oldsizeInfo
-				}
-				if err := saveWithSplit(store.context, tx, p.load.physical.records, p.primaryKey, storedBytes,
-					splitEnabled, false, oldsizeInfoPtr, &newsizeInfo); err != nil {
-					return fmt.Errorf("record %d: save: %w", i, err)
-				}
-			}
-			if savedVersion != nil {
-				if err := store.saveRecordVersionAtKey(p.load.physical.versionKey, savedVersion, &newsizeInfo); err != nil {
-					return fmt.Errorf("record %d: save version: %w", i, err)
-				}
-			}
-			return nil
-		}()
-		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 
 		// Record count
@@ -376,7 +411,7 @@ func (store *FDBRecordStore) SaveRecordBatchWithOptions(
 			Record:     p.record,
 			// Its map entries are indexed in the order it was written in.
 			wire:            newRecordWire(p.recordType, unionInner(data, p.recordType.unionFieldNumber)),
-			Version:         savedVersion,
+			Version:         p.version,
 			Store:           store,
 			KeyCount:        newsizeInfo.KeyCount,
 			KeySize:         newsizeInfo.KeySize,
@@ -391,7 +426,7 @@ func (store *FDBRecordStore) SaveRecordBatchWithOptions(
 			} else if countKey != nil {
 				// Grouped count or non-empty key: per-record ADD
 				if err := store.addRecordCount(stored, littleEndianInt64One); err != nil {
-					return nil, fmt.Errorf("record %d: record count: %w", i, err)
+					return nil, 0, fmt.Errorf("record %d: record count: %w", i, err)
 				}
 			}
 		}
@@ -409,23 +444,52 @@ func (store *FDBRecordStore) SaveRecordBatchWithOptions(
 			}
 		}
 		if err := store.updateSecondaryIndexesLocked(oldRecord, stored, written, tokens); err != nil {
-			return nil, fmt.Errorf("record %d: index update: %w", i, err)
+			return nil, 0, fmt.Errorf("record %d: index update: %w", i, err)
 		}
 
 		results[i] = stored
 	}
+	return results, insertCount, nil
+}
 
-	// Batch record count: single atomic ADD for all inserts
-	if countFDBKey != nil && insertCount > 0 {
-		var buf [8]byte
-		binary.LittleEndian.PutUint64(buf[:], uint64(insertCount))
-		tx.AddBytes(countFDBKey, buf[:])
+func (store *FDBRecordStore) writeBatchRecordPhysical(
+	tx fdb.WritableTransaction,
+	p *batchPendingRecord,
+	i int,
+	storedBytes []byte,
+	splitEnabled bool,
+	oldRecordExists bool,
+	oldsizeInfo *sizeInfo,
+) (sizeInfo, error) {
+	physicalPresent, finishPhysical, err := p.load.beginPhysicalMutation(oldRecordExists, oldsizeInfo)
+	if err != nil {
+		return sizeInfo{}, fmt.Errorf("record %d: %w", i, err)
 	}
+	defer finishPhysical()
 
-	if err := store.addBatchIndexWriteConflicts(written); err != nil {
-		return nil, err
+	var newsizeInfo sizeInfo
+	// A prefetched absence may have changed during a serializer callback.
+	if !physicalPresent && len(storedBytes) <= splitRecordSize {
+		tx.SetBytes(p.unsplitKey, storedBytes)
+		newsizeInfo.KeyCount = 1
+		newsizeInfo.KeySize = len(p.unsplitKey)
+		newsizeInfo.ValueSize = len(storedBytes)
+	} else {
+		var oldsizeInfoPtr *sizeInfo
+		if physicalPresent {
+			oldsizeInfoPtr = oldsizeInfo
+		}
+		if err := saveWithSplit(store.context, tx, p.load.physical.records, p.primaryKey, storedBytes,
+			splitEnabled, false, oldsizeInfoPtr, &newsizeInfo); err != nil {
+			return sizeInfo{}, fmt.Errorf("record %d: save: %w", i, err)
+		}
 	}
-	return results, nil
+	if p.version != nil {
+		if err := store.saveRecordVersionAtKey(p.load.physical.versionKey, p.version, &newsizeInfo); err != nil {
+			return sizeInfo{}, fmt.Errorf("record %d: save version: %w", i, err)
+		}
+	}
+	return newsizeInfo, nil
 }
 
 // indexWriteSet collects, by name, the indexes whose maintainer a save ran

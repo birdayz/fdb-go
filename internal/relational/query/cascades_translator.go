@@ -28,42 +28,24 @@ type ScalarSubqueryPlan struct {
 	Plan  logical.LogicalOperator
 }
 
-// TranslateToCascades converts a logical.LogicalOperator tree into a
-// cascades RelationalExpression tree rooted in a Reference. This is
-// the bridge between the SQL parser's logical plan and the Cascades
-// optimizer.
-//
-// Returns the root Reference suitable for passing to Planner.PlanWithContext().
-// Returns nil if the operator tree contains shapes that can't be
-// translated (unsupported operators fall through to nil).
-func TranslateToCascades(op logical.LogicalOperator) *expressions.Reference {
-	ref, _ := TranslateToCascadesWithSubqueries(op, nil)
-	return ref
-}
-
-// TranslateToCascadesWithSubqueries is like TranslateToCascades but
-// also returns any scalar subquery plans collected during translation.
-// These must be planned independently and pre-evaluated by the
-// executor before running the main plan.
+// TranslateToCascadesWithError converts a logical.LogicalOperator tree into a
+// cascades RelationalExpression tree rooted in a Reference, returning any
+// scalar subquery plans collected during translation plus an explicit error.
+// The plans must be planned independently and pre-evaluated by the executor
+// before running the main plan.
 //
 // md carries the record metadata used to source join-leg columns when building
-// the source-anchored join result value (RFC-077 7.6). Pass nil to keep the legacy
-// opaque-seed behavior — the no-md callers today are TranslateToCascades (used for
-// scalar-subquery translation, which has no md in scope) and DML translation.
-// (Tests pass real md where they exercise anchoring.) The scan leaf is NEVER typed
-// from md (it stays Type.AnyRecord/UnknownType, matching Java — see RFC-077 v3
-// amendment); md is consulted only to enumerate a leg's columns for the anchored
-// RecordConstructor.
-func TranslateToCascadesWithSubqueries(op logical.LogicalOperator, md *recordlayer.RecordMetaData) (*expressions.Reference, []ScalarSubqueryPlan) {
-	ref, subs, _ := TranslateToCascadesWithError(op, md)
-	return ref, subs
-}
-
-// TranslateToCascadesWithError is TranslateToCascadesWithSubqueries plus an
-// explicit translation error. A non-nil error carries a specific SQL error
-// code (e.g. ErrCodeWrongObjectType for AT-ordinality on a non-array source,
-// RFC-142) that a bare nil ref (untranslatable → UNSUPPORTED_QUERY) cannot.
-// The caller surfaces it verbatim instead of the generic "could not plan".
+// the source-anchored join result value (RFC-077 7.6). Pass nil only from
+// metadata-free unit tests; without md, join legs are not derivable and joins
+// are untranslatable.
+// The scan leaf is NEVER typed from md (it stays Type.AnyRecord/UnknownType,
+// matching Java — see RFC-077 v3 amendment); md is consulted only to enumerate
+// a leg's columns for the anchored RecordConstructor.
+//
+// A non-nil error carries a specific SQL error code (e.g.
+// ErrCodeWrongObjectType for AT-ordinality on a non-array source, RFC-142)
+// that a bare nil ref (untranslatable → UNSUPPORTED_QUERY) cannot. The caller
+// surfaces it verbatim instead of the generic "could not plan".
 func TranslateToCascadesWithError(op logical.LogicalOperator, md *recordlayer.RecordMetaData) (*expressions.Reference, []ScalarSubqueryPlan, error) {
 	return translateWithOwnedInputs(op, md, nil, translateQuery)
 }
@@ -102,7 +84,7 @@ func translateWithOwnedInputs(op logical.LogicalOperator, md *recordlayer.Record
 		cteExprScope:    make(map[*logical.CTEProducer]expressions.RelationalExpression),
 		cteColumnsScope: make(map[*logical.CTEProducer][]values.Field),
 	}
-	ref := t.translateRef(op)
+	ref := t.translateRef(translateCtx{}, op)
 	if ref != nil && t.translateErr == nil {
 		bodies := t.scopeBodies()
 		bound, err := readSiblingsThroughRows(ref, bodies)
@@ -220,6 +202,19 @@ type cascadesTranslator struct {
 	// when ref is nil and reports it instead of the generic "could not plan".
 	translateErr error
 
+	// wedgeGate records the ordinal-wedge gate decision per translateJoin seed —
+	// consumed by the ordinal seed, pinned by tests. Lazily initialized so
+	// hand-built test translators need no constructor change.
+	wedgeGate map[*logical.LogicalJoin]wedgeGateDecision
+}
+
+// translateCtx is the contextual state a translation inherits from its
+// ancestors, passed by value down the translate call graph. A callee that must
+// see a changed field receives a modified copy (the with* methods); the caller's
+// own ctx, and every sibling and later call, keeps the original — there is no
+// save/restore, so an early return can never leak a stale field. Accumulated
+// state (caches, collected subqueries, the first error) stays on the translator.
+type translateCtx struct {
 	// inInnerCluster is the enclosure flag: true while
 	// translating a subtree whose selects merge (post-flattening) into an
 	// enclosing name-model select — inner-join legs and the existential/unnest
@@ -310,32 +305,41 @@ type cascadesTranslator struct {
 	// (any non-None state declines the BINARY seed — it has no merge window
 	// for the conjunct in either verdict). Scoped like unnestUnderExistential.
 	unnestBoxLegConjunct boxConjVerdict
-	// unnestGatherBoxLegTypes records, per unnest-join node, the legTypes map
-	// the gathered BOX-outer seed was built with (translateGatheredUnnestCluster's
-	// non-INNER arm). The WHERE-merge arm consumes it: the seed⟺merge
-	// ONE-AUTHORITY LAW — the conjunct must bake over the EXACT map the seed
-	// used (the box-as-one-leg buried windows, bakeCorr = the $BOX quantifier),
-	// never a re-derived map (gatedJoinLegTypes would decompose the box into
-	// top-level legs keyed by aliases the gathered select does not bind). A
-	// carried record is a reachability FACT where re-derivation is a
-	// reachability argument.
-	unnestGatherBoxLegTypes map[*logical.LogicalJoin]map[string]bakeLegType
-	// enclosedGatherCache memoizes the flat select translateFilter's
-	// enclosed-gather PROBE built, keyed by the ORIGINAL join root, so the
-	// dispatch (translateEnclosedUnnestGather via translateJoin) consumes it
-	// instead of translating the whole cluster a second time. Consume-once
-	// (deleted on read): the probe runs immediately before the dispatch on
-	// the same tree, and a stale entry surviving a decline elsewhere would be
-	// a wrong-tree translation. This also closes the latent side-state
-	// hazard both W5 impl reviews flagged: a discarded probe translation
-	// re-runs translateRef per leg, which is pure ONLY while ordinalEligible
-	// bars subquery-bearing legs (a scalar-subquery leg would double-append
-	// t.scalarSubqueries — the translateUnnestJoin call-ordering hazard).
-	enclosedGatherCache map[*logical.LogicalJoin]expressions.RelationalExpression
-	// wedgeGate records the ordinal-wedge gate decision per translateJoin seed —
-	// consumed by the ordinal seed, pinned by tests. Lazily initialized so
-	// hand-built test translators need no constructor change.
-	wedgeGate map[*logical.LogicalJoin]wedgeGateDecision
+}
+
+func (c translateCtx) withInnerCluster(v bool) translateCtx {
+	c.inInnerCluster = v
+	return c
+}
+
+func (c translateCtx) withExistsFoldHasChain(v bool) translateCtx {
+	c.existsFoldHasChain = v
+	return c
+}
+
+func (c translateCtx) withUnderAggregate(v bool) translateCtx {
+	c.underAggregate = v
+	return c
+}
+
+func (c translateCtx) withUnnestExistentialGatherOK(v bool) translateCtx {
+	c.unnestExistentialGatherOK = v
+	return c
+}
+
+func (c translateCtx) withUnnestUnderExistential(v bool) translateCtx {
+	c.unnestUnderExistential = v
+	return c
+}
+
+func (c translateCtx) withUnnestExistsScopeCollision(v bool) translateCtx {
+	c.unnestExistsScopeCollision = v
+	return c
+}
+
+func (c translateCtx) withUnnestBoxLegConjunct(v boxConjVerdict) translateCtx {
+	c.unnestBoxLegConjunct = v
+	return c
 }
 
 // setTranslateErr records a translation error (first writer wins) so a
@@ -358,14 +362,14 @@ func (t *cascadesTranslator) scopeBodies() scopeBodies {
 	return bodies
 }
 
-func (t *cascadesTranslator) translateRef(op logical.LogicalOperator) *expressions.Reference {
+func (t *cascadesTranslator) translateRef(tc translateCtx, op logical.LogicalOperator) *expressions.Reference {
 	if input := t.ownedInputs[op]; input != nil && input.Reference() != nil {
 		for _, scalar := range input.Scalars() {
 			t.scalarSubqueries = append(t.scalarSubqueries, ScalarSubqueryPlan{Alias: scalar.Alias, Plan: scalar.Plan})
 		}
 		return input.Reference()
 	}
-	expr := t.translateOp(op)
+	expr := t.translateOp(tc, op)
 	if expr == nil {
 		return nil
 	}
@@ -382,15 +386,11 @@ func (t *cascadesTranslator) translateRef(op logical.LogicalOperator) *expressio
 // (SelectMergeRule only targets ForEach quantifiers), so the subquery roots a
 // FRESH cluster regardless of where the enclosing select sits — a 2-way join
 // inside an EXISTS gates on its own arity, not the outer enclosure.
-func (t *cascadesTranslator) translateSubqueryRef(op logical.LogicalOperator) *expressions.Reference {
-	prevEnclosure := t.inInnerCluster
-	t.inInnerCluster = false
-	ref := t.translateRef(op)
-	t.inInnerCluster = prevEnclosure
-	return ref
+func (t *cascadesTranslator) translateSubqueryRef(tc translateCtx, op logical.LogicalOperator) *expressions.Reference {
+	return t.translateRef(tc.withInnerCluster(false), op)
 }
 
-func (t *cascadesTranslator) translateOp(op logical.LogicalOperator) expressions.RelationalExpression {
+func (t *cascadesTranslator) translateOp(tc translateCtx, op logical.LogicalOperator) expressions.RelationalExpression {
 	if op == nil {
 		return nil
 	}
@@ -404,10 +404,7 @@ func (t *cascadesTranslator) translateOp(op logical.LogicalOperator) expressions
 	case *logical.LogicalAggregate, *logical.LogicalDistinct, *logical.LogicalSort,
 		*logical.LogicalLimit, *logical.LogicalUnion,
 		*logical.LogicalInsert, *logical.LogicalUpdate, *logical.LogicalDelete:
-		if t.inInnerCluster {
-			defer func() { t.inInnerCluster = true }()
-			t.inInnerCluster = false
-		}
+		tc = tc.withInnerCluster(false)
 	}
 	switch o := op.(type) {
 	case *logical.LogicalSingleton:
@@ -415,11 +412,11 @@ func (t *cascadesTranslator) translateOp(op logical.LogicalOperator) expressions
 	case *logical.LogicalInlineValues:
 		return t.translateInlineValues(o)
 	case *logical.LogicalScan:
-		return t.translateScan(o)
+		return t.translateScan(tc, o)
 	case *logical.LogicalUnnest:
 		return t.translateCorrelatedPrimaryUnnest(o)
 	case *logical.LogicalFilter:
-		return t.translateFilter(o)
+		return t.translateFilter(tc, o)
 	case *logical.LogicalLimit:
 		// (helper below threads o.LimitValue for parameterized RFC-156 rank caps)
 		// Every LIMIT — top-level and nested alike — is translated to a
@@ -430,7 +427,7 @@ func (t *cascadesTranslator) translateOp(op logical.LogicalOperator) expressions
 		// the top-level pagination, which produced wrong rows. This mirrors
 		// the correlated-scalar path (translateProjectWithCorrelatedScalar),
 		// which already peels the inner LIMIT and re-emits it here.
-		innerRef := t.translateRef(o.Input)
+		innerRef := t.translateRef(tc, o.Input)
 		if innerRef == nil {
 			return nil
 		}
@@ -443,25 +440,25 @@ func (t *cascadesTranslator) translateOp(op logical.LogicalOperator) expressions
 		}
 		return limitExpr
 	case *logical.LogicalUnion:
-		return t.translateUnion(o)
+		return t.translateUnion(tc, o)
 	case *logical.LogicalSort:
-		return t.translateSort(o)
+		return t.translateSort(tc, o)
 	case *logical.LogicalProject:
-		return t.translateProject(o)
+		return t.translateProject(tc, o)
 	case *logical.LogicalJoin:
-		return t.translateJoin(o)
+		return t.translateJoin(tc, o)
 	case *logical.LogicalAggregate:
-		return t.translateAggregate(o)
+		return t.translateAggregate(tc, o)
 	case *logical.LogicalDistinct:
-		return t.translateDistinct(o)
+		return t.translateDistinct(tc, o)
 	case *logical.LogicalCTE:
-		return t.translateCTE(o)
+		return t.translateCTE(tc, o)
 	case *logical.LogicalInsert:
-		return t.translateInsert(o)
+		return t.translateInsert(tc, o)
 	case *logical.LogicalUpdate:
-		return t.translateUpdate(o)
+		return t.translateUpdate(tc, o)
 	case *logical.LogicalDelete:
-		return t.translateDelete(o)
+		return t.translateDelete(tc, o)
 	default:
 		return nil
 	}

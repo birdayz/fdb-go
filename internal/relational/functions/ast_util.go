@@ -9,6 +9,8 @@ package functions
 import (
 	"strings"
 
+	"github.com/antlr4-go/antlr/v4"
+
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/internal/unicode15"
@@ -148,4 +150,72 @@ func checkTablePath(path []string) error {
 		}
 	}
 	return nil
+}
+
+// CtxText is the source text of a parse-tree rule exactly as written, from its
+// first token to its last, whitespace and comments included.
+func CtxText(t antlr.ParserRuleContext) string {
+	return t.GetStart().GetInputStream().GetText(t.GetStart().GetStart(), t.GetStop().GetStop())
+}
+
+// SelectOutputAlias mirrors Java ExpressionVisitor.visitSelectExpressionElement:
+// a trailing identifier names the SELECT output only when introduced by AS.
+// FROM and GROUP BY names have separate grammar contracts.
+func SelectOutputAlias(e *antlrgen.SelectExpressionElementContext) string {
+	if e.AS() == nil || e.Uid() == nil {
+		return starRecordName(e)
+	}
+	return NormalizeIdentifier(e.Uid().GetText())
+}
+
+// starRecordName is the name Java's visitRecordConstructor gives `(T.*)` (the
+// qualifier) and `(*)` (the sole FROM source; none when there are several).
+func starRecordName(e *antlrgen.SelectExpressionElementContext) string {
+	p, ok := e.Expression().(*antlrgen.PredicatedExpressionContext)
+	if !ok || p.Predicate() != nil {
+		return ""
+	}
+	atom, ok := p.ExpressionAtom().(*antlrgen.RecordConstructorExpressionAtomContext)
+	if !ok {
+		return ""
+	}
+	rc, ok := atom.RecordConstructor().(*antlrgen.RecordConstructorContext)
+	if !ok || rc.STAR() == nil {
+		return ""
+	}
+	if rc.Uid() != nil {
+		return NormalizeIdentifier(rc.Uid().GetText())
+	}
+	st, _ := e.GetParent().GetParent().(*antlrgen.SimpleTableContext)
+	if st == nil || st.FromClause() == nil {
+		return ""
+	}
+	sources := st.FromClause().TableSources().AllTableSource()
+	if len(sources) != 1 {
+		return ""
+	}
+	base, ok := sources[0].(*antlrgen.TableSourceBaseContext)
+	if !ok || len(base.AllJoinPart()) > 0 {
+		return ""
+	}
+	switch item := base.TableSourceItem().(type) {
+	case *antlrgen.AtomTableItemContext:
+		if item.GetAlias() != nil {
+			return NormalizeIdentifier(item.GetAlias().GetText())
+		}
+		uids := item.TableName().FullId().AllUid()
+		return NormalizeIdentifier(uids[len(uids)-1].GetText())
+	case *antlrgen.SubqueryTableItemContext:
+		return NormalizeIdentifier(item.GetAlias().GetText())
+	case *antlrgen.TableValuedFunctionContext:
+		if item.GetAlias() != nil {
+			return NormalizeIdentifier(item.GetAlias().GetText())
+		}
+	case *antlrgen.InlineTableItemContext:
+		if def, ok := item.InlineTableDefinition().(*antlrgen.InlineTableDefinitionContext); ok {
+			uids := def.TableName().FullId().AllUid()
+			return NormalizeIdentifier(uids[len(uids)-1].GetText())
+		}
+	}
+	return ""
 }

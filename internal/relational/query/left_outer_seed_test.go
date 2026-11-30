@@ -30,7 +30,7 @@ func TestLeftOuterSeedShape(t *testing.T) {
 	checkSeed := func(t *testing.T, kind logical.JoinKind, nullSides ...string) {
 		t.Helper()
 		j := logical.NewJoin(scan("SRC", "s"), scan("AUX", "x"), kind, "")
-		d := tr.ordinalWedgeGateDecide(j)
+		d := tr.ordinalWedgeGateDecide(translateCtx{}, j)
 		if !d.Gated || d.Arity != 2 {
 			t.Fatalf("single-source %v box gate = %+v, want Gated arity 2", kind, d)
 		}
@@ -38,7 +38,7 @@ func TestLeftOuterSeedShape(t *testing.T) {
 		if len(legs) != 2 || !strings.EqualFold(legs[0].alias, "s") || !strings.EqualFold(legs[1].alias, "x") {
 			t.Fatalf("legs = %+v, want DECLARATION order [s x] (only the ROLE moves)", legs)
 		}
-		rv, _ := tr.buildOrdinalJoinResultValue(legs)
+		rv, _ := tr.buildOrdinalJoinResultValue(translateCtx{}, legs)
 		if rv == nil {
 			t.Fatal("gated outer box must build the ordinal seed")
 		}
@@ -79,7 +79,7 @@ func TestLeftOuterSeedShape(t *testing.T) {
 	// positional binders, so there is no need to fall back to the name model.
 	clustered := logical.NewJoin(inner(scan("SRC", "s"), scan("AUX", "x")),
 		scan("AUX2", "y"), logical.JoinLeft, "")
-	if d := tr.ordinalWedgeGateDecide(clustered); !d.Gated {
+	if d := tr.ordinalWedgeGateDecide(translateCtx{}, clustered); !d.Gated {
 		t.Fatalf("a LEFT box with a CLUSTERED preserved leg must GATE, got %+v", d)
 	}
 
@@ -87,7 +87,7 @@ func TestLeftOuterSeedShape(t *testing.T) {
 	// cluster — its arity (preserved + 1) is accounted for so the enclosing
 	// seed and the post-flattening arrangement agree.
 	leftBox := logical.NewJoin(scan("SRC", "s"), scan("AUX", "x"), logical.JoinLeft, "")
-	if !tr.ordinalEligible(leftBox) {
+	if !tr.ordinalEligible(translateCtx{}, leftBox) {
 		t.Fatal("a LEFT box must be ELIGIBLE as a leg")
 	}
 }

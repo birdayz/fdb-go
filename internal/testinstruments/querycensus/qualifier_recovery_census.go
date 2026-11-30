@@ -263,7 +263,6 @@ func assertQualifierRecoveryCounts(
 	exp *QualifierRecoveryExpectations,
 	corpus string,
 ) bool {
-	failed := false
 	var floors *QualifierRecoveryFloors
 	var allowedDiverged map[values.QualifierRecoverySite]map[string]struct{}
 	var retiredSplit, retiredCalls [values.QualRecSiteCount]bool
@@ -272,6 +271,30 @@ func assertQualifierRecoveryCounts(
 		retiredCalls = exp.RetiredCalls
 	}
 
+	writeQualifierRecoverySummary(w, counts, witnesses, corpus)
+
+	failed := checkQualifierRecoveryDiverged(w, counts, witnesses, allowedDiverged)
+	if checkQualifierRecoverySaturation(w, witnesses) {
+		failed = true
+	}
+	if checkQualifierRecoveryRetirement(w, counts, retiredSplit, retiredCalls) {
+		failed = true
+	}
+	if floors == nil {
+		return failed
+	}
+	if checkQualifierRecoveryFloors(w, counts, floors, retiredSplit, retiredCalls) {
+		failed = true
+	}
+	return failed
+}
+
+func writeQualifierRecoverySummary(
+	w io.Writer,
+	counts [values.QualRecSiteCount][values.QualRecClassCount]int,
+	witnesses [values.QualRecSiteCount][values.QualRecClassCount][]string,
+	corpus string,
+) {
 	fmt.Fprintf(w, "[%s] qualifier recovery census — the DARK SPLITTERS (per resolution decision):\n", corpus)
 	for s := values.QualifierRecoverySite(0); s < values.QualRecSiteCount; s++ {
 		total := 0
@@ -289,7 +312,15 @@ func assertQualifierRecoveryCounts(
 			}
 		}
 	}
+}
 
+func checkQualifierRecoveryDiverged(
+	w io.Writer,
+	counts [values.QualRecSiteCount][values.QualRecClassCount]int,
+	witnesses [values.QualRecSiteCount][values.QualRecClassCount][]string,
+	allowedDiverged map[values.QualifierRecoverySite]map[string]struct{},
+) bool {
+	failed := false
 	for s := values.QualifierRecoverySite(0); s < values.QualRecSiteCount; s++ {
 		if counts[s][values.QualRecDiverged] == 0 {
 			continue
@@ -329,7 +360,13 @@ func assertQualifierRecoveryCounts(
 				"  sides of each disagreeing pair.\n", QualifierRecoverySiteLabel(s), n)
 		}
 	}
+	return failed
+}
 
+func checkQualifierRecoverySaturation(
+	w io.Writer,
+	witnesses [values.QualRecSiteCount][values.QualRecClassCount][]string,
+) bool {
 	// SATURATION. The witness lists are capped, and past the cap a further
 	// DISTINCT spelling is counted but retains nothing — so a saturated list is a
 	// SUBSET that reads like a whole.
@@ -357,6 +394,7 @@ func assertQualifierRecoveryCounts(
 	//     written down here is stale the next time anyone checks it. What is
 	//     invariant, and all the health claim needs, is that it is far from
 	//     zero: a zero here would mean the instrument is dead rather than clean.
+	failed := false
 	for s := values.QualifierRecoverySite(0); s < values.QualRecSiteCount; s++ {
 		for _, c := range []values.QualifierRecoveryClass{values.QualRecDiverged, values.QualRecManufactured} {
 			if len(witnesses[s][c]) >= qualRecWitnessCap {
@@ -377,10 +415,18 @@ func assertQualifierRecoveryCounts(
 			}
 		}
 	}
+	return failed
+}
 
+func checkQualifierRecoveryRetirement(
+	w io.Writer,
+	counts [values.QualRecSiteCount][values.QualRecClassCount]int,
+	retiredSplit, retiredCalls [values.QualRecSiteCount]bool,
+) bool {
 	// RETIREMENT. Checked before — and independently of — the floors, because a
 	// retired arm is a fact about the TREE and stays true over the empty
 	// population a -test.run filter leaves behind, where every floor is dropped.
+	failed := false
 	for s := values.QualifierRecoverySite(0); s < values.QualRecSiteCount; s++ {
 		if retiredCalls[s] {
 			total := splitPopulation(counts, s) + counts[s][values.QualRecCarried]
@@ -407,10 +453,16 @@ func assertQualifierRecoveryCounts(
 			"  reintroduced the slice and route it through the structured identity.\n",
 			QualifierRecoverySiteLabel(s), split)
 	}
+	return failed
+}
 
-	if floors == nil {
-		return failed
-	}
+func checkQualifierRecoveryFloors(
+	w io.Writer,
+	counts [values.QualRecSiteCount][values.QualRecClassCount]int,
+	floors *QualifierRecoveryFloors,
+	retiredSplit, retiredCalls [values.QualRecSiteCount]bool,
+) bool {
+	failed := false
 	for s := values.QualifierRecoverySite(0); s < values.QualRecSiteCount; s++ {
 		if retiredCalls[s] {
 			continue

@@ -45,6 +45,7 @@ import (
 // Returns nil (DECLINE → the caller falls back to the name-model path) when
 // the outer leg is untranslatable, or for the degenerate no-AS/no-AT shape.
 func (t *cascadesTranslator) unnestOrdinalSeed(
+	tc translateCtx,
 	outer logical.LogicalOperator,
 	outerCorr, innerCorr values.CorrelationIdentifier,
 	u *logical.LogicalUnnest,
@@ -73,12 +74,12 @@ func (t *cascadesTranslator) unnestOrdinalSeed(
 		// skips the pristine-seed assert exactly as the single mixed seed does.
 		return values.NewRawRecordConstructorValue(append(outerFields, innerFields...)...)
 	}
-	outerType := t.ordinalLegType(outer)
+	outerType := t.ordinalLegType(tc, outer)
 	if outerType == nil || len(outerType.Fields) == 0 {
 		// A DERIVED-TABLE outer flows its projection's OUTPUT columns as a
 		// positional row (see unnestBakedRootCollection) — derive that layout
 		// so the seed's outer run and the collection bake share one type.
-		if cols := t.derivedOutputColumns(outer); len(cols) > 0 {
+		if cols := t.derivedOutputColumns(tc, outer); len(cols) > 0 {
 			outerType = &values.RecordType{Fields: cols}
 		} else {
 			return nil // decline → name-model fallback
@@ -139,6 +140,7 @@ func unnestExplode(collection values.Value, u *logical.LogicalUnnest) (*expressi
 // wraps it with AT. Diagnostic Segments never participate in this binding.
 // Returns nil when no exact outer layout or owner window can be established.
 func (t *cascadesTranslator) unnestBakedRootCollection(
+	tc translateCtx,
 	outer logical.LogicalOperator,
 	outerCorr values.CorrelationIdentifier,
 	u *logical.LogicalUnnest,
@@ -156,13 +158,13 @@ func (t *cascadesTranslator) unnestBakedRootCollection(
 		}
 		return u.CorrelatedCollection
 	}
-	outerType := t.ordinalLegType(outer)
+	outerType := t.ordinalLegType(tc, outer)
 	if outerType == nil || len(outerType.Fields) == 0 {
 		// A DERIVED-TABLE outer (`FROM (SELECT …) AS d, d.arr AS x`) is not a
 		// scan/gated-box leg, so ordinalLegType declines — but it flows a
 		// POSITIONAL row of its projection's OUTPUT columns, against which the
 		// collection ordinal is sound. Derive that layout.
-		if cols := t.derivedOutputColumns(outer); len(cols) > 0 {
+		if cols := t.derivedOutputColumns(tc, outer); len(cols) > 0 {
 			outerType = &values.RecordType{Fields: cols}
 		} else {
 			return nil

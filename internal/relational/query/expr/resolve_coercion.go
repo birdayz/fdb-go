@@ -213,75 +213,17 @@ func narrowFloatConstAgainstInt(op predicates.ComparisonType, left, right values
 	// correct empty result); inequality reaches the residual comparison,
 	// which widens numerics itself.
 	if math.IsInf(f, 0) || f < math.MinInt64 || f >= math.MaxInt64 {
-		switch op {
-		case predicates.ComparisonEquals, predicates.ComparisonNotEquals:
-			return op, left, right
-		}
-		below := f < 0 // out of range on the NEGATIVE side
-		clamp := int64(math.MaxInt64)
-		if below {
-			clamp = math.MinInt64
-		}
-		colRelOp := op
-		if lc {
-			colRelOp = mirrorOp(op)
-		}
-		// col > +huge / col >= +huge → false ≡ col > MaxInt64;
-		// col < +huge / col <= +huge → true ≡ col <= MaxInt64;
-		// col > -huge / col >= -huge → true ≡ col >= MinInt64;
-		// col < -huge / col <= -huge → false ≡ col < MinInt64.
-		switch colRelOp {
-		case predicates.ComparisonGreaterThan, predicates.ComparisonGreaterThanEq:
-			if below {
-				colRelOp = predicates.ComparisonGreaterThanEq
-			} else {
-				colRelOp = predicates.ComparisonGreaterThan
-			}
-		case predicates.ComparisonLessThan, predicates.ComparisonLessThanOrEq:
-			if below {
-				colRelOp = predicates.ComparisonLessThan
-			} else {
-				colRelOp = predicates.ComparisonLessThanOrEq
-			}
-		}
-		if lc {
-			op = mirrorOp(colRelOp)
-		} else {
-			op = colRelOp
-		}
-		coerced := &values.ConstantValue{Value: clamp, Typ: colt}
-		if lc {
-			return op, coerced, right
-		}
-		return op, left, coerced
+		return clampOutOfRangeFloatBound(op, left, right, lc, f, colt)
 	}
 	integral := f == math.Trunc(f)
 	var n int64
 	if integral {
 		n = int64(f)
 	} else {
-		// Rewrite the bound to the tightest integer predicate. The op
-		// direction is relative to the COLUMN side: when the constant is
-		// on the LEFT (`1.5 < col`), the column-relative op is mirrored.
-		colRelOp := op
-		if lc {
-			colRelOp = mirrorOp(op)
-		}
-		switch colRelOp {
-		case predicates.ComparisonGreaterThan, predicates.ComparisonGreaterThanEq:
-			n = int64(math.Ceil(f))
-			colRelOp = predicates.ComparisonGreaterThanEq
-		case predicates.ComparisonLessThan, predicates.ComparisonLessThanOrEq:
-			n = int64(math.Floor(f))
-			colRelOp = predicates.ComparisonLessThanOrEq
-		default:
-			// Equality family with a non-integral constant: leave as-is.
+		var rewritten bool
+		op, n, rewritten = rewriteNonIntegralFloatBound(op, lc, f)
+		if !rewritten {
 			return op, left, right
-		}
-		if lc {
-			op = mirrorOp(colRelOp)
-		} else {
-			op = colRelOp
 		}
 	}
 	// Typ: colt (the COLUMN's integer type) is load-bearing for the SARG
@@ -291,6 +233,83 @@ func narrowFloatConstAgainstInt(op predicates.ComparisonType, left, right values
 		return op, coerced, right
 	}
 	return op, left, coerced
+}
+
+// clampOutOfRangeFloatBound rewrites a bound beyond the int64 range: the
+// ORDERED ops clamp to the always-true/false integer form, equality leaves
+// as-is.
+func clampOutOfRangeFloatBound(op predicates.ComparisonType, left, right values.Value, lc bool, f float64, colt values.Type) (predicates.ComparisonType, values.Value, values.Value) {
+	switch op {
+	case predicates.ComparisonEquals, predicates.ComparisonNotEquals:
+		return op, left, right
+	}
+	below := f < 0 // out of range on the NEGATIVE side
+	clamp := int64(math.MaxInt64)
+	if below {
+		clamp = math.MinInt64
+	}
+	colRelOp := op
+	if lc {
+		colRelOp = mirrorOp(op)
+	}
+	// col > +huge / col >= +huge → false ≡ col > MaxInt64;
+	// col < +huge / col <= +huge → true ≡ col <= MaxInt64;
+	// col > -huge / col >= -huge → true ≡ col >= MinInt64;
+	// col < -huge / col <= -huge → false ≡ col < MinInt64.
+	switch colRelOp {
+	case predicates.ComparisonGreaterThan, predicates.ComparisonGreaterThanEq:
+		if below {
+			colRelOp = predicates.ComparisonGreaterThanEq
+		} else {
+			colRelOp = predicates.ComparisonGreaterThan
+		}
+	case predicates.ComparisonLessThan, predicates.ComparisonLessThanOrEq:
+		if below {
+			colRelOp = predicates.ComparisonLessThan
+		} else {
+			colRelOp = predicates.ComparisonLessThanOrEq
+		}
+	}
+	if lc {
+		op = mirrorOp(colRelOp)
+	} else {
+		op = colRelOp
+	}
+	coerced := &values.ConstantValue{Value: clamp, Typ: colt}
+	if lc {
+		return op, coerced, right
+	}
+	return op, left, coerced
+}
+
+// rewriteNonIntegralFloatBound rewrites a non-integral float bound to the
+// tightest integer predicate; ok=false leaves the comparison as-is.
+func rewriteNonIntegralFloatBound(op predicates.ComparisonType, lc bool, f float64) (predicates.ComparisonType, int64, bool) {
+	var n int64
+	// Rewrite the bound to the tightest integer predicate. The op
+	// direction is relative to the COLUMN side: when the constant is
+	// on the LEFT (`1.5 < col`), the column-relative op is mirrored.
+	colRelOp := op
+	if lc {
+		colRelOp = mirrorOp(op)
+	}
+	switch colRelOp {
+	case predicates.ComparisonGreaterThan, predicates.ComparisonGreaterThanEq:
+		n = int64(math.Ceil(f))
+		colRelOp = predicates.ComparisonGreaterThanEq
+	case predicates.ComparisonLessThan, predicates.ComparisonLessThanOrEq:
+		n = int64(math.Floor(f))
+		colRelOp = predicates.ComparisonLessThanOrEq
+	default:
+		// Equality family with a non-integral constant: leave as-is.
+		return op, 0, false
+	}
+	if lc {
+		op = mirrorOp(colRelOp)
+	} else {
+		op = colRelOp
+	}
+	return op, n, true
 }
 
 // constAsFloat64 widens a plan-time-evaluated numeric literal (whatever

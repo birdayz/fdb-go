@@ -145,7 +145,7 @@ func (r *Resolver) walkBitExpression(b *antlrgen.BitExpressionAtomContext) (valu
 // Evaluation yields []any (Java evals to a List) — the K-NN
 // query-vector consumers (evalFloat64Slice, DistanceValue) lift the
 // numeric elements to []float64 themselves.
-func (r *Resolver) walkArrayConstructor(ac antlrgen.IArrayConstructorContext) (values.Value, error) {
+func (r *Resolver) walkArrayConstructor(ac antlrgen.IArrayConstructorContext, allowNullElements bool) (values.Value, error) {
 	acc, ok := ac.(*antlrgen.ArrayConstructorContext)
 	if !ok || acc == nil {
 		return nil, &UnsupportedExpressionShapeError{Shape: "malformed array constructor"}
@@ -169,7 +169,7 @@ func (r *Resolver) walkArrayConstructor(ac antlrgen.IArrayConstructorContext) (v
 		// An ARRAY element is never NULL (Java's handleArray,
 		// ExpressionVisitor.java:1186-1203): a NULL-typed element is refused
 		// here, a nullable one when it evaluates to NULL.
-		if !r.allowNullArrayElements && v.Type() != nil && v.Type().Code() == values.TypeCodeNull {
+		if !allowNullElements && v.Type() != nil && v.Type().Code() == values.TypeCodeNull {
 			return nil, api.NewError(api.ErrCodeUnsupportedOperation, "An ARRAY value cannot have NULL elements")
 		}
 		// SQL NULL already has Type.nullType, so the common-type fold and
@@ -191,7 +191,7 @@ func (r *Resolver) walkArrayConstructor(ac antlrgen.IArrayConstructorContext) (v
 	// so an unresolved element type skips injection (the consumer's
 	// per-element coercion still applies).
 	if elemType != nil && elemType.Code() != values.TypeCodeUnknown && elemType.Code() != values.TypeCodeNull {
-		if !r.allowNullArrayElements {
+		if !allowNullElements {
 			elemType = values.WithNullability(elemType, false)
 		}
 		nullableElem := values.WithNullability(elemType, true)

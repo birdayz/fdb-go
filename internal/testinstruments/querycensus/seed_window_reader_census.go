@@ -196,6 +196,23 @@ func AssertSeedWindowReaderCensus(w io.Writer, floors *SeedWindowReaderFloors) b
 }
 
 func assertSeedWindowReaderCounts(w io.Writer, counts [values.SeedWindowSiteCount][values.SeedWindowReadClassCount]int, floors *SeedWindowReaderFloors) bool {
+	failed := checkSeedWindowDeclineZeros(w, counts)
+	if floors == nil {
+		return failed
+	}
+	if checkSeedWindowRetiredSites(w, counts, floors) {
+		failed = true
+	}
+	if floors.NestedHitMustBeZero && checkSeedWindowNestedHitZero(w, counts) {
+		failed = true
+	}
+	if checkSeedWindowReadFloors(w, counts, floors) {
+		failed = true
+	}
+	return failed
+}
+
+func checkSeedWindowDeclineZeros(w io.Writer, counts [values.SeedWindowSiteCount][values.SeedWindowReadClassCount]int) bool {
 	failed := false
 	for s := values.SeedWindowSite(0); s < values.SeedWindowSiteCount; s++ {
 		if n := counts[s][values.SeedWindowQualifiedNoIdentity]; n != 0 {
@@ -227,76 +244,84 @@ func assertSeedWindowReaderCounts(w io.Writer, counts [values.SeedWindowSiteCoun
 				"  needs), or the rebase owes this shape an answer.\n", SeedWindowSiteLabel(s), n)
 		}
 	}
-	if floors != nil {
-		for s := values.SeedWindowSite(0); s < values.SeedWindowSiteCount; s++ {
-			if !floors.Retired[s] {
-				continue
-			}
-			total := 0
-			for c := 0; c < int(values.SeedWindowReadClassCount); c++ {
-				total += counts[s][c]
-			}
-			if total == 0 {
-				continue
-			}
-			failed = true
-			fmt.Fprintf(w, "SEED-WINDOW READER CENSUS FAIL: RETIRED site %s reached %d reads, want 0.\n"+
-				"  The alarm direction is GROWTH: this reader's expected population is zero,\n"+
-				"  so a read means the traffic it served is being produced again.\n", SeedWindowSiteLabel(s), total)
-			if s == values.SeedWindowSiteExistentialRebase {
-				fmt.Fprint(w, "  An existential's correlated predicate reached ImplementNestedLoopJoin's\n"+
-					"  two-quantifier select beside an ordinal-seed outer. Java's\n"+
-					"  PartitionSelectRule cannot produce that: the predicate is placed in the\n"+
-					"  lower when the existential does not depend on the lowers, and a positional\n"+
-					"  merge of several lowers is refused when it does. Find the producer that\n"+
-					"  hoisted the predicate out of the existential's partition.\n")
-			}
+	return failed
+}
+
+func checkSeedWindowRetiredSites(w io.Writer, counts [values.SeedWindowSiteCount][values.SeedWindowReadClassCount]int, floors *SeedWindowReaderFloors) bool {
+	failed := false
+	for s := values.SeedWindowSite(0); s < values.SeedWindowSiteCount; s++ {
+		if !floors.Retired[s] {
+			continue
+		}
+		total := 0
+		for c := 0; c < int(values.SeedWindowReadClassCount); c++ {
+			total += counts[s][c]
+		}
+		if total == 0 {
+			continue
+		}
+		failed = true
+		fmt.Fprintf(w, "SEED-WINDOW READER CENSUS FAIL: RETIRED site %s reached %d reads, want 0.\n"+
+			"  The alarm direction is GROWTH: this reader's expected population is zero,\n"+
+			"  so a read means the traffic it served is being produced again.\n", SeedWindowSiteLabel(s), total)
+		if s == values.SeedWindowSiteExistentialRebase {
+			fmt.Fprint(w, "  An existential's correlated predicate reached ImplementNestedLoopJoin's\n"+
+				"  two-quantifier select beside an ordinal-seed outer. Java's\n"+
+				"  PartitionSelectRule cannot produce that: the predicate is placed in the\n"+
+				"  lower when the existential does not depend on the lowers, and a positional\n"+
+				"  merge of several lowers is refused when it does. Find the producer that\n"+
+				"  hoisted the predicate out of the existential's partition.\n")
 		}
 	}
-	if floors != nil && floors.NestedHitMustBeZero {
-		for s := values.SeedWindowSite(0); s < values.SeedWindowSiteCount; s++ {
-			n := counts[s][values.SeedWindowNestedHit]
-			if n == 0 {
-				continue
-			}
-			failed = true
-			fmt.Fprintf(w, "SEED-WINDOW READER CENSUS: %s reported %d NESTED-HIT read(s).\n"+
-				"  NESTED-HIT is non-zero: RFC-200's nested reader arm is now LIVE. Gate\n"+
-				"  (a)'s four mutation directions are writable; WRITE THEM.\n"+
-				"\n"+
-				"  THIS IS NOT A DEFECT. It is the hand-over RFC-200 merged with, and it is\n"+
-				"  a red test rather than a printed number precisely so that activation day\n"+
-				"  cannot pass unnoticed. The nested arm was correct, cross-agreement-pinned\n"+
-				"  on both entries and unit-pinned on both arms, and simply unreached: a\n"+
-				"  nested SUB-window is only selected by a reference to a leg buried INSIDE\n"+
-				"  the merge, and no corpus query produced one. Something now does.\n"+
-				"\n"+
-				"  WHAT TO DO. The fixture is already built and carries the three properties\n"+
-				"  the gate needs — distinct leg widths (3/1/2), a duplicate column name\n"+
-				"  across legs so no name fallback can rescue a wrong ordinal, and a\n"+
-				"  projection from a non-first leg at a non-zero leg-local ordinal:\n"+
-				"    pkg/relational/sqldriver/nested_merge_leg_wrong_rows_fdb_test.go\n"+
-				"  Mutate FOUR directions, each SEPARATELY, and record the outcomes in that\n"+
-				"  fixture's own doc comment (a mutation result living only in a PR\n"+
-				"  description is a measurement that evaporates):\n"+
-				"    1. a NESTED window read as FLAT (Offset + legOrdinal);\n"+
-				"    2. a FLAT window read as NESTED (the fused two-step);\n"+
-				"    3. leg ORIENTATION swapped relative to the seed's baked layout —\n"+
-				"       record the OBSERVED failure mode. The site claims an ordinal read\n"+
-				"       there is \"either right or loud\", so a loud unbound-correlation\n"+
-				"       error or an unexecutable plan is expected; SILENTLY WRONG ROWS\n"+
-				"       would REFUTE that claim and are a finding in their own right,\n"+
-				"       needing their own line in RFC-200 and a report before the gate is\n"+
-				"       called satisfied;\n"+
-				"    4. the census-invisible bare-column arm of query.slotInGatheredSeed\n"+
-				"       allowed to contribute a hits++ for a nested window.\n"+
-				"  Then clear NestedHitMustBeZero, floor NESTED-HIT instead, and mark\n"+
-				"  CQ-67's gate (a) satisfied.\n", SeedWindowSiteLabel(s), n)
+	return failed
+}
+
+func checkSeedWindowNestedHitZero(w io.Writer, counts [values.SeedWindowSiteCount][values.SeedWindowReadClassCount]int) bool {
+	failed := false
+	for s := values.SeedWindowSite(0); s < values.SeedWindowSiteCount; s++ {
+		n := counts[s][values.SeedWindowNestedHit]
+		if n == 0 {
+			continue
 		}
+		failed = true
+		fmt.Fprintf(w, "SEED-WINDOW READER CENSUS: %s reported %d NESTED-HIT read(s).\n"+
+			"  NESTED-HIT is non-zero: RFC-200's nested reader arm is now LIVE. Gate\n"+
+			"  (a)'s four mutation directions are writable; WRITE THEM.\n"+
+			"\n"+
+			"  THIS IS NOT A DEFECT. It is the hand-over RFC-200 merged with, and it is\n"+
+			"  a red test rather than a printed number precisely so that activation day\n"+
+			"  cannot pass unnoticed. The nested arm was correct, cross-agreement-pinned\n"+
+			"  on both entries and unit-pinned on both arms, and simply unreached: a\n"+
+			"  nested SUB-window is only selected by a reference to a leg buried INSIDE\n"+
+			"  the merge, and no corpus query produced one. Something now does.\n"+
+			"\n"+
+			"  WHAT TO DO. The fixture is already built and carries the three properties\n"+
+			"  the gate needs — distinct leg widths (3/1/2), a duplicate column name\n"+
+			"  across legs so no name fallback can rescue a wrong ordinal, and a\n"+
+			"  projection from a non-first leg at a non-zero leg-local ordinal:\n"+
+			"    pkg/relational/sqldriver/nested_merge_leg_wrong_rows_fdb_test.go\n"+
+			"  Mutate FOUR directions, each SEPARATELY, and record the outcomes in that\n"+
+			"  fixture's own doc comment (a mutation result living only in a PR\n"+
+			"  description is a measurement that evaporates):\n"+
+			"    1. a NESTED window read as FLAT (Offset + legOrdinal);\n"+
+			"    2. a FLAT window read as NESTED (the fused two-step);\n"+
+			"    3. leg ORIENTATION swapped relative to the seed's baked layout —\n"+
+			"       record the OBSERVED failure mode. The site claims an ordinal read\n"+
+			"       there is \"either right or loud\", so a loud unbound-correlation\n"+
+			"       error or an unexecutable plan is expected; SILENTLY WRONG ROWS\n"+
+			"       would REFUTE that claim and are a finding in their own right,\n"+
+			"       needing their own line in RFC-200 and a report before the gate is\n"+
+			"       called satisfied;\n"+
+			"    4. the census-invisible bare-column arm of query.slotInGatheredSeed\n"+
+			"       allowed to contribute a hits++ for a nested window.\n"+
+			"  Then clear NestedHitMustBeZero, floor NESTED-HIT instead, and mark\n"+
+			"  CQ-67's gate (a) satisfied.\n", SeedWindowSiteLabel(s), n)
 	}
-	if floors == nil {
-		return failed
-	}
+	return failed
+}
+
+func checkSeedWindowReadFloors(w io.Writer, counts [values.SeedWindowSiteCount][values.SeedWindowReadClassCount]int, floors *SeedWindowReaderFloors) bool {
+	failed := false
 	for s := values.SeedWindowSite(0); s < values.SeedWindowSiteCount; s++ {
 		if floors.Reads[s] == 0 {
 			continue

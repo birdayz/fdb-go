@@ -29,14 +29,14 @@ func TestRecursiveRefJoinGatesOrdinal(t *testing.T) {
 	}
 
 	j := logical.NewJoin(scan("R", "r"), scan("SRC", "s"), logical.JoinInner, "")
-	d := tr.ordinalWedgeGateDecide(j)
+	d := tr.ordinalWedgeGateDecide(translateCtx{}, j)
 	if !d.Gated || d.Arity != 2 {
 		t.Fatalf("recursive-reference join gate = %+v, want Gated arity 2", d)
 	}
 
 	// The seed's reference leg is TYPED from cteColumnsScope.
 	legs := tr.legsOfGatedJoin(j)
-	rv, _ := tr.buildOrdinalJoinResultValue(legs)
+	rv, _ := tr.buildOrdinalJoinResultValue(translateCtx{}, legs)
 	if rv == nil {
 		t.Fatal("the recursive-reference join must build the ordinal seed")
 	}
@@ -55,7 +55,7 @@ func TestRecursiveRefJoinGatesOrdinal(t *testing.T) {
 	// (derived-table WITH parses to 42F01 "table does not exist").
 	recDef := logical.NewCTE("R2", scan("SRC", "s2"), scan("R2", "d"), true)
 	jDef := logical.NewJoin(recDef, scan("AUX", "x"), logical.JoinInner, "")
-	if dd := tr.ordinalWedgeGateDecide(jDef); dd.Gated {
+	if dd := tr.ordinalWedgeGateDecide(translateCtx{}, jDef); dd.Gated {
 		t.Fatal("a recursive DEFINITION node in leg position must stay poison (defensive; production-unreachable)")
 	}
 }
@@ -138,7 +138,7 @@ func TestRecursiveCTESeedRowPrecedesSelfScanAndConsumerBinding(t *testing.T) {
 		logical.NewUnion([]logical.LogicalOperator{seed, recursive}, false), main, true)
 
 	tr := newGateTranslator(t)
-	translated := tr.translateRecursiveCTE(cte)
+	translated := tr.translateRecursiveCTE(translateCtx{}, cte)
 	if translated == nil {
 		t.Fatalf("translate nullable recursive CTE: %v", tr.translateErr)
 	}
@@ -200,7 +200,7 @@ func TestRecursiveCTESeedRowPrecedesSelfScanAndConsumerBinding(t *testing.T) {
 	incompatibleCTE := logical.NewCTE("WALK",
 		logical.NewUnion([]logical.LogicalOperator{incompatibleSeed, incompatibleRecursive}, false), incompatibleConsumer, true)
 	incompatibleTranslator := newGateTranslator(t)
-	incompatibleMain, ok := incompatibleTranslator.translateRecursiveCTE(incompatibleCTE).(*expressions.SelectExpression)
+	incompatibleMain, ok := incompatibleTranslator.translateRecursiveCTE(translateCtx{}, incompatibleCTE).(*expressions.SelectExpression)
 	if !ok {
 		t.Fatalf("incompatible recursive leg: %v", incompatibleTranslator.translateErr)
 	}
@@ -242,7 +242,7 @@ func TestRecursiveBodyGatesOrdinal(t *testing.T) {
 	cte := logical.NewCTE("WALK", logical.NewUnion([]logical.LogicalOperator{seed, rec}, false), scan("WALK", ""), true)
 
 	tr := newGateTranslator(t)
-	if tr.translateRecursiveCTE(cte) == nil {
+	if tr.translateRecursiveCTE(translateCtx{}, cte) == nil {
 		t.Fatalf("recursive CTE translation failed: %v", tr.translateErr)
 	}
 

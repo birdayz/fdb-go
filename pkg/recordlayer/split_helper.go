@@ -101,55 +101,86 @@ func saveSplit(
 	if hasVersionInKey && recordContext == nil {
 		return &RecordCoreArgumentError{Message: "incomplete split record key requires a record context"}
 	}
-	dataLen := len(serialized)
 
-	if dataLen > splitRecordSize {
-		if !splitLongRecords {
-			// Java's SplitHelper.saveWithSplit: a RecordCoreException, which
-			// the relational layer reports as UNKNOWN (XXXXX).
-			return &RecordCoreError{Message: "Record is too long to be stored in a single value; consider split_long_records"}
-		}
+	if len(serialized) > splitRecordSize {
+		return saveSplitChunks(recordContext, tx, recordSubspace, primaryKey, serialized, splitLongRecords, clearBySize, hasVersionInKey, oldsizeInfo, sizes)
+	}
+	return saveUnsplitRecord(recordContext, tx, recordSubspace, primaryKey, serialized, splitLongRecords, omitUnsplitRecordSuffix, clearBySize, hasVersionInKey, oldsizeInfo, sizes)
+}
 
-		// Clear previous record data
-		if !hasVersionInKey {
-			if err := clearPreviousRecord(recordContext, tx, recordSubspace, primaryKey, clearBySize, oldsizeInfo); err != nil {
-				return err
-			}
-		}
-
-		if sizes != nil {
-			*sizes = sizeInfo{}
-		}
-		// Split the record into chunks
-		splitIndex := startSplitRecord
-		offset := 0
-		for offset < dataLen {
-			end := offset + splitRecordSize
-			if end > dataLen {
-				end = dataLen
-			}
-			chunk := serialized[offset:end]
-
-			keyTuple := appendToTuple(primaryKey, splitIndex)
-			key, err := writeSplitValue(recordContext, tx, recordSubspace, keyTuple, chunk, hasVersionInKey)
-			if err != nil {
-				return err
-			}
-			if sizes != nil {
-				sizes.KeyCount++
-				sizes.KeySize += len(key)
-				sizes.ValueSize += len(chunk)
-			}
-
-			splitIndex++
-			offset = end
-		}
-		if sizes != nil {
-			sizes.IsSplit = true
-		}
-		return nil
+func saveSplitChunks(
+	recordContext *FDBRecordContext,
+	tx fdb.WritableTransaction,
+	recordSubspace subspace.Subspace,
+	primaryKey tuple.Tuple,
+	serialized []byte,
+	splitLongRecords bool,
+	clearBySize bool,
+	hasVersionInKey bool,
+	oldsizeInfo *sizeInfo,
+	sizes *sizeInfo,
+) error {
+	if !splitLongRecords {
+		// Java's SplitHelper.saveWithSplit: a RecordCoreException, which
+		// the relational layer reports as UNKNOWN (XXXXX).
+		return &RecordCoreError{Message: "Record is too long to be stored in a single value; consider split_long_records"}
 	}
 
+	// Clear previous record data
+	if !hasVersionInKey {
+		if err := clearPreviousRecord(recordContext, tx, recordSubspace, primaryKey, clearBySize, oldsizeInfo); err != nil {
+			return err
+		}
+	}
+
+	if sizes != nil {
+		*sizes = sizeInfo{}
+	}
+	// Split the record into chunks
+	dataLen := len(serialized)
+	splitIndex := startSplitRecord
+	offset := 0
+	for offset < dataLen {
+		end := offset + splitRecordSize
+		if end > dataLen {
+			end = dataLen
+		}
+		chunk := serialized[offset:end]
+
+		keyTuple := appendToTuple(primaryKey, splitIndex)
+		key, err := writeSplitValue(recordContext, tx, recordSubspace, keyTuple, chunk, hasVersionInKey)
+		if err != nil {
+			return err
+		}
+		if sizes != nil {
+			sizes.KeyCount++
+			sizes.KeySize += len(key)
+			sizes.ValueSize += len(chunk)
+		}
+
+		splitIndex++
+		offset = end
+	}
+	if sizes != nil {
+		sizes.IsSplit = true
+	}
+	return nil
+}
+
+func saveUnsplitRecord(
+	recordContext *FDBRecordContext,
+	tx fdb.WritableTransaction,
+	recordSubspace subspace.Subspace,
+	primaryKey tuple.Tuple,
+	serialized []byte,
+	splitLongRecords bool,
+	omitUnsplitRecordSuffix bool,
+	clearBySize bool,
+	hasVersionInKey bool,
+	oldsizeInfo *sizeInfo,
+	sizes *sizeInfo,
+) error {
+	dataLen := len(serialized)
 	if !splitLongRecords && omitUnsplitRecordSuffix {
 		// Legacy unsplit layout: the value lives at the bare key with no suffix.
 		// Java does NOT clear the previous record here — it overwrites in place
@@ -183,6 +214,7 @@ func saveSplit(
 	// Unsplit: single KV pair at suffix 0. Keep the complete-key path's
 	// concatenated packing so ordinary record writes need no extra tuple slice.
 	var key []byte
+	var err error
 	if hasVersionInKey {
 		key, err = writeSplitValue(recordContext, tx, recordSubspace, appendToTuple(primaryKey, unsplitRecord), serialized, true)
 		if err != nil {

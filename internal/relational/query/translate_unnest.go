@@ -73,14 +73,14 @@ func unnestOwnedByLeft(left logical.LogicalOperator, u *logical.LogicalUnnest) b
 // (LogicalUnnest.EnclosingOwner), the bound collection itself, correlated to
 // that query. Any other owner is bound nowhere this FROM can see: nil, a
 // decline.
-func (t *cascadesTranslator) unnestSeedCollection(left logical.LogicalOperator, leftCorr values.CorrelationIdentifier, u *logical.LogicalUnnest) values.Value {
+func (t *cascadesTranslator) unnestSeedCollection(tc translateCtx, left logical.LogicalOperator, leftCorr values.CorrelationIdentifier, u *logical.LogicalUnnest) values.Value {
 	if !unnestOwnedByLeft(left, u) {
 		if !u.EnclosingOwner {
 			return nil
 		}
 		return u.CorrelatedCollection
 	}
-	return t.unnestBakedRootCollection(left, leftCorr, u, -1)
+	return t.unnestBakedRootCollection(tc, left, leftCorr, u, -1)
 }
 
 // outerBoundAliases collects the source aliases bound by the outer leg of a
@@ -138,7 +138,7 @@ func outerBoundAliases(op logical.LogicalOperator) map[string]struct{} {
 // inner-residual outer ref to a baked ofOrdinal, and the rule routes by the
 // renamed correlation identity, not by name. A plain (non-EXISTS) unnest is
 // unaffected.
-func (t *cascadesTranslator) unnestExistsSeedSafe(left logical.LogicalOperator, pureSpine bool) bool {
+func (t *cascadesTranslator) unnestExistsSeedSafe(tc translateCtx, left logical.LogicalOperator, pureSpine bool) bool {
 	// A MULTI-alias box declines the BINARY ordinal seed whenever a regular
 	// (non-EXISTS) WHERE conjunct references a box leg (unnestBoxLegConjunct !=
 	// None) — for EITHER verdict, because the binary W4c seed has no per-leg
@@ -167,22 +167,22 @@ func (t *cascadesTranslator) unnestExistsSeedSafe(left logical.LogicalOperator, 
 	// arm for them would ordinalize the chained link over the first link's
 	// name-model seed (silently wrong rows). Every OTHER decline arm below
 	// stays live for spines.
-	if t.unnestBoxLegConjunct != boxConjNone && !pureSpine && len(outerBoundAliases(left)) > 1 {
+	if tc.unnestBoxLegConjunct != boxConjNone && !pureSpine && len(outerBoundAliases(left)) > 1 {
 		// ANY box-leg-conjunct verdict (Bakeable included) declines the BINARY
 		// seed here: a Bakeable conjunct rides the GATHERED path (which admits it
 		// and bakes over the recorded legTypes); the binary W4c seed has no merge
 		// window for it, so the binary arm stays name-model either way.
 		return false
 	}
-	if !t.unnestUnderExistential {
+	if !tc.unnestUnderExistential {
 		return true
 	}
-	if t.unnestExistsScopeCollision {
+	if tc.unnestExistsScopeCollision {
 		return false
 	}
 	// A pure spine's existential correlation bakes over its merged row like
 	// any of its WHERE refs (rebaseSpineElementRefs + the leg windows).
-	return pureSpine || len(outerBoundAliases(left)) == 1 || t.boxGatesFresh(left)
+	return pureSpine || len(outerBoundAliases(left)) == 1 || t.boxGatesFresh(tc, left)
 }
 
 // nonExistsConjunctRefsOuterLeg reports whether any NON-EXISTS conjunct of pred
@@ -221,8 +221,8 @@ func nonExistsConjunctRefsOuterLeg(pred predicates.QueryPredicate, boxAliases ma
 // declines EXACTLY when the seed does. For a single-source scan outer this is
 // false (boxGatesFresh false) and AXIS 1 is a no-op — a scan ref ignores the
 // enclosure bit — so nothing changes off the box path.
-func (t *cascadesTranslator) boxOuterBuildsPositional(left logical.LogicalOperator) bool {
-	return t.clusterArity(left) == 1 && t.boxGatesFresh(left) && t.unnestExistsSeedSafe(left, false)
+func (t *cascadesTranslator) boxOuterBuildsPositional(tc translateCtx, left logical.LogicalOperator) bool {
+	return t.clusterArity(tc, left) == 1 && t.boxGatesFresh(tc, left) && t.unnestExistsSeedSafe(tc, left, false)
 }
 
 // existsInnerScopeCollidesOuter reports whether any EXISTS inner subquery's
@@ -334,56 +334,30 @@ func containsLateralUnnest(op logical.LogicalOperator) bool {
 // Requires an exact, semantically bound array collection. Missing bindings or
 // exact non-array values return the corresponding boundUnnestBindingError;
 // lowering never reconstructs a table scan from the diagnostic spelling.
-func (t *cascadesTranslator) translateUnnestJoin(j *logical.LogicalJoin, u *logical.LogicalUnnest) expressions.RelationalExpression {
+func (t *cascadesTranslator) translateUnnestJoin(tc translateCtx, j *logical.LogicalJoin, u *logical.LogicalUnnest) unnestGather {
 	// Mark nested lowering enclosed initially. Gathered clusters and the exact
 	// seed-owner path below select positional construction explicitly; the
 	// remaining nested joins must not independently gate ordinal.
 	//
-	// prevEnclosure captures the ENCLOSED bit on entry (t.inInnerCluster BEFORE
+	// prevEnclosure captures the ENCLOSED bit on entry (tc.inInnerCluster BEFORE
 	// this unnest sets it): true iff THIS unnest is itself a leg of a larger
 	// name-model cluster. The W4c ordinal-seed gate below reads it as "enclosed"
 	// (an enclosed unnest declines to name-model — its ordinal seed would be
 	// flattened into a name-model parent that panics on a baked leg).
-	prevEnclosure := t.inInnerCluster
-	t.inInnerCluster = true
-	defer func() { t.inInnerCluster = prevEnclosure }()
-	// An explicit INNER join's ON over an unnest leg is a WHERE conjunct, and
-	// the builder lifts it there (foldInnerOnExistsIntoWhere); this lowering
-	// reads no ON, so one still on the join would be dropped. Refuse it.
-	if j.OnPredicate != nil || j.OnText != "" {
-		t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedQuery,
-			"a lateral unnest joined with an ON clause the builder could not fold into the WHERE"))
-		return nil
-	}
-	owner, _, array := boundUnnestCollection(u)
-	if owner == nil {
-		t.setTranslateErr(boundUnnestBindingError(u))
-		return nil
-	}
-	if err := unnestCorrelationReject(j.Left, u); err != nil {
-		t.setTranslateErr(err)
-		return nil
+	prevEnclosure := tc.inInnerCluster
+	tc = tc.withInnerCluster(true)
+	array, ok := t.validateUnnestJoin(j, u)
+	if !ok {
+		return unnestGather{}
 	}
 	if isSpineLink(j.Left, u) {
-		return t.translateChainedUnnestJoin(j, u, prevEnclosure)
+		return unnestGather{expr: t.translateChainedUnnestJoin(tc, j, u, prevEnclosure)}
 	}
 	outerAlias := sourceBinding(j.Left)
 	elementType := array.ElementType
 
-	// A further unnest over a left side that already holds one is a spine link
-	// — owned by a prior element, by the spine's single-source bottom (a
-	// sibling, `FROM t, t.arr1 AS v1, t.arr2 AS v2`) or by an enclosing row —
-	// and took the chained lowering above (isSpineLink). What reaches here is
-	// one owned by a source the spine cannot root it at (a leg of a box bottom
-	// other than its single source), refused rather than read off the wrong
-	// window. A standalone first-item unnest on the left is one leg whose
-	// element the seed composes directly (unnestOrdinalSeed's standalone arm),
-	// so a second unnest beside it — over an enclosing array too — is the
-	// ordinary binary shape, not a second link over a merged row.
-	if containsLateralUnnest(j.Left) && standaloneUnnestLeg(j.Left) == nil {
-		t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedQuery,
-			"multiple lateral array unnests in one FROM clause are not yet supported"))
-		return nil
+	if t.rejectMultipleLateralUnnests(j) {
+		return unnestGather{}
 	}
 
 	// The inner quantifier's correlation MUST be the VISIBLE unnest alias — the
@@ -400,6 +374,108 @@ func (t *cascadesTranslator) translateUnnestJoin(j *logical.LogicalJoin, u *logi
 	innerCorr := unnestSourceCorrelation(u)
 	innerAlias := innerCorr.Name()
 
+	if gathered := t.translateGatheredUnnestJoin(tc, j, u, innerCorr, elementType, prevEnclosure); gathered.expr != nil {
+		return gathered
+	}
+
+	outerRef := t.translateUnnestOuterRef(tc, j, u, prevEnclosure)
+	if outerRef == nil {
+		return unnestGather{}
+	}
+	outerCorr := unnestOuterCorrelation(j.Left)
+
+	// The correlated array Value is ALWAYS the ordinal bake below
+	// (unnestBakedRootCollection). There is no name-keyed alternative: the
+	// outer row this Explode reads is ordinal-addressed by the seed, so a
+	// collection read keyed by a column NAME has nothing to resolve against.
+	//
+	// This is where the qualified-name channel used to be born (RFC-197 item 6).
+	// A multi-namespace outer row exposes every leg's columns bare
+	// (last-leg-wins, so a bare read followed the join's EXECUTION operand
+	// order — the planner may legally swap it) AND qualified `LEG.COL`, and the
+	// lowering used to pack the leg into the string, `FieldValue{Field: SEG0 +
+	// "." + COL}`, to escape the ambiguity. Structure in a string is not an
+	// escape: nothing downstream could tell that qualifier from a leaf name
+	// containing a dot, and the recovery it forced (a correlation set keyed by
+	// the sliced prefix) attributed the dependency by NAME, not by identity.
+	// The ordinal bake states the same fact structurally — the leg's own
+	// window offset — so the ambiguity never arises and the prefix has nothing
+	// to encode.
+	outerQ := expressions.NamedForEachQuantifier(outerCorr, outerRef)
+	resultValue, innerQ, ok := t.unnestJoinOrdinalSeed(tc, j, u, outerCorr, innerCorr, elementType, prevEnclosure)
+	if !ok {
+		return unnestGather{}
+	}
+
+	selectExpr, err := expressions.NewSelectExpressionWithJoinType(
+		resultValue,
+		[]expressions.Quantifier{outerQ, innerQ},
+		nil,
+		[]string{outerAlias, innerAlias},
+		expressions.JoinInner,
+	)
+	if err != nil {
+		t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
+			"lateral unnest select has no exact result row: %v", err))
+		return unnestGather{}
+	}
+	return unnestGather{expr: selectExpr}
+}
+
+// validateUnnestJoin checks the lateral unnest join's ON clause and bound array
+// collection, returning the array type; ok is false when a typed error was recorded.
+func (t *cascadesTranslator) validateUnnestJoin(j *logical.LogicalJoin, u *logical.LogicalUnnest) (*values.ArrayType, bool) {
+	// An explicit INNER join's ON over an unnest leg is a WHERE conjunct, and
+	// the builder lifts it there (foldInnerOnExistsIntoWhere); this lowering
+	// reads no ON, so one still on the join would be dropped. Refuse it.
+	if j.OnPredicate != nil || j.OnText != "" {
+		t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedQuery,
+			"a lateral unnest joined with an ON clause the builder could not fold into the WHERE"))
+		return nil, false
+	}
+	owner, _, array := boundUnnestCollection(u)
+	if owner == nil {
+		t.setTranslateErr(boundUnnestBindingError(u))
+		return nil, false
+	}
+	if err := unnestCorrelationReject(j.Left, u); err != nil {
+		t.setTranslateErr(err)
+		return nil, false
+	}
+	return array, true
+}
+
+// rejectMultipleLateralUnnests records the typed error and reports true when the
+// left side holds a lateral unnest that is not a standalone first-item leg.
+func (t *cascadesTranslator) rejectMultipleLateralUnnests(j *logical.LogicalJoin) bool {
+	// A further unnest over a left side that already holds one is a spine link
+	// — owned by a prior element, by the spine's single-source bottom (a
+	// sibling, `FROM t, t.arr1 AS v1, t.arr2 AS v2`) or by an enclosing row —
+	// and took the chained lowering above (isSpineLink). What reaches here is
+	// one owned by a source the spine cannot root it at (a leg of a box bottom
+	// other than its single source), refused rather than read off the wrong
+	// window. A standalone first-item unnest on the left is one leg whose
+	// element the seed composes directly (unnestOrdinalSeed's standalone arm),
+	// so a second unnest beside it — over an enclosing array too — is the
+	// ordinary binary shape, not a second link over a merged row.
+	if containsLateralUnnest(j.Left) && standaloneUnnestLeg(j.Left) == nil {
+		t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedQuery,
+			"multiple lateral array unnests in one FROM clause are not yet supported"))
+		return true
+	}
+	return false
+}
+
+// translateGatheredUnnestJoin tries the gathered ordinal cluster for the unnest
+// join; nil is a decline and the binary path follows.
+func (t *cascadesTranslator) translateGatheredUnnestJoin(
+	tc translateCtx,
+	j *logical.LogicalJoin,
+	u *logical.LogicalUnnest,
+	innerCorr values.CorrelationIdentifier,
+	elementType values.Type,
+	prevEnclosure bool,
+) unnestGather {
 	// A MULTI-SOURCE outer over a gated inner cluster gathers FLAT — the Explode
 	// becomes an ordinary quantifier of one (N+1)-way select whose collection is
 	// a genuine baked correlation to the OWNING source's own quantifier, matching
@@ -424,12 +500,17 @@ func (t *cascadesTranslator) translateUnnestJoin(j *logical.LogicalJoin, u *logi
 	// unnest still declines the gather when its flat-leg conjunct is UNBAKEABLE
 	// (unnestExistentialGatherOK false) — that shape keeps the name-model residual
 	// (the scalar-subquery reach class).
-	if !prevEnclosure && (!t.unnestUnderExistential || t.unnestExistentialGatherOK) {
-		if sel := t.translateGatheredUnnestCluster(j, u, innerCorr, elementType, unnestTrailing); sel != nil {
-			return sel
+	if !prevEnclosure && (!tc.unnestUnderExistential || tc.unnestExistentialGatherOK) {
+		if gathered := t.translateGatheredUnnestCluster(tc, j, u, innerCorr, elementType, unnestTrailing); gathered.expr != nil {
+			return gathered
 		}
 	}
+	return unnestGather{}
+}
 
+// translateUnnestOuterRef translates the unnest's outer leg, clearing the
+// enclosure flag only where the seed gate builds the box positional.
+func (t *cascadesTranslator) translateUnnestOuterRef(tc translateCtx, j *logical.LogicalJoin, u *logical.LogicalUnnest, prevEnclosure bool) *expressions.Reference {
 	// AXIS 1, coupled to the seed gate (AXIS 2) via boxOuterBuildsPositional: a
 	// FULL outer box that will take the ordinal seed BUILDS a positional row instead
 	// of the name-model Datum this unnest's `inInnerCluster=true` above would
@@ -441,39 +522,26 @@ func (t *cascadesTranslator) translateUnnestJoin(j *logical.LogicalJoin, u *logi
 	// lowering keeps the enclosed bit. `prevEnclosure ||` keeps an
 	// already-enclosed unnest name-model (matching the seed's own !prevEnclosure
 	// gate below): the box only builds positional when this unnest is un-enclosed.
-	savedEnclosure := t.inInnerCluster
 	// A one-source derived/CTE owner is positional for the same reason the seed
 	// gate below admits it. Using only boundUnnestSingleSource here translated
 	// that outer under the name model, then paired it with an ordinal seed; upper
 	// D.* projections had no runtime binding. Keep the build and seed gates in
 	// lockstep, with resolveBoundSeedCollection validating the exact owner type.
-	singleSourceOuter := boundUnnestSingleSource(j.Left, u) || t.clusterArity(j.Left) == 1
-	t.inInnerCluster = prevEnclosure || !(singleSourceOuter || t.boxOuterBuildsPositional(j.Left))
-	outerRef := t.translateRef(j.Left)
-	t.inInnerCluster = savedEnclosure
-	if outerRef == nil {
-		return nil
-	}
-	outerCorr := unnestOuterCorrelation(j.Left)
+	singleSourceOuter := boundUnnestSingleSource(j.Left, u) || t.clusterArity(tc, j.Left) == 1
+	return t.translateRef(tc.withInnerCluster(prevEnclosure || !(singleSourceOuter || t.boxOuterBuildsPositional(tc, j.Left))), j.Left)
+}
 
-	// The correlated array Value is ALWAYS the ordinal bake below
-	// (unnestBakedRootCollection). There is no name-keyed alternative: the
-	// outer row this Explode reads is ordinal-addressed by the seed, so a
-	// collection read keyed by a column NAME has nothing to resolve against.
-	//
-	// This is where the qualified-name channel used to be born (RFC-197 item 6).
-	// A multi-namespace outer row exposes every leg's columns bare
-	// (last-leg-wins, so a bare read followed the join's EXECUTION operand
-	// order — the planner may legally swap it) AND qualified `LEG.COL`, and the
-	// lowering used to pack the leg into the string, `FieldValue{Field: SEG0 +
-	// "." + COL}`, to escape the ambiguity. Structure in a string is not an
-	// escape: nothing downstream could tell that qualifier from a leaf name
-	// containing a dot, and the recovery it forced (a correlation set keyed by
-	// the sliced prefix) attributed the dependency by NAME, not by identity.
-	// The ordinal bake states the same fact structurally — the leg's own
-	// window offset — so the ambiguity never arises and the prefix has nothing
-	// to encode.
-	outerQ := expressions.NamedForEachQuantifier(outerCorr, outerRef)
+// unnestJoinOrdinalSeed builds the ordinal seed result value and the inner
+// Explode quantifier; ok is false when the seed declined or a typed error was
+// recorded.
+func (t *cascadesTranslator) unnestJoinOrdinalSeed(
+	tc translateCtx,
+	j *logical.LogicalJoin,
+	u *logical.LogicalUnnest,
+	outerCorr, innerCorr values.CorrelationIdentifier,
+	elementType values.Type,
+	prevEnclosure bool,
+) (values.Value, expressions.Quantifier, bool) {
 	var innerQ expressions.Quantifier
 
 	// Ordinalize the seed when the OUTER is a SINGLE SOURCE (clusterArity==1) AND
@@ -514,8 +582,8 @@ func (t *cascadesTranslator) translateUnnestJoin(j *logical.LogicalJoin, u *logi
 	// single-segment case — the suffix-free instance of the same root. When the
 	// bake declines (nil), the whole shape is untranslatable and the decline
 	// below is LOUD.
-	if (boundUnnestSingleSource(j.Left, u) || t.clusterArity(j.Left) == 1) && !prevEnclosure && t.unnestExistsSeedSafe(j.Left, false) {
-		resultValue = t.unnestOrdinalSeed(j.Left, outerCorr, innerCorr, u, elementType)
+	if (boundUnnestSingleSource(j.Left, u) || t.clusterArity(tc, j.Left) == 1) && !prevEnclosure && t.unnestExistsSeedSafe(tc, j.Left, false) {
+		resultValue = t.unnestOrdinalSeed(tc, j.Left, outerCorr, innerCorr, u, elementType)
 		// The COLLECTION bakes positionally under the ordinal-seed build for
 		// EVERY segment arity: the single-segment `t.arr`
 		// collection is the suffix-free case of the same ofOrdinal root the
@@ -523,12 +591,12 @@ func (t *cascadesTranslator) translateUnnestJoin(j *logical.LogicalJoin, u *logi
 		// build, so a name-keyed collection read has nothing to resolve
 		// against (the runtime name fallback is deleted).
 		if resultValue != nil {
-			if baked := t.unnestSeedCollection(j.Left, outerCorr, u); baked != nil {
+			if baked := t.unnestSeedCollection(tc, j.Left, outerCorr, u); baked != nil {
 				bakedExplode, explodeErr := unnestExplode(baked, u)
 				if explodeErr != nil {
 					t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
 						"lateral unnest collection has no exact element type: %v", explodeErr))
-					return nil
+					return nil, expressions.Quantifier{}, false
 				}
 				innerQ = expressions.NamedForEachQuantifier(innerCorr, expressions.InitialOf(bakedExplode))
 			} else {
@@ -545,22 +613,9 @@ func (t *cascadesTranslator) translateUnnestJoin(j *logical.LogicalJoin, u *logi
 			t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedQuery,
 				"lateral unnest did not ordinalize (multi-source or enclosed outer, or an exists-unsafe scope)"))
 		}
-		return nil
+		return nil, expressions.Quantifier{}, false
 	}
-
-	selectExpr, err := expressions.NewSelectExpressionWithJoinType(
-		resultValue,
-		[]expressions.Quantifier{outerQ, innerQ},
-		nil,
-		[]string{outerAlias, innerAlias},
-		expressions.JoinInner,
-	)
-	if err != nil {
-		t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
-			"lateral unnest select has no exact result row: %v", err))
-		return nil
-	}
-	return selectExpr
+	return resultValue, innerQ, true
 }
 
 // unnestSourceCorrelation is the correlation the unnest's WHERE references are

@@ -345,7 +345,7 @@ func TestStats_AllSchemasRejectsASingleSchema(t *testing.T) {
 // measured to be wrong. Opening a record store runs checkPossiblyRebuild, which
 // WRITES — a header bump, index clears, rebuild marks — when the metadata handed
 // to it is NEWER than the store header. The collector guards that with
-// SetSkipPossiblyRebuild + Open (connection.go, fleet/statistics.go), and this
+// SetSkipPossiblyRebuild + Open (connection_stats.go, fleet/statistics.go), and this
 // test cannot see the guard: the fixture's schema is created and immediately
 // collected, so its header already matches its metadata and the rebuild path has
 // nothing to do. Reverting the guard to CreateOrOpen leaves this test GREEN

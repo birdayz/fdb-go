@@ -21,7 +21,7 @@ func TestOptContinuation_RejectsLoudly(t *testing.T) {
 	conn.SetOptions(api.NewOptionsBuilder().
 		Set(api.OptContinuation, []byte{0x01}).
 		Build())
-	p := &cascadesPlan{conn: conn}
+	p := &cascadesPlan{Hooks: conn.execHooks()}
 	_, err := p.Execute(context.Background())
 	if err == nil {
 		t.Fatal("a CONTINUATION option must reject loudly, not be silently ignored")

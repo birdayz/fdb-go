@@ -46,20 +46,9 @@ func aggregateOperandReferencesColumn(a *logical.LogicalAggregate) bool {
 // derived table); an aggregate over a CTE/DISTINCT-wrapped lateral-unnest gather ordinalizes
 // too — gatheredSeedBakeContext walks the identity wrappers to the seed so the group keys /
 // operands bake positionally, correct in both name-model and demolition (flip) states.
-func (t *cascadesTranslator) translateAggregate(a *logical.LogicalAggregate) expressions.RelationalExpression {
-	if a.OutputSlots != nil {
-		nativeWidth := len(a.GroupKeys) + len(a.Calls)
-		seenSelectOrdinals := make(map[int]struct{}, len(a.OutputSlots))
-		for i, slot := range a.OutputSlots {
-			_, duplicate := seenSelectOrdinals[slot.SelectOrdinal]
-			if slot.SelectOrdinal != i+1 || duplicate ||
-				slot.NativeOrdinal < -1 || slot.NativeOrdinal >= nativeWidth {
-				t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedQuery,
-					"aggregate SELECT output layout is malformed"))
-				return nil
-			}
-			seenSelectOrdinals[slot.SelectOrdinal] = struct{}{}
-		}
+func (t *cascadesTranslator) translateAggregate(tc translateCtx, a *logical.LogicalAggregate) expressions.RelationalExpression {
+	if t.declinesMalformedAggregateOutput(a) {
+		return nil
 	}
 	if a.HasHaving && a.HavingPredicate == nil {
 		return nil
@@ -70,20 +59,7 @@ func (t *cascadesTranslator) translateAggregate(a *logical.LogicalAggregate) exp
 			Plan:  ssq.Plan,
 		})
 	}
-	// A gathered multi-source unnest under this aggregate flows its RAW per-leg
-	// positional seed, and any reference to an element/leg column — a grouped element
-	// key, OR a global aggregate OPERAND like SUM(EL)/SUM(WAUX.WV) — is POSITIONALLY
-	// BAKED over it below (leg columns via OrdinalSeedLegWindows, the element by its rc
-	// slot). Mark the input translation as underAggregate so the bake site fires.
-	// Triggered when there is a GROUP BY (the grouped key) OR any aggregate operand
-	// references a column (the global SUM(EL) case). A global COUNT(*) references
-	// nothing, so it keeps the raw seed unbaked.
-	prevUnderAgg := t.underAggregate
-	if len(a.GroupKeys) > 0 || aggregateOperandReferencesColumn(a) {
-		t.underAggregate = true
-	}
-	innerRef := t.translateRef(a.Input)
-	t.underAggregate = prevUnderAgg
+	innerRef := t.translateAggregateInput(tc, a)
 	if innerRef == nil {
 		return nil
 	}
@@ -106,164 +82,14 @@ func (t *cascadesTranslator) translateAggregate(a *logical.LogicalAggregate) exp
 	// picks SUM_I vs SUM_L from the operand's static TypeCode) and never
 	// consults this list. nil for a non-scan / derived input — untyped operands
 	// over those keep the int64 (SUM_L) domain.
-	aggInputFields := t.legColumns(a.Input)
-	groupKeys := make([]values.Value, len(a.GroupKeys))
-	projectedCTEKeys := make([]bool, len(a.GroupKeys))
-	for i, key := range a.GroupKeys {
-		resolvedKey := key.Value
-		if resolvedKey == nil {
-			candidate, resolved, resolveErr := t.exactGatheredCTEGroupKeyValue(a.Input, key, bake)
-			if resolveErr != nil {
-				t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
-					"aggregate group key %q could not bind to the exact gathered CTE row: %v", key.Display, resolveErr))
-				return nil
-			}
-			if resolved {
-				resolvedKey = candidate
-			}
-		}
-		if resolvedKey == nil {
-			candidate, resolved, resolveErr := t.exactProjectedCTEOutputGroupKeyValue(a.Input, key, bake)
-			if resolveErr != nil {
-				t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
-					"aggregate group key %q could not bind to the exact projected CTE row: %v", key.Display, resolveErr))
-				return nil
-			}
-			if resolved {
-				resolvedKey = candidate
-				projectedCTEKeys[i] = true
-			}
-		}
-		if resolvedKey == nil {
-			t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
-				"aggregate group key %q has no resolved exact Value", key.Display))
-			return nil
-		}
-		groupKeys[i] = resolvedKey
-		if bake.seedQOV != nil {
-			var err error
-			groupKeys[i], err = bakeGatheredGroupValue(
-				groupKeys[i], bake.windows, bake.elementSlots, bake.seedQOV)
-			if err != nil {
-				t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
-					"aggregate group key %q could not bind to the gathered seed: %v", key.Display, err))
-				return nil
-			}
-		}
+	aggInputFields := t.legColumns(tc, a.Input)
+	groupKeys, ok := t.resolveAggregateGroupKeys(a, bake)
+	if !ok {
+		return nil
 	}
-	aggSpecs := make([]expressions.AggregateSpec, 0, len(a.Calls))
-	for i := range a.Calls {
-		// STRUCTURED aggregate info only (RFC-180 F-1): the builders capture
-		// function/operand/star/distinct from the parse tree in
-		// LogicalAggregate.Calls — the sole representation since F-3. SQL
-		// text is never re-parsed here — the deleted splitter mangled nested
-		// arithmetic ("(AMOUNT+10)*2" split on the inner '+') into
-		// unresolvable operands that accumulated to NULL and silently
-		// dropped HAVING groups.
-		call := a.Calls[i]
-		fn, fnOK := aggregateFunctionByName(call.Func)
-		if !fnOK {
-			return nil
-		}
-		if call.Distinct {
-			// DISTINCT aggregates decline here exactly as before (the
-			// distinct path is served elsewhere); a bare decline keeps the
-			// established error surface.
-			return nil
-		}
-		spec := expressions.AggregateSpec{Function: fn, OperandName: call.Operand, IgnoreNulls: call.IgnoreNulls, Limit: call.Limit}
-		// The resolved operand (set by upgradeAggregateOperands /
-		// buildCorrelatedScalar via resolver.WalkExpression) is the sole
-		// source of truth. COUNT(*) is represented by a nil operand, which is
-		// the GroupBy expression's explicit count-star contract. Every other
-		// missing operand declines typed; no name or Unknown carrier is minted.
-		switch {
-		case i < len(a.AggregateOperands) && a.AggregateOperands[i] != nil:
-			spec.Operand = a.AggregateOperands[i]
-		case call.Star:
-			spec.Operand = nil
-		default:
-			t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
-				"aggregate operand %q did not resolve to an exact Value", call.Operand))
-			return nil
-		}
-		if bake.seedQOV != nil && spec.Operand != nil {
-			var err error
-			spec.Operand, err = bakeGatheredGroupValue(
-				spec.Operand, bake.windows, bake.elementSlots, bake.seedQOV)
-			if err != nil {
-				t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
-					"aggregate operand %q could not bind to the gathered seed: %v", call.Operand, err))
-				return nil
-			}
-		}
-		if i < len(a.Aliases) && a.Aliases[i] != "" {
-			// VERBATIM. The alias reached the logical layer through
-			// functions.NormalizeIdentifier at the parse boundary, so folding
-			// it here is the same second normalization this whole family of
-			// defects is.
-			//
-			// Say what the removal of that fold rests on, because it is NOT a
-			// corpus observation. Instrumented over the 2593-query corpus this
-			// branch is taken THREE times, and all three carry a canonical
-			// aggregate name that is already upper (`COUNT(*)`,
-			// `MAX(E2.SALARY)`, `SUM(ORDERS.QTY)`) — so the fold was a no-op
-			// everywhere it ran, and no query shape could be built that drove
-			// it with a delimited spelling. What IS pinned is the authority
-			// downstream: GroupByOutputColumnNames publishes an alias verbatim
-			// (expressions.TestGroupByOutputColumnNames_AliasIsVerbatim), so a
-			// fold reintroduced anywhere on the way to it is a fold that
-			// authority will faithfully report.
-			spec.Alias = a.Aliases[i]
-		}
-		// PLAN-TIME numeric-operand gate (Java NumericAggregationValue.encapsulate).
-		// Java looks the aggregate up in an operator map keyed by (function, operand
-		// TypeCode) whose entries are ONLY numeric (INT/LONG/FLOAT/DOUBLE); a
-		// non-numeric operand yields a null lookup and Verify.verifyNotNull throws
-		// "unable to encapsulate aggregate operation due to type mismatch(es)" at
-		// PLAN time — data-INDEPENDENT, so an empty or all-NULL table errors too
-		// (not the data-dependent per-row runtime gate). Mirror that for
-		// SUM/AVG/MIN/MAX; the operand's static type is reliable for the
-		// numeric/non-numeric split (only the INT32→LONG width is widened, and both
-		// are numeric). COUNT accepts any type (CountValue, not
-		// NumericAggregationValue) and is not gated. Unknown static type falls
-		// through to the runtime backstop.
-		if spec.Function == expressions.AggArrayAgg && spec.Operand != nil {
-			if ot := spec.Operand.Type(); ot == nil || ot.Code() == values.TypeCodeUnknown || ot.Code() == values.TypeCodeNull {
-				t.setTranslateErr(api.NewError(api.ErrCodeUnknownType, "Cannot resolve the argument type of ARRAY_AGG()"))
-				return nil
-			}
-			// Java's visitSelectElements refuses an array-of-array element.
-			if values.IsArray(spec.Operand.Type()) {
-				t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedOperation, "nested arrays are not supported"))
-				return nil
-			}
-		}
-		if spec.Function == expressions.AggBitmapConstructAgg && spec.Operand != nil {
-			// Java's operator map holds BITMAP_CONSTRUCT_AGG over INT and LONG
-			// only; any other operand has no operator.
-			if ot := spec.Operand.Type(); ot != nil {
-				if code := ot.Code(); code != values.TypeCodeUnknown && code != values.TypeCodeInt && code != values.TypeCodeLong {
-					t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedOperation,
-						"unable to encapsulate aggregate operation due to type mismatch(es)"))
-					return nil
-				}
-			}
-		}
-		if aggregateRejectsNonNumericOperand(spec.Function) && spec.Operand != nil {
-			if ot := spec.Operand.Type(); ot != nil {
-				if code := ot.Code(); code != values.TypeCodeUnknown && !code.IsNumeric() {
-					t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedOperation,
-						"unable to encapsulate aggregate operation due to type mismatch(es)"))
-					return nil
-				}
-			}
-		}
-		// Carry the operand's static numeric width (Java's encapsulate rule):
-		// INTEGER selects int32 overflow, FLOAT selects float32 accumulation.
-		// The resolved operand is the authority; no input-column fallback.
-		spec.OperandIntType = aggregateOperandIntType(spec.Operand, aggInputFields)
-		aggSpecs = append(aggSpecs, spec)
+	aggSpecs, ok := t.buildAggregateSpecs(a, bake, aggInputFields)
+	if !ok {
+		return nil
 	}
 	groupBy, err := expressions.NewGroupByExpression(
 		groupKeys,
@@ -278,8 +104,228 @@ func (t *cascadesTranslator) translateAggregate(a *logical.LogicalAggregate) exp
 	if a.HavingPredicate == nil {
 		return groupBy
 	}
-	groupByRef := expressions.InitialOf(groupBy)
+	return t.translateAggregateHaving(a, expressions.InitialOf(groupBy))
+}
 
+// declinesMalformedAggregateOutput records a typed error and reports true when
+// the aggregate's SELECT output layout is malformed.
+func (t *cascadesTranslator) declinesMalformedAggregateOutput(a *logical.LogicalAggregate) bool {
+	if a.OutputSlots != nil {
+		nativeWidth := len(a.GroupKeys) + len(a.Calls)
+		seenSelectOrdinals := make(map[int]struct{}, len(a.OutputSlots))
+		for i, slot := range a.OutputSlots {
+			_, duplicate := seenSelectOrdinals[slot.SelectOrdinal]
+			if slot.SelectOrdinal != i+1 || duplicate ||
+				slot.NativeOrdinal < -1 || slot.NativeOrdinal >= nativeWidth {
+				t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedQuery,
+					"aggregate SELECT output layout is malformed"))
+				return true
+			}
+			seenSelectOrdinals[slot.SelectOrdinal] = struct{}{}
+		}
+	}
+	return false
+}
+
+func (t *cascadesTranslator) translateAggregateInput(tc translateCtx, a *logical.LogicalAggregate) *expressions.Reference {
+	// A gathered multi-source unnest under this aggregate flows its RAW per-leg
+	// positional seed, and any reference to an element/leg column — a grouped element
+	// key, OR a global aggregate OPERAND like SUM(EL)/SUM(WAUX.WV) — is POSITIONALLY
+	// BAKED over it below (leg columns via OrdinalSeedLegWindows, the element by its rc
+	// slot). Mark the input translation as underAggregate so the bake site fires.
+	// Triggered when there is a GROUP BY (the grouped key) OR any aggregate operand
+	// references a column (the global SUM(EL) case). A global COUNT(*) references
+	// nothing, so it keeps the raw seed unbaked.
+	if len(a.GroupKeys) > 0 || aggregateOperandReferencesColumn(a) {
+		tc = tc.withUnderAggregate(true)
+	}
+	return t.translateRef(tc, a.Input)
+}
+
+func (t *cascadesTranslator) resolveAggregateGroupKeys(a *logical.LogicalAggregate, bake gatheredSeedBake) ([]values.Value, bool) {
+	groupKeys := make([]values.Value, len(a.GroupKeys))
+	projectedCTEKeys := make([]bool, len(a.GroupKeys))
+	for i, key := range a.GroupKeys {
+		resolvedKey := key.Value
+		if resolvedKey == nil {
+			candidate, resolved, resolveErr := t.exactGatheredCTEGroupKeyValue(a.Input, key, bake)
+			if resolveErr != nil {
+				t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
+					"aggregate group key %q could not bind to the exact gathered CTE row: %v", key.Display, resolveErr))
+				return nil, false
+			}
+			if resolved {
+				resolvedKey = candidate
+			}
+		}
+		if resolvedKey == nil {
+			candidate, resolved, resolveErr := t.exactProjectedCTEOutputGroupKeyValue(a.Input, key, bake)
+			if resolveErr != nil {
+				t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
+					"aggregate group key %q could not bind to the exact projected CTE row: %v", key.Display, resolveErr))
+				return nil, false
+			}
+			if resolved {
+				resolvedKey = candidate
+				projectedCTEKeys[i] = true
+			}
+		}
+		if resolvedKey == nil {
+			t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
+				"aggregate group key %q has no resolved exact Value", key.Display))
+			return nil, false
+		}
+		groupKeys[i] = resolvedKey
+		if bake.seedQOV != nil {
+			var err error
+			groupKeys[i], err = bakeGatheredGroupValue(
+				groupKeys[i], bake.windows, bake.elementSlots, bake.seedQOV)
+			if err != nil {
+				t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
+					"aggregate group key %q could not bind to the gathered seed: %v", key.Display, err))
+				return nil, false
+			}
+		}
+	}
+	return groupKeys, true
+}
+
+func (t *cascadesTranslator) buildAggregateSpecs(a *logical.LogicalAggregate, bake gatheredSeedBake, aggInputFields []values.Field) ([]expressions.AggregateSpec, bool) {
+	aggSpecs := make([]expressions.AggregateSpec, 0, len(a.Calls))
+	for i := range a.Calls {
+		spec, ok := t.aggregateSpecForCall(a, i, bake, aggInputFields)
+		if !ok {
+			return nil, false
+		}
+		aggSpecs = append(aggSpecs, spec)
+	}
+	return aggSpecs, true
+}
+
+func (t *cascadesTranslator) aggregateSpecForCall(a *logical.LogicalAggregate, i int, bake gatheredSeedBake, aggInputFields []values.Field) (expressions.AggregateSpec, bool) {
+	// STRUCTURED aggregate info only (RFC-180 F-1): the builders capture
+	// function/operand/star/distinct from the parse tree in
+	// LogicalAggregate.Calls — the sole representation since F-3. SQL
+	// text is never re-parsed here — the deleted splitter mangled nested
+	// arithmetic ("(AMOUNT+10)*2" split on the inner '+') into
+	// unresolvable operands that accumulated to NULL and silently
+	// dropped HAVING groups.
+	call := a.Calls[i]
+	fn, fnOK := aggregateFunctionByName(call.Func)
+	if !fnOK {
+		return expressions.AggregateSpec{}, false
+	}
+	if call.Distinct {
+		// DISTINCT aggregates decline here exactly as before (the
+		// distinct path is served elsewhere); a bare decline keeps the
+		// established error surface.
+		return expressions.AggregateSpec{}, false
+	}
+	spec := expressions.AggregateSpec{Function: fn, OperandName: call.Operand, IgnoreNulls: call.IgnoreNulls, Limit: call.Limit}
+	// The resolved operand (set by upgradeAggregateOperands /
+	// buildCorrelatedScalar via resolver.WalkExpression) is the sole
+	// source of truth. COUNT(*) is represented by a nil operand, which is
+	// the GroupBy expression's explicit count-star contract. Every other
+	// missing operand declines typed; no name or Unknown carrier is minted.
+	switch {
+	case i < len(a.AggregateOperands) && a.AggregateOperands[i] != nil:
+		spec.Operand = a.AggregateOperands[i]
+	case call.Star:
+		spec.Operand = nil
+	default:
+		t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
+			"aggregate operand %q did not resolve to an exact Value", call.Operand))
+		return expressions.AggregateSpec{}, false
+	}
+	if bake.seedQOV != nil && spec.Operand != nil {
+		var err error
+		spec.Operand, err = bakeGatheredGroupValue(
+			spec.Operand, bake.windows, bake.elementSlots, bake.seedQOV)
+		if err != nil {
+			t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
+				"aggregate operand %q could not bind to the gathered seed: %v", call.Operand, err))
+			return expressions.AggregateSpec{}, false
+		}
+	}
+	if i < len(a.Aliases) && a.Aliases[i] != "" {
+		// VERBATIM. The alias reached the logical layer through
+		// functions.NormalizeIdentifier at the parse boundary, so folding
+		// it here is the same second normalization this whole family of
+		// defects is.
+		//
+		// Say what the removal of that fold rests on, because it is NOT a
+		// corpus observation. Instrumented over the 2593-query corpus this
+		// branch is taken THREE times, and all three carry a canonical
+		// aggregate name that is already upper (`COUNT(*)`,
+		// `MAX(E2.SALARY)`, `SUM(ORDERS.QTY)`) — so the fold was a no-op
+		// everywhere it ran, and no query shape could be built that drove
+		// it with a delimited spelling. What IS pinned is the authority
+		// downstream: GroupByOutputColumnNames publishes an alias verbatim
+		// (expressions.TestGroupByOutputColumnNames_AliasIsVerbatim), so a
+		// fold reintroduced anywhere on the way to it is a fold that
+		// authority will faithfully report.
+		spec.Alias = a.Aliases[i]
+	}
+	// PLAN-TIME numeric-operand gate (Java NumericAggregationValue.encapsulate).
+	// Java looks the aggregate up in an operator map keyed by (function, operand
+	// TypeCode) whose entries are ONLY numeric (INT/LONG/FLOAT/DOUBLE); a
+	// non-numeric operand yields a null lookup and Verify.verifyNotNull throws
+	// "unable to encapsulate aggregate operation due to type mismatch(es)" at
+	// PLAN time — data-INDEPENDENT, so an empty or all-NULL table errors too
+	// (not the data-dependent per-row runtime gate). Mirror that for
+	// SUM/AVG/MIN/MAX; the operand's static type is reliable for the
+	// numeric/non-numeric split (only the INT32→LONG width is widened, and both
+	// are numeric). COUNT accepts any type (CountValue, not
+	// NumericAggregationValue) and is not gated. Unknown static type falls
+	// through to the runtime backstop.
+	if t.declinesAggregateOperandType(spec) {
+		return expressions.AggregateSpec{}, false
+	}
+	// Carry the operand's static numeric width (Java's encapsulate rule):
+	// INTEGER selects int32 overflow, FLOAT selects float32 accumulation.
+	// The resolved operand is the authority; no input-column fallback.
+	spec.OperandIntType = aggregateOperandIntType(spec.Operand, aggInputFields)
+	return spec, true
+}
+
+// declinesAggregateOperandType rejects, at plan time, an operand whose static
+// type the aggregate function cannot encapsulate.
+func (t *cascadesTranslator) declinesAggregateOperandType(spec expressions.AggregateSpec) bool {
+	if spec.Function == expressions.AggArrayAgg && spec.Operand != nil {
+		if ot := spec.Operand.Type(); ot == nil || ot.Code() == values.TypeCodeUnknown || ot.Code() == values.TypeCodeNull {
+			t.setTranslateErr(api.NewError(api.ErrCodeUnknownType, "Cannot resolve the argument type of ARRAY_AGG()"))
+			return true
+		}
+		// Java's visitSelectElements refuses an array-of-array element.
+		if values.IsArray(spec.Operand.Type()) {
+			t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedOperation, "nested arrays are not supported"))
+			return true
+		}
+	}
+	if spec.Function == expressions.AggBitmapConstructAgg && spec.Operand != nil {
+		// Java's operator map holds BITMAP_CONSTRUCT_AGG over INT and LONG
+		// only; any other operand has no operator.
+		if ot := spec.Operand.Type(); ot != nil {
+			if code := ot.Code(); code != values.TypeCodeUnknown && code != values.TypeCodeInt && code != values.TypeCodeLong {
+				t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedOperation,
+					"unable to encapsulate aggregate operation due to type mismatch(es)"))
+				return true
+			}
+		}
+	}
+	if aggregateRejectsNonNumericOperand(spec.Function) && spec.Operand != nil {
+		if ot := spec.Operand.Type(); ot != nil {
+			if code := ot.Code(); code != values.TypeCodeUnknown && !code.IsNumeric() {
+				t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedOperation,
+					"unable to encapsulate aggregate operation due to type mismatch(es)"))
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (t *cascadesTranslator) translateAggregateHaving(a *logical.LogicalAggregate, groupByRef *expressions.Reference) expressions.RelationalExpression {
 	// HAVING with EXISTS subqueries is not supported — the correlation
 	// references pre-GROUP-BY scope (table columns) but the HAVING
 	// evaluates in post-GROUP-BY scope (group keys + aggregates).

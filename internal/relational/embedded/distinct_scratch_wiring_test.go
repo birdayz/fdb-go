@@ -18,6 +18,7 @@ import (
 	"io"
 	"testing"
 
+	relexec "fdb.dev/internal/relational/executor"
 	"fdb.dev/internal/relational/relapi"
 )
 
@@ -50,9 +51,9 @@ func TestExhaustedDistinctStatementLeavesNoScratchState(t *testing.T) {
 	if err != nil {
 		t.Fatalf("query: %v", err)
 	}
-	pr, ok := result.(*paginatingRows)
+	pr, ok := result.(*relexec.PaginatingRows)
 	if !ok {
-		t.Fatalf("query returned %T, want *paginatingRows", result)
+		t.Fatalf("query returned %T, want *relexec.PaginatingRows", result)
 	}
 	defer pr.Close() //nolint:errcheck
 
@@ -70,10 +71,10 @@ func TestExhaustedDistinctStatementLeavesNoScratchState(t *testing.T) {
 	if len(seen) != distinct {
 		t.Fatalf("paged DISTINCT returned %d values, want %d", len(seen), distinct)
 	}
-	if minted := pr.scratch.MintedDistinctSets(); minted < 2 {
+	if minted := pr.Scratch().MintedDistinctSets(); minted < 2 {
 		t.Fatalf("statement parked %d seen-sets; the shape must actually page", minted)
 	}
-	if live := pr.scratch.LiveDistinctSets(); live != 0 {
+	if live := pr.Scratch().LiveDistinctSets(); live != 0 {
 		t.Fatalf(
 			"%d live scratch states after the statement ran to EXHAUSTION (want 0): the "+
 				"paging loop must retire at the page boundary and must tell the scratch the "+
@@ -113,7 +114,7 @@ func TestPagedDistinctWithLimitReturnsEveryRow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("query: %v", err)
 	}
-	pr := result.(*paginatingRows)
+	pr := result.(*relexec.PaginatingRows)
 	defer pr.Close() //nolint:errcheck
 
 	seen := map[int64]int{}
@@ -162,9 +163,9 @@ func TestPagedDistinctCarriesSeenSetInStatementScratch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("query: %v", err)
 	}
-	pr, ok := result.(*paginatingRows)
+	pr, ok := result.(*relexec.PaginatingRows)
 	if !ok {
-		t.Fatalf("query returned %T, want *paginatingRows", result)
+		t.Fatalf("query returned %T, want *relexec.PaginatingRows", result)
 	}
 	defer pr.Close() //nolint:errcheck
 
@@ -199,7 +200,7 @@ func TestPagedDistinctCarriesSeenSetInStatementScratch(t *testing.T) {
 	// And the wiring: the statement's scratch actually held the seen-set, so
 	// the continuations were O(1) rather than carrying every emitted key. The
 	// statement paged (many pages), so the operator parked once per page.
-	if minted := pr.scratch.MintedDistinctSets(); minted < 2 {
+	if minted := pr.Scratch().MintedDistinctSets(); minted < 2 {
 		t.Fatalf("the statement's ExecutionScratch parked %d seen-sets across a "+
 			"multi-page DISTINCT: the paging loop is not stamping the scratch onto "+
 			"the page EvaluationContext, so every continuation is serializing the "+

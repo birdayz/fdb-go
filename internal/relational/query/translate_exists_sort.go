@@ -55,7 +55,7 @@ type sortSource struct {
 // else (a single scan, a CTE/derived table) is single-table. Only INNER joins
 // reach the projected-EXISTS fold (buildExistentialJoinSelect rejects outer
 // joins), so we classify only that shape as a join.
-func (t *cascadesTranslator) classifySortSource(input logical.LogicalOperator) sortSource {
+func (t *cascadesTranslator) classifySortSource(tc translateCtx, input logical.LogicalOperator) sortSource {
 	if j, ok := input.(*logical.LogicalJoin); ok && j.Kind == logical.JoinInner {
 		// BINDING correlations, not display aliases: the fold's quantifiers
 		// and merged-row keys carry the
@@ -81,14 +81,14 @@ func (t *cascadesTranslator) classifySortSource(input logical.LogicalOperator) s
 				legAliases = append(legAliases, b)
 				// The leg's flowed layout (nil when underivable — the
 				// source value then stays lazy, loud at eval).
-				legTypes = append(legTypes, t.ordinalLegType(op))
+				legTypes = append(legTypes, t.ordinalLegType(tc, op))
 			}
 		}
 		collect(j.Left)
 		collect(j.Right)
 		return sortSource{isJoin: true, legAliases: legAliases, legTypes: legTypes}
 	}
-	return sortSource{isJoin: false, singleType: t.ordinalLegType(input)}
+	return sortSource{isJoin: false, singleType: t.ordinalLegType(tc, input)}
 }
 
 // sortKeyName returns the upper-cased name a sort key resolves against the folded

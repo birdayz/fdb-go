@@ -301,7 +301,7 @@ func TestLogicalUnionPromotionPreservesSlotsAndShadowing(t *testing.T) {
 			if typ, err := ExactLogicalResultType(op, tr.md); err == nil || typ != nil {
 				t.Fatalf("prospective inference rewrote the pending union: %v, %v", typ, err)
 			}
-			ref := tr.translateRef(op)
+			ref := tr.translateRef(translateCtx{}, op)
 			if ref == nil {
 				t.Fatalf("translation declined: %v", tr.translateErr)
 			}

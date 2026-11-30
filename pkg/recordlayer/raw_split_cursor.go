@@ -146,17 +146,36 @@ func (c *rawSplitCursor) OnNext(ctx context.Context) (RecordCursorResult[*rawSpl
 			return RecordCursorResult[*rawSplitRecord]{}, err
 		}
 	}
-	var record *rawSplitRecord
+	record, lastSuffix, haveData, err := c.readNextSplitRecord(ctx)
+	if err != nil {
+		return RecordCursorResult[*rawSplitRecord]{}, err
+	}
+	if record == nil {
+		return c.stop(SourceExhausted), nil
+	}
+	if !haveData || (c.props.IsReverse() && lastSuffix != startSplitRecord && lastSuffix != unsplitRecord && lastSuffix != recordVersionSuffix) {
+		return RecordCursorResult[*rawSplitRecord]{}, &FoundSplitWithoutStartError{NextIndex: lastSuffix, Reverse: c.props.IsReverse(), KeyTuple: record.key}
+	}
+	versionKey := c.subspace.Pack(append(append(tuple.Tuple(nil), record.key...), recordVersionSuffix))
+	if local, ok := c.context.GetLocalVersion(versionKey); ok {
+		record.version, err = IncompleteVersion(local)
+		if err != nil {
+			return RecordCursorResult[*rawSplitRecord]{}, err
+		}
+	}
+	c.returned++
+	return NewResultWithValue(record, c.continuation), nil
+}
+
+func (c *rawSplitCursor) readNextSplitRecord(ctx context.Context) (record *rawSplitRecord, lastSuffix int64, haveData bool, err error) {
 	var prefix []byte
-	var lastSuffix int64
-	var haveData bool
 	for {
 		if err := ctx.Err(); err != nil {
-			return RecordCursorResult[*rawSplitRecord]{}, err
+			return nil, 0, false, err
 		}
 		kv, err := c.take()
 		if err != nil {
-			return RecordCursorResult[*rawSplitRecord]{}, err
+			return nil, 0, false, err
 		}
 		if kv == nil {
 			break
@@ -165,14 +184,14 @@ func (c *rawSplitCursor) OnNext(ctx context.Context) (RecordCursorResult[*rawSpl
 		c.state.AddBytesScanned(int64(len(kv.Key) + len(kv.Value)))
 		key, err := c.subspace.Unpack(kv.Key)
 		if err != nil {
-			return RecordCursorResult[*rawSplitRecord]{}, err
+			return nil, 0, false, err
 		}
 		if len(key) == 0 {
-			return RecordCursorResult[*rawSplitRecord]{}, &RecordCoreStorageError{Message: "Missing split record suffix"}
+			return nil, 0, false, &RecordCoreStorageError{Message: "Missing split record suffix"}
 		}
 		suffix, ok := key[len(key)-1].(int64)
 		if !ok {
-			return RecordCursorResult[*rawSplitRecord]{}, &RecordCoreStorageError{Message: "Invalid split record suffix", PrimaryKey: key}
+			return nil, 0, false, &RecordCoreStorageError{Message: "Invalid split record suffix", PrimaryKey: key}
 		}
 		pk := key[:len(key)-1]
 		packed := c.subspace.Pack(pk)
@@ -185,31 +204,13 @@ func (c *rawSplitCursor) OnNext(ctx context.Context) (RecordCursorResult[*rawSpl
 			record = &rawSplitRecord{key: pk}
 			prefix = packed
 		}
-		valid := false
-		if first {
-			valid = suffix == unsplitRecord || (!c.props.IsReverse() && suffix == recordVersionSuffix) || suffix == startSplitRecord || (c.props.IsReverse() && suffix != recordVersionSuffix)
-		} else if c.props.IsReverse() {
-			valid = (suffix == recordVersionSuffix && (lastSuffix == startSplitRecord || lastSuffix == unsplitRecord)) || (suffix == lastSuffix-1 && suffix != recordVersionSuffix)
-		} else {
-			valid = (lastSuffix == recordVersionSuffix && (suffix == unsplitRecord || suffix == startSplitRecord)) || (lastSuffix > 0 && suffix == lastSuffix+1)
-		}
-		if !valid {
-			if first {
-				return RecordCursorResult[*rawSplitRecord]{}, &FoundSplitWithoutStartError{NextIndex: suffix, Reverse: c.props.IsReverse(), KeyTuple: pk}
-			}
-			expected := lastSuffix + 1
-			if c.props.IsReverse() {
-				expected = lastSuffix - 1
-			}
-			if (c.props.IsReverse() && expected == startSplitRecord) || (!c.props.IsReverse() && lastSuffix == recordVersionSuffix) {
-				return RecordCursorResult[*rawSplitRecord]{}, &FoundSplitWithoutStartError{NextIndex: suffix, Reverse: c.props.IsReverse(), KeyTuple: pk}
-			}
-			return RecordCursorResult[*rawSplitRecord]{}, &FoundSplitOutOfOrderError{Expected: expected, Found: suffix, KeyTuple: pk}
+		if err := validateSplitSuffix(c.props.IsReverse(), first, suffix, lastSuffix, pk); err != nil {
+			return nil, 0, false, err
 		}
 		if suffix == recordVersionSuffix {
 			record.version, err = unpackVersion(kv.Value)
 			if err != nil {
-				return RecordCursorResult[*rawSplitRecord]{}, err
+				return nil, 0, false, err
 			}
 		} else {
 			haveData = true
@@ -222,29 +223,39 @@ func (c *rawSplitCursor) OnNext(ctx context.Context) (RecordCursorResult[*rawSpl
 		lastSuffix = suffix
 		cont, err := wrapContinuation(kv.Key[len(c.subspace.Bytes()):])
 		if err != nil {
-			return RecordCursorResult[*rawSplitRecord]{}, err
+			return nil, 0, false, err
 		}
 		c.continuation = NewBytesContinuation(cont)
 		if (!c.props.IsReverse() && suffix == unsplitRecord) || (c.props.IsReverse() && suffix == recordVersionSuffix) {
 			break
 		}
 	}
-	if record == nil {
-		return c.stop(SourceExhausted), nil
+	return record, lastSuffix, haveData, nil
+}
+
+func validateSplitSuffix(reverse, first bool, suffix, lastSuffix int64, pk tuple.Tuple) error {
+	valid := false
+	if first {
+		valid = suffix == unsplitRecord || (!reverse && suffix == recordVersionSuffix) || suffix == startSplitRecord || (reverse && suffix != recordVersionSuffix)
+	} else if reverse {
+		valid = (suffix == recordVersionSuffix && (lastSuffix == startSplitRecord || lastSuffix == unsplitRecord)) || (suffix == lastSuffix-1 && suffix != recordVersionSuffix)
+	} else {
+		valid = (lastSuffix == recordVersionSuffix && (suffix == unsplitRecord || suffix == startSplitRecord)) || (lastSuffix > 0 && suffix == lastSuffix+1)
 	}
-	if !haveData || (c.props.IsReverse() && lastSuffix != startSplitRecord && lastSuffix != unsplitRecord && lastSuffix != recordVersionSuffix) {
-		return RecordCursorResult[*rawSplitRecord]{}, &FoundSplitWithoutStartError{NextIndex: lastSuffix, Reverse: c.props.IsReverse(), KeyTuple: record.key}
+	if valid {
+		return nil
 	}
-	versionKey := c.subspace.Pack(append(append(tuple.Tuple(nil), record.key...), recordVersionSuffix))
-	if local, ok := c.context.GetLocalVersion(versionKey); ok {
-		var err error
-		record.version, err = IncompleteVersion(local)
-		if err != nil {
-			return RecordCursorResult[*rawSplitRecord]{}, err
-		}
+	if first {
+		return &FoundSplitWithoutStartError{NextIndex: suffix, Reverse: reverse, KeyTuple: pk}
 	}
-	c.returned++
-	return NewResultWithValue(record, c.continuation), nil
+	expected := lastSuffix + 1
+	if reverse {
+		expected = lastSuffix - 1
+	}
+	if (reverse && expected == startSplitRecord) || (!reverse && lastSuffix == recordVersionSuffix) {
+		return &FoundSplitWithoutStartError{NextIndex: suffix, Reverse: reverse, KeyTuple: pk}
+	}
+	return &FoundSplitOutOfOrderError{Expected: expected, Found: suffix, KeyTuple: pk}
 }
 
 func (c *rawSplitCursor) Close() error   { c.closed = true; return nil }

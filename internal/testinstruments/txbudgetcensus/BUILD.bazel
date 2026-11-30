@@ -21,6 +21,7 @@ go_test(
     ],
     data = [
         "//internal/relational/embedded:tx_budget_census_corpus",
+        "//internal/relational/planner:tx_budget_census_corpus",
         "//pkg/relational/sqldriver:tx_budget_census_corpus",
         "//tests/sql:corpus",
     ],

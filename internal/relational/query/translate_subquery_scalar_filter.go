@@ -234,7 +234,7 @@ func rebaseCorrelatedScalarFilterPredicate(
 // consumer's schema. The shared join helper is also used by projection scalars,
 // so strict cardinality, NULL-on-empty, and explicit pagination cannot drift
 // between the two SQL positions.
-func (t *cascadesTranslator) translateFilterWithCorrelatedScalar(f *logical.LogicalFilter) expressions.RelationalExpression {
+func (t *cascadesTranslator) translateFilterWithCorrelatedScalar(tc translateCtx, f *logical.LogicalFilter) expressions.RelationalExpression {
 	if len(f.CorrelatedScalarSubqueries) != 1 || f.Predicate == nil {
 		t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedQuery,
 			"exactly one correlated scalar subquery in a WHERE predicate is currently supported"))
@@ -261,9 +261,9 @@ func (t *cascadesTranslator) translateFilterWithCorrelatedScalar(f *logical.Logi
 		// explicitly retired.
 		copyFilter := *f
 		copyFilter.CorrelatedScalarSubqueries = nil
-		return t.translateFilter(&copyFilter)
+		return t.translateFilter(tc, &copyFilter)
 	}
-	if t.clusterArity(f.Input) != 1 {
+	if t.clusterArity(tc, f.Input) != 1 {
 		t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedQuery,
 			"correlated scalar subquery in WHERE over a multi-source outer is not yet supported"))
 		return nil
@@ -281,7 +281,7 @@ func (t *cascadesTranslator) translateFilterWithCorrelatedScalar(f *logical.Logi
 			Predicate: prePredicate,
 		}
 	}
-	joinSelect, mergedType, outerType := t.translateSingleSourceCorrelatedScalarJoin(outerPlan, csq)
+	joinSelect, mergedType, outerType := t.translateSingleSourceCorrelatedScalarJoin(tc, outerPlan, csq)
 	if joinSelect == nil {
 		return nil
 	}

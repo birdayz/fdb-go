@@ -54,7 +54,7 @@ import (
 // above the wrap could not see the legs). Used to WIDEN the projected-EXISTS
 // fold gating: for this shape the fold fires even when the SELECT list carries
 // no projected EXISTS.
-func (t *cascadesTranslator) existsFoldableGatheredCluster(f *logical.LogicalFilter) bool {
+func (t *cascadesTranslator) existsFoldableGatheredCluster(tc translateCtx, f *logical.LogicalFilter) bool {
 	if len(f.ExistsSubqueries) == 0 {
 		return false
 	}
@@ -73,7 +73,7 @@ func (t *cascadesTranslator) existsFoldableGatheredCluster(f *logical.LogicalFil
 	if mintedBindingLeg(ops...) != "" {
 		return false
 	}
-	return t.gatesAsFreshCluster(j)
+	return t.gatesAsFreshCluster(tc, j)
 }
 
 // rebaseLegRefsToBox rewrites every leg reference to the positional read
@@ -287,49 +287,13 @@ func rebaseLegRefsToBoxPred(p predicates.QueryPredicate, windows map[values.Corr
 // box's positional output. Returns nil (fail-open to the name-model paths) on
 // any unhandled shape.
 func (t *cascadesTranslator) translateExistsOverGatheredCluster(
+	tc translateCtx,
 	join *logical.LogicalJoin,
 	f *logical.LogicalFilter,
 	resultOverride values.Value,
 ) expressions.RelationalExpression {
-	if join.Kind != logical.JoinInner || len(f.ExistsSubqueries) == 0 || resultOverride == nil {
-		return nil
-	}
-	if projectionReferencesExistsSubquery([]values.Value{resultOverride}) {
-		// PROJECTED EXISTS (the boolean in the SELECT list) keeps today's
-		// buildExistentialJoinSelect path byte-identical — its FOD/row-preserving
-		// semantics and the EXISTS-inner-join composition are pinned by their own
-		// tests and are NOT re-verified over the wrap. This handles WHERE-EXISTS
-		// only; a projected-EXISTS extension over the wrap is not implemented.
-		return nil
-	}
-	// A CHAINED fold (ORDER BY / LIMIT between the project and the filter) IS
-	// supported: translateProjectOverExistsFilter re-applies the chain ABOVE the
-	// wrap, and every emission it carries is baked onto the wrap's positional
-	// output before it reaches here — the result value (including any hidden
-	// remainingOrderBy columns collectExtraSortColumns appended) is uniformly
-	// rebased + wrapRVFullyBaked-verified below, and each re-applied sort key
-	// pull-up (pullUpSortKeyValue) resolves to an OUTPUT column name that reads the
-	// wrap's positional output, never a renamed-away leg. A key that cannot pull up
-	// to a bakeable output column declines through the RV verification
-	// (correct-or-decline), so t.existsFoldHasChain no longer gates the wrap.
-	// Multi-esq (>1 EXISTS) is ADMITTED here: the folded-projection gathers the
-	// cluster into ONE ordinal seed, so the wrap `[ForEach(seed), ∃, ∃]` peels via
-	// PartitionSelectRule Case 2 (one live lower) — NOT the ≥2-leg merge arm — and
-	// physicalizes. Declining instead (name-model) routes a ≥3-way-join multi-esq
-	// through the merge arm's anchored re-enumeration, which PANICS; gathering it into
-	// a single seed is the safe path. Pinned by the multi-EXISTS n-way join FDB test.
-	legs := t.gatherInnerClusterLegs(join)
-	if len(legs) <= 2 {
-		return nil
-	}
-	ops := make([]logical.LogicalOperator, len(legs))
-	for i, l := range legs {
-		ops[i] = l.op
-	}
-	if mintedBindingLeg(ops...) != "" {
-		return nil // dup-alias FROM keeps the loud name-model decline
-	}
-	if !t.gatesAsFreshCluster(join) {
+	legs, ok := t.existsGatheredClusterLegs(tc, join, f, resultOverride)
+	if !ok {
 		return nil
 	}
 
@@ -347,38 +311,8 @@ func (t *cascadesTranslator) translateExistsOverGatheredCluster(
 		}
 	}()
 
-	// The box: join legs + ON preds + the WHERE's non-EXISTS conjuncts, as a
-	// FRESH ordinal cluster (the P1 shape). The conjuncts ride INSIDE the box so
-	// cross-leg equijoins bake per-leg / single-leg predicates stay lazy — the
-	// SARG-preserving positions.
-	prevEnclosure := t.inInnerCluster
-	t.inInnerCluster = false
-	box := t.translateGatheredInnerCluster(join, legs, splitNonExistsPredicates(f.Predicate))
-	t.inInnerCluster = prevEnclosure
-	if box == nil {
-		return nil
-	}
-	boxSel, isSel := box.(*expressions.SelectExpression)
-	if !isSel {
-		return nil
-	}
-	boxRC, isRC := boxSel.GetResultValue().(*values.RecordConstructorValue)
-	if !isRC {
-		return nil
-	}
-	windows, mergedType := values.OrdinalSeedLegWindows(boxRC)
-	if windows == nil || mergedType == nil {
-		return nil
-	}
-
-	boxBinding := unicode15.ToUpperString(legBinding(join))
-	if boxBinding == "" {
-		return nil
-	}
-	boxCorr := values.NamedCorrelationIdentifier(boxBinding)
-	outerQ := expressions.NamedForEachQuantifier(boxCorr, expressions.InitialOf(box))
-	boxQOV, err := values.NewQuantifiedObjectValue(boxCorr, mergedType)
-	if err != nil {
+	wb, ok := t.existsWrapBoxFor(tc, join, legs, f)
+	if !ok {
 		return nil
 	}
 
@@ -388,74 +322,29 @@ func (t *cascadesTranslator) translateExistsOverGatheredCluster(
 	// positionally when any field is baked and evaluates every field over the
 	// build context, so a single surviving lazy read would silently NULL (a
 	// mixed-projection can produce exactly that). Correct-or-decline.
-	rv, rvOK := rebaseLegRefsToBox(resultOverride, windows, mergedType, boxQOV)
-	if !rvOK || !wrapRVFullyBaked(rv, boxBinding, t.registeredScalarAliases()) {
+	rv, rvOK := rebaseLegRefsToBox(resultOverride, wb.windows, wb.mergedType, wb.qov)
+	if !rvOK || !wrapRVFullyBaked(rv, wb.binding, t.registeredScalarAliases()) {
 		return nil
 	}
 
-	quantifiers := []expressions.Quantifier{outerQ}
-	sourceAliases := []string{boxBinding}
+	quantifiers := []expressions.Quantifier{wb.outerQ}
+	sourceAliases := []string{wb.binding}
 	var preds []predicates.QueryPredicate
 	// The EXISTS polarity markers (ExistentialValuePredicate / its negation)
 	// reference the existential QOVs only; rebase defensively anyway.
 	for _, mp := range extractExistsPredicates(f.Predicate) {
-		rebased, mpOK := rebaseLegRefsToBoxPred(mp, windows, mergedType, boxQOV)
+		rebased, mpOK := wb.rebasePred(mp)
 		if !mpOK {
 			return nil
 		}
 		preds = append(preds, rebased)
 	}
 	for _, esq := range f.ExistsSubqueries {
-		// The builder RETAINS an outer-only conjunct (`EXISTS(... WHERE p.id=2)`)
-		// INSIDE esq.Plan rather than extracting it to the JoinPredicate. Left
-		// alone, the translated inner free-correlates to a LEG, which the wrap
-		// renames away (only QOV(box) survives above it). BAKE it onto the box's
-		// positional output first — the same leg-window rebase the folded
-		// projection and the JoinPredicate channel use — so the retained conjunct
-		// reads QOV(box) by ordinal (the supported correlation channel), exactly
-		// as the unnest path bakes a buried outer-only conjunct
-		// (rebaseUnnestOuterLegPredicateOrdinal). A leg reference the rebase cannot
-		// resolve (a shape deeper than the top-level filter) still survives and the
-		// post-translation check below declines it — correct-or-decline.
-		if filter, ok := esq.Plan.(*logical.LogicalFilter); ok && filter.Predicate != nil {
-			var rebased bool
-			esq, rebased = rebaseExistsInputPredicates(esq, func(pred predicates.QueryPredicate) (predicates.QueryPredicate, bool) {
-				return rebaseLegRefsToBoxPred(pred, windows, mergedType, boxQOV)
-			})
-			if !rebased {
-				return nil
-			}
-		}
-		if baked, ok := rebaseBuriedExistsPlanLegRefs(esq.Plan, windows, mergedType, boxQOV); ok {
-			esq.Plan = baked
-		} else {
+		q, ok := t.existsWrapQuantifier(tc, esq, wb)
+		if !ok {
 			return nil
 		}
-		if esq.JoinPredicate != nil {
-			rebased, ok := rebaseLegRefsToBoxPred(esq.JoinPredicate, windows, mergedType, boxQOV)
-			if !ok {
-				return nil
-			}
-			esq.JoinPredicate = rebased
-		}
-		subRef := t.existsInputRef(esq)
-		if subRef == nil {
-			return nil
-		}
-		// Correct-or-decline safety net: any leg-correlated QOV that survived the
-		// rebase (a retained reference the top-level bake did not reach) would fail
-		// ordinal resolution over the wrap's positional output, so decline to the
-		// name model rather than ship an unbound reference.
-		for corr := range subRef.GetCorrelatedTo() {
-			_, isLeg := windows[corr]
-			if h := values.Census(); h != nil {
-				h.SeedWindowLookup(values.SeedWindowSiteBoxSurvivorCorrelation, isLeg)
-			}
-			if isLeg {
-				return nil
-			}
-		}
-		quantifiers = append(quantifiers, expressions.NamedExistentialQuantifier(esq.Alias, subRef))
+		quantifiers = append(quantifiers, q)
 		sourceAliases = append(sourceAliases, esq.Alias.Name())
 	}
 
@@ -477,4 +366,175 @@ func (t *cascadesTranslator) translateExistsOverGatheredCluster(
 		return nil
 	}
 	return selectExpr
+}
+
+// existsGatheredClusterLegs gates the wrap: the folded WHERE-EXISTS projection
+// over a gated arity>=3 non-dup INNER cluster, returning the cluster's legs;
+// ok=false declines.
+func (t *cascadesTranslator) existsGatheredClusterLegs(
+	tc translateCtx,
+	join *logical.LogicalJoin,
+	f *logical.LogicalFilter,
+	resultOverride values.Value,
+) ([]clusterLeg, bool) {
+	if join.Kind != logical.JoinInner || len(f.ExistsSubqueries) == 0 || resultOverride == nil {
+		return nil, false
+	}
+	if projectionReferencesExistsSubquery([]values.Value{resultOverride}) {
+		// PROJECTED EXISTS (the boolean in the SELECT list) keeps today's
+		// buildExistentialJoinSelect path byte-identical — its FOD/row-preserving
+		// semantics and the EXISTS-inner-join composition are pinned by their own
+		// tests and are NOT re-verified over the wrap. This handles WHERE-EXISTS
+		// only; a projected-EXISTS extension over the wrap is not implemented.
+		return nil, false
+	}
+	// A CHAINED fold (ORDER BY / LIMIT between the project and the filter) IS
+	// supported: translateProjectOverExistsFilter re-applies the chain ABOVE the
+	// wrap, and every emission it carries is baked onto the wrap's positional
+	// output before it reaches here — the result value (including any hidden
+	// remainingOrderBy columns collectExtraSortColumns appended) is uniformly
+	// rebased + wrapRVFullyBaked-verified below, and each re-applied sort key
+	// pull-up (pullUpSortKeyValue) resolves to an OUTPUT column name that reads the
+	// wrap's positional output, never a renamed-away leg. A key that cannot pull up
+	// to a bakeable output column declines through the RV verification
+	// (correct-or-decline), so tc.existsFoldHasChain no longer gates the wrap.
+	// Multi-esq (>1 EXISTS) is ADMITTED here: the folded-projection gathers the
+	// cluster into ONE ordinal seed, so the wrap `[ForEach(seed), ∃, ∃]` peels via
+	// PartitionSelectRule Case 2 (one live lower) — NOT the ≥2-leg merge arm — and
+	// physicalizes. Declining instead (name-model) routes a ≥3-way-join multi-esq
+	// through the merge arm's anchored re-enumeration, which PANICS; gathering it into
+	// a single seed is the safe path. Pinned by the multi-EXISTS n-way join FDB test.
+	legs := t.gatherInnerClusterLegs(join)
+	if len(legs) <= 2 {
+		return nil, false
+	}
+	ops := make([]logical.LogicalOperator, len(legs))
+	for i, l := range legs {
+		ops[i] = l.op
+	}
+	if mintedBindingLeg(ops...) != "" {
+		return nil, false // dup-alias FROM keeps the loud name-model decline
+	}
+	if !t.gatesAsFreshCluster(tc, join) {
+		return nil, false
+	}
+	return legs, true
+}
+
+// existsWrapBox is the translated box of the existential wrap: its outer
+// quantifier, box binding and positional row, and the seed's leg windows the
+// leg references rebase through.
+type existsWrapBox struct {
+	outerQ     expressions.Quantifier
+	binding    string
+	qov        values.QuantifiedObjectValue
+	windows    map[values.CorrelationIdentifier]values.OrdinalSeedLegWindow
+	mergedType *values.RecordType
+}
+
+// rebasePred rebases a predicate's leg references onto the box's positional
+// output.
+func (b *existsWrapBox) rebasePred(p predicates.QueryPredicate) (predicates.QueryPredicate, bool) {
+	return rebaseLegRefsToBoxPred(p, b.windows, b.mergedType, b.qov)
+}
+
+// existsWrapBoxFor translates the box: join legs + ON preds + the WHERE's
+// non-EXISTS conjuncts as a FRESH ordinal cluster; ok=false declines.
+func (t *cascadesTranslator) existsWrapBoxFor(
+	tc translateCtx,
+	join *logical.LogicalJoin,
+	legs []clusterLeg,
+	f *logical.LogicalFilter,
+) (*existsWrapBox, bool) {
+	// The box: join legs + ON preds + the WHERE's non-EXISTS conjuncts, as a
+	// FRESH ordinal cluster (the P1 shape). The conjuncts ride INSIDE the box so
+	// cross-leg equijoins bake per-leg / single-leg predicates stay lazy — the
+	// SARG-preserving positions.
+	box := t.translateGatheredInnerCluster(tc.withInnerCluster(false), join, legs, splitNonExistsPredicates(f.Predicate))
+	if box == nil {
+		return nil, false
+	}
+	boxSel, isSel := box.(*expressions.SelectExpression)
+	if !isSel {
+		return nil, false
+	}
+	boxRC, isRC := boxSel.GetResultValue().(*values.RecordConstructorValue)
+	if !isRC {
+		return nil, false
+	}
+	windows, mergedType := values.OrdinalSeedLegWindows(boxRC)
+	if windows == nil || mergedType == nil {
+		return nil, false
+	}
+
+	boxBinding := unicode15.ToUpperString(legBinding(join))
+	if boxBinding == "" {
+		return nil, false
+	}
+	boxCorr := values.NamedCorrelationIdentifier(boxBinding)
+	outerQ := expressions.NamedForEachQuantifier(boxCorr, expressions.InitialOf(box))
+	boxQOV, err := values.NewQuantifiedObjectValue(boxCorr, mergedType)
+	if err != nil {
+		return nil, false
+	}
+	return &existsWrapBox{outerQ: outerQ, binding: boxBinding, qov: boxQOV, windows: windows, mergedType: mergedType}, true
+}
+
+// existsWrapQuantifier rebases one EXISTS subquery's leg references onto the
+// box and translates it into its existential quantifier; ok=false declines.
+func (t *cascadesTranslator) existsWrapQuantifier(
+	tc translateCtx,
+	esq logical.ExistsSubquery,
+	wb *existsWrapBox,
+) (expressions.Quantifier, bool) {
+	// The builder RETAINS an outer-only conjunct (`EXISTS(... WHERE p.id=2)`)
+	// INSIDE esq.Plan rather than extracting it to the JoinPredicate. Left
+	// alone, the translated inner free-correlates to a LEG, which the wrap
+	// renames away (only QOV(box) survives above it). BAKE it onto the box's
+	// positional output first — the same leg-window rebase the folded
+	// projection and the JoinPredicate channel use — so the retained conjunct
+	// reads QOV(box) by ordinal (the supported correlation channel), exactly
+	// as the unnest path bakes a buried outer-only conjunct
+	// (rebaseUnnestOuterLegPredicateOrdinal). A leg reference the rebase cannot
+	// resolve (a shape deeper than the top-level filter) still survives and the
+	// post-translation check below declines it — correct-or-decline.
+	if filter, ok := esq.Plan.(*logical.LogicalFilter); ok && filter.Predicate != nil {
+		var rebased bool
+		esq, rebased = rebaseExistsInputPredicates(esq, func(pred predicates.QueryPredicate) (predicates.QueryPredicate, bool) {
+			return wb.rebasePred(pred)
+		})
+		if !rebased {
+			return expressions.Quantifier{}, false
+		}
+	}
+	if baked, ok := rebaseBuriedExistsPlanLegRefs(esq.Plan, wb.windows, wb.mergedType, wb.qov); ok {
+		esq.Plan = baked
+	} else {
+		return expressions.Quantifier{}, false
+	}
+	if esq.JoinPredicate != nil {
+		rebased, ok := wb.rebasePred(esq.JoinPredicate)
+		if !ok {
+			return expressions.Quantifier{}, false
+		}
+		esq.JoinPredicate = rebased
+	}
+	subRef := t.existsInputRef(tc, esq)
+	if subRef == nil {
+		return expressions.Quantifier{}, false
+	}
+	// Correct-or-decline safety net: any leg-correlated QOV that survived the
+	// rebase (a retained reference the top-level bake did not reach) would fail
+	// ordinal resolution over the wrap's positional output, so decline to the
+	// name model rather than ship an unbound reference.
+	for corr := range subRef.GetCorrelatedTo() {
+		_, isLeg := wb.windows[corr]
+		if h := values.Census(); h != nil {
+			h.SeedWindowLookup(values.SeedWindowSiteBoxSurvivorCorrelation, isLeg)
+		}
+		if isLeg {
+			return expressions.Quantifier{}, false
+		}
+	}
+	return expressions.NamedExistentialQuantifier(esq.Alias, subRef), true
 }

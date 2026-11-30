@@ -43,6 +43,7 @@ func andOf(preds []predicates.QueryPredicate) predicates.QueryPredicate {
 //   - the bare outer QuantifiedObjectValue otherwise (WHERE-EXISTS — a separate
 //     projection above handles the SELECT list).
 func (t *cascadesTranslator) buildExistentialSelect(
+	tc translateCtx,
 	f *logical.LogicalFilter,
 	innerRef *expressions.Reference,
 	resultOverride values.Value,
@@ -65,7 +66,7 @@ func (t *cascadesTranslator) buildExistentialSelect(
 		// the join stays a separately-enumerated (SARG-preserving) expression
 		// and the projection + EXISTS correlations rebase onto its positional
 		// output. Fail-open: nil falls through below.
-		if sel := t.translateExistsOverGatheredCluster(join, f, resultOverride); sel != nil {
+		if sel := t.translateExistsOverGatheredCluster(tc, join, f, resultOverride); sel != nil {
 			return sel
 		}
 		if !projectionReferencesExistsSubquery([]values.Value{resultOverride}) {
@@ -76,7 +77,7 @@ func (t *cascadesTranslator) buildExistentialSelect(
 			// for shapes B1 doesn't serve.
 			return nil
 		}
-		return t.buildExistentialJoinSelect(join, f, resultOverride)
+		return t.buildExistentialJoinSelect(tc, join, f, resultOverride)
 	}
 
 	outerAlias := sourceBinding(f.Input)
@@ -87,7 +88,7 @@ func (t *cascadesTranslator) buildExistentialSelect(
 	allPreds = append(allPreds, extractExistsPredicates(f.Predicate)...)
 	var innerCorrNames []string
 	for _, esq := range f.ExistsSubqueries {
-		subRef := t.existsInputRef(esq)
+		subRef := t.existsInputRef(tc, esq)
 		if subRef == nil {
 			return nil
 		}
@@ -205,107 +206,19 @@ func existsLegAllInnerScanFamily(op logical.LogicalOperator) bool {
 // unfolded and the §8 guard rejects them cleanly.
 
 func (t *cascadesTranslator) buildExistentialJoinSelect(
+	tc translateCtx,
 	j *logical.LogicalJoin,
 	f *logical.LogicalFilter,
 	resultValue values.Value,
 ) expressions.RelationalExpression {
-	if j.Kind == logical.JoinFull || j.Kind == logical.JoinRight {
-		// FULL: the existential semi-join cannot carry the FULL drain (never
-		// rewritten, never merged). RIGHT: the fold's JoinType has no
-		// JoinRightOuter — RIGHT needs the operand swap translateJoin does, a
-		// booked follow-on. Both return nil → the §8 guard rejects the unfolded
-		// projected EXISTS cleanly. LEFT DOES fold (the F2-LEFT arm): the box
-		// dissolves to INNER + null-on-empty and the executor builds the positional
-		// seed with the null-supplying leg NULL-filled — Java folds and answers it
-		// (live-verified 4.12.11.0).
+	if existentialJoinFoldDeclined(j, f) {
 		return nil
 	}
-	if j.Kind == logical.JoinLeft && (!isScanFamilyLeg(j.Left) || !isScanFamilyLeg(j.Right)) {
-		// F2-LEFT is SCAN-leg scope only. A buried box
-		// `(a JOIN b) LEFT JOIN c` — any non-scan preserved/null-supplying leg —
-		// does not ordinalize — no ordinal path admits a non-scan leg here — so
-		// folding it would fall through to a
-		// name-model path with a null-extended name-keyed row: correct today
-		// via the row's name-keyed Datum, but that path is slated for removal.
-		// Decline (→ §8 → clean 0AF00) as a reach gap (Java answers it; Go rejects)
-		// rather than mint a new name-model producer. INNER keeps its buried-box
-		// behavior (name-keyed, no null-extension); the asymmetry is deliberate —
-		// the LEFT null-extension is exactly what the ordinal seed must carry.
-		return nil
+	if gathered, handled := t.buildExistentialGatheredSelect(tc, j, f, resultValue); handled {
+		return gathered
 	}
-	if j.Kind == logical.JoinLeft && f != nil && len(splitNonExistsPredicates(f.Predicate)) > 0 {
-		// F2-LEFT is the NO-WHERE shape. A non-EXISTS WHERE predicate over
-		// a LEFT fold would land in the JoinLeftOuter select's predicate list where the
-		// NLJ treats it as an ON condition — null-extending non-matching rows instead
-		// of FILTERING them: `... LEFT JOIN q ON q.qid = p.id WHERE p.v = 10` keeps
-		// p.v = 20 null-extended (wrong rows; Java correctly returns only p.v = 10).
-		// Java places the WHERE ABOVE the outer join; the fold cannot express that in a
-		// single select yet, so decline (→ §8 → clean 0AF00) rather than yield wrong
-		// rows. Booked follow-on: above-join WHERE placement for the LEFT fold. INNER
-		// is unaffected — ON ≡ WHERE for an inner join, so the predicate filters.
-		return nil
-	}
-	// RFC-190 190.1 direct-emit: an INNER cluster of ≥3 legs is dissolved into a
-	// flat NAME-model [ForEach×N, Existential] select (QueryVisitor.java:429-434
-	// port, alias-bound). PartitionSelectRule decomposes it by alias.
-	if j.Kind == logical.JoinInner && f != nil {
-		legs := t.gatherInnerClusterLegs(j)
-		if len(legs) > 2 {
-			ops := make([]logical.LogicalOperator, len(legs))
-			for i, l := range legs {
-				ops[i] = l.op
-			}
-			if mintedBindingLeg(ops...) != "" {
-				return nil
-			}
-			prevEnc := t.inInnerCluster
-			quants := make([]expressions.Quantifier, 0, len(legs)+len(f.ExistsSubqueries))
-			srcAliases := make([]string, 0, len(legs)+len(f.ExistsSubqueries))
-			for _, leg := range legs {
-				t.inInnerCluster = true
-				legRef := t.translateRef(leg.op)
-				t.inInnerCluster = prevEnc
-				if legRef == nil {
-					return nil
-				}
-				quants = append(quants, expressions.NamedForEachQuantifier(
-					values.NamedCorrelationIdentifier(leg.binding), legRef))
-				srcAliases = append(srcAliases, leg.binding)
-			}
-			var preds []predicates.QueryPredicate
-			preds = append(preds, t.gatherInnerClusterOnPredicates(j)...)
-			preds = append(preds, splitNonExistsPredicates(f.Predicate)...)
-			preds = append(preds, extractExistsPredicates(f.Predicate)...)
-			for _, esq := range f.ExistsSubqueries {
-				subRef := t.existsInputRef(esq)
-				if subRef == nil {
-					return nil
-				}
-				quants = append(quants, expressions.NamedExistentialQuantifier(esq.Alias, subRef))
-				srcAliases = append(srcAliases, esq.Alias.Name())
-			}
-			return t.exactSelectWithAliases(resultValue, quants, preds, srcAliases)
-		}
-	}
-	// Same enclosure as translateJoinWithExists — the
-	// existential flatten is a name-model parent; its ForEach legs are enclosed.
-	// AXIS 1: a bare INNER gated-box fold leg is translated
-	// UN-ENCLOSED so its box is born as a mergeable ordinal select; SelectMergeRule
-	// flattens it into the fold, making the fold an N-way [ForEach×N, Existential]
-	// select that PartitionSelectRule decomposes into ordinary binary NLJs while
-	// preserving the live existential. A non-bare-INNER-box leg (scan, OUTER box,
-	// wrapped) stays enclosed.
-	prevEnclosure := t.inInnerCluster
-	t.inInnerCluster = !existsLegBuildsPositional(j.Left)
-	leftRef := t.translateRef(j.Left)
-	if leftRef == nil {
-		t.inInnerCluster = prevEnclosure
-		return nil
-	}
-	t.inInnerCluster = !existsLegBuildsPositional(j.Right)
-	rightRef := t.translateRef(j.Right)
-	t.inInnerCluster = prevEnclosure
-	if rightRef == nil {
+	leftRef, rightRef, ok := t.translateExistentialJoinLegRefs(tc, j)
+	if !ok {
 		return nil
 	}
 	// The fold's quantifiers and source aliases
@@ -348,7 +261,7 @@ func (t *cascadesTranslator) buildExistentialJoinSelect(
 	sourceAliases := []string{leftAlias, rightAlias}
 	{
 		for _, esq := range f.ExistsSubqueries {
-			subRef := t.existsInputRef(esq)
+			subRef := t.existsInputRef(tc, esq)
 			if subRef == nil {
 				return nil
 			}
@@ -373,6 +286,120 @@ func (t *cascadesTranslator) buildExistentialJoinSelect(
 		sourceAliases,
 		foldJoinType,
 	)
+}
+
+// existentialJoinFoldDeclined reports whether the join shape is left unfolded so
+// the §8 guard rejects the projected EXISTS cleanly.
+func existentialJoinFoldDeclined(j *logical.LogicalJoin, f *logical.LogicalFilter) bool {
+	if j.Kind == logical.JoinFull || j.Kind == logical.JoinRight {
+		// FULL: the existential semi-join cannot carry the FULL drain (never
+		// rewritten, never merged). RIGHT: the fold's JoinType has no
+		// JoinRightOuter — RIGHT needs the operand swap translateJoin does, a
+		// booked follow-on. Both return nil → the §8 guard rejects the unfolded
+		// projected EXISTS cleanly. LEFT DOES fold (the F2-LEFT arm): the box
+		// dissolves to INNER + null-on-empty and the executor builds the positional
+		// seed with the null-supplying leg NULL-filled — Java folds and answers it
+		// (live-verified 4.12.11.0).
+		return true
+	}
+	if j.Kind == logical.JoinLeft && (!isScanFamilyLeg(j.Left) || !isScanFamilyLeg(j.Right)) {
+		// F2-LEFT is SCAN-leg scope only. A buried box
+		// `(a JOIN b) LEFT JOIN c` — any non-scan preserved/null-supplying leg —
+		// does not ordinalize — no ordinal path admits a non-scan leg here — so
+		// folding it would fall through to a
+		// name-model path with a null-extended name-keyed row: correct today
+		// via the row's name-keyed Datum, but that path is slated for removal.
+		// Decline (→ §8 → clean 0AF00) as a reach gap (Java answers it; Go rejects)
+		// rather than mint a new name-model producer. INNER keeps its buried-box
+		// behavior (name-keyed, no null-extension); the asymmetry is deliberate —
+		// the LEFT null-extension is exactly what the ordinal seed must carry.
+		return true
+	}
+	if j.Kind == logical.JoinLeft && f != nil && len(splitNonExistsPredicates(f.Predicate)) > 0 {
+		// F2-LEFT is the NO-WHERE shape. A non-EXISTS WHERE predicate over
+		// a LEFT fold would land in the JoinLeftOuter select's predicate list where the
+		// NLJ treats it as an ON condition — null-extending non-matching rows instead
+		// of FILTERING them: `... LEFT JOIN q ON q.qid = p.id WHERE p.v = 10` keeps
+		// p.v = 20 null-extended (wrong rows; Java correctly returns only p.v = 10).
+		// Java places the WHERE ABOVE the outer join; the fold cannot express that in a
+		// single select yet, so decline (→ §8 → clean 0AF00) rather than yield wrong
+		// rows. Booked follow-on: above-join WHERE placement for the LEFT fold. INNER
+		// is unaffected — ON ≡ WHERE for an inner join, so the predicate filters.
+		return true
+	}
+	return false
+}
+
+// buildExistentialGatheredSelect folds an INNER cluster of three or more legs
+// into one flat select; handled is false when the join is not such a cluster.
+func (t *cascadesTranslator) buildExistentialGatheredSelect(
+	tc translateCtx,
+	j *logical.LogicalJoin,
+	f *logical.LogicalFilter,
+	resultValue values.Value,
+) (expressions.RelationalExpression, bool) {
+	// RFC-190 190.1 direct-emit: an INNER cluster of ≥3 legs is dissolved into a
+	// flat NAME-model [ForEach×N, Existential] select (QueryVisitor.java:429-434
+	// port, alias-bound). PartitionSelectRule decomposes it by alias.
+	if j.Kind == logical.JoinInner && f != nil {
+		legs := t.gatherInnerClusterLegs(j)
+		if len(legs) > 2 {
+			ops := make([]logical.LogicalOperator, len(legs))
+			for i, l := range legs {
+				ops[i] = l.op
+			}
+			if mintedBindingLeg(ops...) != "" {
+				return nil, true
+			}
+			quants := make([]expressions.Quantifier, 0, len(legs)+len(f.ExistsSubqueries))
+			srcAliases := make([]string, 0, len(legs)+len(f.ExistsSubqueries))
+			for _, leg := range legs {
+				legRef := t.translateRef(tc.withInnerCluster(true), leg.op)
+				if legRef == nil {
+					return nil, true
+				}
+				quants = append(quants, expressions.NamedForEachQuantifier(
+					values.NamedCorrelationIdentifier(leg.binding), legRef))
+				srcAliases = append(srcAliases, leg.binding)
+			}
+			var preds []predicates.QueryPredicate
+			preds = append(preds, t.gatherInnerClusterOnPredicates(j)...)
+			preds = append(preds, splitNonExistsPredicates(f.Predicate)...)
+			preds = append(preds, extractExistsPredicates(f.Predicate)...)
+			for _, esq := range f.ExistsSubqueries {
+				subRef := t.existsInputRef(tc, esq)
+				if subRef == nil {
+					return nil, true
+				}
+				quants = append(quants, expressions.NamedExistentialQuantifier(esq.Alias, subRef))
+				srcAliases = append(srcAliases, esq.Alias.Name())
+			}
+			return t.exactSelectWithAliases(resultValue, quants, preds, srcAliases), true
+		}
+	}
+	return nil, false
+}
+
+// translateExistentialJoinLegRefs translates the fold's two legs under the
+// enclosure the existential flatten needs, restoring it before returning.
+func (t *cascadesTranslator) translateExistentialJoinLegRefs(tc translateCtx, j *logical.LogicalJoin) (*expressions.Reference, *expressions.Reference, bool) {
+	// Same enclosure as translateJoinWithExists — the
+	// existential flatten is a name-model parent; its ForEach legs are enclosed.
+	// AXIS 1: a bare INNER gated-box fold leg is translated
+	// UN-ENCLOSED so its box is born as a mergeable ordinal select; SelectMergeRule
+	// flattens it into the fold, making the fold an N-way [ForEach×N, Existential]
+	// select that PartitionSelectRule decomposes into ordinary binary NLJs while
+	// preserving the live existential. A non-bare-INNER-box leg (scan, OUTER box,
+	// wrapped) stays enclosed.
+	leftRef := t.translateRef(tc.withInnerCluster(!existsLegBuildsPositional(j.Left)), j.Left)
+	if leftRef == nil {
+		return nil, nil, false
+	}
+	rightRef := t.translateRef(tc.withInnerCluster(!existsLegBuildsPositional(j.Right)), j.Right)
+	if rightRef == nil {
+		return nil, nil, false
+	}
+	return leftRef, rightRef, true
 }
 
 // findExistsFilterUnderUnaryChain descends from a project's input through any

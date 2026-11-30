@@ -275,43 +275,9 @@ func (r *Resolver) walkScalarFunction(s *antlrgen.ScalarFunctionCallContext) (va
 		return nil, &UnsupportedExpressionShapeError{Shape: "ScalarFunctionCall without ScalarFunctionName"}
 	}
 	name := unicode15.ToUpperString(s.ScalarFunctionName().GetText())
-	args := []values.Value{}
-	if fa := s.FunctionArgs(); fa != nil {
-		fac, ok := fa.(*antlrgen.FunctionArgsContext)
-		if !ok {
-			return nil, &UnsupportedExpressionShapeError{Shape: fmt.Sprintf("FunctionArgs ctx %T", fa)}
-		}
-		for _, arg := range fac.AllFunctionArg() {
-			argCtx, ok := arg.(*antlrgen.FunctionArgContext)
-			if !ok {
-				return nil, &UnsupportedExpressionShapeError{Shape: fmt.Sprintf("FunctionArg ctx %T", arg)}
-			}
-			if argCtx.Expression() == nil {
-				return nil, &UnsupportedExpressionShapeError{Shape: "FunctionArg without Expression"}
-			}
-			// A function argument is a value position: a comparison folds.
-			v, err := r.walkExpressionInner(argCtx.Expression(), posOperand)
-			if err != nil {
-				// The function is the better explanation when this walker
-				// cannot shape an argument AND the planner has no catalogue
-				// entry for the call anyway. Java resolves the NAME first and
-				// answers "Unsupported operator IF" without ever typing the
-				// arguments; reporting the argument shape instead loses the
-				// name entirely, because the call then resolves to nothing and
-				// the only thing left downstream is a projection slot with no
-				// value. Reached by `IF(price > 50, …)`, whose first argument
-				// is a bare comparison in scalar position.
-				if unsupportedScalarFunctionRejection(name) != nil {
-					return nil, unsupportedScalarFunctionRejection(name)
-				}
-				return nil, err
-			}
-			// A named scalar call is a function call like any other, so its
-			// arguments flatten too — `UPPER((name))` is UPPER of the string,
-			// not of a one-field record (ExpressionVisitor.java:392/:401 go
-			// through the same resolveFunction default).
-			args = append(args, functions.FlattenRecordWithOneField(v))
-		}
+	args, err := r.walkScalarFunctionArgs(s, name)
+	if err != nil {
+		return nil, err
 	}
 	// Vector distance functions (euclidean_distance, cosine_distance, ...)
 	// build a DistanceValue — the K-NN ORDER BY operand inside an OVER clause.
@@ -341,25 +307,7 @@ func (r *Resolver) walkScalarFunction(s *antlrgen.ScalarFunctionCallContext) (va
 	// evaluated to NULL, and `BITMAP_BUCKET_OFFSET(id, 5)` admitted with the
 	// caller's 5 silently replacing the entry size the index was built with.
 	if name == "BITMAP_BUCKET_OFFSET" || name == "BITMAP_BIT_POSITION" {
-		if len(args) != 1 {
-			return nil, &UnsupportedExpressionShapeError{
-				Shape: fmt.Sprintf("%s requires exactly 1 argument, got %d", name, len(args)),
-			}
-		}
-		// Java appends `new LiteralValue<>(BITMAP_DEFAULT_ENTRY_SIZE)` with an
-		// int constant (SemanticAnalyzer.java:106,1115), so the entry size is
-		// INT-typed. The index key expression stores it as int_value; a LONG
-		// type here made Go store long_value, which Java cannot plan over.
-		args = append(args, &values.ConstantValue{Value: int64(10000), Typ: values.NullableInt})
-		// They are ArithmeticValues in Java (ArithmeticValue.java:375-377),
-		// encapsulated like the arithmetic operators: the lane follows the
-		// argument's type (INT over an INT, LONG over a LONG) and a type with
-		// no lane is refused.
-		op := values.OpBitmapBucketOffset
-		if name == "BITMAP_BIT_POSITION" {
-			op = values.OpBitmapBitPosition
-		}
-		return r.ResolveArithmetic(op, args[0], args[1])
+		return r.walkBitmapBucketFunction(name, args)
 	}
 	switch name {
 	case "COALESCE", "GREATEST", "LEAST":
@@ -398,6 +346,74 @@ func (r *Resolver) walkScalarFunction(s *antlrgen.ScalarFunctionCallContext) (va
 		args = promoteTemporalBranches(args, typ)
 	}
 	return values.NewScalarFunctionValue(name, typ, args...), nil
+}
+
+// walkScalarFunctionArgs walks a scalar call's arguments through the standard
+// dispatch, flattening one-field records.
+func (r *Resolver) walkScalarFunctionArgs(s *antlrgen.ScalarFunctionCallContext, name string) ([]values.Value, error) {
+	args := []values.Value{}
+	if fa := s.FunctionArgs(); fa != nil {
+		fac, ok := fa.(*antlrgen.FunctionArgsContext)
+		if !ok {
+			return nil, &UnsupportedExpressionShapeError{Shape: fmt.Sprintf("FunctionArgs ctx %T", fa)}
+		}
+		for _, arg := range fac.AllFunctionArg() {
+			argCtx, ok := arg.(*antlrgen.FunctionArgContext)
+			if !ok {
+				return nil, &UnsupportedExpressionShapeError{Shape: fmt.Sprintf("FunctionArg ctx %T", arg)}
+			}
+			if argCtx.Expression() == nil {
+				return nil, &UnsupportedExpressionShapeError{Shape: "FunctionArg without Expression"}
+			}
+			// A function argument is a value position: a comparison folds.
+			v, err := r.walkExpressionInner(argCtx.Expression(), posOperand)
+			if err != nil {
+				// The function is the better explanation when this walker
+				// cannot shape an argument AND the planner has no catalogue
+				// entry for the call anyway. Java resolves the NAME first and
+				// answers "Unsupported operator IF" without ever typing the
+				// arguments; reporting the argument shape instead loses the
+				// name entirely, because the call then resolves to nothing and
+				// the only thing left downstream is a projection slot with no
+				// value. Reached by `IF(price > 50, …)`, whose first argument
+				// is a bare comparison in scalar position.
+				if unsupportedScalarFunctionRejection(name) != nil {
+					return nil, unsupportedScalarFunctionRejection(name)
+				}
+				return nil, err
+			}
+			// A named scalar call is a function call like any other, so its
+			// arguments flatten too — `UPPER((name))` is UPPER of the string,
+			// not of a one-field record (ExpressionVisitor.java:392/:401 go
+			// through the same resolveFunction default).
+			args = append(args, functions.FlattenRecordWithOneField(v))
+		}
+	}
+	return args, nil
+}
+
+// walkBitmapBucketFunction resolves the unary bitmap bucketing functions as the
+// binary built-in with the default entry size appended.
+func (r *Resolver) walkBitmapBucketFunction(name string, args []values.Value) (values.Value, error) {
+	if len(args) != 1 {
+		return nil, &UnsupportedExpressionShapeError{
+			Shape: fmt.Sprintf("%s requires exactly 1 argument, got %d", name, len(args)),
+		}
+	}
+	// Java appends `new LiteralValue<>(BITMAP_DEFAULT_ENTRY_SIZE)` with an
+	// int constant (SemanticAnalyzer.java:106,1115), so the entry size is
+	// INT-typed. The index key expression stores it as int_value; a LONG
+	// type here made Go store long_value, which Java cannot plan over.
+	args = append(args, &values.ConstantValue{Value: int64(10000), Typ: values.NullableInt})
+	// They are ArithmeticValues in Java (ArithmeticValue.java:375-377),
+	// encapsulated like the arithmetic operators: the lane follows the
+	// argument's type (INT over an INT, LONG over a LONG) and a type with
+	// no lane is refused.
+	op := values.OpBitmapBucketOffset
+	if name == "BITMAP_BIT_POSITION" {
+		op = values.OpBitmapBitPosition
+	}
+	return r.ResolveArithmetic(op, args[0], args[1])
 }
 
 // promoteVariadicArguments is VariadicFunctionValue.encapsulate's promotion of

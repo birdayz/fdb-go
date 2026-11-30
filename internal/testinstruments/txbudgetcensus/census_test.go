@@ -351,6 +351,10 @@ var corpusDirRoots = []logicalRoot{
 		name:       "embedded",
 		candidates: []string{"pkg/relational/core/embedded", "internal/relational/embedded"},
 	},
+	{
+		name:       "planner",
+		candidates: []string{"internal/relational/planner"},
+	},
 }
 
 // corpusTreeRoot is scanned recursively: every package of the end-to-end SQL
@@ -465,6 +469,7 @@ func TestResolveLogicalRoots(t *testing.T) {
 		for _, rel := range []string{
 			"pkg/relational/sqldriver",
 			"pkg/relational/core/embedded",
+			"internal/relational/planner",
 			"pkg/relational/sqltest/core",
 		} {
 			if err := os.MkdirAll(filepath.Join(root, rel), 0o755); err != nil {
@@ -478,6 +483,7 @@ func TestResolveLogicalRoots(t *testing.T) {
 		want := []string{
 			filepath.Join(root, "pkg/relational/sqldriver"),
 			filepath.Join(root, "pkg/relational/core/embedded"),
+			filepath.Join(root, "internal/relational/planner"),
 			filepath.Join(root, "pkg/relational/sqltest"),
 			filepath.Join(root, "pkg/relational/sqltest/core"),
 		}
@@ -497,6 +503,7 @@ func TestResolveLogicalRoots(t *testing.T) {
 		for _, rel := range []string{
 			"relational",
 			"internal/relational/embedded",
+			"internal/relational/planner",
 			"tests/sql/core",
 		} {
 			if err := os.MkdirAll(filepath.Join(root, rel), 0o755); err != nil {
@@ -510,6 +517,7 @@ func TestResolveLogicalRoots(t *testing.T) {
 		want := []string{
 			filepath.Join(root, "relational"),
 			filepath.Join(root, "internal/relational/embedded"),
+			filepath.Join(root, "internal/relational/planner"),
 			filepath.Join(root, "tests/sql"),
 			filepath.Join(root, "tests/sql/core"),
 		}
@@ -531,6 +539,7 @@ func TestResolveLogicalRoots(t *testing.T) {
 			"relational",
 			"pkg/relational/core/embedded",
 			"internal/relational/embedded",
+			"internal/relational/planner",
 			"pkg/relational/sqltest/core",
 			"tests/sql/core",
 		} {
@@ -547,6 +556,7 @@ func TestResolveLogicalRoots(t *testing.T) {
 			filepath.Join(root, "relational"),
 			filepath.Join(root, "pkg/relational/core/embedded"),
 			filepath.Join(root, "internal/relational/embedded"),
+			filepath.Join(root, "internal/relational/planner"),
 			filepath.Join(root, "pkg/relational/sqltest"),
 			filepath.Join(root, "pkg/relational/sqltest/core"),
 			filepath.Join(root, "tests/sql"),
@@ -585,7 +595,7 @@ func TestResolveLogicalRoots(t *testing.T) {
 
 		// Missing just one logical root (sqltest) must fail loudly rather than skipping.
 		partial := t.TempDir()
-		for _, rel := range []string{"relational", "internal/relational/embedded"} {
+		for _, rel := range []string{"relational", "internal/relational/embedded", "internal/relational/planner"} {
 			if err := os.MkdirAll(filepath.Join(partial, rel), 0o755); err != nil {
 				t.Fatal(err)
 			}

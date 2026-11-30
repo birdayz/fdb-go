@@ -40,8 +40,8 @@ func mustBuildSerializer(b *recordlayer.TransformedRecordSerializerBuilder) *rec
 // RecordLayerDatabase.loadStore builds its StoreConfig from the options of the
 // moment.
 func serializerFromOptions(o *api.Options) (*recordlayer.TransformedRecordSerializer, error) {
-	encrypted := optBool(o, api.OptEncryptWhenSerializing, false)
-	compressed := optBool(o, api.OptCompressWhenSerializing, true)
+	encrypted := api.OptBool(o, api.OptEncryptWhenSerializing, false)
+	compressed := api.OptBool(o, api.OptCompressWhenSerializing, true)
 	keyManager, err := keyManagerFromOptions(o)
 	if err != nil {
 		return nil, err

@@ -49,37 +49,7 @@ func renameFields(expr KeyExpression, sourceDesc, targetDesc protoreflect.Messag
 		return &FieldKeyExpression{fieldName: newName, fanType: e.fanType, nullStandin: e.nullStandin}, nil
 
 	case *NestingKeyExpression:
-		newParent, err := renameFieldByNumber(e.parentField, sourceDesc, targetDesc)
-		if err != nil {
-			return nil, err
-		}
-		// The child applies to the parent field's message type, so re-derive the
-		// source/target descriptors for the recursion (Java getMessageTypeForField).
-		childSource, err := messageTypeForField(sourceDesc, e.parentField)
-		if err != nil {
-			return nil, err
-		}
-		childTarget, err := messageTypeForField(targetDesc, newParent)
-		if err != nil {
-			return nil, err
-		}
-		var newChild KeyExpression
-		if childSource == childTarget {
-			// Same descriptor object on both sides → no renaming reachable below; skip
-			// the recursion (Java's childSource == childTarget short-circuit). Across
-			// two independently-built metadata descriptors this rarely fires, but when
-			// it does it is always safe (identical descriptors carry identical names).
-			newChild = e.child
-		} else {
-			newChild, err = renameFields(e.child, childSource, childTarget)
-			if err != nil {
-				return nil, err
-			}
-		}
-		if newParent == e.parentField && newChild == e.child {
-			return e, nil
-		}
-		return &NestingKeyExpression{parentField: newParent, fanType: e.fanType, child: newChild, parentNullStandin: e.parentNullStandin}, nil
+		return renameNestingField(e, sourceDesc, targetDesc)
 
 	case *CompositeKeyExpression:
 		newChildren, changed, err := renameChildren(e.expressions, sourceDesc, targetDesc)
@@ -101,6 +71,62 @@ func renameFields(expr KeyExpression, sourceDesc, targetDesc protoreflect.Messag
 		}
 		return &ListKeyExpression{children: newChildren}, nil
 
+	case *GroupingKeyExpression, *FunctionKeyExpression, *SplitKeyExpression, *DimensionsKeyExpression, *KeyWithValueExpression:
+		return renameSingleChildKeyExpression(expr, sourceDesc, targetDesc)
+
+	case *RecordTypeKeyExpression:
+		// The record-type key reads no field, so it is rename-invariant.
+		return e, nil
+
+	case *VersionKeyExpression, *LiteralKeyExpression, *EmptyKeyExpression:
+		// Invariant to field renamings (Java treats these as KeyExpressionWithValue /
+		// EmptyKeyExpression that are returned as-is).
+		return expr, nil
+
+	default:
+		// Java's RecordCoreArgumentException (RenameFieldsVisitor.java:149, :214).
+		return nil, &RecordCoreArgumentError{
+			Message: fmt.Sprintf("field renaming not supported for expression (type=%T)", expr),
+		}
+	}
+}
+
+func renameNestingField(e *NestingKeyExpression, sourceDesc, targetDesc protoreflect.MessageDescriptor) (KeyExpression, error) {
+	newParent, err := renameFieldByNumber(e.parentField, sourceDesc, targetDesc)
+	if err != nil {
+		return nil, err
+	}
+	// The child applies to the parent field's message type, so re-derive the
+	// source/target descriptors for the recursion (Java getMessageTypeForField).
+	childSource, err := messageTypeForField(sourceDesc, e.parentField)
+	if err != nil {
+		return nil, err
+	}
+	childTarget, err := messageTypeForField(targetDesc, newParent)
+	if err != nil {
+		return nil, err
+	}
+	var newChild KeyExpression
+	if childSource == childTarget {
+		// Same descriptor object on both sides → no renaming reachable below; skip
+		// the recursion (Java's childSource == childTarget short-circuit). Across
+		// two independently-built metadata descriptors this rarely fires, but when
+		// it does it is always safe (identical descriptors carry identical names).
+		newChild = e.child
+	} else {
+		newChild, err = renameFields(e.child, childSource, childTarget)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if newParent == e.parentField && newChild == e.child {
+		return e, nil
+	}
+	return &NestingKeyExpression{parentField: newParent, fanType: e.fanType, child: newChild, parentNullStandin: e.parentNullStandin}, nil
+}
+
+func renameSingleChildKeyExpression(expr KeyExpression, sourceDesc, targetDesc protoreflect.MessageDescriptor) (KeyExpression, error) {
+	switch e := expr.(type) {
 	case *GroupingKeyExpression:
 		newWhole, err := renameFields(e.wholeKey, sourceDesc, targetDesc)
 		if err != nil {
@@ -150,22 +176,8 @@ func renameFields(expr KeyExpression, sourceDesc, targetDesc protoreflect.Messag
 			return e, nil
 		}
 		return &KeyWithValueExpression{innerKey: newInner, splitPoint: e.splitPoint}, nil
-
-	case *RecordTypeKeyExpression:
-		// The record-type key reads no field, so it is rename-invariant.
-		return e, nil
-
-	case *VersionKeyExpression, *LiteralKeyExpression, *EmptyKeyExpression:
-		// Invariant to field renamings (Java treats these as KeyExpressionWithValue /
-		// EmptyKeyExpression that are returned as-is).
-		return expr, nil
-
-	default:
-		// Java's RecordCoreArgumentException (RenameFieldsVisitor.java:149, :214).
-		return nil, &RecordCoreArgumentError{
-			Message: fmt.Sprintf("field renaming not supported for expression (type=%T)", expr),
-		}
 	}
+	return expr, nil
 }
 
 // renameChildren rewrites a slice of child expressions, returning the new slice and

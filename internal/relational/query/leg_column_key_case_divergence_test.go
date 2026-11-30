@@ -104,7 +104,7 @@ func TestLegColumnKeysDisagreeWithTheExactRowByCase(t *testing.T) {
 	// disagreement below is about the FOLD and not about the qualifier.
 	join := logical.NewJoin(leg("L", "KeepCase"), leg("R", "PLAIN"), logical.JoinInner, "")
 
-	got := (&cascadesTranslator{}).legColumns(join)
+	got := (&cascadesTranslator{}).legColumns(translateCtx{}, join)
 	if len(got) != 2 {
 		t.Fatalf("legColumns returned %d fields, want 2: %+v", len(got), got)
 	}

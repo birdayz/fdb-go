@@ -94,6 +94,18 @@ func TestAllowlistsInSyncWithRepo(t *testing.T) {
 		t.Errorf("l6Allow has %d entries; L6->L7 must remain empty (0 prod violations)", len(l6Allow))
 	}
 
+	if len(r9Allow) != 0 {
+		t.Errorf("r9Allow has %d entries; the relational planner must not import the embedded engine", len(r9Allow))
+	}
+
+	if len(r8Allow) != 0 {
+		t.Errorf("r8Allow has %d entries; the statement executor must not import the embedded engine", len(r8Allow))
+	}
+
+	if len(r7Allow) != 0 {
+		t.Errorf("r7Allow has %d entries; the DDL compiler must not import the embedded engine", len(r7Allow))
+	}
+
 	type allowSpec struct {
 		name      string
 		allow     map[string]map[string]bool
@@ -150,6 +162,27 @@ func TestAllowlistsInSyncWithRepo(t *testing.T) {
 			appliesFn: func(pkgPath, relPath, imp string) bool {
 				inL3 := withinAny(pkgPath, recordLayerRoots) && !withinAny(pkgPath, r2AllowedLeaves) && !withinAny(pkgPath, plannerRoots) && !withinAny(pkgPath, executorRoots)
 				return inL3 && !strings.HasSuffix(relPath, "_test.go") && (withinAny(imp, plannerRoots) || withinAny(imp, executorRoots))
+			},
+		},
+		{
+			name:  "r9Allow",
+			allow: r9Allow,
+			appliesFn: func(pkgPath, _ string, imp string) bool {
+				return withinAny(pkgPath, relationalPlannerRoots) && (withinAny(imp, embeddedEngineRoots) || withinAny(imp, sqlDriverRoots))
+			},
+		},
+		{
+			name:  "r8Allow",
+			allow: r8Allow,
+			appliesFn: func(pkgPath, _ string, imp string) bool {
+				return withinAny(pkgPath, statementExecutorRoots) && (withinAny(imp, embeddedEngineRoots) || withinAny(imp, sqlDriverRoots))
+			},
+		},
+		{
+			name:  "r7Allow",
+			allow: r7Allow,
+			appliesFn: func(pkgPath, _ string, imp string) bool {
+				return withinAny(pkgPath, ddlCompilerRoots) && (withinAny(imp, embeddedEngineRoots) || withinAny(imp, sqlDriverRoots))
 			},
 		},
 		{

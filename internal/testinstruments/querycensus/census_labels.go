@@ -94,7 +94,7 @@ func (s QualifierRecoverySiteLabel) String() string {
 	// its source identity directly; every class at this site is a revival.
 	case values.QualRecSiteProjScopeClassify:
 		return "projScopeClassify"
-	// QualRecSiteProjQualVsScan is embedded's projected-column qualifier check
+	// QualRecSiteProjQualVsScan is the relational planner's projected-column qualifier check
 	// (cascades_generator.go): a manufactured qualifier matched against the
 	// scan's name/alias, raising ErrCodeUndefinedColumn on a mismatch. This one
 	// decides an ERROR, which is the sharpest consequence in the family.
@@ -269,16 +269,27 @@ func (c SeedWindowReadClassLabel) String() string {
 type LegIdentitySiteLabel values.LegIdentitySite
 
 func (s LegIdentitySiteLabel) String() string {
-	switch values.LegIdentitySite(s) {
+	site := values.LegIdentitySite(s)
+	if label, ok := legIdentityRuntimeAndDriftSiteLabel(site); ok {
+		return label
+	}
+	if label, ok := legIdentityWindowAndPlanSiteLabel(site); ok {
+		return label
+	}
+	return "unknown leg identity site"
+}
+
+func legIdentityRuntimeAndDriftSiteLabel(site values.LegIdentitySite) (string, bool) {
+	switch site {
 	// LegSiteRowLegsBinder is the RUNTIME leg binder
 	// (executor.rowLegsBinder.GetCorrelationBinding): it resolves a correlation
 	// to its window within a merged row's own Type.Legs. Compares EXACTLY today.
 	case values.LegSiteRowLegsBinder:
-		return "rowLegsBinder.GetCorrelationBinding (runtime leg binder)"
+		return "rowLegsBinder.GetCorrelationBinding (runtime leg binder)", true
 	// LegSiteBuriedLegWindow is executor.buriedLegWindow: the sub-window of a
 	// buried leg inside a clustered box span. Compares EXACTLY today.
 	case values.LegSiteBuriedLegWindow:
-		return "buriedLegWindow (buried sub-window in a box span)"
+		return "buriedLegWindow (buried sub-window in a box span)", true
 	// LegSiteTextVsIdentity is not a comparison site but the DIVERGENCE census
 	// between a leg's two spellings: its recorded pair is (RecordTypeLeg.Name, the
 	// same leg's Alias.Name()), sampled at every reader that walks a leg.
@@ -297,7 +308,7 @@ func (s LegIdentitySiteLabel) String() string {
 	// the operation whose result this compares against the identity the producer
 	// actually chose.
 	case values.LegSiteTextVsIdentity:
-		return "leg text vs leg identity (Name vs Alias)"
+		return "leg text vs leg identity (Name vs Alias)", true
 	// LegSiteLeftOuterExistential is cascades.hoistLegRefsOntoMergedRow's drift
 	// check: a leg absent from the derived windows but present in the merged
 	// type's Legs is a LOUD failure. It compares through SameLeg (EXACT), and the
@@ -311,7 +322,14 @@ func (s LegIdentitySiteLabel) String() string {
 	// times for the same query depending on exploration order. Only the RATIOS
 	// (foldOnly == 0) carry meaning across runs.
 	case values.LegSiteLeftOuterExistential:
-		return "hoistLegRefsOntoMergedRow (drift check)"
+		return "hoistLegRefsOntoMergedRow (drift check)", true
+	default:
+		return "", false
+	}
+}
+
+func legIdentityWindowAndPlanSiteLabel(site values.LegIdentitySite) (string, bool) {
+	switch site {
 	// LegSiteFinalizeSeedWindows is values.finalizeSeedWindows' buried-sub-window
 	// derivation: "is this buried leg the box run's rightmost leaf?", decided
 	// through SameLeg on the leaf's identity against the box window's.
@@ -335,7 +353,7 @@ func (s LegIdentitySiteLabel) String() string {
 	// The map KEYS remain upper-FOLDED text — readers still arrive holding a string
 	// — so this one site holds both namespaces at once, deliberately.
 	case values.LegSiteFinalizeSeedWindows:
-		return "finalizeSeedWindows (buried sub-window derivation)"
+		return "finalizeSeedWindows (buried sub-window derivation)", true
 	// LegSiteSelectOutputLegs is the translator's expressionOutputLegs, recorded at
 	// the PRODUCER rather than at a reader.
 	//
@@ -345,7 +363,7 @@ func (s LegIdentitySiteLabel) String() string {
 	// Recording it here rather than trusting a reader to walk these legs is what
 	// keeps the text-vs-identity zero from resting on an unmeasured producer.
 	case values.LegSiteSelectOutputLegs:
-		return "expressionOutputLegs (producer: quantifier vs sourceAliases)"
+		return "expressionOutputLegs (producer: quantifier vs sourceAliases)", true
 	// LegSiteNLJPlanAlias is the materialized nested-loop join's own leg
 	// identifiers, recorded at the PLANNER where the plan is constructed.
 	//
@@ -374,7 +392,7 @@ func (s LegIdentitySiteLabel) String() string {
 	// forge a minted q$N leg. A wholly different name is a stale source alias, which
 	// threading the quantifier is the fix for.
 	case values.LegSiteNLJPlanAlias:
-		return "NLJ plan leg identity (planner: sourceAlias text vs quantifier)"
+		return "NLJ plan leg identity (planner: sourceAlias text vs quantifier)", true
 	// LegSiteOrdinalSlotInLegWindow is the translator's ordinalSlotInLegWindow: it
 	// resolves a qualified column to its slot WITHIN the named leg's window, and its
 	// decline is what keeps a qualified `B.ID` from flat-first-matching A's
@@ -390,9 +408,9 @@ func (s LegIdentitySiteLabel) String() string {
 	// comparisons; the only such pairs anywhere are the deliberate negative controls
 	// in the translator package's own fixture, where the decline is the assertion.
 	case values.LegSiteOrdinalSlotInLegWindow:
-		return "ordinalSlotInLegWindow (qualified slot within a leg window)"
+		return "ordinalSlotInLegWindow (qualified slot within a leg window)", true
 	default:
-		return "unknown leg identity site"
+		return "", false
 	}
 }
 

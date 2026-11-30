@@ -23,51 +23,20 @@ import (
 // quantifier so a second row is SQLSTATE 21000. Consumers decide how to use and
 // subsequently hide the scalar slot; neither is allowed to rebuild this join.
 func (t *cascadesTranslator) translateSingleSourceCorrelatedScalarJoin(
+	tc translateCtx,
 	outerPlan logical.LogicalOperator,
 	csq logical.CorrelatedScalarSubquery,
 ) (*expressions.SelectExpression, *values.RecordType, *values.RecordType) {
-	outerRef := t.translateRef(outerPlan)
+	outerRef := t.translateRef(tc, outerPlan)
 	if outerRef == nil {
 		return nil, nil, nil
 	}
 	outerAlias := sourceBinding(outerPlan)
 	outerQ := t.namedQuantifier(outerAlias, outerRef)
 
-	// Peel LogicalLimit off the inner plan and re-attach it explicitly here, so
-	// the limit caps each per-outer-row evaluation of the correlated scalar
-	// subquery. (translateOp now translates a LogicalLimit to a
-	// LogicalLimitExpression at the inner's own position — RFC-128; for the
-	// correlated case we instead bind it to the quantifier the join drives, so
-	// we peel it before translating the inner.)
-	innerPlan := csq.InnerPlan
-	var innerLimit *logical.LogicalLimit
-	if lim, ok := innerPlan.(*logical.LogicalLimit); ok {
-		innerLimit = lim
-		innerPlan = lim.Input
-	}
-
-	// The INNER roots a FRESH cluster: a correlated-scalar subquery is NEVER merged
-	// into its parent select (like the EXISTS inner — SelectMergeRule only targets
-	// ForEach quantifiers), so it gates on its OWN arity, not the outer's enclosure.
-	// translateSubqueryRef is the same primitive the existential inner uses; routing
-	// the scalar inner through it makes the two never-merged-subquery classes
-	// consistent and removes the defer's outer/inner enclosure conflation.
-	innerRef := t.translateSubqueryRef(innerPlan)
+	innerRef := t.translateCorrelatedScalarInner(tc, csq)
 	if innerRef == nil {
 		return nil, nil, nil
-	}
-
-	// Wrap with LogicalLimitExpression if the inner plan had a LIMIT.
-	if innerLimit != nil {
-		innerAlias := sourceAlias(innerPlan)
-		limitQ := t.namedQuantifier(innerAlias, innerRef)
-		limitExpr, err := newLimitExprFromLogical(innerLimit, limitQ)
-		if err != nil {
-			t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
-				"correlated scalar LIMIT has no exact flowed row: %v", err))
-			return nil, nil, nil
-		}
-		innerRef = expressions.InitialOf(limitExpr)
 	}
 
 	// The scalar join seed appends the full inner query's one exact output
@@ -79,78 +48,12 @@ func (t *cascadesTranslator) translateSingleSourceCorrelatedScalarJoin(
 	// is an unsupported boundary, never an opaque or name-keyed fallback.
 
 	scalarCol := csq.ScalarCol
-	outerCols := t.legColumns(outerPlan)
+	outerCols := t.legColumns(tc, outerPlan)
 	if outerCols == nil || outerAlias == "" || scalarCol == "" || csq.InnerAlias == "" {
 		return nil, nil, nil
 	}
-	// Ordinalize the 2-leg seed when the OUTER is a SINGLE SOURCE
-	// (clusterArity==1); the clustered-outer dispatch above already ordinalized
-	// the gated multi-table outers. The name-model anchored fallback
-	// has been retired, so this ordinal seed is the sole surviving
-	// correlated-scalar seed; a decline (nil) loud-declines below.
-	//
-	// The former innerScalarIsRowColumn guard (shape 3) is GONE: a COMPUTED scalar
-	// is MATERIALIZED by the full query's projection, so the scalar is present
-	// in the inner row (plain
-	// column, aggregate output, or projected computation) — the guard's "is the
-	// scalar in the inner row" question is unconditionally yes. The single inner
-	// leg reads ofOrdinal(inner, 0) regardless of whether the scalar is a stored
-	// column or a computed expression.
-	//
-	// The former innerContainsJoin gate (shape 2) is GONE too: the ordinal
-	// seed's inner leg is keyed by a FRESH unique correlation id, not the SQL
-	// alias, so a JOIN-inner's own typed QOV(InnerAlias, N-field) can no longer
-	// collide with the seed's 1-field inner leg at widenLegTypesFromPlan
-	// (see scalarSubqueryOrdinalSeed).
-	var resultValue values.Value
-	var innerLegCorr values.CorrelationIdentifier
-	if t.clusterArity(outerPlan) == 1 {
-		innerValue := innerRef.Get().GetResultValue()
-		if innerValue == nil {
-			return nil, nil, nil
-		}
-		innerRow, ok := innerValue.Type().(*values.RecordType)
-		if !ok || len(innerRow.Fields) != 1 {
-			t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedQuery,
-				"correlated scalar inner has no one-column flowed row"))
-			return nil, nil, nil
-		}
-		ordinalInnerCorr := values.UniqueCorrelationIdentifier()
-		resultValue = t.scalarSubqueryOrdinalSeed(outerAlias, outerPlan, innerRow.Fields, ordinalInnerCorr, scalarCol)
-		if resultValue != nil {
-			innerLegCorr = ordinalInnerCorr
-		}
-	}
-	if resultValue == nil {
-		// The name-model NewScalarSubqueryAnchoredRecord
-		// fallback is retired — a full-corpus census reached it from no SQL
-		// query. A correlated scalar whose outer did not ordinalize declines
-		// LOUDLY (correct-or-loud, never a silent name-model result). Probe the
-		// gate ONCE for the diagnosis:
-		//   - a GATED outer reaching here is a dispatch gap — its rows are
-		//     POSITIONAL, so an anchored (alias-keyed) read would silent-NULL;
-		//   - an UNGATED outer never had a correct anchored home either (the
-		//     retired fallback resolved only single-source outers; every merged
-		//     multi-source row it would have silent-NULLed). The gate's own
-		//     Reason names the real ungated cause (dup-poisoned `FROM x,x`,
-		//     lateral unnest, existential-ON, …) — none reachable from SQL today,
-		//     but a loud decline with the accurate reason beats a hand-guessed one.
-		if cj := peelToClusterJoin(outerPlan); cj != nil {
-			prevEnclosure := t.inInnerCluster
-			t.inInnerCluster = false
-			d := t.ordinalWedgeGateDecide(cj)
-			t.inInnerCluster = prevEnclosure
-			if d.Gated {
-				t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
-					"correlated scalar subquery: the gated outer cluster's ordinal dispatch declined (positional rows cannot take an anchored fallback)"))
-			} else {
-				t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
-					"correlated scalar subquery: the outer did not ordinalize (%s) — unclassifiable for the ordinal seed", d.Reason))
-			}
-		} else {
-			t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
-				"correlated scalar subquery: the single-source outer is not derivable for the ordinal seed"))
-		}
+	resultValue, innerLegCorr, ok := t.correlatedScalarOrdinalSeed(tc, outerPlan, outerAlias, scalarCol, innerRef)
+	if !ok {
 		return nil, nil, nil
 	}
 
@@ -181,28 +84,165 @@ func (t *cascadesTranslator) translateSingleSourceCorrelatedScalarJoin(
 			"correlated scalar join has no exact result row: %v", err))
 		return nil, nil, nil
 	}
-	rc, ok := resultValue.(*values.RecordConstructorValue)
+	mergedType, outerType, ok := t.correlatedScalarSeedTypes(tc, outerPlan, resultValue)
 	if !ok {
-		t.setTranslateErr(api.NewError(api.ErrCodeInternalError,
-			"correlated scalar ordinal seed did not produce a record constructor"))
-		return nil, nil, nil
-	}
-	mergedType, ok := rc.Type().(*values.RecordType)
-	if !ok {
-		t.setTranslateErr(api.NewError(api.ErrCodeInternalError,
-			"correlated scalar ordinal seed did not produce a record type"))
-		return nil, nil, nil
-	}
-	outerType := t.ordinalLegType(outerPlan)
-	if outerType == nil || len(mergedType.Fields) != len(outerType.Fields)+1 {
-		t.setTranslateErr(api.NewError(api.ErrCodeInternalError,
-			"correlated scalar ordinal seed output schema does not equal outer schema plus one scalar"))
 		return nil, nil, nil
 	}
 	return joinSelect, mergedType, outerType
 }
 
-func (t *cascadesTranslator) translateProjectWithCorrelatedScalar(p *logical.LogicalProject) expressions.RelationalExpression {
+// translateCorrelatedScalarInner translates the scalar subquery's inner plan,
+// re-attaching a peeled LIMIT; nil is a decline.
+func (t *cascadesTranslator) translateCorrelatedScalarInner(tc translateCtx, csq logical.CorrelatedScalarSubquery) *expressions.Reference {
+	// Peel LogicalLimit off the inner plan and re-attach it explicitly here, so
+	// the limit caps each per-outer-row evaluation of the correlated scalar
+	// subquery. (translateOp now translates a LogicalLimit to a
+	// LogicalLimitExpression at the inner's own position — RFC-128; for the
+	// correlated case we instead bind it to the quantifier the join drives, so
+	// we peel it before translating the inner.)
+	innerPlan := csq.InnerPlan
+	var innerLimit *logical.LogicalLimit
+	if lim, ok := innerPlan.(*logical.LogicalLimit); ok {
+		innerLimit = lim
+		innerPlan = lim.Input
+	}
+
+	// The INNER roots a FRESH cluster: a correlated-scalar subquery is NEVER merged
+	// into its parent select (like the EXISTS inner — SelectMergeRule only targets
+	// ForEach quantifiers), so it gates on its OWN arity, not the outer's enclosure.
+	// translateSubqueryRef is the same primitive the existential inner uses; routing
+	// the scalar inner through it makes the two never-merged-subquery classes
+	// consistent and removes the defer's outer/inner enclosure conflation.
+	innerRef := t.translateSubqueryRef(tc, innerPlan)
+	if innerRef == nil {
+		return nil
+	}
+
+	// Wrap with LogicalLimitExpression if the inner plan had a LIMIT.
+	if innerLimit != nil {
+		innerAlias := sourceAlias(innerPlan)
+		limitQ := t.namedQuantifier(innerAlias, innerRef)
+		limitExpr, err := newLimitExprFromLogical(innerLimit, limitQ)
+		if err != nil {
+			t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
+				"correlated scalar LIMIT has no exact flowed row: %v", err))
+			return nil
+		}
+		innerRef = expressions.InitialOf(limitExpr)
+	}
+	return innerRef
+}
+
+// correlatedScalarOrdinalSeed builds the ordinal seed result value and the
+// inner leg's fresh correlation; ok is false when the outer did not ordinalize
+// (a typed decline was recorded) or the inner row is not exact.
+func (t *cascadesTranslator) correlatedScalarOrdinalSeed(
+	tc translateCtx,
+	outerPlan logical.LogicalOperator,
+	outerAlias, scalarCol string,
+	innerRef *expressions.Reference,
+) (values.Value, values.CorrelationIdentifier, bool) {
+	// Ordinalize the 2-leg seed when the OUTER is a SINGLE SOURCE
+	// (clusterArity==1); the clustered-outer dispatch above already ordinalized
+	// the gated multi-table outers. The name-model anchored fallback
+	// has been retired, so this ordinal seed is the sole surviving
+	// correlated-scalar seed; a decline (nil) loud-declines below.
+	//
+	// The former innerScalarIsRowColumn guard (shape 3) is GONE: a COMPUTED scalar
+	// is MATERIALIZED by the full query's projection, so the scalar is present
+	// in the inner row (plain
+	// column, aggregate output, or projected computation) — the guard's "is the
+	// scalar in the inner row" question is unconditionally yes. The single inner
+	// leg reads ofOrdinal(inner, 0) regardless of whether the scalar is a stored
+	// column or a computed expression.
+	//
+	// The former innerContainsJoin gate (shape 2) is GONE too: the ordinal
+	// seed's inner leg is keyed by a FRESH unique correlation id, not the SQL
+	// alias, so a JOIN-inner's own typed QOV(InnerAlias, N-field) can no longer
+	// collide with the seed's 1-field inner leg at widenLegTypesFromPlan
+	// (see scalarSubqueryOrdinalSeed).
+	var resultValue values.Value
+	var innerLegCorr values.CorrelationIdentifier
+	if t.clusterArity(tc, outerPlan) == 1 {
+		innerValue := innerRef.Get().GetResultValue()
+		if innerValue == nil {
+			return nil, values.CorrelationIdentifier{}, false
+		}
+		innerRow, ok := innerValue.Type().(*values.RecordType)
+		if !ok || len(innerRow.Fields) != 1 {
+			t.setTranslateErr(api.NewError(api.ErrCodeUnsupportedQuery,
+				"correlated scalar inner has no one-column flowed row"))
+			return nil, values.CorrelationIdentifier{}, false
+		}
+		ordinalInnerCorr := values.UniqueCorrelationIdentifier()
+		resultValue = t.scalarSubqueryOrdinalSeed(tc, outerAlias, outerPlan, innerRow.Fields, ordinalInnerCorr, scalarCol)
+		if resultValue != nil {
+			innerLegCorr = ordinalInnerCorr
+		}
+	}
+	if resultValue == nil {
+		t.declineCorrelatedScalarSeed(tc, outerPlan)
+		return nil, values.CorrelationIdentifier{}, false
+	}
+	return resultValue, innerLegCorr, true
+}
+
+// declineCorrelatedScalarSeed records the loud decline for an outer that did not
+// ordinalize, naming the gate's own reason.
+func (t *cascadesTranslator) declineCorrelatedScalarSeed(tc translateCtx, outerPlan logical.LogicalOperator) {
+	// The name-model NewScalarSubqueryAnchoredRecord
+	// fallback is retired — a full-corpus census reached it from no SQL
+	// query. A correlated scalar whose outer did not ordinalize declines
+	// LOUDLY (correct-or-loud, never a silent name-model result). Probe the
+	// gate ONCE for the diagnosis:
+	//   - a GATED outer reaching here is a dispatch gap — its rows are
+	//     POSITIONAL, so an anchored (alias-keyed) read would silent-NULL;
+	//   - an UNGATED outer never had a correct anchored home either (the
+	//     retired fallback resolved only single-source outers; every merged
+	//     multi-source row it would have silent-NULLed). The gate's own
+	//     Reason names the real ungated cause (dup-poisoned `FROM x,x`,
+	//     lateral unnest, existential-ON, …) — none reachable from SQL today,
+	//     but a loud decline with the accurate reason beats a hand-guessed one.
+	if cj := peelToClusterJoin(outerPlan); cj != nil {
+		d := t.ordinalWedgeGateDecide(tc.withInnerCluster(false), cj)
+		if d.Gated {
+			t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
+				"correlated scalar subquery: the gated outer cluster's ordinal dispatch declined (positional rows cannot take an anchored fallback)"))
+		} else {
+			t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
+				"correlated scalar subquery: the outer did not ordinalize (%s) — unclassifiable for the ordinal seed", d.Reason))
+		}
+	} else {
+		t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
+			"correlated scalar subquery: the single-source outer is not derivable for the ordinal seed"))
+	}
+}
+
+// correlatedScalarSeedTypes validates the seed's record type against the outer
+// schema plus one scalar slot.
+func (t *cascadesTranslator) correlatedScalarSeedTypes(tc translateCtx, outerPlan logical.LogicalOperator, resultValue values.Value) (*values.RecordType, *values.RecordType, bool) {
+	rc, ok := resultValue.(*values.RecordConstructorValue)
+	if !ok {
+		t.setTranslateErr(api.NewError(api.ErrCodeInternalError,
+			"correlated scalar ordinal seed did not produce a record constructor"))
+		return nil, nil, false
+	}
+	mergedType, ok := rc.Type().(*values.RecordType)
+	if !ok {
+		t.setTranslateErr(api.NewError(api.ErrCodeInternalError,
+			"correlated scalar ordinal seed did not produce a record type"))
+		return nil, nil, false
+	}
+	outerType := t.ordinalLegType(tc, outerPlan)
+	if outerType == nil || len(mergedType.Fields) != len(outerType.Fields)+1 {
+		t.setTranslateErr(api.NewError(api.ErrCodeInternalError,
+			"correlated scalar ordinal seed output schema does not equal outer schema plus one scalar"))
+		return nil, nil, false
+	}
+	return mergedType, outerType, true
+}
+
+func (t *cascadesTranslator) translateProjectWithCorrelatedScalar(tc translateCtx, p *logical.LogicalProject) expressions.RelationalExpression {
 	csq := p.CorrelatedScalarSubqueries[0]
 
 	// A MULTI-TABLE outer cluster dispatches to the
@@ -210,11 +250,11 @@ func (t *cascadesTranslator) translateProjectWithCorrelatedScalar(p *logical.Log
 	// policy: a known non-rightmost correlation that did not ordinalize would
 	// silently NULL (JOIN..ON / LEFT outers) or mis-plan (comma clusters) under
 	// an anchored fallback — refuse to translate instead.
-	if sel, decline := t.translateClusteredOuterScalar(p, csq); sel != nil || decline {
+	if sel, decline := t.translateClusteredOuterScalar(tc, p, csq); sel != nil || decline {
 		return sel
 	}
 
-	joinSelect, mergedType, outerType := t.translateSingleSourceCorrelatedScalarJoin(p.Input, csq)
+	joinSelect, mergedType, outerType := t.translateSingleSourceCorrelatedScalarJoin(tc, p.Input, csq)
 	if joinSelect == nil {
 		return nil
 	}

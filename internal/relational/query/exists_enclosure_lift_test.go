@@ -44,7 +44,7 @@ func TestExistsEnclosureLift(t *testing.T) {
 		// gate at arity 2 so the ordinal existential rebase fires.
 		box := logical.NewJoin(scan("Order", "o"), scan("Customer", "c"), logical.JoinLeft, "")
 		tr := newGateTranslator(t)
-		if ref := tr.translateRef(existsFilterOver(box, "q$e")); ref == nil {
+		if ref := tr.translateRef(translateCtx{}, existsFilterOver(box, "q$e")); ref == nil {
 			t.Fatalf("translation failed: %v", tr.translateErr)
 		}
 		d, ok := tr.wedgeGate[box]
@@ -59,7 +59,7 @@ func TestExistsEnclosureLift(t *testing.T) {
 		// LEFT with swapped operands at execution); the lift covers both.
 		box := logical.NewJoin(scan("Order", "o"), scan("Customer", "c"), logical.JoinRight, "")
 		tr := newGateTranslator(t)
-		if ref := tr.translateRef(existsFilterOver(box, "q$e")); ref == nil {
+		if ref := tr.translateRef(translateCtx{}, existsFilterOver(box, "q$e")); ref == nil {
 			t.Fatalf("translation failed: %v", tr.translateErr)
 		}
 		d, ok := tr.wedgeGate[box]
@@ -77,7 +77,7 @@ func TestExistsEnclosureLift(t *testing.T) {
 		// fallback the excluded shape declines LOUDLY instead of translating.
 		box := logical.NewJoin(scan("Order", "o"), scan("Customer", "c"), logical.JoinFull, "")
 		tr := newGateTranslator(t)
-		if ref := tr.translateRef(existsFilterOver(box, "q$e")); ref != nil {
+		if ref := tr.translateRef(translateCtx{}, existsFilterOver(box, "q$e")); ref != nil {
 			t.Fatalf("FULL box under EXISTS translated (%T) — must decline loudly (lift excludes FULL; no name-model fallback)", ref.Members()[0])
 		}
 		if tr.translateErr == nil {
@@ -94,7 +94,7 @@ func TestExistsEnclosureLift(t *testing.T) {
 		cluster := logical.NewJoin(scan("Order", "o"), scan("Customer", "c"), logical.JoinInner, "")
 		box := logical.NewJoin(cluster, scan("TypedRecord", "t"), logical.JoinLeft, "")
 		tr := newGateTranslator(t)
-		if ref := tr.translateRef(existsFilterOver(box, "q$e")); ref == nil {
+		if ref := tr.translateRef(translateCtx{}, existsFilterOver(box, "q$e")); ref == nil {
 			t.Fatalf("translation failed: %v", tr.translateErr)
 		}
 		if d, ok := tr.wedgeGate[box]; !ok || !d.Gated {
@@ -112,8 +112,8 @@ func TestExistsEnclosureLift(t *testing.T) {
 		// non-lifted enclosed shape declines LOUDLY.
 		box := logical.NewJoin(scan("Order", "o"), scan("Customer", "c"), logical.JoinLeft, "")
 		tr := newGateTranslator(t)
-		tr.inInnerCluster = true // the enclosing context
-		if ref := tr.translateRef(existsFilterOver(box, "q$e")); ref != nil {
+		tctx := translateCtx{inInnerCluster: true} // the enclosing context
+		if ref := tr.translateRef(tctx, existsFilterOver(box, "q$e")); ref != nil {
 			t.Fatalf("already-enclosed EXISTS box translated (%T) — must decline loudly (the lift must not clear the enclosure)", ref.Members()[0])
 		}
 		if tr.translateErr == nil {
@@ -127,7 +127,7 @@ func TestExistsEnclosureLift(t *testing.T) {
 		// EXISTS above — the lift changes only the EXISTS-enclosure path.
 		box := logical.NewJoin(scan("Order", "o"), scan("Customer", "c"), logical.JoinLeft, "")
 		tr := newGateTranslator(t)
-		if ref := tr.translateRef(box); ref == nil {
+		if ref := tr.translateRef(translateCtx{}, box); ref == nil {
 			t.Fatalf("translation failed: %v", tr.translateErr)
 		}
 		if d, ok := tr.wedgeGate[box]; !ok || !d.Gated || d.Arity != 2 {

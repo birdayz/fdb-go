@@ -205,7 +205,7 @@ func drainDistinctProofRows(t *testing.T, rows *sql.Rows) []string {
 // set from the connection's explicit transaction (planSelectCascades). Inside one
 // transaction, planning and every page read at ONE read version: planning's
 // index-state store open takes it, and every page reuses that same
-// transaction-scoped store (connection.go's storeIn). A transition committed by
+// transaction-scoped store (connection_tx.go's storeIn). A transition committed by
 // another transaction after planning is therefore not in this statement's
 // snapshot, and the per-page dependency revalidation — which still runs, against
 // that same snapshot — has nothing to refuse.

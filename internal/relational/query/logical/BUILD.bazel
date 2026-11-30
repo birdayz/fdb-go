@@ -11,6 +11,8 @@ go_library(
         "inline_values.go",
         "operator.go",
         "operators.go",
+        "operators_aggregate_join.go",
+        "operators_dml_cte.go",
     ],
     importpath = "fdb.dev/internal/relational/query/logical",
     visibility = ["//:__subpackages__"],

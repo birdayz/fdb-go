@@ -151,9 +151,9 @@ func link(t testing.TB, left logical.LogicalOperator, owner, field, alias string
 // select's seed: "ordinal" (an RC seed — the sole surviving form since the
 // name-model producer's deletion) or "nil" (no select —
 // loud error, the correct-or-loud floor for every declined shape).
-func seedForm(t *testing.T, tr *cascadesTranslator, j *logical.LogicalJoin, u *logical.LogicalUnnest) string {
+func seedForm(t *testing.T, tr *cascadesTranslator, tc translateCtx, j *logical.LogicalJoin, u *logical.LogicalUnnest) string {
 	t.Helper()
-	sel := tr.translateChainedUnnestJoin(j, u, false)
+	sel := tr.translateChainedUnnestJoin(tc, j, u, false)
 	if sel == nil {
 		return "nil"
 	}
@@ -357,13 +357,12 @@ func TestChainedSpineSeedForm(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			tr := newChainedSpineTranslator(t)
+			ctx := translateCtx{unnestBoxLegConjunct: boxConjNone}
 			if tc.filtered {
-				tr.unnestBoxLegConjunct = boxConjUnbakeable
-			} else {
-				tr.unnestBoxLegConjunct = boxConjNone
+				ctx.unnestBoxLegConjunct = boxConjUnbakeable
 			}
 			j, u := tc.build()
-			if got := seedForm(t, tr, j, u); got != tc.want {
+			if got := seedForm(t, tr, ctx, j, u); got != tc.want {
 				t.Fatalf("seed form = %s, want %s (translateErr: %v)", got, tc.want, tr.translateErr)
 			}
 			if tc.wantErr == "" {
@@ -454,7 +453,7 @@ func TestChainedSpineWalk(t *testing.T) {
 		{"non_join_non_scan", &logical.LogicalUnnest{Segments: []string{"T4", "SARR"}}, 0, false, false},
 	}
 	for _, tc := range cases {
-		links, admitted, pure := tr.chainedSpineWalk(tc.op)
+		links, admitted, pure := tr.chainedSpineWalk(translateCtx{}, tc.op)
 		if admitted != tc.wantAdmitted || pure != tc.wantPureSpine {
 			t.Errorf("%s: chainedSpineWalk = (links=%d, %v, %v), want (admitted=%v, pure=%v)",
 				tc.name, len(links), admitted, pure, tc.wantAdmitted, tc.wantPureSpine)
@@ -484,7 +483,7 @@ func TestForkOwnerElementSlot(t *testing.T) {
 	}
 	slotOf := func(name string, spine logical.LogicalOperator, owner string, wantSlot int, wantOK bool) {
 		t.Helper()
-		links, admitted, _ := tr.chainedSpineWalk(spine)
+		links, admitted, _ := tr.chainedSpineWalk(translateCtx{}, spine)
 		if !admitted {
 			t.Fatalf("%s: spine not admitted", name)
 		}
@@ -492,7 +491,7 @@ func TestForkOwnerElementSlot(t *testing.T) {
 		if len(links) > 0 {
 			bottom = links[0].join.Left
 		}
-		got, ok := tr.chainedOwnerElementSlot(bottom, links, owner)
+		got, ok := tr.chainedOwnerElementSlot(translateCtx{}, bottom, links, owner)
 		if ok != wantOK || (ok && got != wantSlot) {
 			t.Errorf("%s: chainedOwnerElementSlot(%q) = (%d, %v), want (%d, %v)", name, owner, got, ok, wantSlot, wantOK)
 		}
@@ -543,7 +542,7 @@ func TestSpineElementLinks(t *testing.T) {
 	tr := newChainedSpineTranslator(t)
 	slotsOf := func(name string, spine logical.LogicalOperator, want map[string]int) {
 		t.Helper()
-		links, ok := tr.spineElementLinks(spine)
+		links, ok := tr.spineElementLinks(translateCtx{}, spine)
 		if !ok {
 			t.Fatalf("%s: spineElementLinks declined", name)
 		}
@@ -649,7 +648,7 @@ func TestChainedSpineOverAFirstFromItem(t *testing.T) {
 		{"fork_on_the_bottom", fork, 2},
 		{"link_above_a_bottom_owned_fork", aboveFork2, 3},
 	} {
-		links, admitted, pure := tr.chainedSpineWalk(tc.op)
+		links, admitted, pure := tr.chainedSpineWalk(translateCtx{}, tc.op)
 		if !admitted || !pure || len(links) != tc.wantLinks {
 			t.Errorf("%s: chainedSpineWalk = (links=%d, %v, %v), want (%d, true, true)",
 				tc.name, len(links), admitted, pure, tc.wantLinks)
@@ -658,7 +657,7 @@ func TestChainedSpineOverAFirstFromItem(t *testing.T) {
 
 	slot := func(name string, spine logical.LogicalOperator, owner string, want int) {
 		t.Helper()
-		links, admitted, _ := tr.chainedSpineWalk(spine)
+		links, admitted, _ := tr.chainedSpineWalk(translateCtx{}, spine)
 		if !admitted {
 			t.Fatalf("%s: spine not admitted", name)
 		}
@@ -666,7 +665,7 @@ func TestChainedSpineOverAFirstFromItem(t *testing.T) {
 		if len(links) > 0 {
 			bottom = links[0].join.Left
 		}
-		if got, ok := tr.chainedOwnerElementSlot(bottom, links, owner); !ok || got != want {
+		if got, ok := tr.chainedOwnerElementSlot(translateCtx{}, bottom, links, owner); !ok || got != want {
 			t.Errorf("%s: chainedOwnerElementSlot(%q) = (%d, %v), want (%d, true)", name, owner, got, ok, want)
 		}
 	}
@@ -686,14 +685,14 @@ func TestChainedSpineOverAFirstFromItem(t *testing.T) {
 		{"bottom_owned_fork_as_tip", aboveFork, uAboveFork},
 		{"link_above_a_bottom_owned_fork", aboveFork2, uAboveFork2},
 	} {
-		if got := seedForm(t, tr, tc.j, tc.u); got != "ordinal" {
+		if got := seedForm(t, tr, translateCtx{}, tc.j, tc.u); got != "ordinal" {
 			t.Errorf("%s: chained seed over a first-item bottom = %s, want ordinal", tc.name, got)
 		}
 	}
 
 	_, unbound := link(t, scan("T4", "T4"), "T4", "SARR", "X")
 	unboundLink, _ := link(t, unbound, "X", "SUBSTRUCT", "Y")
-	if _, admitted, _ := tr.chainedSpineWalk(unboundLink); admitted {
+	if _, admitted, _ := tr.chainedSpineWalk(translateCtx{}, unboundLink); admitted {
 		t.Error("a standalone unnest the binder did not resolve to an enclosing owner was admitted as a bottom")
 	}
 }

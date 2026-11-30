@@ -81,7 +81,8 @@ allowlist (file → permitted AST count). Keep the two in sync.
 | `pkg/fdbgo/fdb/transaction.go` | 1 | `Transact` closure boundary |
 | `internal/fdbclient/libfdbc/backend.go` | 1 | cgo libfdb_c backend: translate cgo/callback panics to Go errors (`cgo && libfdbc` only) |
 | `internal/relational/parser/parser.go` | 4 | ANTLR bailout panic → syntax error |
-| `internal/relational/embedded/connection.go` | 2 | public SQL connection API: panic → SQL error (`recoverInto`, deferred by every exported connection, transaction, result-set and DirectAccess entry), and `embeddedTx.abortOnContextGoroutine`, the abort a context's `AfterFunc` runs on its own goroutine; both close the connection |
+| `internal/relational/embedded/connection.go` | 1 | public SQL connection API: panic → SQL error (`recoverInto`, deferred by every exported connection, transaction, result-set and DirectAccess entry; the executor's result set defers it through `relexec.Hooks.RecoverInto`); closes the connection |
+| `internal/relational/embedded/connection_tx.go` | 1 | `embeddedTx.abortOnContextGoroutine`, the abort a context's `AfterFunc` runs on its own goroutine: panic → SQL error; closes the connection |
 | `pkg/relational/sqldriver/driver.go` | 1 | `Connector.Connect`: a panic initializing the connector → SQL internal error; the next `Connect` initializes again |
 | `pkg/recordlayer/merge_cursor.go` | 1 | `tuple.Pack()` on user-derived comparison keys → cursor error |
 | `internal/recordlayer/query/plan/cascades/values/required_bindings.go` | 1 | RFC-232 binding admission: a hostile implementation of the open `Value` interface → typed `LayoutForeignValue` error |
@@ -100,7 +101,7 @@ None silently swallow: each maps to a returned error / failed future / logged-an
 The big eval refactor LANDED (with the RFC-173 campaign): `Value.Evaluate` returns
 `(any, error)` and `QueryPredicate.Eval` returns `(TriBool, error)`. Arithmetic overflow/div0,
 CAST failures, and type mismatches return typed errors (`ArithmeticOverflowError`,
-`InvalidCastError`, …) mapped by `translateExecError`; the §2 boundary recovers remain as
+`InvalidCastError`, …) mapped by `TranslateExecError`; the §2 boundary recovers remain as
 backstops only. The 2026-07-21 executor sweep (see Headline) extended the error channel to the
 last no-error-channel closure contract (`ComparisonKeyFunc`) and converted the executor's
 cross-component malformed-plan tripwires per the assert-locality rule.

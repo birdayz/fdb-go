@@ -98,7 +98,7 @@ Quantifier aliases (`q$N`) vs table aliases (`R`, `P`) is the #1 source of silen
 | `cascades/default_rules.go` | Rule registration (REWRITING vs PLANNING) |
 | `cascades/physical_*_wrapper.go` | Physical plan wrappers (correlation propagation) |
 | `cascades/planning_cost_model.go` | Cost comparison for plan selection |
-| `embedded/cascades_generator.go` | SQL→plan, column derivation, execution |
+| `planner/cascades_generator.go` | SQL→plan, column derivation, execution |
 | `executor/flat_map_cursor.go` | FlatMap execution (EXISTS/NOT EXISTS) |
 
 ## Current tech debt (TODO.md Phase 7)

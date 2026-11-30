@@ -45,8 +45,8 @@ func TestGatedLegBox_FilterOverBoxIsTheBox(t *testing.T) {
 		t.Fatal("a projection over a join is a derived leg with its own row, not the box")
 	}
 
-	boxType := tr.ordinalLegType(box)
-	filteredType := tr.ordinalLegType(filtered)
+	boxType := tr.ordinalLegType(translateCtx{}, box)
+	filteredType := tr.ordinalLegType(translateCtx{}, filtered)
 	if boxType == nil || filteredType == nil {
 		t.Fatal("leg types must derive")
 	}
@@ -59,12 +59,12 @@ func TestGatedLegBox_FilterOverBoxIsTheBox(t *testing.T) {
 	if legBinding(filtered) != legBinding(box) || legBinding(box) != "C$BOX" {
 		t.Fatalf("legBinding: filtered=%q box=%q, want both the box mint C$BOX", legBinding(filtered), legBinding(box))
 	}
-	boxOff, boxLeaf := tr.legBakeWindow(box)
-	filteredOff, filteredLeaf := tr.legBakeWindow(filtered)
+	boxOff, boxLeaf := tr.legBakeWindow(translateCtx{}, box)
+	filteredOff, filteredLeaf := tr.legBakeWindow(translateCtx{}, filtered)
 	if boxOff != filteredOff || !reflect.DeepEqual(boxLeaf, filteredLeaf) {
 		t.Fatalf("legBakeWindow differs: box=(%d,%v) filtered=(%d,%v)", boxOff, boxLeaf, filteredOff, filteredLeaf)
 	}
-	if !reflect.DeepEqual(tr.ordinalLegColumns(box), tr.ordinalLegColumns(filtered)) {
+	if !reflect.DeepEqual(tr.ordinalLegColumns(translateCtx{}, box), tr.ordinalLegColumns(translateCtx{}, filtered)) {
 		t.Fatal("ordinalLegColumns must be the box's concat through the filter")
 	}
 
@@ -72,8 +72,8 @@ func TestGatedLegBox_FilterOverBoxIsTheBox(t *testing.T) {
 	// same whether the cluster leg is bare or filtered.
 	outerBare := logical.NewJoinWithPredicate(box, scan("TypedRecord", "tr"), logical.JoinLeft, nil)
 	outerFiltered := logical.NewJoinWithPredicate(filtered, scan("TypedRecord", "tr"), logical.JoinLeft, nil)
-	bare := tr.gatedJoinLegTypes(outerBare)
-	viaFilter := tr.gatedJoinLegTypes(outerFiltered)
+	bare := tr.gatedJoinLegTypes(translateCtx{}, outerBare)
+	viaFilter := tr.gatedJoinLegTypes(translateCtx{}, outerFiltered)
 	if len(bare) == 0 || !reflect.DeepEqual(bare, viaFilter) {
 		t.Fatalf("gatedJoinLegTypes differ:\n  bare:     %v\n  filtered: %v", bare, viaFilter)
 	}
@@ -91,9 +91,8 @@ func TestGatedLegBox_FilterOverBoxIsTheBox(t *testing.T) {
 // OUTER join: each must see the cluster, not one opaque leg.
 func TestGatedLegBox_ConsumersSeeThroughTheFilter(t *testing.T) {
 	t.Parallel()
-	// A translator carries mutable enclosure state (inInnerCluster), so each
-	// parallel subtest builds its own; sharing one across them is a data race
-	// between ordinalLegColumns and gatesAsFreshCluster.
+	// A translator carries mutable translation state, so each parallel subtest
+	// builds its own.
 	existential, err := predicates.NewExistentialAlias(values.NamedCorrelationIdentifier("q$e"), values.NullableLong)
 	if err != nil {
 		t.Fatal(err)
@@ -113,8 +112,8 @@ func TestGatedLegBox_ConsumersSeeThroughTheFilter(t *testing.T) {
 		tr := newGateTranslator(t)
 		box, _, outerFiltered := mk()
 		outerBare := logical.NewJoinWithPredicate(box, scan("TypedRecord", "tr"), logical.JoinLeft, nil)
-		bare := tr.buildClusterPullUp(outerBare)
-		viaFilter := tr.buildClusterPullUp(outerFiltered)
+		bare := tr.buildClusterPullUp(translateCtx{}, outerBare)
+		viaFilter := tr.buildClusterPullUp(translateCtx{}, outerFiltered)
 		if bare == nil || viaFilter == nil {
 			t.Fatalf("pull-ups must build: bare=%v filtered=%v", bare != nil, viaFilter != nil)
 		}
@@ -160,8 +159,8 @@ func TestGatedLegBox_ConsumersSeeThroughTheFilter(t *testing.T) {
 		outerBare := logical.NewJoinWithPredicate(box, scan("TypedRecord", "tr"), logical.JoinLeft, nil)
 		rootBare := inner(outerBare, scan("Order", "o2"))
 		rootFiltered := inner(outerFiltered, scan("Order", "o2"))
-		bare := tr.classifySortSource(rootBare)
-		viaFilter := tr.classifySortSource(rootFiltered)
+		bare := tr.classifySortSource(translateCtx{}, rootBare)
+		viaFilter := tr.classifySortSource(translateCtx{}, rootFiltered)
 		if !bare.isJoin || !viaFilter.isJoin || !reflect.DeepEqual(bare.legAliases, viaFilter.legAliases) {
 			t.Fatalf("sort-source leg aliases differ:\n  bare:     %v\n  filtered: %v", bare.legAliases, viaFilter.legAliases)
 		}
@@ -175,7 +174,7 @@ func TestGatedLegBox_ConsumersSeeThroughTheFilter(t *testing.T) {
 		tr := newGateTranslator(t)
 		box, filtered, _ := mk()
 		full := logical.NewJoinWithPredicate(filtered, scan("TypedRecord", "tr"), logical.JoinFull, nil)
-		if !tr.boxGatesFresh(full) {
+		if !tr.boxGatesFresh(translateCtx{}, full) {
 			t.Fatal("a FULL box over a FILTERED inner cluster leg must gate positional: the leg is windowed through gatedLegBox")
 		}
 		if legExposesBuriedOuterBox(filtered) {

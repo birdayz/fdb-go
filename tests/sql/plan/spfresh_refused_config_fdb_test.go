@@ -14,9 +14,9 @@ import (
 
 // An SPFresh index whose configuration the maintainer refuses is refused over
 // SQL with SQLSTATE 42000. The DDL passes RABITQ_NUM_EX_BITS through unchecked
-// (embedded/ddl.go, parseVectorOptions), the maintainer's ValidateSPFreshConfig
+// (ddl/compiler/ddl_index.go, parseVectorIndexOptions), the maintainer's ValidateSPFreshConfig
 // refuses 0 extra bits as a MetaDataError, and translateFDBError maps a
-// MetaDataError to 42000 (embedded/connection.go). SPFresh is a Go-only index,
+// MetaDataError to 42000 (embedded/connection_exec.go). SPFresh is a Go-only index,
 // so the code is Go's own; this pins it. SQL can spell only Java's four metric
 // names, so the maintainer's other refusal class (an IllegalArgumentError for
 // a metric that does not parse) is not reachable from SQL.

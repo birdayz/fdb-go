@@ -110,7 +110,7 @@ func TestExistsBoundCTERebasesOnlyExportedBinding(t *testing.T) {
 	})
 	esq := logical.ExistsSubquery{Alias: target, Plan: carrier, Input: input, FlowedType: input.ResultType(), JoinPredicate: predicate}
 	tr := &cascadesTranslator{md: md}
-	ref := tr.existsInputRef(esq)
+	ref := tr.existsInputRef(translateCtx{}, esq)
 	if tr.translateErr != nil || ref == nil {
 		t.Fatalf("attachment: ref=%v err=%v", ref, tr.translateErr)
 	}

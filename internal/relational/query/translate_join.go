@@ -87,65 +87,21 @@ func commuteLeadingEnclosingUnnest(j *logical.LogicalJoin) *logical.LogicalJoin 
 	return logical.NewJoinWithPredicate(rest, u, logical.JoinInner, on)
 }
 
-func (t *cascadesTranslator) translateJoin(j *logical.LogicalJoin) expressions.RelationalExpression {
-	// An inner join's ON-clause EXISTS is a WHERE-EXISTS and the builder folds
-	// it into the block's filter before the plan leaves it
-	// (embedded/on_exists_fold.go); a join still carrying one is a builder
-	// invariant broken, refused here rather than planned without its
-	// quantifier.
-	if len(j.OnExistsSubqueries) > 0 {
-		t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
-			"a JOIN ON clause EXISTS reached the translator unfolded (%d subqueries); the builder folds it into the WHERE",
-			len(j.OnExistsSubqueries)))
-		return nil
-	}
-	// For RIGHT JOIN, swap branches and treat as LEFT JOIN. The NLJ
-	// executor iterates the "outer" (left) and for each unmatched row
-	// emits NULLs for the inner (right) columns. Swapping makes the
-	// originally-right table the outer, which is exactly RIGHT JOIN
-	// semantics. This matches the standard approach — Java's Cascades
-	// doesn't distinguish RIGHT from LEFT either; the planner
-	// normalises RIGHT → LEFT with swapped children.
-	if hoisted, ok := hoistInterleavedSpineLinks(j); ok {
-		return t.translateJoin(hoisted)
-	}
-	if !t.inInnerCluster && !t.unnestUnderExistential {
-		if sel, applies := t.translateLateralLegsOverSpine(j, nil); applies {
-			return sel
-		}
-	}
-	// Lateral array UNNEST (`FROM t, t.arr AS x [AT ord]`): the right child is
-	// a LogicalUnnest. Lower it to a correlated FlatMap-over-Explode rather
-	// than a generic join (RFC-142).
-	if u, ok := j.Right.(*logical.LogicalUnnest); ok {
-		return t.translateUnnestJoin(j, u)
-	}
-	if rotated := commuteLeadingEnclosingUnnest(j); rotated != nil {
-		return t.translateJoin(rotated)
-	}
+func (t *cascadesTranslator) translateJoin(tc translateCtx, j *logical.LogicalJoin) expressions.RelationalExpression {
+	return t.translateJoinGather(tc, j, nil).expr
+}
 
-	// The ENCLOSED unnest class (`FROM A, A.arr AS x, B`
-	// — an unnest join buried as a leg of this inner cluster) gathers into
-	// the same flat (N+1)-quantifier select via rotation. Fail-open: nil
-	// falls through to the paths below, which translate the buried unnest
-	// ENCLOSED (the name-model residual) with the faithful diagnostics.
-	if sel := t.translateEnclosedUnnestGather(j); sel != nil {
-		return sel
+// translateJoinGather is translateJoin that also returns the box legTypes of a
+// gathered unnest the join itself lowered (for the WHERE merge that bakes
+// against them), and that takes the enclosed-gather probe built for j.
+func (t *cascadesTranslator) translateJoinGather(tc translateCtx, j *logical.LogicalJoin, probe *enclosedGatherProbe) unnestGather {
+	if redirected, handled := t.translateJoinRedirect(tc, j, probe); handled {
+		return redirected
 	}
+	return unnestGather{expr: t.translateJoinBinary(tc, j)}
+}
 
-	// The BURIED CHAINED spine (`FROM t, t.arr AS x, x.sub AS y,
-	// z` — a chained spine behind trailing plain legs) rotates to the
-	// box-bottom chained form and re-dispatches, so the whole cluster takes
-	// the chained ordinal seed instead of name-modeling the trailing join
-	// around a buried spine leg. Same enclosure stance as the single-link
-	// gather above; fail-open (an inadmissible rotated spine keeps the
-	// original tree and the paths below).
-	if !t.inInnerCluster && !t.unnestUnderExistential {
-		if rotated, ok := t.rotateBuriedChainedSpine(j); ok {
-			return t.translateJoin(rotated)
-		}
-	}
-
+func (t *cascadesTranslator) translateJoinBinary(tc translateCtx, j *logical.LogicalJoin) expressions.RelationalExpression {
 	left := j.Left
 	right := j.Right
 	kind := j.Kind
@@ -158,7 +114,7 @@ func (t *cascadesTranslator) translateJoin(j *logical.LogicalJoin) expressions.R
 	// seed BEFORE leg translation mutates the enclosure flag. Consumed
 	// below: a gated join seeds the ORDINAL result value + baked
 	// predicates instead of the name-model anchored RC.
-	gateDecision := t.ordinalWedgeGate(j)
+	gateDecision := t.ordinalWedgeGate(tc, j)
 
 	// A GATED INNER root with NESTED inner joins translates FLAT
 	// — one select over ALL the cluster's direct-nesting legs (Java flattens
@@ -168,7 +124,7 @@ func (t *cascadesTranslator) translateJoin(j *logical.LogicalJoin) expressions.R
 	// gated FULL box keep the binary flow below unchanged.
 	if gateDecision.Gated && kind == logical.JoinInner {
 		if legs := t.gatherInnerClusterLegs(j); len(legs) > 2 {
-			return t.translateGatheredInnerCluster(j, legs, nil)
+			return t.translateGatheredInnerCluster(tc, j, legs, nil)
 		}
 	}
 
@@ -184,51 +140,12 @@ func (t *cascadesTranslator) translateJoin(j *logical.LogicalJoin) expressions.R
 	// are never rewritten: those legs root fresh clusters. Restored before
 	// the OnExists subplan loop: existential subplans are never merged into
 	// this select, so they root fresh clusters too.
-	prevEnclosure := t.inInnerCluster
-	// Legs of a GATED parent translate FRESH (their own inner
-	// joins gate independently; SelectMergeRule composes ordinal RVs -- see
-	// translateGatheredInnerCluster). Enclosure poisoning survives only for
-	// NAME-MODEL parents (a non-gated inner cluster, a LEFT box preserved
-	// leg -- the RFC-153 dissolve/flatten machinery stays name-model).
-	t.inInnerCluster = !gateDecision.Gated && (kind == logical.JoinInner || kind == logical.JoinLeft)
-	leftRef := t.translateRef(left)
-	if leftRef == nil {
-		t.inInnerCluster = prevEnclosure
+	leftRef, rightRef, ok := t.translateJoinLegRefs(tc, left, right, kind, gateDecision.Gated)
+	if !ok {
 		return nil
 	}
-	if kind == logical.JoinLeft {
-		// Null-supplying leg: fresh cluster (see above).
-		t.inInnerCluster = false
-	}
-	rightRef := t.translateRef(right)
-	t.inInnerCluster = prevEnclosure
-	if rightRef == nil {
-		return nil
-	}
-	leftAlias := sourceAlias(left)
-	rightAlias := sourceAlias(right)
-	// A GATED binary join's quantifiers and
-	// row namespaces carry the BINDING correlation (== the alias for every
-	// non-duplicate leg; the parser-minted id for a later duplicate) —
-	// matching the ordinal seed RC's QOVs, the bake maps and the executor's
-	// span windows, and matching what the resolver emits for a reference
-	// bound to a duplicate leg. The NAME-MODEL arm keeps the DISPLAY alias:
-	// its anchored RC and merged-row keys are alias-qualified, and swapping
-	// namespaces there would nil every qualified read (the still-poisoned
-	// dup classes stay correct-or-loud via per-attribute 42702 + the gate).
-	if gateDecision.Gated {
-		leftAlias = legBinding(left)
-		rightAlias = legBinding(right)
-	} else if leg := mintedBindingLeg(left, right); leg != "" {
-		// A minted-binding leg reached the NAME-MODEL arm (the gate narrowed
-		// off — nesting, arity, poison): its display-keyed anchored RC and
-		// merged rows cannot carry the binding, so the resolver's
-		// binding-qualified reads would serve silent NULLs. Decline LOUDLY
-		// (correct-or-loud; the ordinal seed is the only representation for
-		// duplicate legs — the differential carve-out class).
-		t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
-			"leg %s is bound under a minted correlation (a duplicate FROM alias or a lateral binding) that only the ordinal seed carries; the name-model join cannot serve it (%s)",
-			leg, gateDecision.Reason))
+	leftAlias, rightAlias, ok := t.joinLegAliases(left, right, gateDecision)
+	if !ok {
 		return nil
 	}
 
@@ -261,6 +178,150 @@ func (t *cascadesTranslator) translateJoin(j *logical.LogicalJoin) expressions.R
 		joinType = expressions.JoinInner
 	}
 
+	resultValue, preds, ok := t.joinSeedResultValue(tc, j, gateDecision, preds)
+	if !ok {
+		return nil
+	}
+
+	quantifiers := []expressions.Quantifier{leftQ, rightQ}
+	sourceAliases := []string{leftAlias, rightAlias}
+
+	return t.exactSelectWithJoinType(
+		resultValue,
+		quantifiers,
+		preds,
+		sourceAliases,
+		joinType,
+	)
+}
+
+// translateJoinRedirect applies the dispatches that re-route a join to another
+// lowering before the binary join flow; handled is false when none applies.
+func (t *cascadesTranslator) translateJoinRedirect(tc translateCtx, j *logical.LogicalJoin, probe *enclosedGatherProbe) (unnestGather, bool) {
+	// An inner join's ON-clause EXISTS is a WHERE-EXISTS and the builder folds
+	// it into the block's filter before the plan leaves it
+	// (embedded/on_exists_fold.go); a join still carrying one is a builder
+	// invariant broken, refused here rather than planned without its
+	// quantifier.
+	if len(j.OnExistsSubqueries) > 0 {
+		t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
+			"a JOIN ON clause EXISTS reached the translator unfolded (%d subqueries); the builder folds it into the WHERE",
+			len(j.OnExistsSubqueries)))
+		return unnestGather{}, true
+	}
+	// For RIGHT JOIN, swap branches and treat as LEFT JOIN. The NLJ
+	// executor iterates the "outer" (left) and for each unmatched row
+	// emits NULLs for the inner (right) columns. Swapping makes the
+	// originally-right table the outer, which is exactly RIGHT JOIN
+	// semantics. This matches the standard approach — Java's Cascades
+	// doesn't distinguish RIGHT from LEFT either; the planner
+	// normalises RIGHT → LEFT with swapped children.
+	if hoisted, ok := hoistInterleavedSpineLinks(j); ok {
+		return unnestGather{expr: t.translateJoin(tc, hoisted)}, true
+	}
+	if !tc.inInnerCluster && !tc.unnestUnderExistential {
+		if sel, applies := t.translateLateralLegsOverSpine(tc, j, nil); applies {
+			return unnestGather{expr: sel}, true
+		}
+	}
+	// Lateral array UNNEST (`FROM t, t.arr AS x [AT ord]`): the right child is
+	// a LogicalUnnest. Lower it to a correlated FlatMap-over-Explode rather
+	// than a generic join (RFC-142).
+	if u, ok := j.Right.(*logical.LogicalUnnest); ok {
+		return t.translateUnnestJoin(tc, j, u), true
+	}
+	if rotated := commuteLeadingEnclosingUnnest(j); rotated != nil {
+		return unnestGather{expr: t.translateJoin(tc, rotated)}, true
+	}
+
+	// The ENCLOSED unnest class (`FROM A, A.arr AS x, B`
+	// — an unnest join buried as a leg of this inner cluster) gathers into
+	// the same flat (N+1)-quantifier select via rotation. Fail-open: nil
+	// falls through to the paths below, which translate the buried unnest
+	// ENCLOSED (the name-model residual) with the faithful diagnostics.
+	if sel := t.translateEnclosedUnnestGather(tc, j, probe); sel != nil {
+		return unnestGather{expr: sel}, true
+	}
+
+	// The BURIED CHAINED spine (`FROM t, t.arr AS x, x.sub AS y,
+	// z` — a chained spine behind trailing plain legs) rotates to the
+	// box-bottom chained form and re-dispatches, so the whole cluster takes
+	// the chained ordinal seed instead of name-modeling the trailing join
+	// around a buried spine leg. Same enclosure stance as the single-link
+	// gather above; fail-open (an inadmissible rotated spine keeps the
+	// original tree and the paths below).
+	if !tc.inInnerCluster && !tc.unnestUnderExistential {
+		if rotated, ok := t.rotateBuriedChainedSpine(tc, j); ok {
+			return unnestGather{expr: t.translateJoin(tc, rotated)}, true
+		}
+	}
+	return unnestGather{}, false
+}
+
+// translateJoinLegRefs translates the two legs of a binary join with the
+// enclosure flag the gate decision calls for, restoring it before returning.
+func (t *cascadesTranslator) translateJoinLegRefs(tc translateCtx, left, right logical.LogicalOperator, kind logical.JoinKind, gated bool) (*expressions.Reference, *expressions.Reference, bool) {
+	// Legs of a GATED parent translate FRESH (their own inner
+	// joins gate independently; SelectMergeRule composes ordinal RVs -- see
+	// translateGatheredInnerCluster). Enclosure poisoning survives only for
+	// NAME-MODEL parents (a non-gated inner cluster, a LEFT box preserved
+	// leg -- the RFC-153 dissolve/flatten machinery stays name-model).
+	legTc := tc.withInnerCluster(!gated && (kind == logical.JoinInner || kind == logical.JoinLeft))
+	leftRef := t.translateRef(legTc, left)
+	if leftRef == nil {
+		return nil, nil, false
+	}
+	if kind == logical.JoinLeft {
+		// Null-supplying leg: fresh cluster (see above).
+		legTc = legTc.withInnerCluster(false)
+	}
+	rightRef := t.translateRef(legTc, right)
+	if rightRef == nil {
+		return nil, nil, false
+	}
+	return leftRef, rightRef, true
+}
+
+// joinLegAliases picks the quantifier aliases of a binary join's legs, declining
+// a minted-binding leg the name-model arm cannot carry.
+func (t *cascadesTranslator) joinLegAliases(left, right logical.LogicalOperator, gateDecision wedgeGateDecision) (string, string, bool) {
+	leftAlias := sourceAlias(left)
+	rightAlias := sourceAlias(right)
+	// A GATED binary join's quantifiers and
+	// row namespaces carry the BINDING correlation (== the alias for every
+	// non-duplicate leg; the parser-minted id for a later duplicate) —
+	// matching the ordinal seed RC's QOVs, the bake maps and the executor's
+	// span windows, and matching what the resolver emits for a reference
+	// bound to a duplicate leg. The NAME-MODEL arm keeps the DISPLAY alias:
+	// its anchored RC and merged-row keys are alias-qualified, and swapping
+	// namespaces there would nil every qualified read (the still-poisoned
+	// dup classes stay correct-or-loud via per-attribute 42702 + the gate).
+	if gateDecision.Gated {
+		leftAlias = legBinding(left)
+		rightAlias = legBinding(right)
+	} else if leg := mintedBindingLeg(left, right); leg != "" {
+		// A minted-binding leg reached the NAME-MODEL arm (the gate narrowed
+		// off — nesting, arity, poison): its display-keyed anchored RC and
+		// merged rows cannot carry the binding, so the resolver's
+		// binding-qualified reads would serve silent NULLs. Decline LOUDLY
+		// (correct-or-loud; the ordinal seed is the only representation for
+		// duplicate legs — the differential carve-out class).
+		t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
+			"leg %s is bound under a minted correlation (a duplicate FROM alias or a lateral binding) that only the ordinal seed carries; the name-model join cannot serve it (%s)",
+			leg, gateDecision.Reason))
+		return "", "", false
+	}
+	return leftAlias, rightAlias, true
+}
+
+// joinSeedResultValue builds the join's result value (and bakes preds) from the
+// ordinal seed; ok is false when the join did not ordinalize.
+func (t *cascadesTranslator) joinSeedResultValue(
+	tc translateCtx,
+	j *logical.LogicalJoin,
+	gateDecision wedgeGateDecision,
+	preds []predicates.QueryPredicate,
+) (values.Value, []predicates.QueryPredicate, bool) {
 	// The result value (which drives `SELECT *` column order) follows the
 	// ORIGINAL SQL FROM declaration order — j.Left then j.Right — NOT the
 	// execution swap a RIGHT JOIN applies (swapping to drive the originally-right
@@ -280,7 +341,7 @@ func (t *cascadesTranslator) translateJoin(j *logical.LogicalJoin) expressions.R
 		// null-supplying ROLE keys on the original kind; a RIGHT join's null
 		// side is its LEFT operand.
 		var legTypes map[string]bakeLegType
-		resultValue, legTypes = t.buildOrdinalJoinResultValue([]clusterLeg{
+		resultValue, legTypes = t.buildOrdinalJoinResultValue(tc, []clusterLeg{
 			clusterLegOf(rvLeft, j.Kind == logical.JoinRight || j.Kind == logical.JoinFull),
 			clusterLegOf(rvRight, j.Kind == logical.JoinLeft || j.Kind == logical.JoinFull),
 		})
@@ -300,19 +361,9 @@ func (t *cascadesTranslator) translateJoin(j *logical.LogicalJoin) expressions.R
 			t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
 				"join did not ordinalize (%s)", reason))
 		}
-		return nil
+		return nil, nil, false
 	}
-
-	quantifiers := []expressions.Quantifier{leftQ, rightQ}
-	sourceAliases := []string{leftAlias, rightAlias}
-
-	return t.exactSelectWithJoinType(
-		resultValue,
-		quantifiers,
-		preds,
-		sourceAliases,
-		joinType,
-	)
+	return resultValue, preds, true
 }
 
 // flattenLegIsOneQuantifier reports whether an existential flatten's leg is
@@ -347,6 +398,7 @@ func flattenLegIsOneQuantifier(op logical.LogicalOperator) bool {
 // covers both the join ON and the filter WHERE. PartitionSelectRule peels
 // the existential off this 2+1 pattern (RFC-235).
 func (t *cascadesTranslator) translateJoinWithExists(
+	tc translateCtx,
 	j *logical.LogicalJoin,
 	f *logical.LogicalFilter,
 ) expressions.RelationalExpression {
@@ -369,6 +421,67 @@ func (t *cascadesTranslator) translateJoinWithExists(
 		})
 	}
 
+	gatedFlatten, gateDecision := t.existsFlattenGate(tc, j, f, left, right)
+
+	leftRef, rightRef, ok := t.translateExistsFlattenLegRefs(tc, left, right, gatedFlatten)
+	if !ok {
+		return nil
+	}
+
+	leftAlias, rightAlias, ok := t.existsFlattenAliases(left, right, gatedFlatten, gateDecision)
+	if !ok {
+		return nil
+	}
+
+	leftQ := expressions.NamedForEachQuantifier(
+		values.NamedCorrelationIdentifier(leftAlias), leftRef,
+	)
+	rightQ := expressions.NamedForEachQuantifier(
+		values.NamedCorrelationIdentifier(rightAlias), rightRef,
+	)
+	quantifiers := []expressions.Quantifier{leftQ, rightQ}
+
+	// Combine join ON predicates + filter WHERE predicates.
+	var allPreds []predicates.QueryPredicate
+	if j.OnPredicate != nil {
+		if qp, ok := j.OnPredicate.(predicates.QueryPredicate); ok {
+			allPreds = append(allPreds, qp)
+		}
+	}
+	if f.Predicate != nil {
+		if and, ok := f.Predicate.(*predicates.AndPredicate); ok {
+			allPreds = append(allPreds, and.SubPredicates...)
+		} else {
+			allPreds = append(allPreds, f.Predicate)
+		}
+	}
+
+	quantifiers, sourceAliases, ok := t.existsFlattenExistentials(tc, f, quantifiers, leftAlias, rightAlias)
+	if !ok {
+		return nil
+	}
+
+	resultValue, allPreds, ok := t.existsFlattenResultValue(tc, j, gatedFlatten, gateDecision, allPreds)
+	if !ok {
+		return nil
+	}
+	return t.exactSelectWithJoinType(
+		resultValue,
+		quantifiers,
+		allPreds,
+		sourceAliases,
+		expressions.JoinInner,
+	)
+}
+
+// existsFlattenGate decides (and records) whether the existential flatten takes
+// the ordinal seed, narrowing the shared wedge-gate decision.
+func (t *cascadesTranslator) existsFlattenGate(
+	tc translateCtx,
+	j *logical.LogicalJoin,
+	f *logical.LogicalFilter,
+	left, right logical.LogicalOperator,
+) (bool, wedgeGateDecision) {
 	// The flatten consults the wedge
 	// gate (ONE authority — ordinalWedgeGate) and,
 	// when the join gates, seeds the baked ordinal RC below instead of the
@@ -389,7 +502,7 @@ func (t *cascadesTranslator) translateJoinWithExists(
 	//     leg alias (or another EXISTS alias) makes the flat select's
 	//     correlations indistinguishable — fail toward the name model, the
 	//     gate's unclassifiable direction.
-	gateDecision := t.ordinalWedgeGateDecide(j)
+	gateDecision := t.ordinalWedgeGateDecide(tc, j)
 	gatedFlatten := gateDecision.Gated
 	if gatedFlatten && gateDecision.Arity != 2 && !(flattenLegIsOneQuantifier(left) && flattenLegIsOneQuantifier(right)) {
 		gatedFlatten = false
@@ -428,7 +541,12 @@ func (t *cascadesTranslator) translateJoinWithExists(
 		t.wedgeGate = make(map[*logical.LogicalJoin]wedgeGateDecision)
 	}
 	t.wedgeGate[j] = gateDecision
+	return gatedFlatten, gateDecision
+}
 
+// translateExistsFlattenLegRefs translates the two ForEach legs of the existential
+// flatten, restoring the enclosure flag before returning.
+func (t *cascadesTranslator) translateExistsFlattenLegRefs(tc translateCtx, left, right logical.LogicalOperator, gatedFlatten bool) (*expressions.Reference, *expressions.Reference, bool) {
 	// Flatten join + EXISTS into a single SelectExpression
 	// with ForEach(left), ForEach(right), and Existential quantifiers.
 	// A NON-gated flat select is a
@@ -436,19 +554,21 @@ func (t *cascadesTranslator) translateJoinWithExists(
 	// nested join there must not gate ordinal. Legs of a GATED flatten
 	// translate FRESH (the translateJoin gated-parent convention: their own
 	// inner joins gate independently).
-	prevEnclosure := t.inInnerCluster
-	t.inInnerCluster = !gatedFlatten
-	leftRef := t.translateRef(left)
+	legTc := tc.withInnerCluster(!gatedFlatten)
+	leftRef := t.translateRef(legTc, left)
 	if leftRef == nil {
-		t.inInnerCluster = prevEnclosure
-		return nil
+		return nil, nil, false
 	}
-	rightRef := t.translateRef(right)
-	t.inInnerCluster = prevEnclosure
+	rightRef := t.translateRef(legTc, right)
 	if rightRef == nil {
-		return nil
+		return nil, nil, false
 	}
+	return leftRef, rightRef, true
+}
 
+// existsFlattenAliases picks the quantifier aliases of the existential flatten's
+// legs, declining a minted-binding leg the name-model arm cannot carry.
+func (t *cascadesTranslator) existsFlattenAliases(left, right logical.LogicalOperator, gatedFlatten bool, gateDecision wedgeGateDecision) (string, string, bool) {
 	leftAlias := sourceAlias(left)
 	rightAlias := sourceAlias(right)
 	// A GATED flatten's quantifiers and source
@@ -474,32 +594,19 @@ func (t *cascadesTranslator) translateJoinWithExists(
 		t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
 			"leg %s is bound under a minted correlation (a duplicate FROM alias or a lateral binding) that only the gated existential flatten carries; narrowed to the name model (%s)",
 			leg, gateDecision.Reason))
-		return nil
+		return "", "", false
 	}
+	return leftAlias, rightAlias, true
+}
 
-	leftQ := expressions.NamedForEachQuantifier(
-		values.NamedCorrelationIdentifier(leftAlias), leftRef,
-	)
-	rightQ := expressions.NamedForEachQuantifier(
-		values.NamedCorrelationIdentifier(rightAlias), rightRef,
-	)
-	quantifiers := []expressions.Quantifier{leftQ, rightQ}
-
-	// Combine join ON predicates + filter WHERE predicates.
-	var allPreds []predicates.QueryPredicate
-	if j.OnPredicate != nil {
-		if qp, ok := j.OnPredicate.(predicates.QueryPredicate); ok {
-			allPreds = append(allPreds, qp)
-		}
-	}
-	if f.Predicate != nil {
-		if and, ok := f.Predicate.(*predicates.AndPredicate); ok {
-			allPreds = append(allPreds, and.SubPredicates...)
-		} else {
-			allPreds = append(allPreds, f.Predicate)
-		}
-	}
-
+// existsFlattenExistentials appends the filter's EXISTS subqueries as existential
+// quantifiers and returns the flat select's source aliases.
+func (t *cascadesTranslator) existsFlattenExistentials(
+	tc translateCtx,
+	f *logical.LogicalFilter,
+	quantifiers []expressions.Quantifier,
+	leftAlias, rightAlias string,
+) ([]expressions.Quantifier, []string, bool) {
 	// Add EXISTS subqueries as existential quantifiers. A minted-binding
 	// (duplicate-alias) gated flatten with a LEG-INDEPENDENT EXISTS does not
 	// decline here — the executor's identity-FlatMap pass-through
@@ -513,18 +620,27 @@ func (t *cascadesTranslator) translateJoinWithExists(
 	// its quantifier; CheckBuriedExistentialPredicate refuses a dangling one
 	// (DanglingExistentialPredicateError) should a marker ever arrive alone.
 	sourceAliases := []string{leftAlias, rightAlias}
-	{
-		for _, esq := range f.ExistsSubqueries {
-			subRef := t.existsInputRef(esq)
-			if subRef == nil {
-				return nil
-			}
-			existQ := expressions.NamedExistentialQuantifier(esq.Alias, subRef)
-			quantifiers = append(quantifiers, existQ)
-			sourceAliases = append(sourceAliases, esq.Alias.Name())
+	for _, esq := range f.ExistsSubqueries {
+		subRef := t.existsInputRef(tc, esq)
+		if subRef == nil {
+			return nil, nil, false
 		}
+		existQ := expressions.NamedExistentialQuantifier(esq.Alias, subRef)
+		quantifiers = append(quantifiers, existQ)
+		sourceAliases = append(sourceAliases, esq.Alias.Name())
 	}
+	return quantifiers, sourceAliases, true
+}
 
+// existsFlattenResultValue builds the flatten's result value (and bakes allPreds)
+// from the ordinal seed; ok is false when the flatten did not ordinalize.
+func (t *cascadesTranslator) existsFlattenResultValue(
+	tc translateCtx,
+	j *logical.LogicalJoin,
+	gatedFlatten bool,
+	gateDecision wedgeGateDecision,
+	allPreds []predicates.QueryPredicate,
+) (values.Value, []predicates.QueryPredicate, bool) {
 	// The RV uses DECLARATION order (Java assembles the
 	// result value in source order regardless of join type).
 	//
@@ -548,7 +664,7 @@ func (t *cascadesTranslator) translateJoinWithExists(
 		// refused its own output layout ("null-supplying source Q must be
 		// nullable"). A projected EXISTS over a LEFT JOIN could not plan at
 		// all, which is a query Java answers.
-		resultValue, legTypes = t.buildOrdinalJoinResultValue([]clusterLeg{
+		resultValue, legTypes = t.buildOrdinalJoinResultValue(tc, []clusterLeg{
 			clusterLegOf(j.Left, j.Kind == logical.JoinRight || j.Kind == logical.JoinFull),
 			clusterLegOf(j.Right, j.Kind == logical.JoinLeft || j.Kind == logical.JoinFull),
 		})
@@ -569,13 +685,7 @@ func (t *cascadesTranslator) translateJoinWithExists(
 			t.setTranslateErr(api.NewErrorf(api.ErrCodeUnsupportedQuery,
 				"existential join flatten did not ordinalize (%s)", reason))
 		}
-		return nil
+		return nil, nil, false
 	}
-	return t.exactSelectWithJoinType(
-		resultValue,
-		quantifiers,
-		allPreds,
-		sourceAliases,
-		expressions.JoinInner,
-	)
+	return resultValue, allPreds, true
 }

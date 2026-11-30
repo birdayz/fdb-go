@@ -8,9 +8,10 @@ package sqltest
 // positional/name-keyed row.
 //  P1  CTE double-reference: a CTE body containing the filtered box unnest is
 //      ONE shared logical tree; two references translate the SAME node twice in
-//      one translator. The unnestGatherBoxLegTypes record is CONSUME-ONCE (the
-//      enclosedGatherCache discipline) precisely so a later translation whose
-//      gather declined (enclosure) can never bake over a stale record — a bug
+//      one translator. The gather's box legTypes record is returned by value to
+//      its WHERE merge (never kept on the translator) precisely so a later
+//      translation whose gather declined (enclosure) can never bake over a
+//      stale record — a bug
 //      here surfaces as a loud "baked FieldValue evaluated against a
 //      non-positional row context". Both legs must answer correct rows: the
 //      enclosed leg's qualified reads resolve via the schema-complete merge

@@ -7,8 +7,11 @@ go_library(
     srcs = [
         "aux_types.go",
         "builder.go",
+        "builder_build.go",
+        "builder_descriptor.go",
         "column.go",
         "doc.go",
+        "find_view.go",
         "index.go",
         "java_hashmap.go",
         "nullable_array_wrap.go",

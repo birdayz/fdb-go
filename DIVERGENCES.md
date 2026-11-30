@@ -997,7 +997,7 @@ Two-tier simplification matching Java's value rule sets:
 
 **Why Go keeps it.** The exclusion reads as an omission, not a design: the rule is generic over `RecordQueryInJoinPlan` and needs no change to run for comparands; the comparand class arrived nine months after the two registrations and every other visitor of the InJoin trio handles all three; nothing in the Java source justifies it. Both shapes do the same N bounded index reads and one fetch per row, and the IN-union's merge is degenerate here (leg i emits only `a = v_i`, legs visited in order). Measured on real FDB with `BenchmarkFDB_InFetch_*` (5 rows per value, 4-6 interleaved pairs per N, 2026-10-04): N=3 InUnion 0.8% faster (4/4 pairs, sign test p≈0.06), N=10 InUnion 0.6% faster (3/4), N=100 InJoin 0.8% faster (6/6, p≈0.016) — no N at which the IN-union is significantly better. Those runs predate the IN-union size check: a relational IN-union now refuses more than 24 values ("too many IN values"), so past 24 Java's choice fails where Go's InJoin answers, and the N=100 pair is now N=24.
 
-**Wire compatibility.** A read-path plan choice only. Continuation content differs between the two plans, but a continuation never crosses engines: Go refuses a caller-supplied statement continuation outright (`cascades_generator.go`, the `OptContinuation` check in `cascadesPlan`), and the executor dispatches a continuation only to the plan shape that minted it (`UnsupportedContinuationError` on a mismatch).
+**Wire compatibility.** A read-path plan choice only. Continuation content differs between the two plans, but a continuation never crosses engines: Go refuses a caller-supplied statement continuation outright (`internal/relational/executor/plan.go`, the `OptContinuation` check in `CascadesPlan.Execute`), and the executor dispatches a continuation only to the plan shape that minted it (`UnsupportedContinuationError` on a mismatch).
 
 **Reversal.** Registering `PushInJoinThroughFetchRule` for `RecordQueryInComparandJoinPlan` in Java closes this entry. Evidence that the exclusion is deliberate, or an `InFetch` benchmark where the IN-union wins at some N, flips Go to Java's choice.
 
@@ -1182,7 +1182,7 @@ case names are in backticks. Rows marked "read from source" cite the 4.14.2.0 so
 | String and math functions | 0AF00 `Unsupported operator UPPER` / `ABS` (`upper`, `abs`); `POSITION('zz' IN s)` answers `s` unchanged (`position_in`) | UPPER/LOWER/SUBSTRING/TRIM/CONCAT/REPLACE/POSITION/REVERSE/`*_LENGTH` (RFC-087) and ABS/MOD/FLOOR/CEIL(ING)/ROUND/SQRT. POSITION takes two arguments; `POSITION(x IN s)` is 0AF00 |
 | `FULL OUTER JOIN` | 42601: the grammar has only LEFT/RIGHT outer joins (`full_join`). Without OUTER, `FULL` is read as the left table's alias and the join is inner (`full_join_without_outer`) | Planned as an NLJ with `JoinFullOuter` |
 | A join without ON (`CROSS JOIN`, `JOIN` with no condition) | XXXXX: the visitor dereferences the absent ON (`cross_join`, `JoinWithoutOnJavaProbe`) | The cartesian product |
-| Direct-API insert of a bare `UUID ARRAY` | `RecordTypeTable.toDynamicMessage` (4.14.2.0) converts a UUID attribute (#4243) but its repeated-field path calls `addRepeatedField` with the unconverted `java.util.UUID`, which protobuf refuses for the UUID message field (read from source: `RecordTypeTable.java:247-270`, not measured) | Each element is written as the two-word UUID message (`embedded/direct_access.go` `directFieldValue`); UUIDs inside structs in an array match Java |
+| Direct-API insert of a bare `UUID ARRAY` | `RecordTypeTable.toDynamicMessage` (4.14.2.0) converts a UUID attribute (#4243) but its repeated-field path calls `addRepeatedField` with the unconverted `java.util.UUID`, which protobuf refuses for the UUID message field (read from source: `RecordTypeTable.java:247-270`, not measured) | Each element is written as the two-word UUID message (`embedded/direct_access_key.go` `directFieldValue`); UUIDs inside structs in an array match Java |
 | `MAX_STATEMENT_MEMORY_BYTES` option (DSN `max_statement_memory_bytes`) | No such option (read from source: `Options.Name`, `fdb-relational-api/.../Options.java:51-286`) | Statement-wide byte budget for in-memory buffering (RFC-130); a breach is 54F01 |
 | `TRANSACTION_TAGS` option (DSN `transaction_tags`) | No such option, and the SQL layer tags no transaction (read from source) | FDB transaction tags on every connection transaction, for ratekeeper throttling |
 | `MAX_TOTAL_TASK_COUNT` option (DSN `max_total_task_count`) | No such option; Java's planner cap exists but its SQL layer never sets it (read from source: `query/PlannerConfiguration.java:158-170`) | Bounds Cascades planning tasks; exhaustion is 54F02 |
@@ -2029,7 +2029,7 @@ Java's fdb-relational wraps SQL continuations in a ContinuationProto
 envelope (version + plan_hash + binding_hash + execution_state) and
 gates resumes through PlanValidator. Go has no envelope and NO SQL
 resume entry point at all — statement paging is internal to one
-execution (`paginatingRows`), and tokens never cross the API boundary.
+execution (`PaginatingRows`), and tokens never cross the API boundary.
 
 The RECORD-LAYER continuation framing below the SQL layer is
 byte-identical and conformance-proven for the LEAF/structural cursors —
@@ -2063,7 +2063,7 @@ now fail loud on any foreign shape rather than corrupting silently.
 Decision: Go SQL tokens are ENGINE-PRIVATE until a real resume surface
 exists. The boundary is loud, not silent: supplying api.OptContinuation
 fails the statement with ErrCodeUnsupportedOperation
-(cascadesPlan.Execute; pinned by TestOptContinuation_RejectsLoudly) —
+(CascadesPlan.Execute; pinned by TestOptContinuation_RejectsLoudly) —
 never silently ignored, which would replay from row 1 while the caller
 believes they resumed. Adopting the ContinuationProto envelope +
 PlanValidator hashes is the follow-up arc if/when a resume surface
@@ -2187,7 +2187,7 @@ parameter types.
 ## Engine-wide plan cache: literals are part of the key
 
 Go's driver shares one `RelationalPlanCache` across every connection of a connector, with Java's
-three stages, sizes, TTLs and PLAN_CACHE_* counts (`embedded/relational_plan_cache.go`). As in Java,
+three stages, sizes, TTLs and PLAN_CACHE_* counts (`internal/relational/planner/relational_plan_cache.go`). As in Java,
 the primary key is the template, and the query key holds the template version and the planner
 configuration with the store's readable-index view, so every schema of one template shares a plan.
 Java's secondary key is the literal-extracted query; Go plans literals and bound values in, so its

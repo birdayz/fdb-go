@@ -1,6 +1,6 @@
 package embedded
 
-// Regression tests for the connection's schema witnesses (connection.go
+// Regression tests for the connection's schema witnesses (connection_schema.go
 // cachedLoadSchema): an auto-commit load keeps the catalog bytes it was built
 // from, ResetSession keeps them, and the next statement reuses the loaded
 // schema only while the catalog still holds those bytes. Harness:

@@ -73,7 +73,7 @@ func isMacroBooleanAtom(a antlrgen.IExpressionAtomContext) bool {
 	case *antlrgen.FunctionCallExpressionAtomContext:
 		return searchedCase(c) != nil
 	case *antlrgen.RecordConstructorExpressionAtomContext:
-		inner := parenthesizedExpression(c)
+		inner := unwrapParenExpression(c)
 		return inner != nil && isMacroBooleanShape(inner)
 	}
 	return false
@@ -86,24 +86,6 @@ func searchedCase(c *antlrgen.FunctionCallExpressionAtomContext) *antlrgen.CaseF
 		}
 	}
 	return nil
-}
-
-// parenthesizedExpression is the one unnamed expression of `(e)`, nil for
-// any other record constructor.
-func parenthesizedExpression(c *antlrgen.RecordConstructorExpressionAtomContext) antlrgen.IExpressionContext {
-	rc, ok := c.RecordConstructor().(*antlrgen.RecordConstructorContext)
-	if !ok || rc.OfTypeClause() != nil {
-		return nil
-	}
-	items := rc.AllExpressionWithOptionalName()
-	if len(items) != 1 {
-		return nil
-	}
-	item, ok := items[0].(*antlrgen.ExpressionWithOptionalNameContext)
-	if !ok || item.AS() != nil {
-		return nil
-	}
-	return item.Expression()
 }
 
 func (r *Resolver) macroValue(e antlrgen.IExpressionContext) (values.Value, error) {
@@ -197,136 +179,156 @@ func (r *Resolver) macroAtom(a antlrgen.IExpressionAtomContext) (values.Value, e
 			return r.macroCase(cs)
 		}
 	case *antlrgen.RecordConstructorExpressionAtomContext:
-		if inner := parenthesizedExpression(c); inner != nil && isMacroBooleanShape(inner) {
+		if inner := unwrapParenExpression(c); inner != nil && isMacroBooleanShape(inner) {
 			return r.macroValue(inner)
 		}
 	}
-	return r.walkAtomInner(a, posOperand)
+	return r.walkAtomInner(a, walkMode{pos: posOperand})
 }
 
 func (r *Resolver) macroPredicate(operand values.Value, p antlrgen.IPredicateContext) (values.Value, error) {
 	operand = functions.FlattenRecordWithOneField(operand)
 	switch c := p.(type) {
 	case *antlrgen.IsExpressionContext:
-		switch {
-		case c.NULL_LITERAL() != nil && c.NOT() != nil:
-			return relOp(values.RelOpNotNull, operand, nil)
-		case c.NULL_LITERAL() != nil:
-			return relOp(values.RelOpIsNull, operand, nil)
-		}
-		// visitIsExpression: `x IS [NOT] b` is `x IS NOT NULL AND x = b`, or
-		// negated `x IS NULL OR x = NOT b`.
-		literal := c.TRUE() != nil
-		nullCheck, combine := values.RelOpNotNull, values.AndOrAnd
-		if c.NOT() != nil {
-			literal, nullCheck, combine = !literal, values.RelOpIsNull, values.AndOrOr
-		}
-		check, err := relOp(nullCheck, operand, nil)
-		if err != nil {
-			return nil, err
-		}
-		eq, err := relOp(values.RelOpEquals, operand, values.NewBooleanValue(literal))
-		if err != nil {
-			return nil, err
-		}
-		return values.NewAndOrValue(combine, check, eq), nil
+		return r.macroIsPredicate(operand, c)
 	case *antlrgen.InPredicateContext:
-		il, ok := c.InList().(*antlrgen.InListContext)
-		if !ok || il.QueryExpressionBody() != nil {
-			return nil, api.NewError(api.ErrCodeUnsupportedQuery, "IN predicate does not support nested SELECT")
-		}
-		var array values.Value
-		if ec, ok := il.Expressions().(*antlrgen.ExpressionsContext); ok && ec != nil {
-			items := make([]values.Value, 0, len(ec.AllExpression()))
-			for _, e := range ec.AllExpression() {
-				if IsBareNullLiteral(e) {
-					return nil, &InListNullError{}
-				}
-				item, err := r.macroOperand(e)
-				if err != nil {
-					return nil, err
-				}
-				items = append(items, item)
+		return r.macroInPredicate(operand, c)
+	case *antlrgen.LikePredicateContext:
+		return r.macroLikePredicate(operand, c)
+	case *antlrgen.BetweenComparisonPredicateContext:
+		return r.macroBetweenPredicate(operand, c)
+	}
+	return nil, &UnsupportedExpressionShapeError{Shape: fmt.Sprintf("grammar Predicate %T", p)}
+}
+
+// macroIsPredicate lowers `x IS [NOT] NULL | TRUE | FALSE`.
+func (r *Resolver) macroIsPredicate(operand values.Value, c *antlrgen.IsExpressionContext) (values.Value, error) {
+	switch {
+	case c.NULL_LITERAL() != nil && c.NOT() != nil:
+		return relOp(values.RelOpNotNull, operand, nil)
+	case c.NULL_LITERAL() != nil:
+		return relOp(values.RelOpIsNull, operand, nil)
+	}
+	// visitIsExpression: `x IS [NOT] b` is `x IS NOT NULL AND x = b`, or
+	// negated `x IS NULL OR x = NOT b`.
+	literal := c.TRUE() != nil
+	nullCheck, combine := values.RelOpNotNull, values.AndOrAnd
+	if c.NOT() != nil {
+		literal, nullCheck, combine = !literal, values.RelOpIsNull, values.AndOrOr
+	}
+	check, err := relOp(nullCheck, operand, nil)
+	if err != nil {
+		return nil, err
+	}
+	eq, err := relOp(values.RelOpEquals, operand, values.NewBooleanValue(literal))
+	if err != nil {
+		return nil, err
+	}
+	return values.NewAndOrValue(combine, check, eq), nil
+}
+
+// macroInPredicate lowers `x [NOT] IN (...)` over an item list or an array column.
+func (r *Resolver) macroInPredicate(operand values.Value, c *antlrgen.InPredicateContext) (values.Value, error) {
+	il, ok := c.InList().(*antlrgen.InListContext)
+	if !ok || il.QueryExpressionBody() != nil {
+		return nil, api.NewError(api.ErrCodeUnsupportedQuery, "IN predicate does not support nested SELECT")
+	}
+	var array values.Value
+	if ec, ok := il.Expressions().(*antlrgen.ExpressionsContext); ok && ec != nil {
+		items := make([]values.Value, 0, len(ec.AllExpression()))
+		for _, e := range ec.AllExpression() {
+			if IsBareNullLiteral(e) {
+				return nil, &InListNullError{}
 			}
-			arr, err := values.NewLightArrayConstructorValue(items)
-			if err != nil {
-				return nil, incompatible(err)
-			}
-			array = arr
-		} else if fcn := il.FullColumnName(); fcn != nil {
-			col, err := r.walkColumnRef(fcn.FullId())
+			item, err := r.macroOperand(e)
 			if err != nil {
 				return nil, err
 			}
-			if _, isArray := col.Type().(*values.ArrayType); !isArray {
-				return nil, api.NewErrorf(api.ErrCodeUnsupportedQuery,
-					"IN list with column reference must be of array type, but got: %v", col.Type())
-			}
-			array = col
-		} else {
-			return nil, macroUnsupported("IN over a parameter")
+			items = append(items, item)
 		}
-		in, err := values.NewJavaInOpValue(operand, array)
+		arr, err := values.NewLightArrayConstructorValue(items)
 		if err != nil {
 			return nil, incompatible(err)
 		}
-		if c.NOT() != nil {
-			return values.NewNotValue(in), nil
-		}
-		return in, nil
-	case *antlrgen.LikePredicateContext:
-		pattern, err := r.walkConstant(c.GetPattern())
+		array = arr
+	} else if fcn := il.FullColumnName(); fcn != nil {
+		col, err := r.walkColumnRef(fcn.FullId())
 		if err != nil {
 			return nil, err
 		}
-		// An absent ESCAPE is `new LiteralValue<>(null)`: a NULL-typed literal.
-		escape := values.Value(&values.ConstantValue{Typ: values.NullType})
-		if tok := c.GetEscape(); tok != nil {
-			escape = &values.ConstantValue{Value: stripStringLiteral(tok.GetText()), Typ: values.NotNullString}
+		if _, isArray := col.Type().(*values.ArrayType); !isArray {
+			return nil, api.NewErrorf(api.ErrCodeUnsupportedQuery,
+				"IN list with column reference must be of array type, but got: %v", col.Type())
 		}
-		patternValue, err := values.NewPatternForLikeValueChecked(pattern, escape)
-		if err != nil {
-			return nil, api.NewError(api.ErrCodeInvalidArgumentForFunction, err.Error())
-		}
-		like, err := values.NewLikeOperatorValueChecked(operand, patternValue)
-		if err != nil {
-			return nil, api.NewError(api.ErrCodeInvalidArgumentForFunction, err.Error())
-		}
-		if c.NOT() != nil {
-			return values.NewNotValue(like), nil
-		}
-		return like, nil
-	case *antlrgen.BetweenComparisonPredicateContext:
-		lo, err := r.macroAtomOperand(c.GetLeft())
-		if err != nil {
-			return nil, err
-		}
-		hi, err := r.macroAtomOperand(c.GetRight())
-		if err != nil {
-			return nil, err
-		}
-		if c.NOT() == nil {
-			lower, err := relOp(values.RelOpLessThanOrEquals, lo, operand)
-			if err != nil {
-				return nil, err
-			}
-			upper, err := relOp(values.RelOpLessThanOrEquals, operand, hi)
-			if err != nil {
-				return nil, err
-			}
-			return values.NewAndOrValue(values.AndOrAnd, lower, upper), nil
-		}
-		below, err := relOp(values.RelOpLessThan, operand, lo)
-		if err != nil {
-			return nil, err
-		}
-		above, err := relOp(values.RelOpGreaterThan, operand, hi)
-		if err != nil {
-			return nil, err
-		}
-		return values.NewAndOrValue(values.AndOrOr, below, above), nil
+		array = col
+	} else {
+		return nil, macroUnsupported("IN over a parameter")
 	}
-	return nil, &UnsupportedExpressionShapeError{Shape: fmt.Sprintf("grammar Predicate %T", p)}
+	in, err := values.NewJavaInOpValue(operand, array)
+	if err != nil {
+		return nil, incompatible(err)
+	}
+	if c.NOT() != nil {
+		return values.NewNotValue(in), nil
+	}
+	return in, nil
+}
+
+// macroLikePredicate lowers `x [NOT] LIKE pattern [ESCAPE e]`.
+func (r *Resolver) macroLikePredicate(operand values.Value, c *antlrgen.LikePredicateContext) (values.Value, error) {
+	pattern, err := r.walkConstant(c.GetPattern())
+	if err != nil {
+		return nil, err
+	}
+	// An absent ESCAPE is `new LiteralValue<>(null)`: a NULL-typed literal.
+	escape := values.Value(&values.ConstantValue{Typ: values.NullType})
+	if tok := c.GetEscape(); tok != nil {
+		escape = &values.ConstantValue{Value: stripStringLiteral(tok.GetText()), Typ: values.NotNullString}
+	}
+	patternValue, err := values.NewPatternForLikeValueChecked(pattern, escape)
+	if err != nil {
+		return nil, api.NewError(api.ErrCodeInvalidArgumentForFunction, err.Error())
+	}
+	like, err := values.NewLikeOperatorValueChecked(operand, patternValue)
+	if err != nil {
+		return nil, api.NewError(api.ErrCodeInvalidArgumentForFunction, err.Error())
+	}
+	if c.NOT() != nil {
+		return values.NewNotValue(like), nil
+	}
+	return like, nil
+}
+
+// macroBetweenPredicate lowers `x [NOT] BETWEEN lo AND hi`.
+func (r *Resolver) macroBetweenPredicate(operand values.Value, c *antlrgen.BetweenComparisonPredicateContext) (values.Value, error) {
+	lo, err := r.macroAtomOperand(c.GetLeft())
+	if err != nil {
+		return nil, err
+	}
+	hi, err := r.macroAtomOperand(c.GetRight())
+	if err != nil {
+		return nil, err
+	}
+	if c.NOT() == nil {
+		lower, err := relOp(values.RelOpLessThanOrEquals, lo, operand)
+		if err != nil {
+			return nil, err
+		}
+		upper, err := relOp(values.RelOpLessThanOrEquals, operand, hi)
+		if err != nil {
+			return nil, err
+		}
+		return values.NewAndOrValue(values.AndOrAnd, lower, upper), nil
+	}
+	below, err := relOp(values.RelOpLessThan, operand, lo)
+	if err != nil {
+		return nil, err
+	}
+	above, err := relOp(values.RelOpGreaterThan, operand, hi)
+	if err != nil {
+		return nil, err
+	}
+	return values.NewAndOrValue(values.AndOrOr, below, above), nil
 }
 
 // macroCase is visitCaseFunctionCall: a PickValue over the conditions, an

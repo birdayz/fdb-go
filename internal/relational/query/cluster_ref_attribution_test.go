@@ -12,7 +12,7 @@ func TestClusterBakeAttributesOnlyTheExactOwner(t *testing.T) {
 	t.Parallel()
 
 	tr := newGateTranslator(t)
-	pu := tr.buildClusterPullUp(inner(scan("Order", "o"), scan("Customer", "c")))
+	pu := tr.buildClusterPullUp(translateCtx{}, inner(scan("Order", "o"), scan("Customer", "c")))
 	if pu == nil {
 		t.Fatal("build cluster pull-up")
 	}
