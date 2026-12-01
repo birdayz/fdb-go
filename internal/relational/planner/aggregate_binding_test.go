@@ -205,6 +205,57 @@ func TestAggregateBindingCheck(t *testing.T) {
 	}
 }
 
+// Plain-column and COUNT(*) arguments carry no node of their own, so the call a
+// column was taken from is what tells two of them apart: two columns that read
+// alike up to their segments, or have none, are still two calls.
+func TestAggregateBindingTellsArgumentlessColumnsApartByTheirCall(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, sql string
+		clear     bool
+	}{
+		{"the same plain column twice", "SELECT SUM(f), SUM(f) FROM w", false},
+		{"two plain columns with no segments", "SELECT SUM(f), SUM(g) FROM w", true},
+		{"a COUNT(*) written in the list beside another", "SELECT f, COUNT(*), COUNT(*) FROM w GROUP BY f", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			sq, agg := builtBlock(t, tc.sql)
+			cols := slices.Clone(sq.aggCols)
+			var calls []int
+			for k, c := range cols {
+				if c.aggFunc == "" {
+					continue
+				}
+				calls = append(calls, k)
+				if tc.clear {
+					cols[k].aggArgSegs = nil
+				}
+			}
+			if len(calls) < 2 {
+				t.Fatalf("%q has %d aggregate columns, want 2 or more", tc.sql, len(calls))
+			}
+			i, j := calls[0], calls[1]
+			if cols[i].aggCall == nil || cols[j].aggCall == nil || cols[i].aggCall == cols[j].aggCall {
+				t.Fatalf("columns %d and %d of %q do not have a call each: %v %v", i, j, tc.sql, cols[i].aggCall, cols[j].aggCall)
+			}
+			// What the builder recorded accepts the columns as they are.
+			if tc.clear {
+				for k := range sq.aggBind.calls {
+					sq.aggBind.calls[k].segs = nil
+				}
+			}
+			if err := sq.aggBind.check(agg, cols); err != nil {
+				t.Fatalf("the control is refused: %v", err)
+			}
+			cols[i].aggCall, cols[j].aggCall = cols[j].aggCall, cols[i].aggCall
+			if err := sq.aggBind.check(agg, cols); err == nil || !strings.Contains(err.Error(), "no longer matches parsed column") {
+				t.Errorf("the calls swapped are accepted or refused for another reason: %v", err)
+			}
+		})
+	}
+}
+
 // A block with no binding was built by a producer that resolves its own operands:
 // there is nothing to check and no operand to bind, and the calls keep none.
 func TestAggregateWithoutABindingResolvesNoOperands(t *testing.T) {

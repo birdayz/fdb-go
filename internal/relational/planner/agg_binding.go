@@ -40,10 +40,14 @@ type aggCallSource struct {
 	// no node: segs, its segments, hold it instead.
 	arg  antlrgen.IExpressionContext
 	segs []string
+	// call is the aggregate call the column was taken from, which no later rewrite
+	// of the column's argument changes: it tells a plain-column argument or a star
+	// from another.
+	call *antlrgen.AggregateWindowedFunctionContext
 }
 
 func newAggCallSource(col int, ac aggSelectCol) aggCallSource {
-	return aggCallSource{col: col, fn: unicode15.ToUpperString(ac.aggFunc), distinct: ac.aggDistinct, arg: ac.aggExpr, segs: slices.Clone(ac.aggArgSegs)}
+	return aggCallSource{col: col, fn: unicode15.ToUpperString(ac.aggFunc), distinct: ac.aggDistinct, arg: ac.aggExpr, segs: slices.Clone(ac.aggArgSegs), call: ac.aggCall}
 }
 
 func newAggBinding(op *logical.LogicalAggregate, calls []aggCallSource, cols int) *aggBinding {
@@ -88,7 +92,7 @@ func (b *aggBinding) check(agg *logical.LogicalAggregate, aggCols []aggSelectCol
 			return api.NewErrorf(api.ErrCodeInternalError, "aggregate call %d names parsed column %d of %d", i, c.col, len(aggCols))
 		}
 		ac, call := aggCols[c.col], agg.Calls[i]
-		if got := newAggCallSource(c.col, ac); got.fn != c.fn || got.distinct != c.distinct || got.arg != c.arg || !slices.Equal(got.segs, c.segs) ||
+		if got := newAggCallSource(c.col, ac); got.fn != c.fn || got.distinct != c.distinct || got.arg != c.arg || got.call != c.call || !slices.Equal(got.segs, c.segs) ||
 			call.Func != c.fn || call.Distinct != c.distinct {
 			return api.NewErrorf(api.ErrCodeInternalError,
 				"aggregate call %d (%s, distinct=%v) no longer matches parsed column %d (%s, distinct=%v)",

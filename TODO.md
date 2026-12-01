@@ -2466,6 +2466,22 @@ fast and full lanes plus Java/FDB acceptance pass. Then move to WS-F.
   (`SELECT g FROM w` with a non-covering secondary index) plans the index scan under PREFER_INDEX,
   and `SELECT g, COUNT(*) FROM w GROUP BY g` fails with 0AF00.
 
+## Aggregate operands: findings from the P3F.5-4 review
+
+- [ ] Found by the P3F.5-4 review; the review measured both at `cf2edb384`, before the
+  aggregate operand switch, and each needs a JVM probe before Go changes. (1) A HAVING that repeats a SELECT-list
+  aggregate over parameters is 0AF00 "post-aggregate expression could not bind an aggregate call
+  to the native output row" when the two parameters differ and plans when they are equal:
+  `SELECT f, SUM(g + ?) FROM w GROUP BY f HAVING SUM(g + ?) > 1` with the arguments 5 and 6 fails,
+  with 5 and 5 it plans (table `w(id, f, g, s)`; statement parameters 1 and 2). (2) An
+  aggregate over arithmetic on a struct is XX000 "The argument to an arithmetic operator expecting
+  an argument of a primitive type, is invoked with an argument of a complex type, e.g. an array or
+  a record.": with `CREATE TYPE AS STRUCT st(a BIGINT, b BIGINT)` and `CREATE TABLE p(id BIGINT,
+  v st, PRIMARY KEY(id))`, `SELECT SUM(v + 1) FROM p`, `SELECT id, SUM(v + 1) FROM p GROUP BY id`
+  and `SELECT COUNT(v + 1) FROM p` fail, as does `SELECT SUM(p.v + 1) FROM p`, while `SELECT
+  SUM(v.a + 1) FROM p` plans. An internal error code (XX000) is wrong for a statement the user
+  wrote: probe Java's code for arithmetic on a record and map it.
+
 ## Java-corpus plan comparison (quality review 2026-10-24, RFC-273)
 
 The javacorpus runner books every plan directive as a counted skip

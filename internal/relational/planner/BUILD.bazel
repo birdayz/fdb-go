@@ -258,6 +258,7 @@ go_test(
         "from_item_classification_test.go",
         "fromless_metadata_test.go",
         "group_by_unindexed_key_index_scan_test.go",
+        "group_by_alias_aggregate_test.go",
         "group_by_binding_test.go",
         "group_by_diagnostic_order_test.go",
         "group_key_pull_up_guard_test.go",
@@ -711,6 +712,7 @@ go_test(
         "agg_binding.go",
         "ast_block_agg.go",
         "aggregate_binding_test.go",
+        "group_by_alias_aggregate_test.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [

@@ -62,7 +62,12 @@ type aggSelectCol struct {
 	// aggExpr is the IExpressionContext of the aggregate's argument when it is not a bare
 	// column reference (e.g. SUM(qty*price), AVG(CASE ... END)). Evaluated per input row.
 	// nil for bare-column args and for COUNT(*).
-	aggExpr     antlrgen.IExpressionContext
+	aggExpr antlrgen.IExpressionContext
+	// aggCall is the aggregate call the column was taken from: what the block's AST
+	// node of the call is found by, whatever the column's argument was rewritten to
+	// (a GROUP BY alias becomes the key's expression). nil for a column no call of
+	// the statement made (the COUNT(*) a GROUP BY demotes).
+	aggCall     *antlrgen.AggregateWindowedFunctionContext
 	aggDistinct bool // true when COUNT(DISTINCT col)
 	// aggArgQualified/aggArgBare: parse-tree qualification and LAST SEGMENT
 	// of the bare-column arg (FullId) — never a dot scan of the rendered
@@ -309,6 +314,7 @@ func aggColFromAwf(awf *antlrgen.AggregateWindowedFunctionContext) (aggSelectCol
 		ignore, limit, orderBy = arrayAggCallParts(awf)
 	}
 	return aggSelectCol{
+		aggCall:         awf,
 		aggOrderBy:      orderBy,
 		outName:         outName,
 		aggIgnoreNulls:  ignore,
