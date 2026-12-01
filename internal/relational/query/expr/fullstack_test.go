@@ -12,7 +12,22 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// Full-stack integration: parse SQL → BuildScopeFromFromClause →
+// usersScope is the scope of `FROM users`: the table, as its own alias.
+func usersScope(t *testing.T, analyzer *semantic.Analyzer) *semantic.Scope {
+	t.Helper()
+	tbl, err := analyzer.ResolveTable(semantic.ParseQualifiedName("users", false))
+	if err != nil {
+		t.Fatalf("ResolveTable: %v", err)
+	}
+	scope := semantic.NewScope(nil)
+	id := tbl.Name().LeafIdentifier()
+	if err := scope.AddSource(semantic.ScopeSource{Table: tbl, Alias: id, CorrelationName: id.Name()}); err != nil {
+		t.Fatalf("AddSource: %v", err)
+	}
+	return scope
+}
+
+// Full-stack integration: parse SQL → the scope of its table →
 // WalkPredicate → Simplify → evaluate. Exercises every seam
 // (semantic.Catalog, semantic.Analyzer,
 // semantic.Scope, expr.Resolver, expr walker, cascades.Simplify).
@@ -47,11 +62,8 @@ func TestFullStack_Pipeline(t *testing.T) {
 	fromCtx := simple.FromClause()
 	whereExpr := fromCtx.WhereExpr().Expression()
 
-	// 4. Build a Scope from the FROM clause.
-	scope, err := analyzer.BuildScopeFromFromClause(nil, fromCtx)
-	if err != nil {
-		t.Fatalf("BuildScopeFromFromClause: %v", err)
-	}
+	// 4. Build the Scope of the FROM table.
+	scope := usersScope(t, analyzer)
 	if len(scope.Sources()) != 1 {
 		t.Fatalf("scope: expected 1 source, got %d", len(scope.Sources()))
 	}
@@ -245,10 +257,7 @@ func TestFullStack_RichPredicates(t *testing.T) {
 			body := sel.Query().QueryExpressionBody().(*antlrgen.QueryTermDefaultContext)
 			simple := body.QueryTerm().(*antlrgen.SimpleTableContext)
 			fromCtx := simple.FromClause()
-			scope, err := analyzer.BuildScopeFromFromClause(nil, fromCtx)
-			if err != nil {
-				t.Fatalf("BuildScope: %v", err)
-			}
+			scope := usersScope(t, analyzer)
 			r := expr.New(analyzer, scope)
 			pred, err := walkPredicateCtx(r, fromCtx.WhereExpr().Expression())
 			if err != nil {

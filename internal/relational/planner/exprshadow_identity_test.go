@@ -1,11 +1,11 @@
 package planner
 
-// Self-test of the expr differential harness (query/expr/exprshadow). The
-// harness pairs an ANTLR context with an AST expression by the text the context
-// was parsed from. For every clause the AST walker will read, the context the
-// legacy builders walk must pair with the very AST node the AST holds at that
-// clause, and the AST must agree with the legacy extraction helpers on what the
-// clause says.
+// Self-test of the expr walker harness (query/expr/exprshadow). The harness pairs
+// an ANTLR context with an AST expression by the text the context was parsed
+// from. For every clause the AST walker reads, the context the planner's builders
+// walk must pair with the very AST node the AST holds at that clause, and the AST
+// must agree with the planner's parse-tree extraction helpers on what the clause
+// says.
 
 import (
 	"errors"

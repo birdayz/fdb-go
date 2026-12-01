@@ -16,7 +16,10 @@ func isArrayAggCall(n ast.Node) (*ast.FuncCallExpr, bool) {
 	return f, ok && f.Kind() == ast.FuncAggregate && f.Name().Name == "ARRAY_AGG"
 }
 
-// RejectWindowedAggregateAST is the front-end pre-pass every surface that lowers a statement into a logical plan must run. The OVER clause is destroyed by lowering, so a surface that forgets the check cannot recover the distinction later: it can only produce a silently wrong plan.
+// RejectWindowedAggregateAST is the front-end pre-pass every surface that lowers a
+// statement into a logical plan must run. The OVER clause is destroyed by lowering,
+// so a surface that forgets the check cannot recover the distinction later: it can
+// only produce a silently wrong plan.
 func RejectWindowedAggregateAST(node ast.Node) error {
 	if err := validateArrayAggCallsAST(node); err != nil {
 		return err

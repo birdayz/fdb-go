@@ -94,7 +94,7 @@ func TestBridgeIsKeyedByTextNotByParse(t *testing.T) {
 }
 
 // Of several expression contexts with one span the AST keeps the outermost, as
-// the legacy walkers are handed the outermost context of a clause.
+// the planner hands the walker the outermost context of a clause.
 func TestBridgePairsOutermostExpression(t *testing.T) {
 	t.Parallel()
 	const sql = "SELECT ((a + 1)) FROM t"

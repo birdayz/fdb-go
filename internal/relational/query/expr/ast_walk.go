@@ -87,7 +87,9 @@ const (
 	famSubquery astFamily = "exists-subquery"
 )
 
-// PortedFamilies names the families the AST walker walks.
+// PortedFamilies names the families the AST walker walks, which Hit.Family reports.
+// It is test and harness API: exprshadow floors every family per entry kind, and
+// no production code reads it.
 func PortedFamilies() []string {
 	return []string{
 		string(famLiteral), string(famParam), string(famColumn), string(famParen), string(famLogic), string(famComparison),

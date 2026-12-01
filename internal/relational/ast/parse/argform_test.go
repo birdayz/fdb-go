@@ -27,7 +27,7 @@ func firstCall(t *testing.T, sql string) *ast.FuncCallExpr {
 	return found
 }
 
-// ArgList mirrors the grammar alternative: it is what the ANTLR walker's
+// ArgList mirrors the grammar alternative: it is what the parse tree's
 // FunctionArg() accessor cannot see.
 func TestFuncCallArgListFollowsGrammarForm(t *testing.T) {
 	t.Parallel()

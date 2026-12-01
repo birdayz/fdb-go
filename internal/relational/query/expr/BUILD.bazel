@@ -98,9 +98,13 @@ go_test(
         "walk_ctx_test.go",
         "walk_nullable_array_mode_test.go",
         "walk_test.go",
+        "walker_golden_corpus_test.go",
+        "walker_golden_render_test.go",
+        "walker_golden_test.go",
         "where_exists_position_test.go",
         "window_walk_test.go",
     ],
+    data = glob(["testdata/**"]),
     embed = [":expr"],
     deps = [
         "//internal/recordlayer/query/plan/cascades",

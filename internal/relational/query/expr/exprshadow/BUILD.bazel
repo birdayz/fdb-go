@@ -4,7 +4,7 @@ package(default_visibility = ["//:__subpackages__"])
 
 go_library(
     name = "exprshadow",
-    # keep: the differential harness is a test instrument; testonly makes "no
+    # keep: the walker harness is a test instrument; testonly makes "no
     # production binary links it" a BUILD-enforced invariant.
     testonly = True,
     srcs = [

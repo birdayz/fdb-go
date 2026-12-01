@@ -11,8 +11,8 @@ import (
 	"fdb.dev/internal/relational/relapi"
 )
 
-// boundAt is BoundParameter for the AST: the value bound at the byte offset of
-// a literal's or parameter's first byte.
+// boundAt is the value bound at the byte offset of a literal's or parameter's
+// first byte.
 func (r *Resolver) boundAt(e ast.Expr) (values.Value, bool) {
 	if r.bindings == nil {
 		return nil, false

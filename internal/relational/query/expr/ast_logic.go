@@ -14,11 +14,11 @@ func (r *Resolver) walkPredicateAST(e ast.Expr) (predicates.QueryPredicate, erro
 	return r.walkPredicateOperandAST(e, false)
 }
 
-// walkPredicateOperandAST is walkPredicate, told whether e is a direct operand
+// walkPredicateOperandAST is walkPredicateAST, told whether e is a direct operand
 // of NOT, AND, OR or XOR (an AST expression has no parent, so the caller says).
 // A bare atom that is not an operand is nobody's function argument,
 // so a one-field record in it is not flattened; an operand's and a
-// parenthesised atom's is (walkPredicatedExpression).
+// parenthesised atom's is.
 func (r *Resolver) walkPredicateOperandAST(e ast.Expr, operand bool) (predicates.QueryPredicate, error) {
 	if e == nil {
 		return nil, fmt.Errorf("expr.WalkPredicate: nil context")

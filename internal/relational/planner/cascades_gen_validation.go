@@ -329,12 +329,12 @@ func isAllowedFunction(name string) bool {
 		"CASE", "CAST", "IF",
 		"CURRENT_DATE", "CURRENT_TIME", "CURRENT_TIMESTAMP", "LOCALTIME",
 		"CURRENT_USER",
-		// CARDINALITY is a dedicated by-name built-in (expr.walkCardinality
+		// CARDINALITY is a dedicated by-name built-in (expr.cardinalityValue
 		// → CardinalityValue), not a generic ScalarFunctionValue, so it lives
 		// here rather than in IsCascadesSafeScalarFunction — the Cascades walk
 		// builds its own Value with nullable-INT typing and array validation.
 		"CARDINALITY",
-		// The bitmap functions are ArithmeticValues (expr.walkScalarFunction
+		// The bitmap functions are ArithmeticValues (expr.walkBitmapBucketFunction
 		// → ResolveArithmetic), as Java's are, not catalogue entries.
 		"BITMAP_BUCKET_OFFSET", "BITMAP_BIT_POSITION",
 		// Vector distances are DistanceValues (expr.distanceOperatorForFunc).

@@ -75,7 +75,8 @@ const SQLFunctionArgument = "$SQL_FUNCTION_ARGUMENT"
 // them (query.QuantifierColumnNames).
 const SQLFunctionBody = "$SQL_FUNCTION_BODY_"
 
-// sqlFunctionArgumentValue is walkSQLFunctionArgument over the walked arguments.
+// sqlFunctionArgumentValue is the SQL function argument call: it promotes its first
+// walked argument to the type of its second, the CAST(NULL AS declared type).
 func sqlFunctionArgumentValue(args []values.Value) (values.Value, error) {
 	if len(args) != 2 {
 		return nil, api.NewError(api.ErrCodeInternalError, "malformed SQL function argument")
@@ -106,7 +107,7 @@ func promoteFunctionArgument(arg values.Value, target values.Type) (values.Value
 // incompatibleTypeMessage is SemanticException INCOMPATIBLE_TYPE's text.
 const incompatibleTypeMessage = "A value cannot be assigned to a variable because the type of the value does not match the type of the variable and cannot be promoted to the type of the variable."
 
-// cardinalityValue is walkCardinality over the walked arguments.
+// cardinalityValue is CARDINALITY over the walked arguments.
 func cardinalityValue(args []values.Value) (values.Value, error) {
 	if len(args) != 1 {
 		return nil, api.NewErrorf(api.ErrCodeCannotConvertType,

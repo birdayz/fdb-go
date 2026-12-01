@@ -153,6 +153,41 @@ func TestBindingsStream(t *testing.T) {
 	}
 }
 
+// A stream that cannot be compared identifies nothing, so comparing the table's
+// identity with another cannot panic.
+func TestBindingsStreamThatIsNotComparableIdentifiesNothing(t *testing.T) {
+	t.Parallel()
+	for _, stream := range []any{[]int{1}, map[string]int{}, func() {}} {
+		b := expr.NewBindings(stream, nil, nil)
+		if b.Stream() != nil {
+			t.Errorf("%T: Stream = %v, want none", stream, b.Stream())
+		}
+		same := b.Stream() == any(antlr.NewInputStream("SELECT 1"))
+		if same {
+			t.Errorf("%T: the table shares a stream with another", stream)
+		}
+	}
+}
+
+// Counts reports the sites in effect and the pool references among them, a
+// parent's included and a shadowed one's not.
+func TestBindingsCounts(t *testing.T) {
+	t.Parallel()
+	var nilTable *expr.Bindings
+	if s, p := nilTable.Counts(); s != 0 || p != 0 {
+		t.Errorf("a nil table counts %d, %d", s, p)
+	}
+	parent := expr.NewBindings(nil, nil, nil)
+	parent.Bind(expr.Binding{Offset: 1, Value: intConst(1)})
+	parent.Bind(expr.Binding{Offset: 5, Value: intConst(2)})
+	child := expr.NewBindings(nil, parent, nil)
+	child.Bind(expr.Binding{Offset: 5, Value: poolRef("0"), Literal: intConst(2), Position: 0})
+	child.Bind(expr.Binding{Offset: 9, Value: poolRef("1"), Literal: intConst(3), Position: 1})
+	if s, p := child.Counts(); s != 3 || p != 2 {
+		t.Errorf("counts %d sites, %d pooled, want 3 and 2", s, p)
+	}
+}
+
 func TestBindingsNilTableIsEmpty(t *testing.T) {
 	t.Parallel()
 	var b *expr.Bindings

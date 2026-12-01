@@ -227,6 +227,37 @@ func TestObserveReportsAPanickedWalkAndAForeignSite(t *testing.T) {
 	}
 }
 
+// A walk reports the bindings in force when it began: the harness tallies the
+// walks that had any, and how many of their sites are statement-pool references.
+func TestObserveTalliesTheBindingsInForce(t *testing.T) {
+	withHarness(t)
+	where := whereExpr(t, "SELECT id FROM users WHERE id = 1 AND active")
+	e := pairedExpr(t, where)
+	r := newResolver(t)
+	if err := observedWalk(r, expr.WalkKindPredicate, where, e); err != nil {
+		t.Fatal(err)
+	}
+	if rep := Snapshot(); rep.Walks.BoundWalks != 0 {
+		t.Fatalf("a walk with no bindings is tallied as bound: %d", rep.Walks.BoundWalks)
+	}
+	table := expr.NewBindings(nil, nil, nil)
+	table.Bind(expr.Binding{Offset: 31, Value: &values.ConstantValue{Value: int64(1), Typ: values.NullableLong}})
+	ref := values.NewConstantObjectValue(values.NamedCorrelationIdentifier("q"), "1", values.NullableLong)
+	table.Bind(expr.Binding{Offset: 36, Value: ref, Literal: &values.ConstantValue{Value: int64(2), Typ: values.NullableLong}, Position: 1})
+	r.SetBindings(table)
+	if err := observedWalk(r, expr.WalkKindPredicate, where, e); err != nil {
+		t.Fatal(err)
+	}
+	rep := Snapshot()
+	if w := rep.Walks; w.BoundWalks != 1 || w.BoundSites != 2 || w.PooledSites != 1 {
+		t.Errorf("bound walks %d, sites %d, pooled %d, want 1, 2 and 1\n%s", w.BoundWalks, w.BoundSites, w.PooledSites, rep)
+	}
+	Reset()
+	if w := Snapshot().Walks; w.BoundWalks != 0 || w.BoundSites != 0 || w.PooledSites != 0 {
+		t.Errorf("Reset kept the binding tallies: %+v", w)
+	}
+}
+
 // A planner context with no AST node fails the floors, though no walk follows it
 // and no check of a walk sees it: the planner fails it as an internal error,
 // which a best-effort path may turn into a text fallback.

@@ -36,7 +36,7 @@ func (s *fuzzSchema) scopeOf(ctx antlr.Tree) *semantic.Scope {
 	if scope == nil {
 		scope = semantic.NewScope(nil)
 		if name := firstTableName(top); name != nil {
-			if tbl, err := s.analyzer.ResolveTableRef(name.FullId()); err == nil {
+			if tbl, err := s.resolveTable(name.FullId()); err == nil {
 				id := tbl.Name().LeafIdentifier()
 				_ = scope.AddSource(semantic.ScopeSource{Table: tbl, Alias: id, CorrelationName: id.Name()})
 			}
@@ -45,12 +45,21 @@ func (s *fuzzSchema) scopeOf(ctx antlr.Tree) *semantic.Scope {
 	return scope
 }
 
+// resolveTable looks up the table a FROM item names.
+func (s *fuzzSchema) resolveTable(id antlrgen.IFullIdContext) (semantic.Table, error) {
+	var raws []string
+	for _, u := range id.AllUid() {
+		raws = append(raws, u.GetText())
+	}
+	return s.analyzer.ResolveTable(semantic.FromSegments(raws, false))
+}
+
 func (s *fuzzSchema) addAtom(scope *semantic.Scope, a *antlrgen.AtomTableItemContext) {
 	name := a.TableName()
 	if name == nil {
 		return
 	}
-	tbl, err := s.analyzer.ResolveTableRef(name.FullId())
+	tbl, err := s.resolveTable(name.FullId())
 	if err != nil {
 		return
 	}

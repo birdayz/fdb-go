@@ -7,8 +7,6 @@ package semantic
 
 import (
 	"fmt"
-
-	antlrgen "fdb.dev/internal/relational/parser/gen"
 )
 
 // Analyzer ties Catalog lookups + identifier normalization into
@@ -148,19 +146,6 @@ func (a *Analyzer) ResolveColumnRefPath(scope *Scope, segs []Identifier) (Column
 		return Column{}, ScopeSource{}, nil, &ColumnNotFoundError{Id: leaf, Path: append([]Identifier(nil), segs...)}
 	}
 	return scope.ResolvePathNested(segs)
-}
-
-// ResolveTableRef is the parse-tree convenience wrapper over
-// ResolveTable. Reads the IFullIdContext (ANTLR's table reference
-// node), builds a QualifiedName with the analyzer's case-sensitivity,
-// then looks it up in the catalog.
-//
-// Returns TableNotFoundError with the QualifiedName the caller
-// requested; callers preserve user-facing names through
-// `err.Name.String()`.
-func (a *Analyzer) ResolveTableRef(ctx antlrgen.IFullIdContext) (Table, error) {
-	name := FromFullIdContext(ctx, a.caseSensitive)
-	return a.ResolveTable(name)
 }
 
 // ExpandStar implements the `SELECT *` rewrite — returns the full

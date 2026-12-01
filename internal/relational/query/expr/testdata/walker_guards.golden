@@ -1,0 +1,635 @@
+STATEMENT	"SELECT id FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=4 unpaired=0 exists=FTFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"SELECT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) FROM t1"	anywhere=false exprs=3 unpaired=0 exists=TFF subquery=FFF scalar-position=FFF
+STATEMENT	"SELECT id FROM t1 GROUP BY EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=4 unpaired=0 exists=FTFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=4 unpaired=0 exists=FTFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 HAVING EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=4 unpaired=0 exists=FTFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=4 unpaired=0 exists=FTFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"DELETE FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=3 unpaired=0 exists=TFF subquery=FFF scalar-position=FFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=4 unpaired=0 exists=FTFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=3 unpaired=0 exists=TFF subquery=FFF scalar-position=FFF
+STATEMENT	"SELECT id FROM t1 WHERE NOT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"SELECT NOT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) FROM t1"	anywhere=false exprs=4 unpaired=0 exists=TTFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY NOT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON NOT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 HAVING NOT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY NOT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"DELETE FROM t1 WHERE NOT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=4 unpaired=0 exists=TTFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE NOT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE NOT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=4 unpaired=0 exists=TTFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 WHERE (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"SELECT (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) FROM t1"	anywhere=false exprs=4 unpaired=0 exists=TTFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 HAVING (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"DELETE FROM t1 WHERE (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=4 unpaired=0 exists=TTFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=4 unpaired=0 exists=TTFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 WHERE NOT (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=6 unpaired=0 exists=FTTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT NOT (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) FROM t1"	anywhere=false exprs=5 unpaired=0 exists=TTTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY NOT (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=6 unpaired=0 exists=FTTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON NOT (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=6 unpaired=0 exists=FTTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING NOT (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=6 unpaired=0 exists=FTTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY NOT (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=6 unpaired=0 exists=FTTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"DELETE FROM t1 WHERE NOT (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=5 unpaired=0 exists=TTTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE NOT (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=6 unpaired=0 exists=FTTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE NOT (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=5 unpaired=0 exists=TTTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 WHERE ((EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)))"	anywhere=false exprs=6 unpaired=0 exists=FTTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT ((EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))) FROM t1"	anywhere=false exprs=5 unpaired=0 exists=TTTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY ((EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)))"	anywhere=false exprs=6 unpaired=0 exists=FTTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON ((EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)))"	anywhere=false exprs=6 unpaired=0 exists=FTTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING ((EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)))"	anywhere=false exprs=6 unpaired=0 exists=FTTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY ((EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)))"	anywhere=false exprs=6 unpaired=0 exists=FTTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"DELETE FROM t1 WHERE ((EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)))"	anywhere=false exprs=5 unpaired=0 exists=TTTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE ((EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)))"	anywhere=false exprs=6 unpaired=0 exists=FTTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE ((EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)))"	anywhere=false exprs=5 unpaired=0 exists=TTTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 WHERE NOT ((EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)))"	anywhere=false exprs=7 unpaired=0 exists=FTTTTFF subquery=FFFFFFF scalar-position=FFFFFFF
+STATEMENT	"SELECT NOT ((EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))) FROM t1"	anywhere=false exprs=6 unpaired=0 exists=TTTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY NOT ((EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)))"	anywhere=false exprs=7 unpaired=0 exists=FTTTTFF subquery=FFFFFFF scalar-position=FFFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON NOT ((EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)))"	anywhere=false exprs=7 unpaired=0 exists=FTTTTFF subquery=FFFFFFF scalar-position=FFFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING NOT ((EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)))"	anywhere=false exprs=7 unpaired=0 exists=FTTTTFF subquery=FFFFFFF scalar-position=FFFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY NOT ((EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)))"	anywhere=false exprs=7 unpaired=0 exists=FTTTTFF subquery=FFFFFFF scalar-position=FFFFFFF
+STATEMENT	"DELETE FROM t1 WHERE NOT ((EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)))"	anywhere=false exprs=6 unpaired=0 exists=TTTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE NOT ((EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)))"	anywhere=false exprs=7 unpaired=0 exists=FTTTTFF subquery=FFFFFFF scalar-position=FFFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE NOT ((EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)))"	anywhere=false exprs=6 unpaired=0 exists=TTTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 WHERE NOT NOT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=6 unpaired=0 exists=FTTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT NOT NOT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) FROM t1"	anywhere=false exprs=5 unpaired=0 exists=TTTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY NOT NOT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=6 unpaired=0 exists=FTTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON NOT NOT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=6 unpaired=0 exists=FTTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING NOT NOT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=6 unpaired=0 exists=FTTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY NOT NOT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=6 unpaired=0 exists=FTTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"DELETE FROM t1 WHERE NOT NOT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=5 unpaired=0 exists=TTTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE NOT NOT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=6 unpaired=0 exists=FTTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE NOT NOT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=5 unpaired=0 exists=TTTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) AND id > 1"	anywhere=false exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) AND id > 1 FROM t1"	anywhere=false exprs=5 unpaired=0 exists=TTFFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) AND id > 1"	anywhere=false exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) AND id > 1"	anywhere=false exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) AND id > 1"	anywhere=false exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) AND id > 1"	anywhere=false exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"DELETE FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) AND id > 1"	anywhere=false exprs=5 unpaired=0 exists=TTFFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) AND id > 1"	anywhere=false exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) AND id > 1"	anywhere=false exprs=5 unpaired=0 exists=TTFFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 WHERE id > 1 AND NOT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=7 unpaired=0 exists=FTFTTFF subquery=FFFFFFF scalar-position=FFFFFFF
+STATEMENT	"SELECT id > 1 AND NOT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) FROM t1"	anywhere=false exprs=6 unpaired=0 exists=TFTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY id > 1 AND NOT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=7 unpaired=0 exists=FTFTTFF subquery=FFFFFFF scalar-position=FFFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON id > 1 AND NOT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=7 unpaired=0 exists=FTFTTFF subquery=FFFFFFF scalar-position=FFFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING id > 1 AND NOT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=7 unpaired=0 exists=FTFTTFF subquery=FFFFFFF scalar-position=FFFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY id > 1 AND NOT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=7 unpaired=0 exists=FTFTTFF subquery=FFFFFFF scalar-position=FFFFFFF
+STATEMENT	"DELETE FROM t1 WHERE id > 1 AND NOT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=6 unpaired=0 exists=TFTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE id > 1 AND NOT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=7 unpaired=0 exists=FTFTTFF subquery=FFFFFFF scalar-position=FFFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE id > 1 AND NOT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=6 unpaired=0 exists=TFTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) OR id > 1"	anywhere=false exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) OR id > 1 FROM t1"	anywhere=false exprs=5 unpaired=0 exists=TTFFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) OR id > 1"	anywhere=false exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) OR id > 1"	anywhere=false exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) OR id > 1"	anywhere=false exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) OR id > 1"	anywhere=false exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"DELETE FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) OR id > 1"	anywhere=false exprs=5 unpaired=0 exists=TTFFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) OR id > 1"	anywhere=false exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) OR id > 1"	anywhere=false exprs=5 unpaired=0 exists=TTFFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) XOR id > 1"	anywhere=false exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) XOR id > 1 FROM t1"	anywhere=false exprs=5 unpaired=0 exists=TTFFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) XOR id > 1"	anywhere=false exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) XOR id > 1"	anywhere=false exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) XOR id > 1"	anywhere=false exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) XOR id > 1"	anywhere=false exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"DELETE FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) XOR id > 1"	anywhere=false exprs=5 unpaired=0 exists=TTFFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) XOR id > 1"	anywhere=false exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) XOR id > 1"	anywhere=false exprs=5 unpaired=0 exists=TTFFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 WHERE id > 1"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=FF scalar-position=FF
+STATEMENT	"SELECT id > 1 FROM t1"	anywhere=false exprs=1 unpaired=0 exists=F subquery=F scalar-position=F
+STATEMENT	"SELECT id FROM t1 GROUP BY id > 1"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=FF scalar-position=FF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON id > 1"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=FF scalar-position=FF
+STATEMENT	"SELECT id FROM t1 HAVING id > 1"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=FF scalar-position=FF
+STATEMENT	"SELECT id FROM t1 ORDER BY id > 1"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=FF scalar-position=FF
+STATEMENT	"DELETE FROM t1 WHERE id > 1"	anywhere=false exprs=1 unpaired=0 exists=F subquery=F scalar-position=F
+STATEMENT	"UPDATE t1 SET id = 1 WHERE id > 1"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=FF scalar-position=FF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE id > 1"	anywhere=false exprs=1 unpaired=0 exists=F subquery=F scalar-position=F
+STATEMENT	"SELECT id FROM t1 WHERE id > 1 AND col1 < 5"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"SELECT id > 1 AND col1 < 5 FROM t1"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FFF scalar-position=FFF
+STATEMENT	"SELECT id FROM t1 GROUP BY id > 1 AND col1 < 5"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON id > 1 AND col1 < 5"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 HAVING id > 1 AND col1 < 5"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY id > 1 AND col1 < 5"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"DELETE FROM t1 WHERE id > 1 AND col1 < 5"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FFF scalar-position=FFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE id > 1 AND col1 < 5"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE id > 1 AND col1 < 5"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FFF scalar-position=FFF
+STATEMENT	"SELECT id FROM t1 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1"	anywhere=true exprs=7 unpaired=0 exists=FTTFFFF subquery=FFFFFFF scalar-position=FTFFFFF
+STATEMENT	"SELECT CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1 FROM t1"	anywhere=false exprs=6 unpaired=0 exists=TTFFFF subquery=FFFFFF scalar-position=TFFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1"	anywhere=false exprs=7 unpaired=0 exists=FTTFFFF subquery=FFFFFFF scalar-position=FTFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1"	anywhere=false exprs=7 unpaired=0 exists=FTTFFFF subquery=FFFFFFF scalar-position=FTFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1"	anywhere=false exprs=7 unpaired=0 exists=FTTFFFF subquery=FFFFFFF scalar-position=FTFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1"	anywhere=false exprs=7 unpaired=0 exists=FTTFFFF subquery=FFFFFFF scalar-position=FTFFFFF
+STATEMENT	"DELETE FROM t1 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1"	anywhere=true exprs=6 unpaired=0 exists=TTFFFF subquery=FFFFFF scalar-position=TFFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1"	anywhere=true exprs=7 unpaired=0 exists=FTTFFFF subquery=FFFFFFF scalar-position=FTFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1"	anywhere=true exprs=6 unpaired=0 exists=TTFFFF subquery=FFFFFF scalar-position=TFFFFF
+STATEMENT	"SELECT id FROM t1 WHERE (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) = true"	anywhere=true exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FTFFF
+STATEMENT	"SELECT (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) = true FROM t1"	anywhere=false exprs=4 unpaired=0 exists=TTFF subquery=FFFF scalar-position=TFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) = true"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FTFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) = true"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FTFFF
+STATEMENT	"SELECT id FROM t1 HAVING (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) = true"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FTFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) = true"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FTFFF
+STATEMENT	"DELETE FROM t1 WHERE (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) = true"	anywhere=true exprs=4 unpaired=0 exists=TTFF subquery=FFFF scalar-position=TFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) = true"	anywhere=true exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FTFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) = true"	anywhere=true exprs=4 unpaired=0 exists=TTFF subquery=FFFF scalar-position=TFFF
+STATEMENT	"SELECT id FROM t1 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END + 1 > 1"	anywhere=true exprs=7 unpaired=0 exists=FTTFFFF subquery=FFFFFFF scalar-position=FTFFFFF
+STATEMENT	"SELECT CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END + 1 > 1 FROM t1"	anywhere=false exprs=6 unpaired=0 exists=TTFFFF subquery=FFFFFF scalar-position=TFFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END + 1 > 1"	anywhere=false exprs=7 unpaired=0 exists=FTTFFFF subquery=FFFFFFF scalar-position=FTFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END + 1 > 1"	anywhere=false exprs=7 unpaired=0 exists=FTTFFFF subquery=FFFFFFF scalar-position=FTFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END + 1 > 1"	anywhere=false exprs=7 unpaired=0 exists=FTTFFFF subquery=FFFFFFF scalar-position=FTFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END + 1 > 1"	anywhere=false exprs=7 unpaired=0 exists=FTTFFFF subquery=FFFFFFF scalar-position=FTFFFFF
+STATEMENT	"DELETE FROM t1 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END + 1 > 1"	anywhere=true exprs=6 unpaired=0 exists=TTFFFF subquery=FFFFFF scalar-position=TFFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END + 1 > 1"	anywhere=true exprs=7 unpaired=0 exists=FTTFFFF subquery=FFFFFFF scalar-position=FTFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END + 1 > 1"	anywhere=true exprs=6 unpaired=0 exists=TTFFFF subquery=FFFFFF scalar-position=TFFFFF
+STATEMENT	"SELECT id FROM t1 WHERE id > 0 AND (CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1)"	anywhere=true exprs=10 unpaired=0 exists=FTFTTTFFFF subquery=FFFFFFFFFF scalar-position=FTFTTFFFFF
+STATEMENT	"SELECT id > 0 AND (CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1) FROM t1"	anywhere=false exprs=9 unpaired=0 exists=TFTTTFFFF subquery=FFFFFFFFF scalar-position=TFTTFFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY id > 0 AND (CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1)"	anywhere=false exprs=10 unpaired=0 exists=FTFTTTFFFF subquery=FFFFFFFFFF scalar-position=FTFTTFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON id > 0 AND (CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1)"	anywhere=false exprs=10 unpaired=0 exists=FTFTTTFFFF subquery=FFFFFFFFFF scalar-position=FTFTTFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING id > 0 AND (CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1)"	anywhere=false exprs=10 unpaired=0 exists=FTFTTTFFFF subquery=FFFFFFFFFF scalar-position=FTFTTFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY id > 0 AND (CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1)"	anywhere=false exprs=10 unpaired=0 exists=FTFTTTFFFF subquery=FFFFFFFFFF scalar-position=FTFTTFFFFF
+STATEMENT	"DELETE FROM t1 WHERE id > 0 AND (CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1)"	anywhere=true exprs=9 unpaired=0 exists=TFTTTFFFF subquery=FFFFFFFFF scalar-position=TFTTFFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE id > 0 AND (CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1)"	anywhere=true exprs=10 unpaired=0 exists=FTFTTTFFFF subquery=FFFFFFFFFF scalar-position=FTFTTFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE id > 0 AND (CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1)"	anywhere=true exprs=9 unpaired=0 exists=TFTTTFFFF subquery=FFFFFFFFF scalar-position=TFTTFFFFF
+STATEMENT	"SELECT id FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) IS NULL"	SKIPPED the ANTLR parser rejects it
+STATEMENT	"SELECT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) IS NULL FROM t1"	SKIPPED the ANTLR parser rejects it
+STATEMENT	"SELECT id FROM t1 GROUP BY EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) IS NULL"	SKIPPED the ANTLR parser rejects it
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) IS NULL"	SKIPPED the ANTLR parser rejects it
+STATEMENT	"SELECT id FROM t1 HAVING EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) IS NULL"	SKIPPED the ANTLR parser rejects it
+STATEMENT	"SELECT id FROM t1 ORDER BY EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) IS NULL"	SKIPPED the ANTLR parser rejects it
+STATEMENT	"DELETE FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) IS NULL"	SKIPPED the ANTLR parser rejects it
+STATEMENT	"UPDATE t1 SET id = 1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) IS NULL"	SKIPPED the ANTLR parser rejects it
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) IS NULL"	SKIPPED the ANTLR parser rejects it
+STATEMENT	"SELECT id FROM t1 WHERE (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) IS NOT NULL"	anywhere=true exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FTFFF
+STATEMENT	"SELECT (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) IS NOT NULL FROM t1"	anywhere=false exprs=4 unpaired=0 exists=TTFF subquery=FFFF scalar-position=TFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) IS NOT NULL"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FTFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) IS NOT NULL"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FTFFF
+STATEMENT	"SELECT id FROM t1 HAVING (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) IS NOT NULL"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FTFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) IS NOT NULL"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FTFFF
+STATEMENT	"DELETE FROM t1 WHERE (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) IS NOT NULL"	anywhere=true exprs=4 unpaired=0 exists=TTFF subquery=FFFF scalar-position=TFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) IS NOT NULL"	anywhere=true exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FTFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) IS NOT NULL"	anywhere=true exprs=4 unpaired=0 exists=TTFF subquery=FFFF scalar-position=TFFF
+STATEMENT	"SELECT id FROM t1 WHERE (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id), 1) = (true, 1)"	anywhere=true exprs=8 unpaired=0 exists=FTTFFFFF subquery=FFFFFFFF scalar-position=FTFFFFFF
+STATEMENT	"SELECT (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id), 1) = (true, 1) FROM t1"	anywhere=false exprs=7 unpaired=0 exists=TTFFFFF subquery=FFFFFFF scalar-position=TFFFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id), 1) = (true, 1)"	anywhere=false exprs=8 unpaired=0 exists=FTTFFFFF subquery=FFFFFFFF scalar-position=FTFFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id), 1) = (true, 1)"	anywhere=false exprs=8 unpaired=0 exists=FTTFFFFF subquery=FFFFFFFF scalar-position=FTFFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id), 1) = (true, 1)"	anywhere=false exprs=8 unpaired=0 exists=FTTFFFFF subquery=FFFFFFFF scalar-position=FTFFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id), 1) = (true, 1)"	anywhere=false exprs=8 unpaired=0 exists=FTTFFFFF subquery=FFFFFFFF scalar-position=FTFFFFFF
+STATEMENT	"DELETE FROM t1 WHERE (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id), 1) = (true, 1)"	anywhere=true exprs=7 unpaired=0 exists=TTFFFFF subquery=FFFFFFF scalar-position=TFFFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id), 1) = (true, 1)"	anywhere=true exprs=8 unpaired=0 exists=FTTFFFFF subquery=FFFFFFFF scalar-position=FTFFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id), 1) = (true, 1)"	anywhere=true exprs=7 unpaired=0 exists=TTFFFFF subquery=FFFFFFF scalar-position=TFFFFFF
+STATEMENT	"SELECT id FROM t1 WHERE [EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)]"	anywhere=true exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FTFFF
+STATEMENT	"SELECT [EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)] FROM t1"	anywhere=false exprs=4 unpaired=0 exists=TTFF subquery=FFFF scalar-position=TFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY [EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)]"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FTFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON [EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)]"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FTFFF
+STATEMENT	"SELECT id FROM t1 HAVING [EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)]"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FTFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY [EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)]"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FTFFF
+STATEMENT	"DELETE FROM t1 WHERE [EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)]"	anywhere=true exprs=4 unpaired=0 exists=TTFF subquery=FFFF scalar-position=TFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE [EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)]"	anywhere=true exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FTFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE [EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)]"	anywhere=true exprs=4 unpaired=0 exists=TTFF subquery=FFFF scalar-position=TFFF
+STATEMENT	"SELECT id FROM t1 WHERE abs(EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=true exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FTFFF
+STATEMENT	"SELECT abs(EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) FROM t1"	anywhere=false exprs=4 unpaired=0 exists=TTFF subquery=FFFF scalar-position=TFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY abs(EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FTFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON abs(EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FTFFF
+STATEMENT	"SELECT id FROM t1 HAVING abs(EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FTFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY abs(EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FTFFF
+STATEMENT	"DELETE FROM t1 WHERE abs(EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=true exprs=4 unpaired=0 exists=TTFF subquery=FFFF scalar-position=TFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE abs(EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=true exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FTFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE abs(EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=true exprs=4 unpaired=0 exists=TTFF subquery=FFFF scalar-position=TFFF
+STATEMENT	"SELECT id FROM t1 WHERE coalesce(EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id), true)"	anywhere=true exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FTFFFF
+STATEMENT	"SELECT coalesce(EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id), true) FROM t1"	anywhere=false exprs=5 unpaired=0 exists=TTFFF subquery=FFFFF scalar-position=TFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY coalesce(EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id), true)"	anywhere=false exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FTFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON coalesce(EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id), true)"	anywhere=false exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FTFFFF
+STATEMENT	"SELECT id FROM t1 HAVING coalesce(EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id), true)"	anywhere=false exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FTFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY coalesce(EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id), true)"	anywhere=false exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FTFFFF
+STATEMENT	"DELETE FROM t1 WHERE coalesce(EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id), true)"	anywhere=true exprs=5 unpaired=0 exists=TTFFF subquery=FFFFF scalar-position=TFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE coalesce(EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id), true)"	anywhere=true exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FTFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE coalesce(EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id), true)"	anywhere=true exprs=5 unpaired=0 exists=TTFFF subquery=FFFFF scalar-position=TFFFF
+STATEMENT	"SELECT id FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) BETWEEN false AND true"	SKIPPED the ANTLR parser rejects it
+STATEMENT	"SELECT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) BETWEEN false AND true FROM t1"	SKIPPED the ANTLR parser rejects it
+STATEMENT	"SELECT id FROM t1 GROUP BY EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) BETWEEN false AND true"	SKIPPED the ANTLR parser rejects it
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) BETWEEN false AND true"	SKIPPED the ANTLR parser rejects it
+STATEMENT	"SELECT id FROM t1 HAVING EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) BETWEEN false AND true"	SKIPPED the ANTLR parser rejects it
+STATEMENT	"SELECT id FROM t1 ORDER BY EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) BETWEEN false AND true"	SKIPPED the ANTLR parser rejects it
+STATEMENT	"DELETE FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) BETWEEN false AND true"	SKIPPED the ANTLR parser rejects it
+STATEMENT	"UPDATE t1 SET id = 1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) BETWEEN false AND true"	SKIPPED the ANTLR parser rejects it
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) BETWEEN false AND true"	SKIPPED the ANTLR parser rejects it
+STATEMENT	"SELECT id FROM t1 WHERE id BETWEEN 1 AND CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 2 END"	anywhere=true exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FTFFFF
+STATEMENT	"SELECT id BETWEEN 1 AND CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 2 END FROM t1"	anywhere=false exprs=5 unpaired=0 exists=TTFFF subquery=FFFFF scalar-position=TFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY id BETWEEN 1 AND CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 2 END"	anywhere=false exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FTFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON id BETWEEN 1 AND CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 2 END"	anywhere=false exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FTFFFF
+STATEMENT	"SELECT id FROM t1 HAVING id BETWEEN 1 AND CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 2 END"	anywhere=false exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FTFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY id BETWEEN 1 AND CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 2 END"	anywhere=false exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FTFFFF
+STATEMENT	"DELETE FROM t1 WHERE id BETWEEN 1 AND CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 2 END"	anywhere=true exprs=5 unpaired=0 exists=TTFFF subquery=FFFFF scalar-position=TFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE id BETWEEN 1 AND CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 2 END"	anywhere=true exprs=6 unpaired=0 exists=FTTFFF subquery=FFFFFF scalar-position=FTFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE id BETWEEN 1 AND CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 2 END"	anywhere=true exprs=5 unpaired=0 exists=TTFFF subquery=FFFFF scalar-position=TFFFF
+STATEMENT	"SELECT id FROM t1 WHERE (SELECT MAX(id) FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) > 5"	anywhere=false exprs=7 unpaired=0 exists=FFFFTFF subquery=FTFFFFF scalar-position=FFFFFFF
+STATEMENT	"SELECT (SELECT MAX(id) FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) > 5 FROM t1"	anywhere=false exprs=6 unpaired=0 exists=FFFTFF subquery=TFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY (SELECT MAX(id) FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) > 5"	anywhere=false exprs=7 unpaired=0 exists=FFFFTFF subquery=FTFFFFF scalar-position=FFFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON (SELECT MAX(id) FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) > 5"	anywhere=false exprs=7 unpaired=0 exists=FFFFTFF subquery=FTFFFFF scalar-position=FFFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING (SELECT MAX(id) FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) > 5"	anywhere=false exprs=7 unpaired=0 exists=FFFFTFF subquery=FTFFFFF scalar-position=FFFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY (SELECT MAX(id) FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) > 5"	anywhere=false exprs=7 unpaired=0 exists=FFFFTFF subquery=FTFFFFF scalar-position=FFFFFFF
+STATEMENT	"DELETE FROM t1 WHERE (SELECT MAX(id) FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) > 5"	anywhere=false exprs=6 unpaired=0 exists=FFFTFF subquery=TFFFFF scalar-position=FFFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE (SELECT MAX(id) FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) > 5"	anywhere=false exprs=7 unpaired=0 exists=FFFFTFF subquery=FTFFFFF scalar-position=FFFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE (SELECT MAX(id) FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) > 5"	anywhere=false exprs=6 unpaired=0 exists=FFFTFF subquery=TFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 WHERE (SELECT MAX(id) FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1) > 5"	anywhere=false exprs=10 unpaired=0 exists=FFFFTTFFFF subquery=FTFFFFFFFF scalar-position=FFFFTFFFFF
+STATEMENT	"SELECT (SELECT MAX(id) FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1) > 5 FROM t1"	anywhere=false exprs=9 unpaired=0 exists=FFFTTFFFF subquery=TFFFFFFFF scalar-position=FFFTFFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY (SELECT MAX(id) FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1) > 5"	anywhere=false exprs=10 unpaired=0 exists=FFFFTTFFFF subquery=FTFFFFFFFF scalar-position=FFFFTFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON (SELECT MAX(id) FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1) > 5"	anywhere=false exprs=10 unpaired=0 exists=FFFFTTFFFF subquery=FTFFFFFFFF scalar-position=FFFFTFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING (SELECT MAX(id) FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1) > 5"	anywhere=false exprs=10 unpaired=0 exists=FFFFTTFFFF subquery=FTFFFFFFFF scalar-position=FFFFTFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY (SELECT MAX(id) FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1) > 5"	anywhere=false exprs=10 unpaired=0 exists=FFFFTTFFFF subquery=FTFFFFFFFF scalar-position=FFFFTFFFFF
+STATEMENT	"DELETE FROM t1 WHERE (SELECT MAX(id) FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1) > 5"	anywhere=false exprs=9 unpaired=0 exists=FFFTTFFFF subquery=TFFFFFFFF scalar-position=FFFTFFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE (SELECT MAX(id) FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1) > 5"	anywhere=false exprs=10 unpaired=0 exists=FFFFTTFFFF subquery=FTFFFFFFFF scalar-position=FFFFTFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE (SELECT MAX(id) FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1) > 5"	anywhere=false exprs=9 unpaired=0 exists=FFFTTFFFF subquery=TFFFFFFFF scalar-position=FFFTFFFFF
+STATEMENT	"SELECT id FROM t1 WHERE id IN (SELECT id FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=6 unpaired=0 exists=FFFTFF subquery=FTFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id IN (SELECT id FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) FROM t1"	anywhere=false exprs=5 unpaired=0 exists=FFTFF subquery=TFFFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY id IN (SELECT id FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=6 unpaired=0 exists=FFFTFF subquery=FTFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON id IN (SELECT id FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=6 unpaired=0 exists=FFFTFF subquery=FTFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING id IN (SELECT id FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=6 unpaired=0 exists=FFFTFF subquery=FTFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY id IN (SELECT id FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=6 unpaired=0 exists=FFFTFF subquery=FTFFFF scalar-position=FFFFFF
+STATEMENT	"DELETE FROM t1 WHERE id IN (SELECT id FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=5 unpaired=0 exists=FFTFF subquery=TFFFF scalar-position=FFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE id IN (SELECT id FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=6 unpaired=0 exists=FFFTFF subquery=FTFFFF scalar-position=FFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE id IN (SELECT id FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=5 unpaired=0 exists=FFTFF subquery=TFFFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1 AND (SELECT MAX(id) FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) > 5"	anywhere=true exprs=14 unpaired=0 exists=FTTTFFFFFFFTFF subquery=FTFFFFFFTFFFFF scalar-position=FTTFFFFFFFFFFF
+STATEMENT	"SELECT CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1 AND (SELECT MAX(id) FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) > 5 FROM t1"	anywhere=false exprs=13 unpaired=0 exists=TTTFFFFFFFTFF subquery=TFFFFFFTFFFFF scalar-position=TTFFFFFFFFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1 AND (SELECT MAX(id) FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) > 5"	anywhere=false exprs=14 unpaired=0 exists=FTTTFFFFFFFTFF subquery=FTFFFFFFTFFFFF scalar-position=FTTFFFFFFFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1 AND (SELECT MAX(id) FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) > 5"	anywhere=false exprs=14 unpaired=0 exists=FTTTFFFFFFFTFF subquery=FTFFFFFFTFFFFF scalar-position=FTTFFFFFFFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1 AND (SELECT MAX(id) FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) > 5"	anywhere=false exprs=14 unpaired=0 exists=FTTTFFFFFFFTFF subquery=FTFFFFFFTFFFFF scalar-position=FTTFFFFFFFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1 AND (SELECT MAX(id) FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) > 5"	anywhere=false exprs=14 unpaired=0 exists=FTTTFFFFFFFTFF subquery=FTFFFFFFTFFFFF scalar-position=FTTFFFFFFFFFFF
+STATEMENT	"DELETE FROM t1 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1 AND (SELECT MAX(id) FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) > 5"	anywhere=true exprs=13 unpaired=0 exists=TTTFFFFFFFTFF subquery=TFFFFFFTFFFFF scalar-position=TTFFFFFFFFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1 AND (SELECT MAX(id) FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) > 5"	anywhere=true exprs=14 unpaired=0 exists=FTTTFFFFFFFTFF subquery=FTFFFFFFTFFFFF scalar-position=FTTFFFFFFFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 ELSE 0 END = 1 AND (SELECT MAX(id) FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) > 5"	anywhere=true exprs=13 unpaired=0 exists=TTTFFFFFFFTFF subquery=TFFFFFFTFFFFF scalar-position=TTFFFFFFFFFFF
+STATEMENT	"SELECT id FROM t1 WHERE (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) AND (SELECT 1) > 0"	anywhere=false exprs=8 unpaired=0 exists=FTTTFFFF subquery=FTFFFFTF scalar-position=FFFFFFFF
+STATEMENT	"SELECT (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) AND (SELECT 1) > 0 FROM t1"	anywhere=false exprs=7 unpaired=0 exists=TTTFFFF subquery=TFFFFTF scalar-position=FFFFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) AND (SELECT 1) > 0"	anywhere=false exprs=8 unpaired=0 exists=FTTTFFFF subquery=FTFFFFTF scalar-position=FFFFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) AND (SELECT 1) > 0"	anywhere=false exprs=8 unpaired=0 exists=FTTTFFFF subquery=FTFFFFTF scalar-position=FFFFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) AND (SELECT 1) > 0"	anywhere=false exprs=8 unpaired=0 exists=FTTTFFFF subquery=FTFFFFTF scalar-position=FFFFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) AND (SELECT 1) > 0"	anywhere=false exprs=8 unpaired=0 exists=FTTTFFFF subquery=FTFFFFTF scalar-position=FFFFFFFF
+STATEMENT	"DELETE FROM t1 WHERE (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) AND (SELECT 1) > 0"	anywhere=false exprs=7 unpaired=0 exists=TTTFFFF subquery=TFFFFTF scalar-position=FFFFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) AND (SELECT 1) > 0"	anywhere=false exprs=8 unpaired=0 exists=FTTTFFFF subquery=FTFFFFTF scalar-position=FFFFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) AND (SELECT 1) > 0"	anywhere=false exprs=7 unpaired=0 exists=TTTFFFF subquery=TFFFFTF scalar-position=FFFFFFF
+STATEMENT	"SELECT id FROM t1 WHERE id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=6 unpaired=0 exists=FFFTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) FROM t1"	anywhere=false exprs=5 unpaired=0 exists=FFTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=6 unpaired=0 exists=FFFTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=6 unpaired=0 exists=FFFTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=6 unpaired=0 exists=FFFTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=6 unpaired=0 exists=FFFTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"DELETE FROM t1 WHERE id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=5 unpaired=0 exists=FFTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=6 unpaired=0 exists=FFFTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=5 unpaired=0 exists=FFTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 WHERE id IN (1, 2)"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"SELECT id IN (1, 2) FROM t1"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FFF scalar-position=FFF
+STATEMENT	"SELECT id FROM t1 GROUP BY id IN (1, 2)"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON id IN (1, 2)"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 HAVING id IN (1, 2)"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY id IN (1, 2)"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"DELETE FROM t1 WHERE id IN (1, 2)"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FFF scalar-position=FFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE id IN (1, 2)"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE id IN (1, 2)"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FFF scalar-position=FFF
+STATEMENT	"SELECT id FROM t1 WHERE id NOT IN (CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END, 2)"	anywhere=false exprs=8 unpaired=0 exists=FFTTFFFF subquery=FFFFFFFF scalar-position=FFTFFFFF
+STATEMENT	"SELECT id NOT IN (CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END, 2) FROM t1"	anywhere=false exprs=7 unpaired=0 exists=FTTFFFF subquery=FFFFFFF scalar-position=FTFFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY id NOT IN (CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END, 2)"	anywhere=false exprs=8 unpaired=0 exists=FFTTFFFF subquery=FFFFFFFF scalar-position=FFTFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON id NOT IN (CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END, 2)"	anywhere=false exprs=8 unpaired=0 exists=FFTTFFFF subquery=FFFFFFFF scalar-position=FFTFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING id NOT IN (CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END, 2)"	anywhere=false exprs=8 unpaired=0 exists=FFTTFFFF subquery=FFFFFFFF scalar-position=FFTFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY id NOT IN (CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END, 2)"	anywhere=false exprs=8 unpaired=0 exists=FFTTFFFF subquery=FFFFFFFF scalar-position=FFTFFFFF
+STATEMENT	"DELETE FROM t1 WHERE id NOT IN (CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END, 2)"	anywhere=false exprs=7 unpaired=0 exists=FTTFFFF subquery=FFFFFFF scalar-position=FTFFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE id NOT IN (CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END, 2)"	anywhere=false exprs=8 unpaired=0 exists=FFTTFFFF subquery=FFFFFFFF scalar-position=FFTFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE id NOT IN (CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END, 2)"	anywhere=false exprs=7 unpaired=0 exists=FTTFFFF subquery=FFFFFFF scalar-position=FTFFFFF
+STATEMENT	"SELECT id FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) IN (true)"	SKIPPED the ANTLR parser rejects it
+STATEMENT	"SELECT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) IN (true) FROM t1"	SKIPPED the ANTLR parser rejects it
+STATEMENT	"SELECT id FROM t1 GROUP BY EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) IN (true)"	SKIPPED the ANTLR parser rejects it
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) IN (true)"	SKIPPED the ANTLR parser rejects it
+STATEMENT	"SELECT id FROM t1 HAVING EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) IN (true)"	SKIPPED the ANTLR parser rejects it
+STATEMENT	"SELECT id FROM t1 ORDER BY EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) IN (true)"	SKIPPED the ANTLR parser rejects it
+STATEMENT	"DELETE FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) IN (true)"	SKIPPED the ANTLR parser rejects it
+STATEMENT	"UPDATE t1 SET id = 1 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) IN (true)"	SKIPPED the ANTLR parser rejects it
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) IN (true)"	SKIPPED the ANTLR parser rejects it
+STATEMENT	"SELECT id FROM t1 WHERE (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) IN (true, false)"	anywhere=true exprs=7 unpaired=0 exists=FTTFFFF subquery=FFFFFFF scalar-position=FTFFFFF
+STATEMENT	"SELECT (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) IN (true, false) FROM t1"	anywhere=false exprs=6 unpaired=0 exists=TTFFFF subquery=FFFFFF scalar-position=TFFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) IN (true, false)"	anywhere=false exprs=7 unpaired=0 exists=FTTFFFF subquery=FFFFFFF scalar-position=FTFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) IN (true, false)"	anywhere=false exprs=7 unpaired=0 exists=FTTFFFF subquery=FFFFFFF scalar-position=FTFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) IN (true, false)"	anywhere=false exprs=7 unpaired=0 exists=FTTFFFF subquery=FFFFFFF scalar-position=FTFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) IN (true, false)"	anywhere=false exprs=7 unpaired=0 exists=FTTFFFF subquery=FFFFFFF scalar-position=FTFFFFF
+STATEMENT	"DELETE FROM t1 WHERE (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) IN (true, false)"	anywhere=true exprs=6 unpaired=0 exists=TTFFFF subquery=FFFFFF scalar-position=TFFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) IN (true, false)"	anywhere=true exprs=7 unpaired=0 exists=FTTFFFF subquery=FFFFFFF scalar-position=FTFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) IN (true, false)"	anywhere=true exprs=6 unpaired=0 exists=TTFFFF subquery=FFFFFF scalar-position=TFFFFF
+STATEMENT	"SELECT id FROM t1 WHERE id IN (SELECT 1) AND EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=7 unpaired=0 exists=FTFFTFF subquery=FTTFFFF scalar-position=FFFFFFF
+STATEMENT	"SELECT id IN (SELECT 1) AND EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) FROM t1"	anywhere=false exprs=6 unpaired=0 exists=TFFTFF subquery=TTFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY id IN (SELECT 1) AND EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=7 unpaired=0 exists=FTFFTFF subquery=FTTFFFF scalar-position=FFFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON id IN (SELECT 1) AND EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=7 unpaired=0 exists=FTFFTFF subquery=FTTFFFF scalar-position=FFFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING id IN (SELECT 1) AND EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=7 unpaired=0 exists=FTFFTFF subquery=FTTFFFF scalar-position=FFFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY id IN (SELECT 1) AND EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=7 unpaired=0 exists=FTFFTFF subquery=FTTFFFF scalar-position=FFFFFFF
+STATEMENT	"DELETE FROM t1 WHERE id IN (SELECT 1) AND EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=6 unpaired=0 exists=TFFTFF subquery=TTFFFF scalar-position=FFFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE id IN (SELECT 1) AND EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=7 unpaired=0 exists=FTFFTFF subquery=FTTFFFF scalar-position=FFFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE id IN (SELECT 1) AND EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=6 unpaired=0 exists=TFFTFF subquery=TTFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 WHERE id IN ?"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=FF scalar-position=FF
+STATEMENT	"SELECT id IN ? FROM t1"	anywhere=false exprs=1 unpaired=0 exists=F subquery=F scalar-position=F
+STATEMENT	"SELECT id FROM t1 GROUP BY id IN ?"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=FF scalar-position=FF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON id IN ?"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=FF scalar-position=FF
+STATEMENT	"SELECT id FROM t1 HAVING id IN ?"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=FF scalar-position=FF
+STATEMENT	"SELECT id FROM t1 ORDER BY id IN ?"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=FF scalar-position=FF
+STATEMENT	"DELETE FROM t1 WHERE id IN ?"	anywhere=false exprs=1 unpaired=0 exists=F subquery=F scalar-position=F
+STATEMENT	"UPDATE t1 SET id = 1 WHERE id IN ?"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=FF scalar-position=FF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE id IN ?"	anywhere=false exprs=1 unpaired=0 exists=F subquery=F scalar-position=F
+STATEMENT	"SELECT id FROM t1 WHERE id IN xs"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=FF scalar-position=FF
+STATEMENT	"SELECT id IN xs FROM t1"	anywhere=false exprs=1 unpaired=0 exists=F subquery=F scalar-position=F
+STATEMENT	"SELECT id FROM t1 GROUP BY id IN xs"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=FF scalar-position=FF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON id IN xs"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=FF scalar-position=FF
+STATEMENT	"SELECT id FROM t1 HAVING id IN xs"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=FF scalar-position=FF
+STATEMENT	"SELECT id FROM t1 ORDER BY id IN xs"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=FF scalar-position=FF
+STATEMENT	"DELETE FROM t1 WHERE id IN xs"	anywhere=false exprs=1 unpaired=0 exists=F subquery=F scalar-position=F
+STATEMENT	"UPDATE t1 SET id = 1 WHERE id IN xs"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=FF scalar-position=FF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE id IN xs"	anywhere=false exprs=1 unpaired=0 exists=F subquery=F scalar-position=F
+STATEMENT	"SELECT id FROM t1 WHERE id IN (?, ?)"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"SELECT id IN (?, ?) FROM t1"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FFF scalar-position=FFF
+STATEMENT	"SELECT id FROM t1 GROUP BY id IN (?, ?)"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON id IN (?, ?)"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 HAVING id IN (?, ?)"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY id IN (?, ?)"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"DELETE FROM t1 WHERE id IN (?, ?)"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FFF scalar-position=FFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE id IN (?, ?)"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE id IN (?, ?)"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FFF scalar-position=FFF
+STATEMENT	"SELECT id FROM t1 WHERE (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) AND id > 1) IN (true)"	anywhere=true exprs=8 unpaired=0 exists=FTTTFFFF subquery=FFFFFFFF scalar-position=FTFFFFFF
+STATEMENT	"SELECT (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) AND id > 1) IN (true) FROM t1"	anywhere=false exprs=7 unpaired=0 exists=TTTFFFF subquery=FFFFFFF scalar-position=TFFFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) AND id > 1) IN (true)"	anywhere=false exprs=8 unpaired=0 exists=FTTTFFFF subquery=FFFFFFFF scalar-position=FTFFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) AND id > 1) IN (true)"	anywhere=false exprs=8 unpaired=0 exists=FTTTFFFF subquery=FFFFFFFF scalar-position=FTFFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) AND id > 1) IN (true)"	anywhere=false exprs=8 unpaired=0 exists=FTTTFFFF subquery=FFFFFFFF scalar-position=FTFFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) AND id > 1) IN (true)"	anywhere=false exprs=8 unpaired=0 exists=FTTTFFFF subquery=FFFFFFFF scalar-position=FTFFFFFF
+STATEMENT	"DELETE FROM t1 WHERE (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) AND id > 1) IN (true)"	anywhere=true exprs=7 unpaired=0 exists=TTTFFFF subquery=FFFFFFF scalar-position=TFFFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) AND id > 1) IN (true)"	anywhere=true exprs=8 unpaired=0 exists=FTTTFFFF subquery=FFFFFFFF scalar-position=FTFFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE (EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) AND id > 1) IN (true)"	anywhere=true exprs=7 unpaired=0 exists=TTTFFFF subquery=FFFFFFF scalar-position=TFFFFFF
+STATEMENT	"SELECT id FROM t1 WHERE id IN ((SELECT 1), 2)"	anywhere=false exprs=5 unpaired=0 exists=FFFFF subquery=FTTFF scalar-position=FFFFF
+STATEMENT	"SELECT id IN ((SELECT 1), 2) FROM t1"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=TTFF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY id IN ((SELECT 1), 2)"	anywhere=false exprs=5 unpaired=0 exists=FFFFF subquery=FTTFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON id IN ((SELECT 1), 2)"	anywhere=false exprs=5 unpaired=0 exists=FFFFF subquery=FTTFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 HAVING id IN ((SELECT 1), 2)"	anywhere=false exprs=5 unpaired=0 exists=FFFFF subquery=FTTFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY id IN ((SELECT 1), 2)"	anywhere=false exprs=5 unpaired=0 exists=FFFFF subquery=FTTFF scalar-position=FFFFF
+STATEMENT	"DELETE FROM t1 WHERE id IN ((SELECT 1), 2)"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=TTFF scalar-position=FFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE id IN ((SELECT 1), 2)"	anywhere=false exprs=5 unpaired=0 exists=FFFFF subquery=FTTFF scalar-position=FFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE id IN ((SELECT 1), 2)"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=TTFF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 WHERE id IN (1, 2) AND (SELECT 1) > 0"	anywhere=false exprs=7 unpaired=0 exists=FFFFFFF subquery=FTFFFTF scalar-position=FFFFFFF
+STATEMENT	"SELECT id IN (1, 2) AND (SELECT 1) > 0 FROM t1"	anywhere=false exprs=6 unpaired=0 exists=FFFFFF subquery=TFFFTF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY id IN (1, 2) AND (SELECT 1) > 0"	anywhere=false exprs=7 unpaired=0 exists=FFFFFFF subquery=FTFFFTF scalar-position=FFFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON id IN (1, 2) AND (SELECT 1) > 0"	anywhere=false exprs=7 unpaired=0 exists=FFFFFFF subquery=FTFFFTF scalar-position=FFFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING id IN (1, 2) AND (SELECT 1) > 0"	anywhere=false exprs=7 unpaired=0 exists=FFFFFFF subquery=FTFFFTF scalar-position=FFFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY id IN (1, 2) AND (SELECT 1) > 0"	anywhere=false exprs=7 unpaired=0 exists=FFFFFFF subquery=FTFFFTF scalar-position=FFFFFFF
+STATEMENT	"DELETE FROM t1 WHERE id IN (1, 2) AND (SELECT 1) > 0"	anywhere=false exprs=6 unpaired=0 exists=FFFFFF subquery=TFFFTF scalar-position=FFFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE id IN (1, 2) AND (SELECT 1) > 0"	anywhere=false exprs=7 unpaired=0 exists=FFFFFFF subquery=FTFFFTF scalar-position=FFFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE id IN (1, 2) AND (SELECT 1) > 0"	anywhere=false exprs=6 unpaired=0 exists=FFFFFF subquery=TFFFTF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 WHERE (SELECT id FROM t2 WHERE id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))) = 1"	anywhere=false exprs=8 unpaired=0 exists=FFFFFTFF subquery=FTFFFFFF scalar-position=FFFFFFFF
+STATEMENT	"SELECT (SELECT id FROM t2 WHERE id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))) = 1 FROM t1"	anywhere=false exprs=7 unpaired=0 exists=FFFFTFF subquery=TFFFFFF scalar-position=FFFFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY (SELECT id FROM t2 WHERE id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))) = 1"	anywhere=false exprs=8 unpaired=0 exists=FFFFFTFF subquery=FTFFFFFF scalar-position=FFFFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON (SELECT id FROM t2 WHERE id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))) = 1"	anywhere=false exprs=8 unpaired=0 exists=FFFFFTFF subquery=FTFFFFFF scalar-position=FFFFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING (SELECT id FROM t2 WHERE id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))) = 1"	anywhere=false exprs=8 unpaired=0 exists=FFFFFTFF subquery=FTFFFFFF scalar-position=FFFFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY (SELECT id FROM t2 WHERE id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))) = 1"	anywhere=false exprs=8 unpaired=0 exists=FFFFFTFF subquery=FTFFFFFF scalar-position=FFFFFFFF
+STATEMENT	"DELETE FROM t1 WHERE (SELECT id FROM t2 WHERE id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))) = 1"	anywhere=false exprs=7 unpaired=0 exists=FFFFTFF subquery=TFFFFFF scalar-position=FFFFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE (SELECT id FROM t2 WHERE id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))) = 1"	anywhere=false exprs=8 unpaired=0 exists=FFFFFTFF subquery=FTFFFFFF scalar-position=FFFFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE (SELECT id FROM t2 WHERE id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))) = 1"	anywhere=false exprs=7 unpaired=0 exists=FFFFTFF subquery=TFFFFFF scalar-position=FFFFFFF
+STATEMENT	"SELECT id FROM t1 WHERE id IN ((EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)))"	anywhere=false exprs=6 unpaired=0 exists=FFTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id IN ((EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))) FROM t1"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY id IN ((EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)))"	anywhere=false exprs=6 unpaired=0 exists=FFTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON id IN ((EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)))"	anywhere=false exprs=6 unpaired=0 exists=FFTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING id IN ((EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)))"	anywhere=false exprs=6 unpaired=0 exists=FFTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY id IN ((EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)))"	anywhere=false exprs=6 unpaired=0 exists=FFTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"DELETE FROM t1 WHERE id IN ((EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)))"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE id IN ((EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)))"	anywhere=false exprs=6 unpaired=0 exists=FFTTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE id IN ((EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)))"	anywhere=false exprs=5 unpaired=0 exists=FTTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 WHERE id IN (SELECT id FROM t2) AND id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=9 unpaired=0 exists=FFFFFFTFF subquery=FTTFFFFFF scalar-position=FFFFFFFFF
+STATEMENT	"SELECT id IN (SELECT id FROM t2) AND id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) FROM t1"	anywhere=false exprs=8 unpaired=0 exists=FFFFFTFF subquery=TTFFFFFF scalar-position=FFFFFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY id IN (SELECT id FROM t2) AND id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=9 unpaired=0 exists=FFFFFFTFF subquery=FTTFFFFFF scalar-position=FFFFFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON id IN (SELECT id FROM t2) AND id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=9 unpaired=0 exists=FFFFFFTFF subquery=FTTFFFFFF scalar-position=FFFFFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING id IN (SELECT id FROM t2) AND id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=9 unpaired=0 exists=FFFFFFTFF subquery=FTTFFFFFF scalar-position=FFFFFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY id IN (SELECT id FROM t2) AND id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=9 unpaired=0 exists=FFFFFFTFF subquery=FTTFFFFFF scalar-position=FFFFFFFFF
+STATEMENT	"DELETE FROM t1 WHERE id IN (SELECT id FROM t2) AND id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=8 unpaired=0 exists=FFFFFTFF subquery=TTFFFFFF scalar-position=FFFFFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE id IN (SELECT id FROM t2) AND id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=9 unpaired=0 exists=FFFFFFTFF subquery=FTTFFFFFF scalar-position=FFFFFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE id IN (SELECT id FROM t2) AND id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=8 unpaired=0 exists=FFFFFTFF subquery=TTFFFFFF scalar-position=FFFFFFFF
+STATEMENT	"SELECT id FROM t1 WHERE CASE WHEN id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) THEN 1 END = 1"	anywhere=false exprs=8 unpaired=0 exists=FFFFTFFF subquery=FFFFFFFF scalar-position=FFFFFFFF
+STATEMENT	"SELECT CASE WHEN id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) THEN 1 END = 1 FROM t1"	anywhere=false exprs=7 unpaired=0 exists=FFFTFFF subquery=FFFFFFF scalar-position=FFFFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY CASE WHEN id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) THEN 1 END = 1"	anywhere=false exprs=8 unpaired=0 exists=FFFFTFFF subquery=FFFFFFFF scalar-position=FFFFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON CASE WHEN id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) THEN 1 END = 1"	anywhere=false exprs=8 unpaired=0 exists=FFFFTFFF subquery=FFFFFFFF scalar-position=FFFFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING CASE WHEN id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) THEN 1 END = 1"	anywhere=false exprs=8 unpaired=0 exists=FFFFTFFF subquery=FFFFFFFF scalar-position=FFFFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY CASE WHEN id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) THEN 1 END = 1"	anywhere=false exprs=8 unpaired=0 exists=FFFFTFFF subquery=FFFFFFFF scalar-position=FFFFFFFF
+STATEMENT	"DELETE FROM t1 WHERE CASE WHEN id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) THEN 1 END = 1"	anywhere=false exprs=7 unpaired=0 exists=FFFTFFF subquery=FFFFFFF scalar-position=FFFFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE CASE WHEN id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) THEN 1 END = 1"	anywhere=false exprs=8 unpaired=0 exists=FFFFTFFF subquery=FFFFFFFF scalar-position=FFFFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE CASE WHEN id IN (1, EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) THEN 1 END = 1"	anywhere=false exprs=7 unpaired=0 exists=FFFTFFF subquery=FFFFFFF scalar-position=FFFFFFF
+STATEMENT	"SELECT id FROM t1 WHERE id = (SELECT 1)"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FTF scalar-position=FFF
+STATEMENT	"SELECT id = (SELECT 1) FROM t1"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=TF scalar-position=FF
+STATEMENT	"SELECT id FROM t1 GROUP BY id = (SELECT 1)"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FTF scalar-position=FFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON id = (SELECT 1)"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FTF scalar-position=FFF
+STATEMENT	"SELECT id FROM t1 HAVING id = (SELECT 1)"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FTF scalar-position=FFF
+STATEMENT	"SELECT id FROM t1 ORDER BY id = (SELECT 1)"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FTF scalar-position=FFF
+STATEMENT	"DELETE FROM t1 WHERE id = (SELECT 1)"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=TF scalar-position=FF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE id = (SELECT 1)"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FTF scalar-position=FFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE id = (SELECT 1)"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=TF scalar-position=FF
+STATEMENT	"SELECT id FROM t1 WHERE (SELECT 1) = id"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FTF scalar-position=FFF
+STATEMENT	"SELECT (SELECT 1) = id FROM t1"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=TF scalar-position=FF
+STATEMENT	"SELECT id FROM t1 GROUP BY (SELECT 1) = id"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FTF scalar-position=FFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON (SELECT 1) = id"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FTF scalar-position=FFF
+STATEMENT	"SELECT id FROM t1 HAVING (SELECT 1) = id"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FTF scalar-position=FFF
+STATEMENT	"SELECT id FROM t1 ORDER BY (SELECT 1) = id"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FTF scalar-position=FFF
+STATEMENT	"DELETE FROM t1 WHERE (SELECT 1) = id"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=TF scalar-position=FF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE (SELECT 1) = id"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FTF scalar-position=FFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE (SELECT 1) = id"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=TF scalar-position=FF
+STATEMENT	"SELECT id FROM t1 WHERE (SELECT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=5 unpaired=0 exists=FFTFF subquery=FTFFF scalar-position=FFFFF
+STATEMENT	"SELECT (SELECT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) FROM t1"	anywhere=false exprs=4 unpaired=0 exists=FTFF subquery=TFFF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY (SELECT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=5 unpaired=0 exists=FFTFF subquery=FTFFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON (SELECT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=5 unpaired=0 exists=FFTFF subquery=FTFFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 HAVING (SELECT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=5 unpaired=0 exists=FFTFF subquery=FTFFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY (SELECT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=5 unpaired=0 exists=FFTFF subquery=FTFFF scalar-position=FFFFF
+STATEMENT	"DELETE FROM t1 WHERE (SELECT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=4 unpaired=0 exists=FTFF subquery=TFFF scalar-position=FFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE (SELECT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=5 unpaired=0 exists=FFTFF subquery=FTFFF scalar-position=FFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE (SELECT EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=4 unpaired=0 exists=FTFF subquery=TFFF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 WHERE (SELECT 1) AND EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=7 unpaired=0 exists=FTFFTFF subquery=FTTFFFF scalar-position=FFFFFFF
+STATEMENT	"SELECT (SELECT 1) AND EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) FROM t1"	anywhere=false exprs=6 unpaired=0 exists=TFFTFF subquery=TTFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY (SELECT 1) AND EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=7 unpaired=0 exists=FTFFTFF subquery=FTTFFFF scalar-position=FFFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON (SELECT 1) AND EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=7 unpaired=0 exists=FTFFTFF subquery=FTTFFFF scalar-position=FFFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING (SELECT 1) AND EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=7 unpaired=0 exists=FTFFTFF subquery=FTTFFFF scalar-position=FFFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY (SELECT 1) AND EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=7 unpaired=0 exists=FTFFTFF subquery=FTTFFFF scalar-position=FFFFFFF
+STATEMENT	"DELETE FROM t1 WHERE (SELECT 1) AND EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=6 unpaired=0 exists=TFFTFF subquery=TTFFFF scalar-position=FFFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE (SELECT 1) AND EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=7 unpaired=0 exists=FTFFTFF subquery=FTTFFFF scalar-position=FFFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE (SELECT 1) AND EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)"	anywhere=false exprs=6 unpaired=0 exists=TFFTFF subquery=TTFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 WHERE ((SELECT 1))"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FTF scalar-position=FFF
+STATEMENT	"SELECT ((SELECT 1)) FROM t1"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=TF scalar-position=FF
+STATEMENT	"SELECT id FROM t1 GROUP BY ((SELECT 1))"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FTF scalar-position=FFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON ((SELECT 1))"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FTF scalar-position=FFF
+STATEMENT	"SELECT id FROM t1 HAVING ((SELECT 1))"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FTF scalar-position=FFF
+STATEMENT	"SELECT id FROM t1 ORDER BY ((SELECT 1))"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FTF scalar-position=FFF
+STATEMENT	"DELETE FROM t1 WHERE ((SELECT 1))"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=TF scalar-position=FF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE ((SELECT 1))"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FTF scalar-position=FFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE ((SELECT 1))"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=TF scalar-position=FF
+STATEMENT	"SELECT id FROM t1 WHERE NOT (SELECT 1)"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FTTF scalar-position=FFFF
+STATEMENT	"SELECT NOT (SELECT 1) FROM t1"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=TTF scalar-position=FFF
+STATEMENT	"SELECT id FROM t1 GROUP BY NOT (SELECT 1)"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FTTF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON NOT (SELECT 1)"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FTTF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 HAVING NOT (SELECT 1)"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FTTF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY NOT (SELECT 1)"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FTTF scalar-position=FFFF
+STATEMENT	"DELETE FROM t1 WHERE NOT (SELECT 1)"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=TTF scalar-position=FFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE NOT (SELECT 1)"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FTTF scalar-position=FFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE NOT (SELECT 1)"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=TTF scalar-position=FFF
+STATEMENT	"SELECT id FROM t1 WHERE (SELECT 1) + 1 > 0"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FTF scalar-position=FFF
+STATEMENT	"SELECT (SELECT 1) + 1 > 0 FROM t1"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=TF scalar-position=FF
+STATEMENT	"SELECT id FROM t1 GROUP BY (SELECT 1) + 1 > 0"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FTF scalar-position=FFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON (SELECT 1) + 1 > 0"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FTF scalar-position=FFF
+STATEMENT	"SELECT id FROM t1 HAVING (SELECT 1) + 1 > 0"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FTF scalar-position=FFF
+STATEMENT	"SELECT id FROM t1 ORDER BY (SELECT 1) + 1 > 0"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FTF scalar-position=FFF
+STATEMENT	"DELETE FROM t1 WHERE (SELECT 1) + 1 > 0"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=TF scalar-position=FF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE (SELECT 1) + 1 > 0"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=FTF scalar-position=FFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE (SELECT 1) + 1 > 0"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=TF scalar-position=FF
+STATEMENT	"SELECT id FROM t1 WHERE abs((SELECT 1)) > 0"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FTTF scalar-position=FFFF
+STATEMENT	"SELECT abs((SELECT 1)) > 0 FROM t1"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=TTF scalar-position=FFF
+STATEMENT	"SELECT id FROM t1 GROUP BY abs((SELECT 1)) > 0"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FTTF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON abs((SELECT 1)) > 0"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FTTF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 HAVING abs((SELECT 1)) > 0"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FTTF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY abs((SELECT 1)) > 0"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FTTF scalar-position=FFFF
+STATEMENT	"DELETE FROM t1 WHERE abs((SELECT 1)) > 0"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=TTF scalar-position=FFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE abs((SELECT 1)) > 0"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=FTTF scalar-position=FFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE abs((SELECT 1)) > 0"	anywhere=false exprs=3 unpaired=0 exists=FFF subquery=TTF scalar-position=FFF
+STATEMENT	"SELECT id FROM t1 WHERE CASE WHEN id > 1 THEN (SELECT 1) END = 1"	anywhere=false exprs=5 unpaired=0 exists=FFFFF subquery=FTFTF scalar-position=FFFFF
+STATEMENT	"SELECT CASE WHEN id > 1 THEN (SELECT 1) END = 1 FROM t1"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=TFTF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY CASE WHEN id > 1 THEN (SELECT 1) END = 1"	anywhere=false exprs=5 unpaired=0 exists=FFFFF subquery=FTFTF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON CASE WHEN id > 1 THEN (SELECT 1) END = 1"	anywhere=false exprs=5 unpaired=0 exists=FFFFF subquery=FTFTF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 HAVING CASE WHEN id > 1 THEN (SELECT 1) END = 1"	anywhere=false exprs=5 unpaired=0 exists=FFFFF subquery=FTFTF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY CASE WHEN id > 1 THEN (SELECT 1) END = 1"	anywhere=false exprs=5 unpaired=0 exists=FFFFF subquery=FTFTF scalar-position=FFFFF
+STATEMENT	"DELETE FROM t1 WHERE CASE WHEN id > 1 THEN (SELECT 1) END = 1"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=TFTF scalar-position=FFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE CASE WHEN id > 1 THEN (SELECT 1) END = 1"	anywhere=false exprs=5 unpaired=0 exists=FFFFF subquery=FTFTF scalar-position=FFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE CASE WHEN id > 1 THEN (SELECT 1) END = 1"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=TFTF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 WHERE [(SELECT 1)] = [1]"	anywhere=false exprs=5 unpaired=0 exists=FFFFF subquery=FTTFF scalar-position=FFFFF
+STATEMENT	"SELECT [(SELECT 1)] = [1] FROM t1"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=TTFF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY [(SELECT 1)] = [1]"	anywhere=false exprs=5 unpaired=0 exists=FFFFF subquery=FTTFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON [(SELECT 1)] = [1]"	anywhere=false exprs=5 unpaired=0 exists=FFFFF subquery=FTTFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 HAVING [(SELECT 1)] = [1]"	anywhere=false exprs=5 unpaired=0 exists=FFFFF subquery=FTTFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY [(SELECT 1)] = [1]"	anywhere=false exprs=5 unpaired=0 exists=FFFFF subquery=FTTFF scalar-position=FFFFF
+STATEMENT	"DELETE FROM t1 WHERE [(SELECT 1)] = [1]"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=TTFF scalar-position=FFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE [(SELECT 1)] = [1]"	anywhere=false exprs=5 unpaired=0 exists=FFFFF subquery=FTTFF scalar-position=FFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE [(SELECT 1)] = [1]"	anywhere=false exprs=4 unpaired=0 exists=FFFF subquery=TTFF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE id IN (SELECT 1))"	anywhere=false exprs=5 unpaired=0 exists=FTFFF subquery=FTFTF scalar-position=FFFFF
+STATEMENT	"SELECT EXISTS (SELECT 1 FROM t2 WHERE id IN (SELECT 1)) FROM t1"	anywhere=false exprs=4 unpaired=0 exists=TFFF subquery=TFTF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY EXISTS (SELECT 1 FROM t2 WHERE id IN (SELECT 1))"	anywhere=false exprs=5 unpaired=0 exists=FTFFF subquery=FTFTF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON EXISTS (SELECT 1 FROM t2 WHERE id IN (SELECT 1))"	anywhere=false exprs=5 unpaired=0 exists=FTFFF subquery=FTFTF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 HAVING EXISTS (SELECT 1 FROM t2 WHERE id IN (SELECT 1))"	anywhere=false exprs=5 unpaired=0 exists=FTFFF subquery=FTFTF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY EXISTS (SELECT 1 FROM t2 WHERE id IN (SELECT 1))"	anywhere=false exprs=5 unpaired=0 exists=FTFFF subquery=FTFTF scalar-position=FFFFF
+STATEMENT	"DELETE FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE id IN (SELECT 1))"	anywhere=false exprs=4 unpaired=0 exists=TFFF subquery=TFTF scalar-position=FFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE EXISTS (SELECT 1 FROM t2 WHERE id IN (SELECT 1))"	anywhere=false exprs=5 unpaired=0 exists=FTFFF subquery=FTFTF scalar-position=FFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE id IN (SELECT 1))"	anywhere=false exprs=4 unpaired=0 exists=TFFF subquery=TFTF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE (SELECT 1) > 0)"	anywhere=false exprs=5 unpaired=0 exists=FTFFF subquery=FTFTF scalar-position=FFFFF
+STATEMENT	"SELECT EXISTS (SELECT 1 FROM t2 WHERE (SELECT 1) > 0) FROM t1"	anywhere=false exprs=4 unpaired=0 exists=TFFF subquery=TFTF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY EXISTS (SELECT 1 FROM t2 WHERE (SELECT 1) > 0)"	anywhere=false exprs=5 unpaired=0 exists=FTFFF subquery=FTFTF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON EXISTS (SELECT 1 FROM t2 WHERE (SELECT 1) > 0)"	anywhere=false exprs=5 unpaired=0 exists=FTFFF subquery=FTFTF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 HAVING EXISTS (SELECT 1 FROM t2 WHERE (SELECT 1) > 0)"	anywhere=false exprs=5 unpaired=0 exists=FTFFF subquery=FTFTF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY EXISTS (SELECT 1 FROM t2 WHERE (SELECT 1) > 0)"	anywhere=false exprs=5 unpaired=0 exists=FTFFF subquery=FTFTF scalar-position=FFFFF
+STATEMENT	"DELETE FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE (SELECT 1) > 0)"	anywhere=false exprs=4 unpaired=0 exists=TFFF subquery=TFTF scalar-position=FFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE EXISTS (SELECT 1 FROM t2 WHERE (SELECT 1) > 0)"	anywhere=false exprs=5 unpaired=0 exists=FTFFF subquery=FTFTF scalar-position=FFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE (SELECT 1) > 0)"	anywhere=false exprs=4 unpaired=0 exists=TFFF subquery=TFTF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END = 1)"	anywhere=true exprs=8 unpaired=0 exists=FTFTTFFF subquery=FFFFFFFF scalar-position=FFFTFFFF
+STATEMENT	"SELECT EXISTS (SELECT 1 FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END = 1) FROM t1"	anywhere=true exprs=7 unpaired=0 exists=TFTTFFF subquery=FFFFFFF scalar-position=FFTFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY EXISTS (SELECT 1 FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END = 1)"	anywhere=true exprs=8 unpaired=0 exists=FTFTTFFF subquery=FFFFFFFF scalar-position=FFFTFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON EXISTS (SELECT 1 FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END = 1)"	anywhere=true exprs=8 unpaired=0 exists=FTFTTFFF subquery=FFFFFFFF scalar-position=FFFTFFFF
+STATEMENT	"SELECT id FROM t1 HAVING EXISTS (SELECT 1 FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END = 1)"	anywhere=true exprs=8 unpaired=0 exists=FTFTTFFF subquery=FFFFFFFF scalar-position=FFFTFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY EXISTS (SELECT 1 FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END = 1)"	anywhere=true exprs=8 unpaired=0 exists=FTFTTFFF subquery=FFFFFFFF scalar-position=FFFTFFFF
+STATEMENT	"DELETE FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END = 1)"	anywhere=true exprs=7 unpaired=0 exists=TFTTFFF subquery=FFFFFFF scalar-position=FFTFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE EXISTS (SELECT 1 FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END = 1)"	anywhere=true exprs=8 unpaired=0 exists=FTFTTFFF subquery=FFFFFFFF scalar-position=FFFTFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END = 1)"	anywhere=true exprs=7 unpaired=0 exists=TFTTFFF subquery=FFFFFFF scalar-position=FFTFFFF
+STATEMENT	"SELECT id FROM t1 WHERE NOT EXISTS (SELECT 1 FROM t2 WHERE id IN (1, 2))"	anywhere=false exprs=7 unpaired=0 exists=FTTFFFF subquery=FFFFFFF scalar-position=FFFFFFF
+STATEMENT	"SELECT NOT EXISTS (SELECT 1 FROM t2 WHERE id IN (1, 2)) FROM t1"	anywhere=false exprs=6 unpaired=0 exists=TTFFFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY NOT EXISTS (SELECT 1 FROM t2 WHERE id IN (1, 2))"	anywhere=false exprs=7 unpaired=0 exists=FTTFFFF subquery=FFFFFFF scalar-position=FFFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON NOT EXISTS (SELECT 1 FROM t2 WHERE id IN (1, 2))"	anywhere=false exprs=7 unpaired=0 exists=FTTFFFF subquery=FFFFFFF scalar-position=FFFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING NOT EXISTS (SELECT 1 FROM t2 WHERE id IN (1, 2))"	anywhere=false exprs=7 unpaired=0 exists=FTTFFFF subquery=FFFFFFF scalar-position=FFFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY NOT EXISTS (SELECT 1 FROM t2 WHERE id IN (1, 2))"	anywhere=false exprs=7 unpaired=0 exists=FTTFFFF subquery=FFFFFFF scalar-position=FFFFFFF
+STATEMENT	"DELETE FROM t1 WHERE NOT EXISTS (SELECT 1 FROM t2 WHERE id IN (1, 2))"	anywhere=false exprs=6 unpaired=0 exists=TTFFFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE NOT EXISTS (SELECT 1 FROM t2 WHERE id IN (1, 2))"	anywhere=false exprs=7 unpaired=0 exists=FTTFFFF subquery=FFFFFFF scalar-position=FFFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE NOT EXISTS (SELECT 1 FROM t2 WHERE id IN (1, 2))"	anywhere=false exprs=6 unpaired=0 exists=TTFFFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 WHERE EXISTS (SELECT 1 FROM (SELECT 1) x)"	anywhere=false exprs=4 unpaired=0 exists=FTFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"SELECT EXISTS (SELECT 1 FROM (SELECT 1) x) FROM t1"	anywhere=false exprs=3 unpaired=0 exists=TFF subquery=FFF scalar-position=FFF
+STATEMENT	"SELECT id FROM t1 GROUP BY EXISTS (SELECT 1 FROM (SELECT 1) x)"	anywhere=false exprs=4 unpaired=0 exists=FTFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON EXISTS (SELECT 1 FROM (SELECT 1) x)"	anywhere=false exprs=4 unpaired=0 exists=FTFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 HAVING EXISTS (SELECT 1 FROM (SELECT 1) x)"	anywhere=false exprs=4 unpaired=0 exists=FTFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY EXISTS (SELECT 1 FROM (SELECT 1) x)"	anywhere=false exprs=4 unpaired=0 exists=FTFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"DELETE FROM t1 WHERE EXISTS (SELECT 1 FROM (SELECT 1) x)"	anywhere=false exprs=3 unpaired=0 exists=TFF subquery=FFF scalar-position=FFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE EXISTS (SELECT 1 FROM (SELECT 1) x)"	anywhere=false exprs=4 unpaired=0 exists=FTFF subquery=FFFF scalar-position=FFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE EXISTS (SELECT 1 FROM (SELECT 1) x)"	anywhere=false exprs=3 unpaired=0 exists=TFF subquery=FFF scalar-position=FFF
+STATEMENT	"SELECT id FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=6 unpaired=0 exists=FTFTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT EXISTS (SELECT 1 FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) FROM t1"	anywhere=false exprs=5 unpaired=0 exists=TFTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"SELECT id FROM t1 GROUP BY EXISTS (SELECT 1 FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=6 unpaired=0 exists=FTFTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 JOIN t2 ON EXISTS (SELECT 1 FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=6 unpaired=0 exists=FTFTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 HAVING EXISTS (SELECT 1 FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=6 unpaired=0 exists=FTFTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"SELECT id FROM t1 ORDER BY EXISTS (SELECT 1 FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=6 unpaired=0 exists=FTFTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"DELETE FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=5 unpaired=0 exists=TFTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"UPDATE t1 SET id = 1 WHERE EXISTS (SELECT 1 FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=6 unpaired=0 exists=FTFTFF subquery=FFFFFF scalar-position=FFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id))"	anywhere=false exprs=5 unpaired=0 exists=TFTFF subquery=FFFFF scalar-position=FFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2"	anywhere=false exprs=0 unpaired=0 exists= subquery= scalar-position=
+STATEMENT	"INSERT INTO t1 VALUES (1, 2)"	anywhere=false exprs=2 unpaired=0 exists=FF subquery=FF scalar-position=FF
+STATEMENT	"SELECT * FROM t1 UNION ALL SELECT * FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END = 1"	anywhere=true exprs=5 unpaired=0 exists=TTFFF subquery=FFFFF scalar-position=TFFFF
+STATEMENT	"WITH c AS (SELECT * FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END = 1) SELECT * FROM c"	anywhere=true exprs=5 unpaired=0 exists=TTFFF subquery=FFFFF scalar-position=TFFFF
+STATEMENT	"WITH c AS (SELECT * FROM t2 WHERE EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id)) SELECT * FROM c"	anywhere=false exprs=3 unpaired=0 exists=TFF subquery=FFF scalar-position=FFF
+STATEMENT	"SELECT * FROM (SELECT * FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END = 1) x"	anywhere=true exprs=5 unpaired=0 exists=TTFFF subquery=FFFFF scalar-position=TFFFF
+STATEMENT	"SELECT * FROM t1 WHERE id IN (SELECT id FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END = 1)"	anywhere=false exprs=7 unpaired=0 exists=FFTTFFF subquery=TFFFFFF scalar-position=FFTFFFF
+STATEMENT	"SELECT * FROM t1 WHERE (SELECT id FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END = 1) = 1"	anywhere=false exprs=7 unpaired=0 exists=FFTTFFF subquery=TFFFFFF scalar-position=FFTFFFF
+STATEMENT	"SELECT * FROM t1 WHERE EXISTS (SELECT 1 FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END = 1)"	anywhere=true exprs=7 unpaired=0 exists=TFTTFFF subquery=FFFFFFF scalar-position=FFTFFFF
+STATEMENT	"SELECT * FROM t1 WHERE NOT EXISTS (SELECT 1 FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END = 1) AND id > 1"	anywhere=true exprs=10 unpaired=0 exists=TTTFTTFFFF subquery=FFFFFFFFFF scalar-position=FFFFTFFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE id IN (SELECT id FROM t3 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END = 1)"	anywhere=false exprs=7 unpaired=0 exists=FFTTFFF subquery=TFFFFFF scalar-position=FFTFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE EXISTS (SELECT 1 FROM t3 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END = 1)"	anywhere=true exprs=7 unpaired=0 exists=TFTTFFF subquery=FFFFFFF scalar-position=FFTFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 WHERE id IN (1, (SELECT 1 FROM t3 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END = 1))"	anywhere=false exprs=9 unpaired=0 exists=FFFFTTFFF subquery=TFTFFFFFF scalar-position=FFFFTFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM (SELECT * FROM t3 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END = 1) x"	anywhere=true exprs=5 unpaired=0 exists=TTFFF subquery=FFFFF scalar-position=TFFFF
+STATEMENT	"INSERT INTO t1 SELECT * FROM t2 UNION ALL SELECT * FROM t3 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END = 1"	anywhere=true exprs=5 unpaired=0 exists=TTFFF subquery=FFFFF scalar-position=TFFFF
+STATEMENT	"UPDATE t1 SET id = (SELECT 1 FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END = 1)"	anywhere=false exprs=7 unpaired=0 exists=FFTTFFF subquery=TFFFFFF scalar-position=FFTFFFF
+STATEMENT	"DELETE FROM t1 WHERE id IN (1, (SELECT 1 FROM t2 WHERE CASE WHEN EXISTS (SELECT 1 FROM t2 WHERE t2.fk = t1.id) THEN 1 END = 1))"	anywhere=false exprs=9 unpaired=0 exists=FFFFTTFFF subquery=TFTFFFFFF scalar-position=FFFFTFFFF
+AGGREGATE	"SELECT SUM(id) OVER (PARTITION BY name) FROM users"	windowed=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: windowed aggregate (aggregate function with an OVER clause) is not supported" orderby=ok
+AGGREGATE	"SELECT SUM(id) OVER () FROM users"	windowed=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: windowed aggregate (aggregate function with an OVER clause) is not supported" orderby=ok
+AGGREGATE	"SELECT COUNT(*) OVER () FROM users"	windowed=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: windowed aggregate (aggregate function with an OVER clause) is not supported" orderby=ok
+AGGREGATE	"SELECT * FROM users WHERE SUM(id) OVER () > 1"	windowed=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: windowed aggregate (aggregate function with an OVER clause) is not supported" orderby=ok
+AGGREGATE	"SELECT * FROM users WHERE COUNT(*) OVER (PARTITION BY id) > 1"	windowed=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: windowed aggregate (aggregate function with an OVER clause) is not supported" orderby=ok
+AGGREGATE	"SELECT * FROM users WHERE id IN (SELECT SUM(id) OVER () FROM users)"	windowed=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: windowed aggregate (aggregate function with an OVER clause) is not supported" orderby=ok
+AGGREGATE	"SELECT * FROM users WHERE EXISTS (SELECT 1 FROM users WHERE MAX(id) OVER () = 1)"	windowed=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: windowed aggregate (aggregate function with an OVER clause) is not supported" orderby=ok
+AGGREGATE	"SELECT * FROM users HAVING COUNT(*) OVER () > 1"	windowed=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: windowed aggregate (aggregate function with an OVER clause) is not supported" orderby=ok
+AGGREGATE	"SELECT id FROM users ORDER BY SUM(id) OVER ()"	windowed=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: windowed aggregate (aggregate function with an OVER clause) is not supported" orderby=ok
+AGGREGATE	"SELECT SUM(id) FROM users"	windowed=ok orderby=ok
+AGGREGATE	"SELECT COUNT(*) FROM users WHERE COUNT(*) = 1"	windowed=ok orderby=ok
+AGGREGATE	"SELECT ROW_NUMBER() OVER (PARTITION BY id ORDER BY id) FROM users"	windowed=ok orderby=ok
+AGGREGATE	"SELECT LAG(id) OVER (ORDER BY id) FROM users"	windowed=ok orderby=ok
+AGGREGATE	"SELECT ARRAY_AGG(id) FROM users"	windowed=ok orderby=ok
+AGGREGATE	"SELECT ARRAY_AGG(DISTINCT id) FROM users"	windowed=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: aggregator DISTINCT is not supported" orderby=ok
+AGGREGATE	"SELECT ARRAY_AGG(ALL id) FROM users"	windowed=ok orderby=ok
+AGGREGATE	"SELECT ARRAY_AGG(id) OVER () FROM users"	windowed=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: an OVER clause is not supported for ARRAY_AGG()" orderby=ok
+AGGREGATE	"SELECT ARRAY_AGG(id) OVER (PARTITION BY name) FROM users"	windowed=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: an OVER clause is not supported for ARRAY_AGG()" orderby=ok
+AGGREGATE	"SELECT ARRAY_AGG(id LIMIT 2147483648) FROM users"	windowed=ERR types=*sqlapi.Error sqlstate=22023 msg="22023: the LIMIT of an aggregate must be a non-negative integer" orderby=ok
+AGGREGATE	"SELECT ARRAY_AGG(id LIMIT 2147483647) FROM users"	windowed=ok orderby=ok
+AGGREGATE	"SELECT ARRAY_AGG(id LIMIT 99999999999999999999) FROM users"	windowed=ERR types=*sqlapi.Error sqlstate=22023 msg="22023: the LIMIT of an aggregate must be a non-negative integer" orderby=ok
+AGGREGATE	"SELECT ARRAY_AGG(id LIMIT 1.5) FROM users"	windowed=ERR types=*sqlapi.Error sqlstate=22023 msg="22023: the LIMIT of an aggregate must be a non-negative integer" orderby=ok
+AGGREGATE	"SELECT ARRAY_AGG(id LIMIT 0) FROM users"	windowed=ok orderby=ok
+AGGREGATE	"SELECT ARRAY_AGG(id ORDER BY id) FROM users"	windowed=ok orderby=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: an ORDER BY clause is not supported for ARRAY_AGG()"
+AGGREGATE	"SELECT ARRAY_AGG(id ORDER BY id DESC, name LIMIT 3) FROM users"	windowed=ok orderby=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: an ORDER BY clause is not supported for ARRAY_AGG()"
+AGGREGATE	"SELECT ARRAY_AGG(id IGNORE NULLS ORDER BY id) FROM users"	windowed=ok orderby=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: an ORDER BY clause is not supported for ARRAY_AGG()"
+AGGREGATE	"SELECT ARRAY_AGG(id) FROM users WHERE id IN (SELECT ARRAY_AGG(id ORDER BY id) FROM users)"	windowed=ok orderby=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: an ORDER BY clause is not supported for ARRAY_AGG()"
+AGGREGATE	"SELECT * FROM users WHERE id IN (SELECT ARRAY_AGG(DISTINCT id) FROM users)"	windowed=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: aggregator DISTINCT is not supported" orderby=ok
+AGGREGATE	"SELECT ARRAY_AGG(ARRAY_AGG(id ORDER BY id)) FROM users"	windowed=ok orderby=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: an ORDER BY clause is not supported for ARRAY_AGG()"
+AGGREGATE	"SELECT ARRAY_AGG(id ORDER BY id), ARRAY_AGG(DISTINCT id) FROM users"	windowed=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: aggregator DISTINCT is not supported" orderby=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: an ORDER BY clause is not supported for ARRAY_AGG()"
+AGGREGATE	"SELECT ARRAY_AGG(DISTINCT id), ARRAY_AGG(id ORDER BY id) FROM users"	windowed=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: aggregator DISTINCT is not supported" orderby=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: an ORDER BY clause is not supported for ARRAY_AGG()"
+AGGREGATE	"SELECT SUM(id) OVER (), ARRAY_AGG(DISTINCT id) FROM users"	windowed=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: aggregator DISTINCT is not supported" orderby=ok
+AGGREGATE	"SELECT ARRAY_AGG(DISTINCT id), SUM(id) OVER () FROM users"	windowed=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: aggregator DISTINCT is not supported" orderby=ok
+AGGREGATE	"SELECT SUM(id) OVER (), ARRAY_AGG(id ORDER BY id) FROM users"	windowed=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: windowed aggregate (aggregate function with an OVER clause) is not supported" orderby=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: an ORDER BY clause is not supported for ARRAY_AGG()"
+AGGREGATE	"SELECT ARRAY_AGG(id ORDER BY id), SUM(id) OVER () FROM users"	windowed=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: windowed aggregate (aggregate function with an OVER clause) is not supported" orderby=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: an ORDER BY clause is not supported for ARRAY_AGG()"
+AGGREGATE	"SELECT ARRAY_AGG(id LIMIT 2147483648), ARRAY_AGG(DISTINCT id) FROM users"	windowed=ERR types=*sqlapi.Error sqlstate=22023 msg="22023: the LIMIT of an aggregate must be a non-negative integer" orderby=ok
+AGGREGATE	"SELECT ARRAY_AGG(DISTINCT id LIMIT 2147483648), ARRAY_AGG(id) OVER () FROM users"	windowed=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: aggregator DISTINCT is not supported" orderby=ok
+AGGREGATE	"SELECT ARRAY_AGG(id) OVER (), ARRAY_AGG(DISTINCT id) FROM users"	windowed=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: an OVER clause is not supported for ARRAY_AGG()" orderby=ok
+AGGREGATE	"SELECT ARRAY_AGG(DISTINCT id) = ARRAY_AGG(id) FROM users"	windowed=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: aggregator DISTINCT is not supported" orderby=ok
+AGGREGATE	"SELECT [ARRAY_AGG(DISTINCT id), ARRAY_AGG(id)] FROM users"	windowed=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: aggregator DISTINCT is not supported" orderby=ok
+AGGREGATE	"SELECT * FROM users WHERE id IN (ARRAY_AGG(DISTINCT id), ARRAY_AGG(id))"	windowed=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: aggregator DISTINCT is not supported" orderby=ok
+AGGREGATE	"SELECT ARRAY_AGG(id LIMIT 2147483648) = ARRAY_AGG(DISTINCT id) FROM users"	windowed=ERR types=*sqlapi.Error sqlstate=22023 msg="22023: the LIMIT of an aggregate must be a non-negative integer" orderby=ok
+AGGREGATE	"SELECT ARRAY_AGG(id ORDER BY id) = ARRAY_AGG(id) FROM users"	windowed=ok orderby=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: an ORDER BY clause is not supported for ARRAY_AGG()"
+AGGREGATE	"SELECT SUM(id) OVER () = SUM(id) FROM users"	windowed=ERR types=*sqlapi.Error sqlstate=0AF00 msg="0AF00: windowed aggregate (aggregate function with an OVER clause) is not supported" orderby=ok
+AGGREGATE	"SELECT GROUP_CONCAT(name ORDER BY name SEPARATOR ',') FROM users"	windowed=ok orderby=ok
+AGGREGATE	"SELECT MAX_EVER(id) FROM users"	windowed=ok orderby=ok
+AGGREGATE	"SELECT 1"	windowed=ok orderby=ok
+AGGREGATE	"SELECT * FROM users"	windowed=ok orderby=ok
+ARRAY_AGG	"ARRAY_AGG(id)"	ignore-nulls=false limit=-1 ok
+ARRAY_AGG	"ARRAY_AGG(id IGNORE NULLS)"	ignore-nulls=true limit=-1 ok
+ARRAY_AGG	"ARRAY_AGG(id RESPECT NULLS)"	ignore-nulls=false limit=-1 ok
+ARRAY_AGG	"ARRAY_AGG(id LIMIT 0)"	ignore-nulls=false limit=0 ok
+ARRAY_AGG	"ARRAY_AGG(id LIMIT 7)"	ignore-nulls=false limit=7 ok
+ARRAY_AGG	"ARRAY_AGG(id IGNORE NULLS LIMIT 2147483647)"	ignore-nulls=true limit=2147483647 ok
+ARRAY_AGG	"ARRAY_AGG(id LIMIT 2147483648)"	ignore-nulls=false limit=0 ERR types=*sqlapi.Error sqlstate=22023 msg="22023: the LIMIT of an aggregate must be a non-negative integer"
+ARRAY_AGG	"ARRAY_AGG(id LIMIT 99999999999999999999)"	ignore-nulls=false limit=0 ERR types=*sqlapi.Error sqlstate=22023 msg="22023: the LIMIT of an aggregate must be a non-negative integer"
+ARRAY_AGG	"ARRAY_AGG(id LIMIT 1.5)"	ignore-nulls=false limit=0 ERR types=*sqlapi.Error sqlstate=22023 msg="22023: the LIMIT of an aggregate must be a non-negative integer"
+ARRAY_AGG	"ARRAY_AGG(id LIMIT 1e2)"	ignore-nulls=false limit=0 ERR types=*sqlapi.Error sqlstate=22023 msg="22023: the LIMIT of an aggregate must be a non-negative integer"
+ARRAY_AGG	"ARRAY_AGG(id ORDER BY id LIMIT 3)"	ignore-nulls=false limit=3 ok
+ARRAY_AGG	"ARRAY_AGG(DISTINCT id LIMIT 3)"	ignore-nulls=false limit=3 ok

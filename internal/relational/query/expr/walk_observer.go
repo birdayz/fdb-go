@@ -44,7 +44,10 @@ func (k WalkKind) String() string {
 }
 
 // Hit is one AST node the AST walker dispatched during an observed walk: its
-// family and the position it was walked in.
+// family (one of PortedFamilies, or MacroShapeFamily for a macro body's shape)
+// and the position it was walked in (predicate, projection or operand; for a
+// macro shape, the shape). It is test and harness API: only an observed walk
+// makes hits, and the harness floors them.
 type Hit struct {
 	Family string
 	Pos    string
@@ -71,12 +74,17 @@ func (p walkPos) String() string {
 }
 
 // WalkResult is what an observed walk returned: Predicate for WalkKindPredicate,
-// Value for the others, the error, and the AST nodes the walk dispatched.
+// Value for the others, the error, and the AST nodes the walk dispatched. Sites
+// and Pooled are the statement's bindings in force when the walk began: every
+// bound site, and those that are statement-pool references. Observe fills Hits,
+// Sites and Pooled.
 type WalkResult struct {
 	Value     values.Value
 	Predicate predicates.QueryPredicate
 	Err       error
 	Hits      []Hit
+	Sites     int
+	Pooled    int
 }
 
 // WalkObserver sees every walk the planner makes with the AST walker, for the
@@ -135,8 +143,10 @@ func (r *Resolver) Observe(kind WalkKind, site any, e ast.Expr, walk func() Walk
 		trace := r.trace
 		r.trace = func(h Hit) { hits = append(hits, h) }
 		defer func() { r.trace = trace }()
+		sites, pooled := r.bindings.Counts()
 		res = walk()
 		res.Hits = hits
+		res.Sites, res.Pooled = sites, pooled
 	}()
 	finished = true
 	if o.Done != nil {

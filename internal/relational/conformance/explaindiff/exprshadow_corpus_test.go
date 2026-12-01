@@ -62,6 +62,11 @@ func TestExprShadowChecksWalksOverYamsqlCorpus(t *testing.T) {
 	rep := exprshadow.Snapshot()
 	rep.Dump(t, "exprshadow_yamsql_planner")
 	rep.RequireFloors(t)
+	// The control of the bound corpus below: this one binds no literal to a
+	// statement-pool reference.
+	if w := rep.Walks; w.PooledSites != 0 {
+		t.Errorf("%d pooled sites in the plain corpus", w.PooledSites)
+	}
 
 	// The floor is vacuous if the corpus stops reaching the walker. The walk
 	// count is not a fixed number, so the minimum sits well below the observed
@@ -108,5 +113,13 @@ func TestExprShadowChecksWalksOverBoundYamsqlCorpus(t *testing.T) {
 	const minWalks = 6000
 	if rep.Total() < minWalks {
 		t.Errorf("%d walks, want at least %d", rep.Total(), minWalks)
+	}
+	// And vacuous as a test of binding unless the walks read bound sites: most
+	// walks hold a table, and nearly every site in it is a statement-pool
+	// reference, which is what this corpus binds that the plain one does not.
+	const minBoundWalks, minPooledSites = 3500, 5500
+	if w := rep.Walks; w.BoundWalks < minBoundWalks || w.PooledSites < minPooledSites {
+		t.Errorf("%d walks held bindings (%d sites, %d pooled), want at least %d walks and %d pooled sites",
+			w.BoundWalks, w.BoundSites, w.PooledSites, minBoundWalks, minPooledSites)
 	}
 }

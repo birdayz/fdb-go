@@ -2,10 +2,9 @@ package semantic
 
 import "testing"
 
-// End-to-end integration: parse a SELECT, build a scope from its
-// FROM clause, resolve each SELECT-list column against the scope.
-// Exercises Identifier + Analyzer + Scope + Catalog + parse-tree
-// bridge as one pipeline.
+// End-to-end integration: resolve a table, build a scope from it, resolve
+// each SELECT-list column against the scope. Exercises Identifier + Analyzer +
+// Scope + Catalog as one pipeline.
 func TestIntegration_ResolveSelectList(t *testing.T) {
 	t.Parallel()
 	// Catalog: USERS(id INT, name STRING, age INT NULLABLE).
@@ -19,12 +18,10 @@ func TestIntegration_ResolveSelectList(t *testing.T) {
 	})
 	a := NewAnalyzer(cat, false)
 
-	// Parse `SELECT name, age FROM users` (case-insensitive
-	// identifiers) and walk its tree via the shared helper.
-	fullId := parseTableFullId(t, "SELECT name, age FROM users")
-	tbl, err := a.ResolveTableRef(fullId)
+	// `SELECT name, age FROM users`: the FROM table, case-insensitively.
+	tbl, err := a.ResolveTable(ParseQualifiedName("users", false))
 	if err != nil {
-		t.Fatalf("ResolveTableRef: %v", err)
+		t.Fatalf("ResolveTable: %v", err)
 	}
 
 	// Build a scope with the resolved table.
@@ -70,8 +67,7 @@ func TestIntegration_ResolveSelectList(t *testing.T) {
 	}
 
 	// Missing table raises TableNotFoundError at resolve time.
-	otherFullId := parseTableFullId(t, "SELECT * FROM orders")
-	if _, err := a.ResolveTableRef(otherFullId); err == nil {
+	if _, err := a.ResolveTable(ParseQualifiedName("orders", false)); err == nil {
 		t.Fatal("expected TableNotFoundError for missing table")
 	}
 }

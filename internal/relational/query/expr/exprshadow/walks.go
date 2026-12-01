@@ -48,6 +48,9 @@ var (
 	wHits     = map[hitKey]int{}
 	wMismatch = map[string]int{}
 	wExamples []string
+	// wBound is the walks that had bindings in force, and the bound sites and
+	// statement-pool references they had, summed over those walks.
+	wBound, wBoundSites, wPooledSites int
 	// wExpected are the sites a test declared it would leave unlocated, and
 	// wSeen how often each was reported.
 	wExpected = map[any]bool{}
@@ -64,6 +67,7 @@ func resetWalks() {
 	clear(wMismatch)
 	clear(wExpected)
 	clear(wSeen)
+	wBound, wBoundSites, wPooledSites = 0, 0, 0
 	wExamples = nil
 }
 
@@ -85,6 +89,11 @@ func observe(kind expr.WalkKind, site any, e ast.Expr, res expr.WalkResult) {
 	mu.Unlock()
 	wMu.Lock()
 	wWalked[kind]++
+	if res.Sites > 0 {
+		wBound++
+		wBoundSites += res.Sites
+		wPooledSites += res.Pooled
+	}
 	for _, h := range res.Hits {
 		wHits[hitKey{kind, h.Family, h.Pos}]++
 	}
@@ -162,6 +171,10 @@ type WalkReport struct {
 	// Mismatches counts failures by kind; Examples keeps the first few.
 	Mismatches map[string]int
 	Examples   []string
+	// BoundWalks are the walks that had bindings in force, with BoundSites bound
+	// sites (PooledSites of them statement-pool references) summed over them: the
+	// population of a corpus planned with its literals and parameters bound.
+	BoundWalks, BoundSites, PooledSites int
 }
 
 // HitCell is a hit tally: an entry kind, a family and the walk position.
@@ -177,6 +190,7 @@ func walkSnapshot() WalkReport {
 	r := WalkReport{
 		Walked: maps.Clone(wWalked), Hits: map[HitCell]int{},
 		Mismatches: maps.Clone(wMismatch), Examples: slices.Clone(wExamples),
+		BoundWalks: wBound, BoundSites: wBoundSites, PooledSites: wPooledSites,
 	}
 	for k, n := range wHits {
 		r.Hits[HitCell{k.kind, k.family, k.pos}] = n
@@ -270,6 +284,7 @@ func (r WalkReport) floorFailure() string {
 
 func (r WalkReport) String() string {
 	var b strings.Builder
+	fmt.Fprintf(&b, "walks with bindings in force: %d (%d bound sites, %d pooled)\n", r.BoundWalks, r.BoundSites, r.PooledSites)
 	b.WriteString(r.macroShapeString())
 	b.WriteString("families reached by walks, per entry kind (and walk position):\n")
 	for _, k := range allKinds {

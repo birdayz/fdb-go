@@ -10,7 +10,8 @@ import (
 // MacroShapeFamily is the family the hits of the macro body walk's own shapes
 // are tallied under; the position of such a hit is the shape (the MacroShape
 // constants). A body that is no macro shape is the ordinary projection walk and
-// is tallied as MacroShapePlain.
+// is tallied as MacroShapePlain. Test and harness API: exprshadow floors the
+// shapes a lane's macros reach.
 const MacroShapeFamily = "macro-shape"
 
 // The shapes of a macro body WalkMacroBodyAST builds itself, which the test
@@ -36,6 +37,7 @@ const (
 )
 
 // MacroShapes are the shapes a macro body can take, in the order of the walk.
+// Test and harness API, with MacroShapeFamily.
 func MacroShapes() []string {
 	return []string{
 		MacroShapePlain, MacroShapeAnd, MacroShapeOr, MacroShapeXor, MacroShapeNot, MacroShapeExists, MacroShapeCompare,

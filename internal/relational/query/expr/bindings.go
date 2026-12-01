@@ -1,6 +1,7 @@
 package expr
 
 import (
+	"reflect"
 	"slices"
 	"sort"
 
@@ -66,10 +67,15 @@ type Bindings struct {
 }
 
 // NewBindings returns an empty table for sites of the text that stream
-// identifies (any comparable identity of it, which Stream returns), over
-// parent (nil for none). onPin, when not nil, is called with the position of a
-// pooled constant each time it is pinned.
+// identifies (a comparable identity of it, such as the text's input stream
+// pointer, which Stream returns), over parent (nil for none). A stream that is
+// not comparable identifies nothing: the table then has none, as with nil, so
+// comparing Stream with another identity cannot panic. onPin, when not nil, is
+// called with the position of a pooled constant each time it is pinned.
 func NewBindings(stream any, parent *Bindings, onPin func(position int)) *Bindings {
+	if stream != nil && !reflect.TypeOf(stream).Comparable() {
+		stream = nil
+	}
 	return &Bindings{stream: stream, parent: parent, onPin: onPin}
 }
 
@@ -95,6 +101,18 @@ func (b *Bindings) Len() int {
 		return 0
 	}
 	return len(b.sites)
+}
+
+// Counts returns the number of sites in effect, and how many of them are
+// statement-pool references.
+func (b *Bindings) Counts() (sites, pooled int) {
+	b.Each(func(s Binding) {
+		sites++
+		if s.Pooled() {
+			pooled++
+		}
+	})
+	return sites, pooled
 }
 
 // Bind records a site, replacing the table's own site at the same offset. A

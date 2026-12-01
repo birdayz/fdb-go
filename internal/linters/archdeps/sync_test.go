@@ -294,14 +294,28 @@ func TestExprWalkerRuleSeesItsFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The package path the rule is asked about comes from where the files were
+	// found, not from the constant the rule compares with.
+	rel, err := filepath.Rel(repoRoot(t), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkgPath := "fdb.dev/" + filepath.ToSlash(rel)
+	if isExprWalkerFile(pkgPath+"/exprshadow", false) {
+		t.Fatalf("a subpackage of the expression walker is seen as a file of it")
+	}
 	files := 0
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+		if e.IsDir() || !strings.HasSuffix(name, ".go") {
 			continue
 		}
-		if !isExprWalkerFile(exprWalkerPackage, false) {
-			t.Fatalf("%s is not seen as a file of the expression walker", name)
+		isTest := strings.HasSuffix(name, "_test.go")
+		if got := isExprWalkerFile(pkgPath, isTest); got == isTest {
+			t.Fatalf("%s: seen as a production file of the expression walker = %v, want %v", name, got, !isTest)
+		}
+		if isTest {
+			continue
 		}
 		_, imps := parseFileImports(t, filepath.Join(dir, name))
 		for imp := range imps {
