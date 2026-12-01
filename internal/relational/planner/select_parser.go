@@ -36,7 +36,7 @@ import (
 //   extractSelectParts / extractFromQueryTerm
 //   checkCountStar / extractAggFunc / extractAwfFields
 //   columnNameFromExpr / selectExprToColumnName
-//   exprReferencesColumn / harvestLocalColumnRefs / harvestAggregates
+//   exprReferencesColumn / harvestAggregates
 //   aggColFromAwf / extractJoinClause / orderByLess
 //
 // Destined for internal/relational/query/visitors/ per RFC 021

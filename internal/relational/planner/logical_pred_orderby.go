@@ -11,6 +11,7 @@ import (
 	"slices"
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
+	"fdb.dev/internal/relational/ast"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/logical"
@@ -35,6 +36,17 @@ func orderByOutputAliasBinding(rawExpr antlrgen.IExpressionContext, sq *selectQu
 		return false, 0
 	}
 	_, matches = selectOutputAliasPosition(rawExpr, orderByOutputAliasNames(sq, resolver))
+	return true, matches
+}
+
+// orderByOutputAliasBindingAST is orderByOutputAliasBinding for the key's AST
+// expression.
+func orderByOutputAliasBindingAST(key ast.Expr, sq *selectQuery, resolver *expr.Resolver) (bareIdent bool, matches int) {
+	_, _, _, segments := splitColumnRefAST(key)
+	if len(segments) != 1 {
+		return false, 0
+	}
+	_, matches = selectOutputAliasPositionAST(key, orderByOutputAliasNames(sq, resolver))
 	return true, matches
 }
 

@@ -44,6 +44,7 @@ type astInspectors struct {
 	extract  func(astSource, *ast.FuncCallExpr) (awfFields, bool)
 	harvest  func(ast.Expr, func(ast.QualifiedName) bool) []string
 	nested   func(ast.Node) bool
+	alias    func(ast.Expr, *selectQuery) (bool, int)
 }
 
 func realInspectors() astInspectors {
@@ -55,6 +56,9 @@ func realInspectors() astInspectors {
 		extract:  astSource.extractAwfFieldsAST,
 		harvest:  harvestLocalBareColumnRefsOutsideSubqueriesAST,
 		nested:   hasNestedAggregateAST,
+		alias: func(e ast.Expr, sq *selectQuery) (bool, int) {
+			return orderByOutputAliasBindingAST(e, sq, nil)
+		},
 	}
 }
 
@@ -256,12 +260,32 @@ func (c *checker) exprShape(ctx antlrgen.IExpressionContext, e ast.Expr) {
 	} else {
 		c.hit("columnNameFromExpr", errShape(werr))
 	}
+	c.aliasBinding(ctx, e, wb)
 	wp, wok := selectListPosition(ctx)
 	gp, gok := c.ins.position(e)
 	if wp != gp || wok != gok {
 		c.fail("selectListPosition(%q): legacy (%d %v), AST (%d %v)", ctx.GetText(), wp, wok, gp, gok)
 	} else {
 		c.hit("selectListPosition", strconv.FormatBool(wok))
+	}
+}
+
+// aliasBinding compares orderByOutputAliasBinding with its AST twin over output
+// names that include the key's own name, once and twice, beside others, and none.
+func (c *checker) aliasBinding(ctx antlrgen.IExpressionContext, e ast.Expr, name string) {
+	for _, names := range [][]string{nil, {""}, {"x"}, {name}, {name, name}, {"x", name}, {name, "x", ""}} {
+		slots := make([]postSortStripSlot, len(names))
+		for i, n := range names {
+			slots[i].sqlName = n
+		}
+		sq := &selectQuery{postSortStrip: slots}
+		wantBare, wantMatches := orderByOutputAliasBinding(ctx, sq, nil)
+		gotBare, gotMatches := c.ins.alias(e, sq)
+		if wantBare != gotBare || wantMatches != gotMatches {
+			c.fail("orderByOutputAliasBinding(%q, %q): legacy (%v %d), AST (%v %d)", ctx.GetText(), names, wantBare, wantMatches, gotBare, gotMatches)
+			continue
+		}
+		c.hit("orderByOutputAliasBinding", fmt.Sprintf("bare=%v matches=%d", wantBare, min(wantMatches, 2)))
 	}
 }
 

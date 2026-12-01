@@ -46,10 +46,14 @@ func TestMain(m *testing.M) {
 	querycensus.ResetQualifierRecoveryCensus()
 	querycensus.SetLegIdentityCensusEnabled(true)
 	exprshadow.Install()
+	installGroupingOracle()
 	code := m.Run()
 	querycensus.SetLegIdentityCensusEnabled(false)
 
 	if failed := assertPlannerQualifierRecoveryCensus(os.Stderr); failed && code == 0 {
+		code = 1
+	}
+	if assertGroupingOracle(os.Stderr) && code == 0 {
 		code = 1
 	}
 	code = plannerShadowLane.Finish(code)

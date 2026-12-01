@@ -12,8 +12,6 @@ import (
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
 	"fdb.dev/internal/relational/ast"
-	"fdb.dev/internal/relational/functions"
-	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/logical"
 	"fdb.dev/internal/relational/query/lower"
@@ -21,7 +19,6 @@ import (
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/internal/unicode15"
 	recordlayer "fdb.dev/pkg/recordlayer"
-	"github.com/antlr4-go/antlr/v4"
 )
 
 // bindHaving walks the block's HAVING, and the QUALIFY that follows its aggregate,
@@ -176,12 +173,12 @@ func rewriteAggregateRefsInPredicate(pred predicates.QueryPredicate, agg *logica
 // to query non existing column X". References to an enclosing query are left
 // to it.
 func validateQualifyOverAggregate(sq *selectQuery, resolver *expr.Resolver) error {
-	qualify := sq.qualifyAfterAggregate
-	if sq.havingIsQualify {
-		qualify = sq.havingExpr
-	}
-	if qualify == nil {
+	if sq.qualifyAfterAggregate == nil && !sq.havingIsQualify {
 		return nil
+	}
+	_, qualify, err := sq.groupingHaving()
+	if err != nil {
+		return err
 	}
 	keys := make(map[string]bool)
 	for _, gb := range sq.groupBy {
@@ -193,33 +190,20 @@ func validateQualifyOverAggregate(sq *selectQuery, resolver *expr.Resolver) erro
 			keys[unicode15.ToUpperString(gb.bare)] = true
 		}
 	}
-	isOuter := outerColumnRefFilter(sq, resolver)
+	isOuter := outerColumnNameFilter(sq, resolver)
 	var bad string
-	var visit func(n antlr.Tree)
-	visit = func(n antlr.Tree) {
-		if n == nil || bad != "" {
-			return
-		}
-		switch n.(type) {
-		case *antlrgen.QueryContext, antlrgen.IQueryExpressionBodyContext:
-			return
-		}
-		if c, ok := n.(*antlrgen.FullColumnNameExpressionAtomContext); ok {
-			if isOuter != nil && isOuter(c.FullColumnName().FullId()) {
-				return
-			}
-			uids := c.FullColumnName().FullId().AllUid()
-			bare := functions.NormalizeIdentifier(uids[len(uids)-1].GetText())
-			if !keys[unicode15.ToUpperString(bare)] {
-				bad = bare
-			}
-			return
-		}
-		for i := 0; i < n.GetChildCount(); i++ {
-			visit(n.GetChild(i))
-		}
+	descend := func(n ast.Node) bool {
+		_, isQuery := n.(ast.QueryExpr)
+		return !isQuery && bad == ""
 	}
-	visit(qualify)
+	walkColumnRefsAST(qualify, descend, func(c *ast.ColumnRefExpr) {
+		if bad != "" || (isOuter != nil && isOuter(c.Name())) {
+			return
+		}
+		if bare := c.Name().Last().Normalized(); !keys[unicode15.ToUpperString(bare)] {
+			bad = bare
+		}
+	})
 	if bad != "" {
 		return api.NewErrorf(api.ErrCodeUndefinedColumn, "Attempting to query non existing column %s", bad)
 	}

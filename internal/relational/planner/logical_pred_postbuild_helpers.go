@@ -731,13 +731,8 @@ func validateSelectClauseReferences(resolver *expr.Resolver, sq *selectQuery, md
 		return err
 	}
 
-	if err := validateQualifyOverAggregate(sq, resolver); err != nil {
+	if err := checkGrouping(sq, md, resolver); err != nil {
 		return err
-	}
-	if len(sq.groupBy) > 0 && !sq.countStar {
-		if err := validateGroupByProjection(sq, md, resolver); err != nil {
-			return err
-		}
 	}
 
 	// Detect overflow numeric literals and correlated-subquery rejections

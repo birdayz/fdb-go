@@ -65,6 +65,12 @@ func TestASTInspectorsMatchLegacyOverCorpus(t *testing.T) {
 		"columnNameFromExpr: 0A000: SELECT expression: unsupported function call ":                 600,
 		"columnNameFromExpr: 0A000: SELECT expression contains a predicate, not a plain column":    600,
 		"columnNameFromExpr: 0A000: SELECT expression must be a column name, got expression atom ": 10000,
+
+		"orderByOutputAliasBinding: bare=false matches=0": 100000,
+		"orderByOutputAliasBinding: bare=true matches=0":  16000,
+		"orderByOutputAliasBinding: bare=true matches=1":  16000,
+		"orderByOutputAliasBinding: bare=true matches=2":  5000,
+
 		"selectListPosition: true":                                      3500,
 		"selectListPosition: false":                                     17000,
 		"hasPositionalOrderBy: true":                                    20,
@@ -393,6 +399,19 @@ func TestASTInspectorMutants(t *testing.T) {
 		"harvestBareColumnRefs enters subqueries": func(i *astInspectors) {
 			i.harvest = func(e ast.Expr, isOuter func(ast.QualifiedName) bool) []string {
 				return harvestLocalColumnRefsAST(e, isOuter)
+			}
+		},
+		"orderByOutputAliasBinding binds a qualified key": func(i *astInspectors) {
+			i.alias = func(e ast.Expr, sq *selectQuery) (bool, int) {
+				_, _, _, segs := splitColumnRefAST(e)
+				bare, n := orderByOutputAliasBindingAST(e, sq, nil)
+				return bare || len(segs) > 1, n
+			}
+		},
+		"orderByOutputAliasBinding counts one match for two": func(i *astInspectors) {
+			i.alias = func(e ast.Expr, sq *selectQuery) (bool, int) {
+				bare, n := orderByOutputAliasBindingAST(e, sq, nil)
+				return bare, min(n, 1)
 			}
 		},
 		"hasNestedAggregate counts a lone aggregate": func(i *astInspectors) { i.nested = containsAggregateAST },

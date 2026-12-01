@@ -3,9 +3,9 @@ package planner
 // AST-native equivalents of the planner's ANTLR expression inspectors. Each one
 // answers exactly what its ANTLR counterpart answers for the same text, quirks
 // included; the differential tests in ast_inspect_*_test.go pin that, over the
-// SQL corpora. Nothing here is called by production code yet: the planner
-// cutover moves its callers onto these as each clause leaves the ANTLR
-// skeleton.
+// SQL corpora. The planner cutover moves its callers onto these as each clause
+// leaves the ANTLR skeleton: the grouping check reads its column references and
+// the ORDER BY alias binding through them.
 
 import (
 	"strconv"
