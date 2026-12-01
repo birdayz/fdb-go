@@ -121,7 +121,11 @@ func resolveProjectionColumns(resolver *expr.Resolver, op logical.LogicalOperato
 
 // bindProjectionExprValue resolves one computed projection expression into its slot.
 func bindProjectionExprValue(resolver *expr.Resolver, proj *logical.LogicalProject, sq *selectQuery, i int) error {
-	v, walkErr := walkExpression(resolver, sq.projItems[i].expr)
+	item, err := sq.projectionItem(resolver, i)
+	if err != nil {
+		return err
+	}
+	v, walkErr := item.AsExpression()
 	if walkErr != nil {
 		if ie := internalWalkError(walkErr); ie != nil {
 			return ie
@@ -412,35 +416,64 @@ func validateAggregateGroupColRereads(resolver *expr.Resolver, sq *selectQuery, 
 // validateProjectionExprWalks detects overflow numeric literals and correlated-subquery
 // rejections in projection expressions.
 func validateProjectionExprWalks(resolver *expr.Resolver, sq *selectQuery, md *recordlayer.RecordMetaData) error {
-	for _, resolver := range selectListResolvers(resolver, sq, md) {
-		for _, item := range sq.projItems {
-			e := item.expr
-			if e == nil {
-				continue
+	return validateProjectionItems(selectListResolvers(resolver, sq, md), sq, false)
+}
+
+// validateProjectionItems walks the select list's expressions with each resolver
+// as projections, and ends in the first fault a walk's failure is (projectionWalkFault).
+// A list with no expression is not located.
+func validateProjectionItems(resolvers []*expr.Resolver, sq *selectQuery, nestedExists bool) error {
+	if len(resolvers) == 0 {
+		return nil
+	}
+	walker, keys, err := sq.itemKeys(sq.projectionExprs(len(sq.projItems)))
+	if err != nil {
+		return err
+	}
+	for _, resolver := range resolvers {
+		err := lower.Projection(walker, resolver, keys, func(_ int, item lower.Item) error {
+			if !item.Present() {
+				return nil
 			}
-			if _, walkErr := walkProjection(resolver, e); walkErr != nil {
-				if ie := internalWalkError(walkErr); ie != nil {
-					return ie
-				}
-				var nfe *recordlayer.NumberFormatError
-				if errors.As(walkErr, &nfe) {
-					return walkErr
-				}
-				var binErr *expr.InvalidBinaryLiteralError
-				if errors.As(walkErr, &binErr) {
-					return api.NewError(api.ErrCodeInvalidBinaryRepresentation, binErr.Error())
-				}
-				var corrErr *CorrelatedExistsError
-				if errors.As(walkErr, &corrErr) {
-					// Consistent SQLSTATE with the WHERE-EXISTS path (genuine
-					// resolution failure → 42703/42702; Unsupported decline → 0A000).
-					if mapped := mapPredicateWalkError(walkErr); mapped != nil {
-						return mapped
-					}
-					return api.NewError(api.ErrCodeUnsupportedOperation, corrErr.Error())
-				}
+			if _, walkErr := item.AsProjection(); walkErr != nil {
+				return projectionWalkFault(walkErr, nestedExists)
 			}
+			return nil
+		})
+		if err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+// projectionWalkFault is the error a failed walk of a select item ends the validation
+// in, nil when the walk's failure is left to the build. A NESTED EXISTS in an item
+// is not foldable, and is rejected where nestedExists says so (RFC-141 R4).
+func projectionWalkFault(walkErr error, nestedExists bool) error {
+	if ie := internalWalkError(walkErr); ie != nil {
+		return ie
+	}
+	var nfe *recordlayer.NumberFormatError
+	if errors.As(walkErr, &nfe) {
+		return walkErr
+	}
+	var binErr *expr.InvalidBinaryLiteralError
+	if errors.As(walkErr, &binErr) {
+		return api.NewError(api.ErrCodeInvalidBinaryRepresentation, binErr.Error())
+	}
+	var corrErr *CorrelatedExistsError
+	if errors.As(walkErr, &corrErr) {
+		// Consistent SQLSTATE with the WHERE-EXISTS path (genuine
+		// resolution failure → 42703/42702; Unsupported decline → 0A000).
+		if mapped := mapPredicateWalkError(walkErr); mapped != nil {
+			return mapped
+		}
+		return api.NewError(api.ErrCodeUnsupportedOperation, corrErr.Error())
+	}
+	var nested *expr.NestedExistsProjectionError
+	if nestedExists && errors.As(walkErr, &nested) {
+		return api.NewError(api.ErrCodeUnsupportedQuery, nested.Error())
 	}
 	return nil
 }

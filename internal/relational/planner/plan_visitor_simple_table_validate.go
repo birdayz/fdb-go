@@ -13,7 +13,6 @@ import (
 	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/semantic"
 	"fdb.dev/internal/relational/relapi"
-	"fdb.dev/pkg/recordlayer"
 )
 
 // validateSimpleTableColumns runs the ORDER BY, GROUP BY / aggregate and
@@ -172,47 +171,6 @@ func (v *PlanVisitor) validateGroupingAndProjectionExprs(sq *selectQuery, resolv
 	}
 
 	// (7) Detect overflow numeric literals and correlated-subquery
-	// rejections in projection expressions.
-	for _, resolver := range selectListResolvers(resolver, sq, v.md) {
-		for _, item := range sq.projItems {
-			e := item.expr
-			if e == nil {
-				continue
-			}
-			if _, walkErr := walkProjection(resolver, e); walkErr != nil {
-				if ie := internalWalkError(walkErr); ie != nil {
-					return ie
-				}
-				var nfe *recordlayer.NumberFormatError
-				if errors.As(walkErr, &nfe) {
-					return walkErr
-				}
-				var binErr *expr.InvalidBinaryLiteralError
-				if errors.As(walkErr, &binErr) {
-					return api.NewError(api.ErrCodeInvalidBinaryRepresentation, binErr.Error())
-				}
-				var corrErr *CorrelatedExistsError
-				if errors.As(walkErr, &corrErr) {
-					// Route through the SAME classifier the WHERE-EXISTS path uses so
-					// both forms agree on the SQLSTATE: a GENUINE resolution failure in
-					// the ON (missing column/source) unwraps to 42703/42702, while only a
-					// DELIBERATE Unsupported decline (nested-subquery / OUTER-ON /
-					// collision / RIGHT-FULL) reports 0A000. Without this the projected
-					// path reported 0A000 for a genuine missing column, diverging from the
-					// WHERE-EXISTS path's 42703.
-					if mapped := mapPredicateWalkError(walkErr); mapped != nil {
-						return mapped
-					}
-					return api.NewError(api.ErrCodeUnsupportedOperation, corrErr.Error())
-				}
-				// RFC-141 R4 (P1b): a SELECT item with a NESTED EXISTS is
-				// not foldable; reject cleanly (never a silent constant-false / NULL).
-				var nestedExists *expr.NestedExistsProjectionError
-				if errors.As(walkErr, &nestedExists) {
-					return api.NewError(api.ErrCodeUnsupportedQuery, nestedExists.Error())
-				}
-			}
-		}
-	}
-	return nil
+	// rejections in projection expressions, and a NESTED EXISTS in an item.
+	return validateProjectionItems(selectListResolvers(resolver, sq, v.md), sq, true)
 }

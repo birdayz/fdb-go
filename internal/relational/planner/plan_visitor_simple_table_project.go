@@ -77,7 +77,11 @@ func resolveProjectionColumn(resolver *expr.Resolver, sq *selectQuery, proj *log
 // channel.
 func bindProjectionExpression(resolver *expr.Resolver, sq *selectQuery, proj *logical.LogicalProject, i int) error {
 	if proj != nil {
-		wv, walkErr := walkExpression(resolver, sq.projItems[i].expr)
+		item, err := sq.projectionItem(resolver, i)
+		if err != nil {
+			return err
+		}
+		wv, walkErr := item.AsExpression()
 		if walkErr != nil {
 			if ie := internalWalkError(walkErr); ie != nil {
 				return ie
