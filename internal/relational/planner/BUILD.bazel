@@ -200,6 +200,7 @@ go_test(
         "aggregate_index_reverse_scan_test.go",
         "aggregate_merge_fixed_prefix_ordering_test.go",
         "aggregate_native_slot_root_test.go",
+        "aggregate_operand_diagnostic_order_test.go",
         "aggregate_output_slot_domain_test.go",
         "aggregate_output_slot_recorded_test.go",
         "aggregate_ungrouped_candidate_test.go",
@@ -705,6 +706,7 @@ go_test(
         "join_on_binding_test.go",
         "group_by_diagnostic_order_test.go",
         "group_by_binding_test.go",
+        "aggregate_operand_diagnostic_order_test.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [

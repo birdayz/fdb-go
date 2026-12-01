@@ -68,12 +68,9 @@ var plannerShadowLane = exprshadow.Lane{
 	// The cells this package's corpus does not reach.
 	Exempt: []exprshadow.FloorExemption{
 		{Kind: expr.WalkKindPredicate, Family: "subscript"},
-		{Kind: expr.WalkKindExpression, Family: "paren"},
 		{Kind: expr.WalkKindExpression, Family: "subscript"},
-		{Kind: expr.WalkKindExpression, Family: "window"},
 		{Kind: expr.WalkKindExpression, Family: "vector-distance"},
 		{Kind: expr.WalkKindProjection, Family: "subscript"},
-		{Kind: expr.WalkKindProjection, Family: "aggregate"},
 		{Kind: expr.WalkKindProjection, Family: "window"},
 		{Kind: expr.WalkKindProjection, Family: "vector-distance"},
 	},
