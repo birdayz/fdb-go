@@ -94,6 +94,10 @@ func TestAllowlistsInSyncWithRepo(t *testing.T) {
 		t.Errorf("l6Allow has %d entries; L6->L7 must remain empty (0 prod violations)", len(l6Allow))
 	}
 
+	if len(r11Allow) != 0 {
+		t.Errorf("r11Allow has %d entries; the binder and the lowerer must not import the parser, ANTLR, the planner or the embedded engine", len(r11Allow))
+	}
+
 	if len(r12Allow) != 0 {
 		t.Errorf("r12Allow has %d entries; the expression walker must not import the generated parser or ANTLR", len(r12Allow))
 	}
@@ -173,6 +177,13 @@ func TestAllowlistsInSyncWithRepo(t *testing.T) {
 			appliesFn: func(pkgPath, relPath, imp string) bool {
 				inL3 := withinAny(pkgPath, recordLayerRoots) && !withinAny(pkgPath, r2AllowedLeaves) && !withinAny(pkgPath, plannerRoots) && !withinAny(pkgPath, executorRoots)
 				return inL3 && !strings.HasSuffix(relPath, "_test.go") && (withinAny(imp, plannerRoots) || withinAny(imp, executorRoots))
+			},
+		},
+		{
+			name:  "r11Allow",
+			allow: r11Allow,
+			appliesFn: func(pkgPath, relPath, imp string) bool {
+				return isBinderFile(pkgPath, strings.HasSuffix(relPath, "_test.go")) && withinAny(imp, r11ForbiddenRoots)
 			},
 		},
 		{
@@ -327,6 +338,53 @@ func TestExprWalkerRuleSeesItsFiles(t *testing.T) {
 	}
 	if files < 20 {
 		t.Errorf("found %d production files in %s, want at least 20", files, dir)
+	}
+}
+
+// R11 covers the production files of the binder, so it is vacuous unless the
+// package has any: it checks the rule sees them, and that none imports what it
+// forbids. The lowerer's package does not exist yet and is covered when it does.
+func TestBinderRuleSeesItsFiles(t *testing.T) {
+	t.Parallel()
+	pkg := binderRoots[0]
+	dir := filepath.Join(repoRoot(t), filepath.FromSlash(strings.TrimPrefix(pkg, "fdb.dev/")))
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The package path the rule is asked about comes from where the files were
+	// found, not from the constant the rule compares with.
+	rel, err := filepath.Rel(repoRoot(t), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkgPath := "fdb.dev/" + filepath.ToSlash(rel)
+	if isBinderFile(pkgPath+"/sub", false) {
+		t.Fatalf("a subpackage of the binder is seen as a file of it")
+	}
+	files := 0
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") {
+			continue
+		}
+		isTest := strings.HasSuffix(name, "_test.go")
+		if got := isBinderFile(pkgPath, isTest); got == isTest {
+			t.Fatalf("%s: seen as a production file of the binder = %v, want %v", name, got, !isTest)
+		}
+		if isTest {
+			continue
+		}
+		_, imps := parseFileImports(t, filepath.Join(dir, name))
+		for imp := range imps {
+			if withinAny(imp, r11ForbiddenRoots) {
+				t.Errorf("%s imports the parser, ANTLR, the planner or the embedded engine: %s", name, imp)
+			}
+		}
+		files++
+	}
+	if files < 3 {
+		t.Errorf("found %d production files in %s, want at least 3", files, dir)
 	}
 }
 

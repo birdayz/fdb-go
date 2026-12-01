@@ -218,6 +218,12 @@ func TestAStatementWithoutASTDoesNotPlan(t *testing.T) {
 				for _, ctx := range exprCtxs(root) {
 					seen += exprshadow.UnlocatedSeen(ctx)
 				}
+				// A block with an ON, GROUP BY, aggregate or HAVING is located
+				// before its clauses are walked, so it may be the first context
+				// the planner cannot locate.
+				for _, st := range simpleTablesOf(root) {
+					seen += exprshadow.UnlocatedSeen(st)
+				}
 				if seen == 0 {
 					t.Error("the planner did not report an unlocated context to the harness")
 				}

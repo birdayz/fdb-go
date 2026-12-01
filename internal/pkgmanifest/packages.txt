@@ -134,6 +134,7 @@ generated	internal/relational/parser/gen
 internal	internal/relational/parser/grammar
 internal	internal/relational/planner
 internal	internal/relational/query
+internal	internal/relational/query/binder
 internal	internal/relational/query/ddl
 internal	internal/relational/query/expr
 test	internal/relational/query/expr/exprshadow

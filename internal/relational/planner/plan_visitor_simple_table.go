@@ -79,6 +79,12 @@ func (v *PlanVisitor) visitSimpleTableBodyUnfolded(simpleTable *antlrgen.SimpleT
 	// (8) Derived-table references resolve to the OUTPUT column name verbatim;
 	// the projection already emits under that name — nothing to rewrite.
 
+	if needsBinding(sq) {
+		if err := bindBlock(sq); err != nil {
+			return nil, err
+		}
+	}
+
 	// (9) Upgrade JOIN ON predicates.
 	if len(sq.joins) > 0 {
 		if err := upgradeJoinOnPredicates(op, sq, v.md, v.templateName, queryCTEScopes, v.cteOnScopes, v.cteProducers); err != nil {

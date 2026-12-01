@@ -945,6 +945,100 @@ func TestRules(t *testing.T) {
 			want:     0,
 		},
 
+		// R11: the binder and the lowerer are free of the parser, ANTLR, the planner
+		// and the embedded engine
+		{
+			name:     "R11 binder file importing generated parser fails",
+			pkgPath:  "fdb.dev/internal/relational/query/binder",
+			filename: "internal/relational/query/binder/block.go",
+			src:      srcImporting("binder", "fdb.dev/internal/relational/parser/gen"),
+			want:     1,
+		},
+		{
+			name:     "R11 binder file importing the parser wrapper fails",
+			pkgPath:  "fdb.dev/internal/relational/query/binder",
+			filename: "internal/relational/query/binder/from.go",
+			src:      srcImporting("binder", "fdb.dev/internal/relational/parser"),
+			want:     1,
+		},
+		{
+			name:     "R11 binder file importing ANTLR fails",
+			pkgPath:  "fdb.dev/internal/relational/query/binder",
+			filename: "internal/relational/query/binder/block.go",
+			src:      srcImporting("binder", "github.com/antlr4-go/antlr/v4"),
+			want:     1,
+		},
+		{
+			name:     "R11 binder file importing the planner fails",
+			pkgPath:  "fdb.dev/internal/relational/query/binder",
+			filename: "internal/relational/query/binder/block.go",
+			src:      srcImporting("binder", "fdb.dev/internal/relational/planner"),
+			want:     1,
+		},
+		{
+			name:     "R11 binder file importing the embedded engine fails",
+			pkgPath:  "fdb.dev/internal/relational/query/binder",
+			filename: "internal/relational/query/binder/block.go",
+			src:      srcImporting("binder", "fdb.dev/internal/relational/embedded"),
+			want:     1,
+		},
+		{
+			name:     "R11 lower file importing generated parser fails",
+			pkgPath:  "fdb.dev/internal/relational/query/lower",
+			filename: "internal/relational/query/lower/join_on.go",
+			src:      srcImporting("lower", "fdb.dev/internal/relational/parser/gen"),
+			want:     1,
+		},
+		{
+			name:     "R11 lower file importing ANTLR fails",
+			pkgPath:  "fdb.dev/internal/relational/query/lower",
+			filename: "internal/relational/query/lower/join_on.go",
+			src:      srcImporting("lower", "github.com/antlr4-go/antlr/v4"),
+			want:     1,
+		},
+		{
+			name:     "R11 lower file importing the planner fails",
+			pkgPath:  "fdb.dev/internal/relational/query/lower",
+			filename: "internal/relational/query/lower/join_on.go",
+			src:      srcImporting("lower", "fdb.dev/internal/relational/planner"),
+			want:     1,
+		},
+		{
+			name:     "R11 binder file importing the ast passes",
+			pkgPath:  "fdb.dev/internal/relational/query/binder",
+			filename: "internal/relational/query/binder/block.go",
+			src:      srcImporting("binder", "fdb.dev/internal/relational/ast"),
+			want:     0,
+		},
+		{
+			name:     "R11 lower file importing the binder passes",
+			pkgPath:  "fdb.dev/internal/relational/query/lower",
+			filename: "internal/relational/query/lower/join_on.go",
+			src:      srcImporting("lower", "fdb.dev/internal/relational/query/binder"),
+			want:     0,
+		},
+		{
+			name:     "R11 binder test file importing the parser passes (test files exempt)",
+			pkgPath:  "fdb.dev/internal/relational/query/binder",
+			filename: "internal/relational/query/binder/block_test.go",
+			src:      srcImporting("binder", "fdb.dev/internal/relational/parser/gen"),
+			want:     0,
+		},
+		{
+			name:     "R11 binder external test file importing the planner passes (test files exempt)",
+			pkgPath:  "fdb.dev/internal/relational/query/binder_test",
+			filename: "internal/relational/query/binder/block_test.go",
+			src:      srcImporting("binder_test", "fdb.dev/internal/relational/planner"),
+			want:     0,
+		},
+		{
+			name:     "R11 planner importing the generated parser passes (other package)",
+			pkgPath:  "fdb.dev/internal/relational/planner",
+			filename: "internal/relational/planner/ast_block.go",
+			src:      srcImporting("planner", "fdb.dev/internal/relational/parser/gen"),
+			want:     0,
+		},
+
 		// R12: the expression walker's files are free of the generated parser and ANTLR
 		{
 			name:     "R12 expr ast_ file importing generated parser fails",

@@ -74,6 +74,12 @@ func buildLogicalPlanForSelectWithCTECatalog_postBuildUnfolded(op logical.Logica
 	// (Java semantics); the projection already emits under that name, so there
 	// is nothing to rewrite back to a source column.
 
+	if needsBinding(sq) {
+		if err := bindBlock(sq); err != nil {
+			return nil, err
+		}
+	}
+
 	if len(sq.joins) > 0 {
 		if err := upgradeJoinOnPredicates(op, sq, md, templateName, queryCTEScopes, cteOnScopes); err != nil {
 			return nil, err

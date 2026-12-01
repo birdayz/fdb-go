@@ -13,7 +13,7 @@ import (
 // harness's own pairing finds it. The corpus is small and writes no macro, so it
 // is floored on the families it does carry, in the entry kinds it calls them.
 var goldenShadowLane = exprshadow.Lane{
-	Name: "exprshadow_golden", MinCalls: 400, FamilyHits: 1,
+	Name: "exprshadow_golden", MinCalls: 400, MinBlocks: 65, FamilyHits: 1,
 	Families: map[expr.WalkKind][]string{
 		expr.WalkKindPredicate:  {"literal", "column", "logic", "comparison", "is-in-between-like", "aggregate", "exists-subquery"},
 		expr.WalkKindExpression: {"literal", "column", "paren", "arithmetic-bitwise", "cast", "exists-subquery"},

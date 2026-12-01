@@ -64,7 +64,7 @@ func TestMain(m *testing.M) {
 // column, a parameter or a subquery) are not written by any test here, and the
 // expr package's tests walk them.
 var plannerShadowLane = exprshadow.Lane{
-	Name: "exprshadow_planner", MinCalls: 3500, FamilyHits: 1,
+	Name: "exprshadow_planner", MinCalls: 3500, MinBlocks: 1400, FamilyHits: 1,
 	// The cells this package's corpus does not reach.
 	Exempt: []exprshadow.FloorExemption{
 		{Kind: expr.WalkKindPredicate, Family: "subscript"},

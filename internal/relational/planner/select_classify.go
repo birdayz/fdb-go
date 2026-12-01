@@ -35,6 +35,7 @@ func classifySelectElements(simpleTable *antlrgen.SimpleTableContext, expandStar
 	}
 
 	cls := &selectClassification{
+		block:          newBlockRef(simpleTable),
 		selectSlots:    st.slots,
 		projItems:      st.projItems,
 		projQualifier:  st.projQualifier,
