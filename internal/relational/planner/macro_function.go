@@ -222,6 +222,15 @@ func unknownScalarFunction(n antlr.Tree, md *recordlayer.RecordMetaData) string 
 	return ""
 }
 
+// unknownSelectListFunction is unknownScalarFunction over the block's whole
+// select list, the aggregates' arguments included.
+func unknownSelectListFunction(sq *selectQuery, md *recordlayer.RecordMetaData) string {
+	if sq == nil || sq.block == nil || sq.block.ctx == nil {
+		return ""
+	}
+	return unknownScalarFunction(sq.block.ctx.SelectElements(), md)
+}
+
 func hasMacro(md *recordlayer.RecordMetaData, name string) bool {
 	if md == nil {
 		return false

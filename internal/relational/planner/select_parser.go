@@ -179,7 +179,10 @@ type selectQuery struct {
 	// `T.W.col` qualifies its columns and `W.col` does not
 	// (semantic.ScopeSource.NamePath). Nil otherwise.
 	tableNamePath []string
-	whereExpr     antlrgen.IWhereExprContext
+	// qualifiedSources is set when normalizeQualifiedSelectSources stripped the
+	// schema template off a FROM source's table name.
+	qualifiedSources bool
+	whereExpr        antlrgen.IWhereExprContext
 	// resolvesToTable is the catalog's table test (newUnnestTableResolver)
 	// when a catalog-aware planner builds this block through the text builder
 	// (buildLogicalPlanForSelect), so the builder classifies a dotted FROM item
@@ -505,6 +508,21 @@ func selectQueryFromClassification(cls *selectClassification, fs *fromSource) *s
 // because "expands to nothing" and "cannot be expanded" need opposite handling
 // and collapse onto the same value otherwise.
 type starExpander func(qualifier string) ([]projCol, bool)
+
+// selectListHasStar asks the typed SELECT list whether any element is a star,
+// `*` or `qualifier.*`.
+func selectListHasStar(simpleTable *antlrgen.SimpleTableContext) bool {
+	if simpleTable.SelectElements() == nil {
+		return false
+	}
+	for _, element := range simpleTable.SelectElements().AllSelectElement() {
+		switch element.(type) {
+		case *antlrgen.SelectStarElementContext, *antlrgen.SelectQualifierStarElementContext:
+			return true
+		}
+	}
+	return false
+}
 
 // hasMixedSelectStar asks the typed SELECT list whether classification may need
 // visible star attributes alongside aggregate expressions.

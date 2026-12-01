@@ -190,7 +190,7 @@ func translateExecValueError(err error) error {
 	}
 	var aggEval *values.AggregateEvalError
 	if errors.As(err, &aggEval) {
-		return api.NewError(api.ErrCodeGroupingError, aggEval.Error())
+		return api.NewError(api.ErrCodeUnknown, aggEval.Error())
 	}
 	var execErr *executor.ExecutionError
 	if errors.As(err, &execErr) {

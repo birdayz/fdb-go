@@ -322,18 +322,43 @@ func planPhysicalForMetaData(
 	if logicalOp == nil {
 		return nil, nil, api.NewError(api.ErrCodeUnsupportedQuery, "could not build logical plan")
 	}
+	ref, err := translateHarnessLogicalPlan(logicalOp, md)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	if observe != nil {
+		observe(logicalOp, ref)
+	}
+
+	// SELECT plans with the SELECT planning rule set (Batch-A). The DML harness
+	// (planPhysicalDMLForTest) appends DMLImplementationRules; everything from
+	// the planner build onward is identical, so it lives in the shared tail.
+	plan, report, err := planReferenceToPhysical(ref, md, stats, cascades.BatchAExpressionRules(), verifyExtraction, reach, popts)
+	if err == nil {
+		err = rejectAggregateInRowClause(q)
+	}
+	if err != nil {
+		return nil, nil, err
+	}
+	return plan, report, nil
+}
+
+// translateHarnessLogicalPlan runs the production SELECT generator's guards over a
+// built logical plan and translates it to Cascades, in the generator's order.
+func translateHarnessLogicalPlan(logicalOp logical.LogicalOperator, md *recordlayer.RecordMetaData) (*expressions.Reference, error) {
 	if fn := query.FindUnsupportedFunction(logicalOp); fn != "" {
-		return nil, nil, api.NewError(api.ErrCodeUnsupportedQuery, "Unsupported operator "+fn)
+		return nil, api.NewError(api.ErrCodeUnsupportedQuery, "Unsupported operator "+fn)
 	}
 	if err := resolveQualifiedTableNames(logicalOp, defaultEmbeddedTemplate); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err := validateTablesAndColumns(logicalOp, md); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if msg := findDistinctAggregate(logicalOp); msg != "" {
 		// Java rejects DISTINCT aggregates with UNSUPPORTED_QUERY (0AF00); match it.
-		return nil, nil, api.NewError(api.ErrCodeUnsupportedQuery, msg)
+		return nil, api.NewError(api.ErrCodeUnsupportedQuery, msg)
 	}
 
 	// RFC-141 §8 safety guard, logical half — the SAME check the production
@@ -345,20 +370,20 @@ func planPhysicalForMetaData(
 	// bogus plan is exactly the shape the guard exists to prevent shipping —
 	// a projected ExistsValue sitting where its binding is dead.
 	if msg := findUnfoldableProjectedExists(logicalOp); msg != "" {
-		return nil, nil, api.NewError(api.ErrCodeUnsupportedQuery, msg)
+		return nil, api.NewError(api.ErrCodeUnsupportedQuery, msg)
 	}
 
 	if arityErr := query.ValidateCTEAliasArities(logicalOp); arityErr != nil {
-		return nil, nil, arityErr
+		return nil, arityErr
 	}
 	ref, _, translateErr := query.TranslateToCascadesWithError(logicalOp, md)
 	if translateErr != nil {
 		// Surface the translator's typed diagnostic over the generic fallback —
 		// same precedence the production generator applies.
-		return nil, nil, translateErr
+		return nil, translateErr
 	}
 	if ref == nil {
-		return nil, nil, api.NewError(api.ErrCodeUnsupportedQuery, "Cascades translation failed")
+		return nil, api.NewError(api.ErrCodeUnsupportedQuery, "Cascades translation failed")
 	}
 
 	// RFC-141 §8 post-translation half, and the R4 buried-existential backstop.
@@ -366,20 +391,13 @@ func planPhysicalForMetaData(
 	// corpus stanza pinned to 0AF00 renders a <PLAN-ERROR> marker rather than a
 	// plan the driver would never run.
 	if existsErr := query.CheckProjectedExistsFolded(ref); existsErr != nil {
-		return nil, nil, api.NewError(api.ErrCodeUnsupportedQuery, existsErr.Error())
+		return nil, api.NewError(api.ErrCodeUnsupportedQuery, existsErr.Error())
 	}
 	if buriedErr := query.CheckBuriedExistentialPredicate(ref); buriedErr != nil {
-		return nil, nil, api.NewError(api.ErrCodeUnsupportedQuery, buriedErr.Error())
+		return nil, api.NewError(api.ErrCodeUnsupportedQuery, buriedErr.Error())
 	}
 
-	if observe != nil {
-		observe(logicalOp, ref)
-	}
-
-	// SELECT plans with the SELECT planning rule set (Batch-A). The DML harness
-	// (planPhysicalDMLForTest) appends DMLImplementationRules; everything from
-	// the planner build onward is identical, so it lives in the shared tail.
-	return planReferenceToPhysical(ref, md, stats, cascades.BatchAExpressionRules(), verifyExtraction, reach, popts)
+	return ref, nil
 }
 
 // planReferenceToPhysical is the shared planning tail of the no-FDB harness

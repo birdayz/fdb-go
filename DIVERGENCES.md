@@ -1145,6 +1145,24 @@ where Java places QUALIFY in an aggregated block (QueryVisitor.visitSimpleTable)
 QUALIFY over grouping keys, with or without HAVING, answers as Java
 (`CorrelatedHavingExistsJavaProbe`).
 
+### An aggregate in WHERE, ON and a row-level QUALIFY (Go refuses at plan time; Java on the first row)
+
+`SELECT id FROM t WHERE COUNT(*) > 1`, `… JOIN u ON SUM(t.a) > 1`, `DELETE FROM t WHERE MIN(a) > 1` and
+`SELECT id FROM t QUALIFY COUNT(*) > 1` (a block with no GROUP BY, HAVING or aggregate) use an aggregate
+where the clause runs once per row. Java plans such a statement and fails evaluating the aggregate on
+the first row, XXXXX "unable to eval an aggregation function with eval()", so every plan-time
+diagnostic of the statement (an unknown column, a type mismatch, an ungrouped column, an unsupported
+operator) comes first. Go refuses it with the same SQLSTATE and message after planning has succeeded,
+in every position (a subquery's own WHERE, a derived table, a CTE, a UNION leg, DML, EXPLAIN), whatever
+the data. Two answers differ from Java's, both because Java never evaluates the clause: over a source
+with no rows (an empty table, the right side of a LEFT JOIN, an empty EXISTS body) Java answers an
+empty result, and a GROUP BY that an aggregate index serves is answered from the index. Go once
+answered the empty case too, and failed with 42803 when a row was evaluated. An aggregate inside a
+subquery's select list or HAVING is legal, as is the QUALIFY of an aggregated block (previous entry).
+`SUM(s) > 1` over a STRING is 42804 here and XX000 "unable to encapsulate aggregate operation" in Java,
+which refuses the aggregate before the comparison. Pinned by `AggregateInWhereJavaProbe` and
+`TestFDB_AggregateInRowClause`.
+
 ### Raw bytes assigned to a VECTOR column (Java refuses, Go writes them)
 
 `UPDATE t SET v = ?` with a bytes parameter for a VECTOR column: Java's PromoteValue has no
@@ -1848,6 +1866,11 @@ supports positional keys as a read-side extension, binding them to the union
 OUTPUT slot by ordinal (SortKey.Pos carried through the union lift;
 translateSort bakes the slot). Both are Go read-side extensions on a surface
 where Java's own behavior is non-standard; wire compat is untouched.
+
+A QUALIFIED trailing key (`ORDER BY zz.f`) is still resolved in the right leg's scope,
+as Java does: a qualifier that names no source of that leg is 42703 "Attempting to
+query non existing column ZZ.F", checked after the leg's own clauses (Java visits the
+select list, then the ORDER BY). Only the sort itself is combined-result.
 
 ## Positional ORDER BY / GROUP BY: only a bare integer is a position; predicated aggregates
 

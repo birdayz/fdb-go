@@ -65,7 +65,7 @@ func rewriteAggregateValuesInTree(v values.Value, agg *logical.LogicalAggregate)
 	// at row time via the residual filter path (which always errors — an
 	// aggregate has no per-row scalar semantics), turning a legal
 	// `HAVING aggregate > scalar-subquery` of mismatched numeric types into
-	// "42803: aggregate function is not allowed here".
+	// "XXXXX: unable to eval an aggregation function with eval()".
 	if pv, ok := v.(*values.PromoteValue); ok {
 		return values.NewPromoteValue(rewriteAggregateValuesInTree(pv.Child, agg), pv.Target)
 	}

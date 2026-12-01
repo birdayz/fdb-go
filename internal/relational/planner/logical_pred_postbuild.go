@@ -10,6 +10,7 @@ package planner
 import (
 	"fdb.dev/internal/relational/query/logical"
 	"fdb.dev/internal/relational/query/semantic"
+	"fdb.dev/internal/relational/relapi"
 	recordlayer "fdb.dev/pkg/recordlayer"
 )
 
@@ -41,6 +42,11 @@ func buildLogicalPlanForSelectWithCTECatalog_postBuildUnfolded(op logical.Logica
 	// Java resolves the WHERE before the select list (QueryVisitor.java:
 	// 272-274 before :283-322): a fault in both reports the WHERE's.
 	defer func() { err = whereFaultFirst(resolver, sq, err) }()
+	// Java refuses an unknown function while it resolves the select list, before
+	// any grouping rule; the visitor checks it at this point too.
+	if fn := unknownSelectListFunction(sq, md); fn != "" {
+		return nil, api.NewError(api.ErrCodeUnsupportedQuery, "Unsupported operator "+fn)
+	}
 
 	op, stop, err := expandStarsAndRebuild(op, sq, md, templateName, queryCTEScopes)
 	if err != nil {

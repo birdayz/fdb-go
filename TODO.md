@@ -2560,6 +2560,51 @@ planner's (`PlanPhysicalForTestWithArgs`), and each needs a JVM probe before Go 
   SQLSTATE, "planning failed: query is not plannable: index-only predicate …". The same happens with an
   unpartitioned rank over a partitioned index. A user error should carry 0AF00 or 42xxx and name the
   index's metric.
+- [ ] **Low:** `SELECT id FROM w WHERE SUM(s) > 1` (an aggregate over a STRING in a per-row clause) is
+  42804 "The operands of a comparison operator are not compatible." here and XX000 "unable to encapsulate
+  aggregate operation due to type mismatch(es)" in Java (`AggregateInWhereJavaProbe`,
+  `first_aggregate_type_error`): Java refuses the aggregate while it builds it, before the comparison is typed.
+
+## Planner: error-order gaps between the visitor and the postbuild pipelines (D4)
+
+The postbuild pipeline builds the unparenthesized UNION right leg and the body of INSERT … SELECT;
+everything else runs the visitor. `planner/d4_postbuild_error_gaps_test.go` pins what was fixed:
+the SELECT body's own error under INSERT, an unknown ORDER BY qualifier (INSERT and UNION), an unknown
+function in the select list, a derived table over a missing table, and the 42803 wording beside a
+template-qualified source. The owner kept the visitor's diagnostic order; what follows is left open.
+
+- [ ] **Medium:** the duplicate GROUP BY key (42702) is raised first by the visitor (at aggregate
+  build) and last by the postbuild pipeline (at `bindAggregate`); the owner decided visitor order for
+  the later pipeline merge (D4-A), so no pin moves. Java raises it after FROM/ON, WHERE, the keys, the
+  select list, HAVING and the grouping check, and before ORDER BY and QUALIFY (`LogicalOperator.java:454`,
+  see the entry above); the JVM probe rows are listed in the D4 report. Wording also differs on a
+  single duplicate over an expression or a join (visitor "f + g" / "W.F", postbuild "(W.F + W.G)" / "F").
+- [ ] **Medium:** both pipelines validate ORDER BY before the select list's aggregate arguments and the
+  grouping check; Java resolves it after them (`QueryVisitor.java:315-324`). `SELECT g, COUNT(*) FROM w
+  GROUP BY f ORDER BY nope` is 42703 NOPE here and 42803 in Java (source reading, no probe).
+- [ ] **Medium:** an INSERT … SELECT whose body has a star under GROUP BY classifies as the top-level
+  SELECT does (its faults are the SELECT's: `WHERE nope = 1`, an ungrouped column, a position out of
+  range), but a body that plans declines 0AF00 "INSERT has no exact source row": the SELECT builder
+  its path uses (`buildLogicalPlanForSelectWithCatalog`) lowers the columns the star expands to as an
+  invalid output ordinal, or as a false 42703 under ORDER BY, where the columns written out lower
+  (`TestInsertSelectStarWithGroupByDeclines`). The UNION right leg shares the builder.
+- [ ] **Medium:** `INSERT INTO k SELECT S.w.f FROM S.w GROUP BY S.w.f HAVING S.w.f > 1` ends in 42803
+  "Invalid reference to non-grouping expression W.F#1" where the SELECT plans (a template-qualified
+  key read in HAVING), and an aggregate body whose keys are spelled other than its select list's
+  (`INSERT INTO k SELECT w.f FROM w GROUP BY f`) ends in 0AF00 "post-aggregate projection contains an
+  invalid native output ordinal". Both are the INSERT's SELECT builder, and predate the body's
+  classification (`TestInsertSelectReplaysPinnedBodies` names them).
+- [ ] **Low:** a CTE over a missing table, `WITH c AS (SELECT f FROM nosuchtable) SELECT * FROM c`, is
+  0AF00 'CTE "C" has no exact semantic schema' (`logical_pred_scope.go`); Java and the derived-table
+  case say 42F01 (the same `missingScanTable` probe applies).
+- [ ] **Low:** the UNION right leg still runs its own static unsupported-function check
+  (`findUnsupportedFunctionInSelectQuery`, before the build) beside the postbuild entry's md-aware
+  `unknownSelectListFunction`; the pipeline merge keeps one of them.
+- [ ] **Low:** Go's 42803 says 'column "G" must appear in the GROUP BY clause …' for a source the
+  coverage tables can look up and "Invalid reference to non-grouping expression W.G#2" (Java's text)
+  for a template-qualified one or an expression; Java uses the second everywhere
+  (`LogicalOperator.java:439`). Choosing one wording moves the pinned rows of `grouping_check`,
+  `having` and `group_by`.
 
 ## Java-corpus plan comparison (quality review 2026-10-24, RFC-273)
 

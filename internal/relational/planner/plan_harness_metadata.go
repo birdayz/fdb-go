@@ -9,6 +9,7 @@ import (
 	"fdb.dev/internal/recordlayer/query/plan/plans"
 	relexec "fdb.dev/internal/relational/executor"
 	"fdb.dev/internal/relational/parser"
+	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query"
 	"fdb.dev/internal/relational/query/logical"
 	"fdb.dev/internal/relational/relapi"
@@ -100,6 +101,9 @@ func PlanQueryWithMetadata(sql string, md *recordlayer.RecordMetaData, stats pro
 	// loudly on a malformed extracted plan (e.g. a relink that dropped a child).
 	if err := cascades.ValidatePlanInvariants(physPlan); err != nil {
 		return "", fmt.Errorf("plan invariant violated: %w", err)
+	}
+	if err := rejectAggregateInRowClause(q); err != nil {
+		return "", err
 	}
 	return physPlan.Explain(), nil
 }
@@ -221,7 +225,7 @@ func planRecordQueryAndSubqueriesWithOptions(
 	if templateName == "" {
 		templateName = defaultEmbeddedTemplate
 	}
-	logicalOp, err := harnessLogicalOp(sql, md, templateName)
+	logicalOp, q, err := harnessLogicalOp(sql, md, templateName)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -271,46 +275,49 @@ func planRecordQueryAndSubqueriesWithOptions(
 	if subErr != nil {
 		return nil, nil, subErr
 	}
+	if err := rejectAggregateInRowClause(q); err != nil {
+		return nil, nil, err
+	}
 	return physPlan, subs, nil
 }
 
 // harnessLogicalOp builds a SELECT's logical plan through the production
-// front end, up to translation.
-func harnessLogicalOp(sql string, md *recordlayer.RecordMetaData, templateName string) (logical.LogicalOperator, error) {
+// front end, up to translation, and returns the query it built from.
+func harnessLogicalOp(sql string, md *recordlayer.RecordMetaData, templateName string) (logical.LogicalOperator, antlrgen.IQueryContext, error) {
 	root, err := parser.Parse(sql)
 	if err != nil {
-		return nil, fmt.Errorf("parse SQL: %w", err)
+		return nil, nil, fmt.Errorf("parse SQL: %w", err)
 	}
 	stmts := root.Statements()
 	if stmts == nil || len(stmts.AllStatement()) == 0 {
-		return nil, fmt.Errorf("no statements in SQL")
+		return nil, nil, fmt.Errorf("no statements in SQL")
 	}
 	sel := stmts.AllStatement()[0].SelectStatement()
 	if sel == nil {
-		return nil, fmt.Errorf("not a SELECT statement")
+		return nil, nil, fmt.Errorf("not a SELECT statement")
 	}
 	q := sel.Query()
 	if q == nil {
-		return nil, fmt.Errorf("malformed SELECT")
+		return nil, nil, fmt.Errorf("malformed SELECT")
 	}
 	logicalOp, err := NewPlanVisitorWithTemplate(md, templateName).VisitQuery(q)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if logicalOp == nil {
-		return nil, api.NewError(api.ErrCodeUnsupportedQuery, "could not build logical plan")
+		return nil, nil, api.NewError(api.ErrCodeUnsupportedQuery, "could not build logical plan")
 	}
 	if err := runFromResolutionPostPasses(logicalOp, templateName, md, md); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return logicalOp, nil
+	return logicalOp, q, nil
 }
 
 // ResultColumnLabelsForQuery returns the labels the driver reports for a
 // SELECT: the names of its logical output row (Java's semantic struct type),
 // which Execute applies over the plan's columns.
 func ResultColumnLabelsForQuery(sql string, md *recordlayer.RecordMetaData) ([]string, error) {
-	op, err := harnessLogicalOp(sql, md, defaultEmbeddedTemplate)
+	op, _, err := harnessLogicalOp(sql, md, defaultEmbeddedTemplate)
 	if err != nil {
 		return nil, err
 	}

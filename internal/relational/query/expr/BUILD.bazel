@@ -10,6 +10,7 @@ go_library(
         "ast_case.go",
         "ast_constructors.go",
         "ast_functions.go",
+        "ast_guard_row_aggregate.go",
         "ast_guards.go",
         "ast_logic.go",
         "ast_macro.go",

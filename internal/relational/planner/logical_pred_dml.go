@@ -443,6 +443,14 @@ func rejectDuplicateUpdateSets(updOp *logical.LogicalUpdate) error {
 	return nil
 }
 
+// insertBodyError is the error an INSERT … SELECT's own SELECT body ends in. The
+// INSERT comes back beside it: Java resolves the target table, then the column
+// list, and only then visits the body, so the caller reports it in that order.
+type insertBodyError struct{ err error }
+
+func (e *insertBodyError) Error() string { return e.err.Error() }
+func (e *insertBodyError) Unwrap() error { return e.err }
+
 // buildLogicalPlanForInsertWithCatalog is the catalog-aware variant
 // of buildLogicalPlanForInsert. INSERT VALUES has no nested query so
 // it short-circuits to the text builder; INSERT … SELECT routes the
@@ -467,31 +475,37 @@ func buildLogicalPlanForInsertWithCatalog(
 		return op, nil
 	}
 	insertOp, ok := op.(*logical.LogicalInsert)
-	if !ok || insertOp.Source == nil {
-		// VALUES form (no Source) — nothing to upgrade.
+	if !ok {
 		return op, nil
 	}
 	// Re-run the inner SELECT through the catalog-aware path. We
 	// can't directly mutate the existing Source's filter without
 	// re-walking the SELECT, so just rebuild Source.
-	selCtx, ok := ins.InsertStatementValue().(*antlrgen.InsertStatementValueSelectContext)
-	if !ok {
+	simpleTable := insertSelectSimpleTable(ins)
+	if simpleTable == nil {
+		// VALUES form, or a body that is not one SELECT block — nothing to upgrade.
 		return op, nil
 	}
-	body := selCtx.QueryExpressionBody()
-	if body == nil {
-		return op, nil
-	}
-	termDefault, ok := body.(*antlrgen.QueryTermDefaultContext)
-	if !ok {
-		return op, nil
-	}
-	simpleTable, ok := termDefault.QueryTerm().(*antlrgen.SimpleTableContext)
-	if !ok {
-		return op, nil
-	}
-	sq, err := extractFromSimpleTable(simpleTable)
+	// The body classifies as the top-level SELECT and a UNION's right leg do, so a
+	// star under GROUP BY has the columns it expands to. The text builder above
+	// is star-blind: it leaves Source nil for such a body, and the error it ends
+	// in is not the body's.
+	visitor := NewPlanVisitorWithTemplate(md, templateName)
+	sq, err := visitor.classifySelectBlock(simpleTable)
 	if err != nil {
+		// The op comes back with the body's own error so the caller can check the
+		// target first.
+		return op, &insertBodyError{err: err}
+	}
+	if insertOp.Source == nil && simpleTable.GroupByClause() != nil && selectListHasStar(simpleTable) {
+		// The SELECT builder below cannot lower the columns a star expands to under
+		// GROUP BY (an invalid output ordinal, or a false unknown column under
+		// ORDER BY), where the same columns written out lower. The body is built as
+		// a top-level SELECT builds it, for its own faults; one that builds leaves
+		// the INSERT declining, as it did before the star classified at all.
+		if _, err := visitor.visitSimpleTableBody(simpleTable); err != nil {
+			return op, &insertBodyError{err: err}
+		}
 		return op, nil
 	}
 	// Defensive: only swap Source when the catalog-aware build
@@ -516,10 +530,18 @@ func buildLogicalPlanForInsertWithCatalog(
 	// "DML Cascades translation failed" instead of the faithful 42809.
 	upgraded, selErr := buildLogicalPlanForSelectWithCatalog(sq, md, templateName)
 	if selErr != nil {
+		if insertOp.Source == nil {
+			// The text builder found no source (a derived body that does not
+			// build); the catalog build says why.
+			return op, &insertBodyError{err: selErr}
+		}
 		return nil, selErr
 	}
 	if upgraded != nil {
 		insertOp.Source = upgraded
+	}
+	if insertOp.Source == nil {
+		return op, nil
 	}
 	alignInsertSelectColumns(insertOp, md)
 	return insertOp, nil

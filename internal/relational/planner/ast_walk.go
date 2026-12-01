@@ -312,6 +312,20 @@ func rejectWindowedAggregate(tree antlr.Tree) error {
 	return expr.RejectWindowedAggregateAST(n)
 }
 
+// rejectAggregateInRowClause is Java's evaluation failure of an aggregate in a
+// per-row clause. It runs once planning has succeeded, because Java fails on the
+// first row evaluated, after every diagnostic of the plan.
+func rejectAggregateInRowClause(tree antlr.Tree) error {
+	if tree == nil {
+		return nil
+	}
+	n, err := guardNode(tree)
+	if err != nil {
+		return err
+	}
+	return expr.RejectAggregateInRowClauseAST(n)
+}
+
 func rejectArrayAggOrderBy(tree antlr.Tree) error {
 	if tree == nil {
 		return nil

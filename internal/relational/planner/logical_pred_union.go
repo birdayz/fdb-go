@@ -8,9 +8,12 @@
 package planner
 
 import (
+	"errors"
+
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query"
 	"fdb.dev/internal/relational/query/logical"
+	"fdb.dev/internal/relational/query/semantic"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/internal/unicode15"
 	recordlayer "fdb.dev/pkg/recordlayer"
@@ -116,6 +119,37 @@ func (v *PlanVisitor) visitUnionBranch(body antlrgen.IQueryExpressionBodyContext
 	return v.VisitQueryBody(body)
 }
 
+// classifySelectBlock classifies one SELECT block against the exact source scope
+// of an ordinary SELECT: the derived sources are built first, so a star over them
+// has its columns, and the star expander is made when GROUP BY, a positional
+// ORDER BY or a star beside other items needs the visible width. The unparenthesized
+// right leg of a UNION and the body of an INSERT … SELECT classify through it.
+func (v *PlanVisitor) classifySelectBlock(simpleTable *antlrgen.SimpleTableContext) (*selectQuery, error) {
+	fs, err := parseFromSource(simpleTable)
+	if err != nil {
+		return nil, err
+	}
+	fs.enclosingScope = v.enclosingScope
+	v.assignDerivedSourceBindings(fs)
+	if err := v.prepareDerivedSourceBodies(fs); err != nil {
+		return nil, err
+	}
+	var expandStar starExpander
+	if simpleTable.GroupByClause() != nil || hasPositionalOrderBy(simpleTable) || hasMixedSelectStar(simpleTable) {
+		expandStar = starExpanderFor(fs, v.md, v.templateName, v.cteScopes, v.enclosingScope)
+	}
+	cls, err := classifySelectElements(simpleTable, expandStar)
+	if err != nil {
+		return nil, err
+	}
+	v.moveCorrelatedGroupColumns(cls, fs, simpleTable, expandStar)
+	sq := selectQueryFromClassification(cls, fs)
+	if sq.limit, sq.offset, err = parseLimitClause(simpleTable); err != nil {
+		return nil, err
+	}
+	return sq, nil
+}
+
 func (v *PlanVisitor) buildUnionRightBranchStrippingOrderBy(body antlrgen.IQueryExpressionBodyContext) (logical.LogicalOperator, unionLiftedClauses, error) {
 	qtd, ok := body.(*antlrgen.QueryTermDefaultContext)
 	if !ok {
@@ -127,28 +161,8 @@ func (v *PlanVisitor) buildUnionRightBranchStrippingOrderBy(body antlrgen.IQuery
 		op, err := v.visitUnionBranch(body)
 		return op, unionLiftedClauses{limit: -1}, err
 	}
-	// Classify against the same exact source scope as an ordinary SELECT.
 	// Positional ORDER over stars needs its visible width before clauses lift.
-	fs, err := parseFromSource(simpleTable)
-	if err != nil {
-		return nil, unionLiftedClauses{limit: -1}, err
-	}
-	fs.enclosingScope = v.enclosingScope
-	v.assignDerivedSourceBindings(fs)
-	if err := v.prepareDerivedSourceBodies(fs); err != nil {
-		return nil, unionLiftedClauses{limit: -1}, err
-	}
-	var expandStar starExpander
-	if simpleTable.GroupByClause() != nil || hasPositionalOrderBy(simpleTable) || hasMixedSelectStar(simpleTable) {
-		expandStar = starExpanderFor(fs, v.md, v.templateName, v.cteScopes, v.enclosingScope)
-	}
-	cls, err := classifySelectElements(simpleTable, expandStar)
-	if err != nil {
-		return nil, unionLiftedClauses{limit: -1}, err
-	}
-	v.moveCorrelatedGroupColumns(cls, fs, simpleTable, expandStar)
-	sq := selectQueryFromClassification(cls, fs)
-	sq.limit, sq.offset, err = parseLimitClause(simpleTable)
+	sq, err := v.classifySelectBlock(simpleTable)
 	if err != nil {
 		return nil, unionLiftedClauses{limit: -1}, err
 	}
@@ -220,7 +234,32 @@ func (v *PlanVisitor) buildUnionRightBranchStrippingOrderBy(body antlrgen.IQuery
 	if err != nil {
 		return nil, lifted, err
 	}
+	if err := v.rejectUnionOrderByUnknownSource(sq, lifted.orderBy); err != nil {
+		return nil, lifted, err
+	}
 	return op, lifted, nil
+}
+
+// rejectUnionOrderByUnknownSource reports an ORDER BY key of an unparenthesized
+// UNION whose qualifier names no source of the right leg. The grammar attaches the
+// clause to the last SELECT, so Java resolves it in that leg's scope, after the
+// leg's select list; the lifted key is otherwise matched on its bare name alone.
+func (v *PlanVisitor) rejectUnionOrderByUnknownSource(sq *selectQuery, authored []orderByClause) error {
+	resolver := buildSelectScope(sq, v.md, v.templateName, singleSourceQueryBlockCTEScopes(sq, v.cteScopes, v.cteOnScopes))
+	if resolver == nil {
+		return nil
+	}
+	for _, ob := range authored {
+		if !ob.qualified || ob.bare == "" {
+			continue
+		}
+		_, err := resolver.ResolveIdentifierPath(colRefIdentifiers(ob.bare, ob.qualifier, ob.qualified, ob.segs))
+		var srcNotFound *semantic.SourceNotFoundError
+		if errors.As(err, &srcNotFound) {
+			return unknownSourceError(srcNotFound)
+		}
+	}
+	return nil
 }
 
 // validateUnionColumnCounts checks that all UNION branches project the

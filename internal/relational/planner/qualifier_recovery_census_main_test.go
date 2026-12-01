@@ -74,7 +74,6 @@ var plannerShadowLane = exprshadow.Lane{
 		{Kind: expr.WalkKindPredicate, Family: "subscript"},
 		{Kind: expr.WalkKindExpression, Family: "subscript"},
 		{Kind: expr.WalkKindProjection, Family: "subscript"},
-		{Kind: expr.WalkKindProjection, Family: "window"},
 	},
 	Macros: exprshadow.MacroFloor{
 		MinCalls: 200,

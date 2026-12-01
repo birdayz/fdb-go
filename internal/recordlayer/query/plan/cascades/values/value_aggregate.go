@@ -166,12 +166,12 @@ func (*AggregateValue) Name() string { return "agg" }
 // e.g. WHERE COUNT(*) > 0) is reachable from user data, so it returns a
 // typed error rather than panicking (RFC-087 residual-panic audit).
 func (a *AggregateValue) Evaluate(any) (any, error) {
-	// Reachable from user data: an aggregate misused on the per-row scalar
-	// path (e.g. `WHERE COUNT(*) > 0`). Java rejects this at plan time; Go's
-	// planner doesn't yet, so it reaches here — return an error (not a panic)
-	// per the RFC-087 residual-panic audit. The correct aggregate path goes
-	// through the aggregator, which never calls Evaluate.
-	return nil, &AggregateEvalError{Message: "aggregate function is not allowed here (e.g. in WHERE); use HAVING or a subquery"}
+	// The planner refuses an aggregate in a per-row clause before a plan runs
+	// (RejectAggregateInRowClauseAST); this is Java's own failure for any other
+	// path onto the per-row scalar evaluation, an error rather than a panic per
+	// the RFC-087 residual-panic audit. The correct aggregate path goes through
+	// the aggregator, which never calls Evaluate.
+	return nil, &AggregateEvalError{Message: "unable to eval an aggregation function with eval()"}
 }
 
 // GetIndexTypeName returns the FDB index-type name that backs this
