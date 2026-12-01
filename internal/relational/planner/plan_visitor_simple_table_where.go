@@ -40,7 +40,7 @@ func (v *PlanVisitor) upgradeProjectionAndSortValues(op logical.LogicalOperator,
 
 	// (14) Upgrade HAVING predicate.
 	if sq.havingExpr != nil {
-		if herr := upgradeHavingPredicate(op, sq, v.md, v.templateName, queryCTEScopes, existsPlanner); herr != nil {
+		if herr := bindHaving(op, sq, v.md, v.templateName, queryCTEScopes, existsPlanner); herr != nil {
 			return nil, herr
 		}
 	}

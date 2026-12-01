@@ -8,6 +8,7 @@ go_library(
         "aggregate.go",
         "doc.go",
         "groupkeys.go",
+        "having.go",
         "on.go",
     ],
     importpath = "fdb.dev/internal/relational/query/lower",
@@ -25,6 +26,7 @@ go_test(
     srcs = [
         "aggregate_test.go",
         "groupkeys_test.go",
+        "having_test.go",
         "on_test.go",
     ],
     embed = [":lower"],

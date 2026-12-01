@@ -106,7 +106,7 @@ func buildLogicalPlanForSelectWithCTECatalog_postBuildUnfolded(op logical.Logica
 	attachProjectionScalarSubqueries(op, existsPlanner)
 
 	if sq.havingExpr != nil {
-		if herr := upgradeHavingPredicate(op, sq, md, templateName, queryCTEScopes, existsPlanner); herr != nil {
+		if herr := bindHaving(op, sq, md, templateName, queryCTEScopes, existsPlanner); herr != nil {
 			return nil, herr
 		}
 	}

@@ -42,7 +42,6 @@ var locatorCensus = map[string]map[string]int{
 	"insert_cascades.go":                    {"walkExpression": 1, "walkProjection": 2},
 	"logical_builder_aggregate.go":          {"boundValueOf": 1},
 	"logical_pred_dml.go":                   {"containsExistsAtom": 1, "containsSubqueryAtom": 1, "walkExpression": 1, "walkSubqueryPredicate": 1},
-	"logical_pred_having_qualify.go":        {"containsExistsAtom": 1, "walkPredicate": 2},
 	"logical_pred_join_where.go":            {"walkPredicate": 3},
 	"logical_pred_orderby.go":               {"walkExpression": 1},
 	"logical_pred_postbuild.go":             {"bindBlock": 1},

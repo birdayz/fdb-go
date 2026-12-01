@@ -11,10 +11,12 @@ import (
 	"errors"
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
+	"fdb.dev/internal/relational/ast"
 	"fdb.dev/internal/relational/functions"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/logical"
+	"fdb.dev/internal/relational/query/lower"
 	"fdb.dev/internal/relational/query/semantic"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/internal/unicode15"
@@ -22,7 +24,9 @@ import (
 	"github.com/antlr4-go/antlr/v4"
 )
 
-func upgradeHavingPredicate(op logical.LogicalOperator, sq *selectQuery, md *recordlayer.RecordMetaData, templateName string, cteScopes map[string]semantic.ScopeSource, subqPlanner *existsSubqueryPlanner) error {
+// bindHaving walks the block's HAVING, and the QUALIFY that follows its aggregate,
+// over the nodes of its AST, and installs the condition on the aggregate.
+func bindHaving(op logical.LogicalOperator, sq *selectQuery, md *recordlayer.RecordMetaData, templateName string, cteScopes map[string]semantic.ScopeSource, subqPlanner *existsSubqueryPlanner) error {
 	agg := findAggregate(op)
 	if agg == nil || sq.havingExpr == nil {
 		return nil
@@ -45,26 +49,17 @@ func upgradeHavingPredicate(op logical.LogicalOperator, sq *selectQuery, md *rec
 		clause = havingOwner.newClause()
 		setSubqueryPlanner(resolver, clause)
 	}
-	pred, err := walkPredicate(resolver, sq.havingExpr)
+	walker, having, qualify, err := sq.havingClauses()
+	if err != nil {
+		return err
+	}
 	// An EXISTS in HAVING is no expression over the grouping keys and
 	// aggregates: once HAVING resolves, Java's generateGroupBy finds it not
 	// composable from them and raises 42803 (LogicalOperator.java:437-440),
 	// correlated or not. QUALIFY is conjoined after that check.
-	if err == nil && !sq.havingIsQualify {
-		hasExists, guardErr := containsExistsAtom(sq.havingExpr)
-		if guardErr != nil {
-			return guardErr
-		}
-		if hasExists {
-			return api.NewErrorf(api.ErrCodeGroupingError,
-				"Invalid reference to non-grouping expression %s", sq.havingExpr.GetText())
-		}
-	}
-	if err == nil && sq.qualifyAfterAggregate != nil {
-		var qualify predicates.QueryPredicate
-		if qualify, err = walkPredicate(resolver, sq.qualifyAfterAggregate); err == nil {
-			pred = predicates.NewAnd(pred, qualify)
-		}
+	pred, exists, err := lower.Having(walker, resolver, having, qualify, !sq.havingIsQualify)
+	if exists != nil {
+		return sq.existsInHavingError(exists)
 	}
 	if ie := internalWalkError(err); ie != nil {
 		return ie
@@ -132,6 +127,17 @@ func upgradeHavingPredicate(op logical.LogicalOperator, sq *selectQuery, md *rec
 		agg.HavingScalarSubqueries = clause.scalarSubqueries
 	}
 	return nil
+}
+
+// existsInHavingError is the 42803 of a HAVING that holds an EXISTS, which names
+// the condition as the statement wrote it, its tokens joined without a space.
+func (sq *selectQuery) existsInHavingError(exists ast.Expr) error {
+	toks := sq.bound.state.doc.tokensOf()
+	if toks == nil {
+		return errNoAST("the tokens of a statement")
+	}
+	return api.NewErrorf(api.ErrCodeGroupingError,
+		"Invalid reference to non-grouping expression %s", toks.TokenText(exists.Pos(), ast.StyleRaw, nil))
 }
 
 func rewriteAggregateRefsInPredicate(pred predicates.QueryPredicate, agg *logical.LogicalAggregate) predicates.QueryPredicate {
