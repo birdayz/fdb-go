@@ -40,15 +40,21 @@ func (sq *selectQuery) havingNodes() (having, qualify ast.Expr, err error) {
 // orderByExpr is the node of the ORDER BY item ob, which is one of the items of
 // the block's query.
 func (sq *selectQuery) orderByExpr(ob orderByClause) (ast.Expr, error) {
+	_, e, err := sq.orderByItem(ob)
+	return e, err
+}
+
+// orderByItem is orderByExpr and the state of the tree its node is in.
+func (sq *selectQuery) orderByItem(ob orderByClause) (*astState, ast.Expr, error) {
 	bb, err := sq.locatedBlock(ob.rawExpr)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	node := pairedExpr(bb.state, ob.rawExpr)
 	if node == nil || !slices.ContainsFunc(bb.block.Query.OrderBy(), func(it ast.OrderByItem) bool { return it.Expr() == node }) {
-		return nil, unpaired(ob.rawExpr)
+		return nil, nil, unpaired(ob.rawExpr)
 	}
-	return node, nil
+	return bb.state, node, nil
 }
 
 // outputExpr is the node of the expression ctx of an aggregate column that is

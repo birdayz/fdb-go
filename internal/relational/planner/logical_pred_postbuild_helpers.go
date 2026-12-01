@@ -12,7 +12,7 @@ import (
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
-	antlrgen "fdb.dev/internal/relational/parser/gen"
+	"fdb.dev/internal/relational/ast"
 	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/logical"
 	"fdb.dev/internal/relational/query/lower"
@@ -252,31 +252,16 @@ func bindQualifiedProjectionColumn(resolver *expr.Resolver, proj *logical.Logica
 
 // rejectUnsupportedOrderByKeys rejects ORDER BY keys holding a scalar subquery or EXISTS.
 func rejectUnsupportedOrderByKeys(sq *selectQuery) error {
-	for _, ob := range sq.orderBy {
-		if ob.rawExpr != nil {
-			hasSubquery := false
-			walkScalarSubqueries(ob.rawExpr, func(_ antlrgen.IQueryContext) {
-				hasSubquery = true
-			})
-			if hasSubquery {
-				return api.NewError(api.ErrCodeUnsupportedSort,
-					"ORDER BY with scalar subquery is not supported")
-			}
-			// RFC-141 R4: EXISTS in an ORDER BY key is NOT a
-			// directly-handled position. The sort-key resolver carries no
-			// SubqueryPlanner, so the EXISTS would fail to resolve, the key would
-			// keep its raw text form, and the existential would never be
-			// evaluated → a silent WRONG ORDERING (all rows tie on a constant).
-			// Reject cleanly rather than mis-order (mirrors the scalar-subquery
-			// rejection above).
-			hasExists, guardErr := containsExistsAtom(ob.rawExpr)
-			if guardErr != nil {
-				return guardErr
-			}
-			if hasExists {
-				return api.NewError(api.ErrCodeUnsupportedQuery,
-					"EXISTS in an ORDER BY clause is not yet supported")
-			}
+	_, keys, err := sq.orderByKeys(sq.orderBy)
+	if err != nil {
+		return err
+	}
+	for _, key := range keys {
+		if key.Expr == nil {
+			continue
+		}
+		if err := orderByKeyRefusal(key.Expr); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -300,59 +285,73 @@ func orderByWalkFailure(walkErr error) error {
 
 // validateOrderByReferences resolves each ORDER BY key through the clause resolver.
 func validateOrderByReferences(resolver *expr.Resolver, sq *selectQuery, md *recordlayer.RecordMetaData) error {
-	if resolver := aggregateClauseResolver(resolver, sq, md); resolver != nil {
-		for _, ob := range sq.orderBy {
-			// Java resolves visible output aliases before consulting source scope,
-			// including when the source has zero or one column with that name.
-			if bare, matches := orderByOutputAliasBinding(ob.rawExpr, sq, resolver); bare && matches > 0 {
-				if matches > 1 {
-					name, _, _, _ := splitColumnRef(ob.rawExpr)
-					return api.NewErrorf(api.ErrCodeAmbiguousColumn, "Ambiguous alias %s", name)
-				}
-				continue
+	resolver = aggregateClauseResolver(resolver, sq, md)
+	if resolver == nil {
+		return nil
+	}
+	walker, keys, err := sq.orderByKeys(sq.orderBy)
+	if err != nil {
+		return err
+	}
+	return lower.OrderBy(walker, resolver, keys, func(i int, item lower.Item) error {
+		return validateOrderByKeyReference(resolver, sq, sq.orderBy[i], keys[i].Expr, item)
+	})
+}
+
+// validateOrderByKeyReference resolves the ORDER BY key ob, whose node is key, through
+// the clause resolver.
+func validateOrderByKeyReference(resolver *expr.Resolver, sq *selectQuery, ob orderByClause, key ast.Expr, item lower.Item) error {
+	// Java resolves visible output aliases before consulting source scope,
+	// including when the source has zero or one column with that name.
+	if key != nil {
+		if bare, matches := orderByOutputAliasBindingAST(key, sq, resolver); bare && matches > 0 {
+			if matches > 1 {
+				name, _, _, _ := splitColumnRefAST(key)
+				return api.NewErrorf(api.ErrCodeAmbiguousColumn, "Ambiguous alias %s", name)
 			}
-			if ob.rawExpr != nil {
-				if _, walkErr := walkExpression(resolver, ob.rawExpr); walkErr != nil {
-					if ie := internalWalkError(walkErr); ie != nil {
-						return ie
-					}
-					var ambigErr *semantic.AmbiguousColumnError
-					if errors.As(walkErr, &ambigErr) {
-						// Java's exact text, from the reference as written (M5).
-						return api.NewErrorf(api.ErrCodeAmbiguousColumn,
-							"Ambiguous reference %s", ambigErr.Reference())
-					}
-					var srcNotFound *semantic.SourceNotFoundError
-					if errors.As(walkErr, &srcNotFound) {
-						return unknownSourceError(srcNotFound)
-					}
-					var notFoundErr *semantic.ColumnNotFoundError
-					if errors.As(walkErr, &notFoundErr) {
-						// The ORDER BY rawExpr may reference a GROUP BY
-						// alias (`ORDER BY z` where `GROUP BY x.col1 AS
-						// z`). classifySelectElements rewrites ob.colName
-						// to the underlying column, so colName now differs
-						// from the rawExpr text. Try resolving the
-						// rewritten colName through the scope; if it
-						// resolves, the reference is valid.
-						if ob.bare != "" {
-							if resolveColumnRefStructural(resolver, ob.bare, ob.qualifier, ob.qualified, ob.segs) == nil {
-								continue
-							}
-						} else if ob.colName != "" && resolveColumnName(resolver, ob.colName) == nil {
-							continue
-						}
-						return api.NewErrorf(api.ErrCodeUndefinedColumn,
-							"Attempting to query non existing column %s", ob.colName)
-					}
-					if err := orderByWalkFailure(walkErr); err != nil {
-						return err
-					}
-				}
-			}
+			return nil
 		}
 	}
-	return nil
+	if !item.Present() {
+		return nil
+	}
+	_, walkErr := item.AsExpression()
+	if walkErr == nil {
+		return nil
+	}
+	if ie := internalWalkError(walkErr); ie != nil {
+		return ie
+	}
+	var ambigErr *semantic.AmbiguousColumnError
+	if errors.As(walkErr, &ambigErr) {
+		// Java's exact text, from the reference as written (M5).
+		return api.NewErrorf(api.ErrCodeAmbiguousColumn,
+			"Ambiguous reference %s", ambigErr.Reference())
+	}
+	var srcNotFound *semantic.SourceNotFoundError
+	if errors.As(walkErr, &srcNotFound) {
+		return unknownSourceError(srcNotFound)
+	}
+	var notFoundErr *semantic.ColumnNotFoundError
+	if errors.As(walkErr, &notFoundErr) {
+		// The ORDER BY rawExpr may reference a GROUP BY
+		// alias (`ORDER BY z` where `GROUP BY x.col1 AS
+		// z`). classifySelectElements rewrites ob.colName
+		// to the underlying column, so colName now differs
+		// from the rawExpr text. Try resolving the
+		// rewritten colName through the scope; if it
+		// resolves, the reference is valid.
+		if ob.bare != "" {
+			if resolveColumnRefStructural(resolver, ob.bare, ob.qualifier, ob.qualified, ob.segs) == nil {
+				return nil
+			}
+		} else if ob.colName != "" && resolveColumnName(resolver, ob.colName) == nil {
+			return nil
+		}
+		return api.NewErrorf(api.ErrCodeUndefinedColumn,
+			"Attempting to query non existing column %s", ob.colName)
+	}
+	return orderByWalkFailure(walkErr)
 }
 
 // validateGroupByColumnRefs resolves each plain GROUP BY column through the clause resolver.

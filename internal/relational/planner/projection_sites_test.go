@@ -17,8 +17,12 @@ import (
 // the validation of the list and the build of a regular projection walk it as a
 // projection. Walking an item in the other entry changes what it resolves to, so
 // each site's entry is pinned here by what the production source calls, and no
-// other function may walk an item.
+// other function may walk an item. An ORDER BY key is walked as an expression at
+// each site that walks one, and as nothing else.
 var projectionSiteEntries = map[string][]string{
+	"resolveSortKeyExprValues":       {"AsExpression"},
+	"validateOrderByKeyReference":    {"AsExpression"},
+	"validateOrderByKeyColumn":       {"AsExpression"},
 	"bindProjectionExpression":       {"AsExpression"},
 	"bindProjectionExprValue":        {"AsExpression"},
 	"resolvePostAggregateProjection": {"AsExpression"},
