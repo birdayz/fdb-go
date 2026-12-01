@@ -75,6 +75,8 @@ tests:
       SELECT CASE WHEN category <= 20 THEN 'low'
                   ELSE 'high' END AS tier, COUNT(*)
       FROM products GROUP BY tier ORDER BY tier
+    # Both accesses sit under the grouping sort; PREFER_INDEX picks the index.
+    plan_contains: "ASC], IndexScan(IDX_CATEGORY, [*]))), {TIER:"
     rows:
       - ['high', 3]
       - ['low', 5]

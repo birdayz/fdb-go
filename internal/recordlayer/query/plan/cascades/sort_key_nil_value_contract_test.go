@@ -80,8 +80,11 @@ func TestSortKeysAreOrderable_DeclinesANilValue(t *testing.T) {
 // the checked sort-key contract. A nil ValueExpr is not a malformed plan state
 // whose tie-break hash needs to remain meaningful: the constructor rejects it
 // before admission, wherever it appears in the key list. The valid population
-// still exercises the hash stream across empty/concatenable display labels,
-// exact Value identities, directions, and one-/two-key sequences.
+// exercises the hash stream across exact Value identities, directions, and
+// one-/two-key sequences: those, and only those, tell two sorts apart. The
+// display label (Field) varies over empty and concatenable spellings and must
+// NOT change the hash, because it names correlations minted by a
+// process-global counter (TestStablePlanNodeHash_SortKeyDisplayIsNotIdentity).
 func TestInMemorySortRejectsNilKeyAndHashesValidKeysDistinctly(t *testing.T) {
 	t.Parallel()
 
@@ -110,18 +113,27 @@ func TestInMemorySortRejectsNilKeyAndHashesValidKeysDistinctly(t *testing.T) {
 
 	key := func(fi, vi, d int) (plans.SortKey, string) {
 		return plans.SortKey{Field: fields[fi], ValueExpr: vals[vi], Desc: d == 1},
-			fmt.Sprintf("{%q,%s,desc=%v}", fields[fi], valNames[vi], d == 1)
+			fmt.Sprintf("{%s,desc=%v}", valNames[vi], d == 1)
 	}
-	seen := map[uint64]string{}
+	seen := map[uint64]string{}   // hash -> key program
+	hashOf := map[string]uint64{} // key program -> hash
 	fold := func(ks []plans.SortKey, name string) {
 		plan := mustNilSortKeyConstruct(plans.NewRecordQueryInMemorySortPlan(scan, ks))
 		h := stablePlanNodeHash(plan)
+		if prev, ok := hashOf[name]; ok {
+			if prev != h {
+				t.Fatalf("one key program %s hashed two ways (%d, %d) under different display labels: "+
+					"the #17 tie-break reads the label, which depends on planning history", name, prev, h)
+			}
+			return
+		}
 		if prev, dup := seen[h]; dup {
 			t.Fatalf("two DIFFERENT in-memory sorts hash alike (%d):\n  %s\n  %s\n"+
 				"the #17 tie-break cannot separate these two valid exact key programs and "+
 				"would rank them by arrival order instead of by content.", h, prev, name)
 		}
 		seen[h] = name
+		hashOf[name] = h
 	}
 	for fi := range fields {
 		for vi := range vals {
@@ -139,10 +151,11 @@ func TestInMemorySortRejectsNilKeyAndHashesValidKeysDistinctly(t *testing.T) {
 			}
 		}
 	}
-	// 16 one-key plans + 256 two-key plans. Stated so a refactor that silently
-	// shrinks the alphabet cannot turn this into a green over a tiny population.
-	if len(seen) != 272 {
-		t.Fatalf("folded %d distinct plans, want 272 — the enumeration changed size, so the "+
+	// 4 one-key programs + 16 two-key programs, each folded under every label.
+	// Stated so a refactor that silently shrinks the alphabet cannot turn this
+	// into a green over a tiny population.
+	if len(seen) != 20 {
+		t.Fatalf("folded %d distinct plans, want 20 — the enumeration changed size, so the "+
 			"no-collision result above is over a different population than the one claimed",
 			len(seen))
 	}

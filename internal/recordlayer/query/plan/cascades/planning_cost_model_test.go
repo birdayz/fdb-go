@@ -1208,23 +1208,18 @@ func TestPlanningCostModel_AggregateIndexBeatsStreamingAgg(t *testing.T) {
 
 // TestPlanningCostModelLess_InMemorySortCount_FewerNestedSortsWins is the
 // standalone regression pin for the promoted inMemorySortCount rung
-// (planning_cost_model.go, right after comparePrimaryScanVsIndexScan): among
+// (planning_cost_model.go, right before comparePrimaryScanVsIndexScan): among
 // two candidates tied on every earlier ORDINAL criterion, the one carrying
 // FEWER in-memory sorts wins — and it must win BECAUSE this ordinal rung
 // fired, not merely because the scalar-cost fallback happens to agree.
 //
-// The rung is reachable ONLY when both candidates carry >=1 sort with
-// DIFFERENT counts: primaryVsIndexRankOf (criterion #7,
-// comparePrimaryScanVsIndexScan) collapses EVERY sort-bearing plan to
-// primaryVsIndexTierSorted regardless of how many sorts it carries, so a
-// 0-vs-1 pair is already decided at #7 (Unencumbered beats Sorted) and never
-// reaches this rung — only a >=1-vs->=1 pair with unequal counts falls
-// through to it. Two nested RecordQueryInMemorySortPlans (a sort of a sort —
-// contrived, but exactly what inMemorySortCount=2 requires) over an
-// otherwise-identical scan is the smallest construction that reaches this
-// exact slot: every earlier rung (physical, cardinality, residuals,
-// data-access count, recursive CTE, join ordering, IN-plan, #7's tier) ties
-// on two bare unbound scans, so this is the FIRST rung capable of telling
+// The rung precedes criterion #7, which is sort-transparent and ties on two
+// bare unbound scans whatever their sort counts. Two nested
+// RecordQueryInMemorySortPlans (a sort of a sort — contrived, but exactly what
+// inMemorySortCount=2 requires) over an otherwise-identical scan is the
+// smallest construction that isolates this slot: every earlier rung (physical,
+// cardinality, residuals, data-access count, recursive CTE, join ordering,
+// IN-plan) and #7's rank tie, so this is the FIRST rung capable of telling
 // them apart.
 //
 // A naive version of this test (both scans over the SAME record type, so
@@ -1267,13 +1262,9 @@ func TestPlanningCostModelLess_InMemorySortCount_FewerNestedSortsWins(t *testing
 	}
 	rankOne := primaryVsIndexRankOf(oneSort, opsOne, PreferScan)
 	rankTwo := primaryVsIndexRankOf(twoSorts, opsTwo, PreferScan)
-	if rankOne.tier != primaryVsIndexTierSorted || rankTwo.tier != primaryVsIndexTierSorted {
-		t.Fatalf("precondition: both candidates must land in the Sorted tier, got %d and %d",
-			rankOne.tier, rankTwo.tier)
-	}
 	if comparePrimaryVsIndexRank(rankOne, rankTwo) != 0 {
 		t.Fatalf("precondition: criterion #7 must tie a 1-sort and a 2-sort candidate " +
-			"(both Sorted-tier) — test no longer isolates the inMemorySortCount rung")
+			"(it is sort-transparent) — test no longer isolates the inMemorySortCount rung")
 	}
 
 	// Adversarial statistics: "SMALL" is configured far cheaper than "BIG"'s

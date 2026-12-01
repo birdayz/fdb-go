@@ -60,6 +60,14 @@ type SelfSemanticHash interface {
 	SemanticHashDiscriminator() uint64
 }
 
+// SelfConstantAgnosticHash is SelfSemanticHash for ConstantAgnosticHash mode: a
+// discriminator that holds constants itself (a wrapped predicate's operands)
+// returns one that hashes every constant alike, so a literal and the pool
+// reference it plans as fold the same, as the leaf constants do.
+type SelfConstantAgnosticHash interface {
+	ConstantAgnosticHashDiscriminator() uint64
+}
+
 // ptrHashToken renders an optional-config pointer field for writeSemanticHash:
 // "nil" when unset, the pointee otherwise — keeps nil vs &v distinct in the
 // hash exactly as ptrEqual keeps them distinct in equality (RFC-176 §3). "nil"
@@ -233,10 +241,17 @@ func writeSemanticHashLeafOrWindowed(h io.Writer, v Value) {
 		// Name() bucket (e.g. all predicateValues → "v:predicate"), degrading memo
 		// lookup. equal⟹same-hash holds iff the discriminator is consistent with
 		// EqualsWithoutChildrenValue (the implementer's contract).
-		if sh, ok := v.(SelfSemanticHash); ok {
+		if sh, ok := v.(SelfConstantAgnosticHash); ok && isConstantAgnostic(h) {
+			_, _ = fmt.Fprintf(h, "v:%s:%x", v.Name(), sh.ConstantAgnosticHashDiscriminator())
+		} else if sh, ok := v.(SelfSemanticHash); ok {
 			_, _ = fmt.Fprintf(h, "v:%s:%x", v.Name(), sh.SemanticHashDiscriminator())
 		} else {
 			_, _ = io.WriteString(h, "v:"+v.Name())
 		}
 	}
+}
+
+func isConstantAgnostic(h io.Writer) bool {
+	_, agnostic := h.(ConstantAgnosticHash)
+	return agnostic
 }

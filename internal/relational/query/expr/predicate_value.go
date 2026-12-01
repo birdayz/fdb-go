@@ -212,6 +212,17 @@ func (pv *predicateValue) SemanticHashDiscriminator() uint64 {
 	return predicates.StructuralHash(pv.pred)
 }
 
+// ConstantAgnosticHashDiscriminator implements values.SelfConstantAgnosticHash:
+// the plan tie-break hashes constants alike, so a CASE condition over a literal
+// and over the pool reference it plans as must fold the same; otherwise the
+// literal and the bound form of one statement break an equal-cost tie apart.
+func (pv *predicateValue) ConstantAgnosticHashDiscriminator() uint64 {
+	if pv.pred == nil {
+		return 0
+	}
+	return predicates.ConstantAgnosticHashCode(pv.pred)
+}
+
 func (pv *predicateValue) Evaluate(evalCtx any) (any, error) {
 	if pv.pred == nil {
 		return nil, nil

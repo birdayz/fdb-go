@@ -2593,11 +2593,11 @@ shape:   RecordQueryPredicatesFilterPlan
 shape:     RecordQueryScanPlan
 === case_when_in_java.yaml#3
 sql:   SELECT CASE WHEN category <= 20 THEN 'low' ELSE 'high' END AS tier, COUNT(*) FROM products GROUP BY tier ORDER BY tier
-plan:  Map(StreamingAgg(keys=[CASE(WHEN(predicate, TRUE), ['low', 'high'])], InMemorySort([CASE(WHEN(predicate, TRUE), ['low', 'high']) ASC], Scan(PRODUCTS))), {TIER: _current.CASE(WHEN(predicate, TRUE), ['low', 'high'])#0, _1: _current.COUNT(*)#1})
+plan:  Map(StreamingAgg(keys=[CASE(WHEN(predicate, TRUE), ['low', 'high'])], InMemorySort([CASE(WHEN(predicate, TRUE), ['low', 'high']) ASC], IndexScan(IDX_CATEGORY, [*]))), {TIER: _current.CASE(WHEN(predicate, TRUE), ['low', 'high'])#0, _1: _current.COUNT(*)#1})
 shape: RecordQueryMapPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryInMemorySortPlan
-shape:       RecordQueryScanPlan
+shape:       RecordQueryIndexPlan
 === case_when_in_java.yaml#4
 sql:   SELECT id, CASE WHEN price > 400 THEN CASE WHEN category = 30 THEN 'premium-30' ELSE 'premium-other' END ELSE 'standard' END AS classification FROM products WHERE id IN (5, 6, 7, 8) ORDER BY id
 plan:  InJoin(Map(Scan(PRODUCTS, [=]), {ID: _current.ID#0, CLASSIFICATION: CASE(WHEN(predicate, TRUE), [CASE(WHEN(predicate, TRUE), ['premium-30', 'premium-other']), 'standard'])}), binding ASC)
@@ -4727,7 +4727,7 @@ shape:     RecordQueryScanPlan
 shape:   RecordQueryScanPlan
 === cte_published_row_names.yaml#18
 sql:   WITH u AS (SELECT ga.g, c.id AS g, c.w FROM ga, c) SELECT u.w, COUNT(*) FROM u GROUP BY u.w ORDER BY u.w
-plan:  Map(StreamingAgg(keys=[_current.W#2], InMemorySort([_current.W#2 ASC], NestedLoopJoin(INNER, Scan(GA), Scan(C)))), {W: _current.W#0, _1: _current.COUNT(*)#1})
+plan:  Map(StreamingAgg(keys=[_current.W#2], InMemorySort([_current.W#2 ASC], NestedLoopJoin(INNER, Scan(C), Scan(GA)))), {W: _current.W#0, _1: _current.COUNT(*)#1})
 shape: RecordQueryMapPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryInMemorySortPlan
@@ -4736,7 +4736,7 @@ shape:         RecordQueryScanPlan
 shape:         RecordQueryScanPlan
 === cte_published_row_names.yaml#19
 sql:   SELECT u.w, COUNT(*) FROM (SELECT ga.g, c.id AS g, c.w FROM ga, c) u GROUP BY u.w ORDER BY u.w
-plan:  Map(StreamingAgg(keys=[_current.W#2], InMemorySort([_current.W#2 ASC], NestedLoopJoin(INNER, Scan(GA), Scan(C)))), {W: _current.W#0, _1: _current.COUNT(*)#1})
+plan:  Map(StreamingAgg(keys=[_current.W#2], InMemorySort([_current.W#2 ASC], NestedLoopJoin(INNER, Scan(C), Scan(GA)))), {W: _current.W#0, _1: _current.COUNT(*)#1})
 shape: RecordQueryMapPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryInMemorySortPlan
@@ -4760,7 +4760,7 @@ shape:       RecordQueryScanPlan
 shape:       RecordQueryScanPlan
 === cte_published_row_names.yaml#22
 sql:   WITH u AS (SELECT ga.id, c.id, c.w FROM ga, c) SELECT u.w, COUNT(*) FROM u GROUP BY u.w ORDER BY u.w
-plan:  Map(StreamingAgg(keys=[_current.W#2], InMemorySort([_current.W#2 ASC], NestedLoopJoin(INNER, Scan(C), Scan(GA)))), {W: _current.W#0, _1: _current.COUNT(*)#1})
+plan:  Map(StreamingAgg(keys=[_current.W#2], InMemorySort([_current.W#2 ASC], NestedLoopJoin(INNER, Scan(GA), Scan(C)))), {W: _current.W#0, _1: _current.COUNT(*)#1})
 shape: RecordQueryMapPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryInMemorySortPlan
@@ -5729,7 +5729,7 @@ shape:   RecordQueryPredicatesFilterPlan
 shape:     RecordQueryScanPlan
 === derived_star_visibility.yaml#11
 sql:   WITH d AS (SELECT * FROM rv, rw) SELECT d."__ROW_VERSION", COUNT(*) FROM d GROUP BY d."__ROW_VERSION"
-plan:  Map(StreamingAgg(keys=[D.__ROW_VERSION#1], InMemorySort([D.__ROW_VERSION#1 ASC], NestedLoopJoin(INNER, Scan(RW), Scan(RV)))), {__ROW_VERSION: _current.__ROW_VERSION#0, _1: _current.COUNT(*)#1})
+plan:  Map(StreamingAgg(keys=[D.__ROW_VERSION#1], InMemorySort([D.__ROW_VERSION#1 ASC], NestedLoopJoin(INNER, Scan(RV), Scan(RW)))), {__ROW_VERSION: _current.__ROW_VERSION#0, _1: _current.COUNT(*)#1})
 shape: RecordQueryMapPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryInMemorySortPlan
@@ -14896,12 +14896,12 @@ shape: RecordQueryMapPlan
 shape:   RecordQueryScanPlan
 === order_by_limit.yaml#6
 sql:   SELECT grp, SUM(v) FROM t GROUP BY grp ORDER BY 2 DESC
-plan:  InMemorySort([_current._1#1 DESC], Map(StreamingAgg(keys=[_current.GRP#1], InMemorySort([_current.GRP#1 ASC], Scan(T))), {GRP: _current.GRP#0, _1: _current.SUM(V)#1}))
+plan:  InMemorySort([_current._1#1 DESC], Map(StreamingAgg(keys=[_current.GRP#1], InMemorySort([_current.GRP#1 ASC], IndexScan(IDX_V, [*]))), {GRP: _current.GRP#0, _1: _current.SUM(V)#1}))
 shape: RecordQueryInMemorySortPlan
 shape:   RecordQueryMapPlan
 shape:     RecordQueryStreamingAggregationPlan
 shape:       RecordQueryInMemorySortPlan
-shape:         RecordQueryScanPlan
+shape:         RecordQueryIndexPlan
 === order_by_limit.yaml#7 expect-error=22023
 sql:   SELECT id FROM t ORDER BY 99
 plan:  <PLAN-ERROR: 22023: ORDER BY position 99 is out of range: SELECT list has 1 entries>
@@ -17057,20 +17057,20 @@ shape:     RecordQueryInMemorySortPlan
 shape:       RecordQueryScanPlan
 === repeated_output_names.yaml#5
 sql:   SELECT * FROM (SELECT g, SUM(v) AS g FROM ga GROUP BY g) u, c WHERE c.id = 100
-plan:  NestedLoopJoin(INNER, StreamingAgg(keys=[_current.G#1], InMemorySort([_current.G#1 ASC], Scan(GA))), Scan(C, [=]))
+plan:  NestedLoopJoin(INNER, Scan(C, [=]), StreamingAgg(keys=[_current.G#1], InMemorySort([_current.G#1 ASC], Scan(GA))))
 shape: RecordQueryNestedLoopJoinPlan
+shape:   RecordQueryScanPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryInMemorySortPlan
 shape:       RecordQueryScanPlan
-shape:   RecordQueryScanPlan
 === repeated_output_names.yaml#6
 sql:   WITH u AS (SELECT g, SUM(v) AS g FROM ga GROUP BY g) SELECT * FROM u, c WHERE c.id = 100
-plan:  NestedLoopJoin(INNER, StreamingAgg(keys=[_current.G#1], InMemorySort([_current.G#1 ASC], Scan(GA))), Scan(C, [=]))
+plan:  NestedLoopJoin(INNER, Scan(C, [=]), StreamingAgg(keys=[_current.G#1], InMemorySort([_current.G#1 ASC], Scan(GA))))
 shape: RecordQueryNestedLoopJoinPlan
+shape:   RecordQueryScanPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryInMemorySortPlan
 shape:       RecordQueryScanPlan
-shape:   RecordQueryScanPlan
 === repeated_output_names.yaml#7
 sql:   SELECT * FROM c, (SELECT g, SUM(v) AS g FROM ga GROUP BY g) u WHERE c.id = 100
 plan:  NestedLoopJoin(INNER, StreamingAgg(keys=[_current.G#1], InMemorySort([_current.G#1 ASC], Scan(GA))), Scan(C, [=]))
@@ -17081,12 +17081,12 @@ shape:       RecordQueryScanPlan
 shape:   RecordQueryScanPlan
 === repeated_output_names.yaml#8
 sql:   SELECT * FROM (SELECT g AS a, SUM(v) AS a FROM ga GROUP BY g) u, c WHERE c.id = 100
-plan:  NestedLoopJoin(INNER, Scan(C, [=]), StreamingAgg(keys=[_current.G#1], InMemorySort([_current.G#1 ASC], Scan(GA))))
+plan:  NestedLoopJoin(INNER, StreamingAgg(keys=[_current.G#1], InMemorySort([_current.G#1 ASC], Scan(GA))), Scan(C, [=]))
 shape: RecordQueryNestedLoopJoinPlan
-shape:   RecordQueryScanPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryInMemorySortPlan
 shape:       RecordQueryScanPlan
+shape:   RecordQueryScanPlan
 === repeated_output_names.yaml#9
 sql:   SELECT * FROM (SELECT g, v AS g FROM ga) u, c WHERE c.id = 100
 plan:  NestedLoopJoin(INNER, Scan(C, [=]), Scan(GA))

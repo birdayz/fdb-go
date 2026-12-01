@@ -384,9 +384,14 @@ func stablePlanNodeHash(p plans.RecordQueryPlan) uint64 {
 		}
 	case *plans.RecordQueryInMemorySortPlan:
 		for _, k := range t.GetSortKeys() {
-			_, _ = io.WriteString(h, k.Field)
+			// The key's Value hashes alias-blind. Field is only its display
+			// text, which names correlations minted by a process-global
+			// counter, so hashing it made the final tie-break depend on what
+			// the process had planned before.
 			if k.ValueExpr != nil {
 				stableHashU64(h, tieValueHash(k.ValueExpr))
+			} else {
+				_, _ = io.WriteString(h, k.Field)
 			}
 			if k.Desc {
 				_, _ = h.Write([]byte{1})
