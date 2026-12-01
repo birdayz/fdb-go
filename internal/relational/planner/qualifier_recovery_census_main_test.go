@@ -52,44 +52,38 @@ func TestMain(m *testing.M) {
 	if failed := assertPlannerQualifierRecoveryCensus(os.Stderr); failed && code == 0 {
 		code = 1
 	}
-	if failed := reportExprShadow(os.Stderr); failed && code == 0 {
-		code = 1
-	}
+	code = plannerShadowLane.Finish(code)
 	os.Exit(code)
 }
 
-// reportExprShadow prints the pairing tallies of every walker call this
-// package's tests made, keeps them as a test artifact, and reports whether the
-// pairing floor failed: every call must pair with an AST expression. The
-// floor holds over any -test.run population.
-func reportExprShadow(w io.Writer) bool {
-	rep := exprshadow.Snapshot()
-	fmt.Fprint(w, rep.String())
-	if err := rep.WriteArtifact("exprshadow_planner"); err != nil {
-		fmt.Fprintf(w, "exprshadow: write artifact: %v\n", err)
-		return true
-	}
-	if msg := rep.FloorFailures(); msg != "" {
-		fmt.Fprint(w, msg)
-		return true
-	}
-	// The package's tests define and call macros, so macro body walks are
-	// reached, in the shapes below. The others (XOR, and IN over a column, a
-	// parameter or a subquery) are not written by any test here, and the expr
-	// package's tests walk them.
-	if msg := plannerMacroFloor.Failures(rep.Shadow); msg != "" && exprshadow.Enabled() && !exprshadow.Filtered() {
-		fmt.Fprint(w, msg)
-		return true
-	}
-	return false
-}
-
-var plannerMacroFloor = exprshadow.MacroFloor{
-	MinCalls: 200,
-	Shapes: []string{
-		expr.MacroShapePlain, expr.MacroShapeAnd, expr.MacroShapeOr, expr.MacroShapeNot, expr.MacroShapeExists, expr.MacroShapeCompare,
-		expr.MacroShapeIsNull, expr.MacroShapeIsBool, expr.MacroShapeInList, expr.MacroShapeLike, expr.MacroShapeBetween, expr.MacroShapeCase,
-		expr.MacroShapeParen,
+// plannerShadowLane is what this package's tests must reach in the expr
+// differential harness: every walker call pairs and the AST walker agrees (the
+// floors hold over any -test.run population), the walker is reached, and the
+// package's tests define and call macros, so macro body walks are reached, in
+// the shapes below. The others (XOR, and IN over a column, a parameter or a
+// subquery) are not written by any test here, and the expr package's tests walk
+// them.
+var plannerShadowLane = exprshadow.Lane{
+	Name: "exprshadow_planner", MinCalls: 3500, FamilyHits: 1,
+	// The cells this package's corpus does not reach.
+	Exempt: []exprshadow.FloorExemption{
+		{Kind: expr.WalkKindPredicate, Family: "subscript"},
+		{Kind: expr.WalkKindExpression, Family: "paren"},
+		{Kind: expr.WalkKindExpression, Family: "subscript"},
+		{Kind: expr.WalkKindExpression, Family: "window"},
+		{Kind: expr.WalkKindExpression, Family: "vector-distance"},
+		{Kind: expr.WalkKindProjection, Family: "subscript"},
+		{Kind: expr.WalkKindProjection, Family: "aggregate"},
+		{Kind: expr.WalkKindProjection, Family: "window"},
+		{Kind: expr.WalkKindProjection, Family: "vector-distance"},
+	},
+	Macros: exprshadow.MacroFloor{
+		MinCalls: 200,
+		Shapes: []string{
+			expr.MacroShapePlain, expr.MacroShapeAnd, expr.MacroShapeOr, expr.MacroShapeNot, expr.MacroShapeExists, expr.MacroShapeCompare,
+			expr.MacroShapeIsNull, expr.MacroShapeIsBool, expr.MacroShapeInList, expr.MacroShapeLike, expr.MacroShapeBetween, expr.MacroShapeCase,
+			expr.MacroShapeParen,
+		},
 	},
 }
 

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"fdb.dev/internal/relational/query/expr/exprshadow"
 	"fdb.dev/internal/relational/relapi"
 	foundationdbtc "fdb.dev/pkg/testcontainers/foundationdb"
 )
@@ -24,7 +25,12 @@ import (
 // available. Empty value means "skip integration tests".
 var goSQLClusterFilePath string
 
-func TestMain(m *testing.M) { os.Exit(runTests(m)) }
+func TestMain(m *testing.M) {
+	os.Exit(exprshadow.Lane{
+		Name: "exprshadow_plandiff", MinCalls: 80,
+		Ran: func() bool { return goSQLClusterFilePath != "" },
+	}.Run(func() int { return runTests(m) }))
+}
 
 func runTests(m *testing.M) (code int) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)

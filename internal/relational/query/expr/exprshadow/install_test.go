@@ -230,19 +230,30 @@ func TestInstallTalliesStatementThatFailsToLower(t *testing.T) {
 }
 
 func TestEnabledKnob(t *testing.T) {
+	// The knob's own cases run outside CI (CI forbids "off", pinned below), so
+	// the test reads the same in a CI run and a local one.
+	t.Setenv("CI", "")
 	for env, want := range map[string]bool{"": true, "on": true, "off": false} {
 		t.Setenv(envKnob, env)
 		if got := Enabled(); got != want {
 			t.Errorf("%s=%q: Enabled = %v, want %v", envKnob, env, got, want)
 		}
 	}
-	t.Setenv(envKnob, "OFF")
-	defer func() {
-		if recover() == nil {
-			t.Error("a misspelled knob did not panic")
-		}
-	}()
-	Enabled()
+	for _, c := range []struct{ ci, knob, what string }{
+		{"", "OFF", "a misspelled knob"},
+		{"true", "off", "the knob switched off in CI"},
+	} {
+		t.Setenv("CI", c.ci)
+		t.Setenv(envKnob, c.knob)
+		func() {
+			defer func() {
+				if recover() == nil {
+					t.Errorf("%s did not panic", c.what)
+				}
+			}()
+			Enabled()
+		}()
+	}
 }
 
 func TestInstallIgnoresNilContextAndUninstall(t *testing.T) {

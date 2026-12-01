@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"fdb.dev/internal/relational/conformance/plandiff"
+	"fdb.dev/internal/relational/query/expr/exprshadow"
 	foundationdbtc "fdb.dev/pkg/testcontainers/foundationdb"
 )
 
@@ -16,7 +17,12 @@ import (
 // available. Empty value means "skip integration tests".
 var goSQLClusterFilePath string
 
-func TestMain(m *testing.M) { os.Exit(runTests(m)) }
+func TestMain(m *testing.M) {
+	os.Exit(exprshadow.Lane{
+		Name: "exprshadow_seedcorpus", MinCalls: 10,
+		Ran: func() bool { return goSQLClusterFilePath != "" },
+	}.Run(func() int { return runTests(m) }))
+}
 
 // runTests returns the exit code so its deferred cleanup runs before os.Exit.
 func runTests(m *testing.M) (code int) {

@@ -2,8 +2,11 @@
 // the expression walker (query/expr). Linked into a test binary and Install-ed,
 // it observes every outermost call of the four exported walker entry points,
 // finds the AST expression the call's ANTLR context corresponds to, and tallies
-// the outcome. Later PRs add the AST walker and compare its result with the
-// legacy one using the comparators here.
+// the outcome, runs the AST walker on the pair and compares everything the two
+// walks produced with the comparators here. A test binary links it through a
+// Lane, which fails the binary on any mismatch or unpaired call and on a
+// corpus that stopped reaching the walker. FuzzExprWalkers drives the same
+// comparison from mutated yamsql statements.
 //
 // Pairing is keyed by the exact SQL text the context was parsed from (read from
 // its input stream), not by a statement root, so contexts of rewritten or
@@ -17,8 +20,8 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
-	"testing"
 
 	"github.com/antlr4-go/antlr/v4"
 
@@ -33,12 +36,16 @@ const envKnob = "FDB_EXPR_SHADOW"
 
 // Enabled reports whether the knob lets Install observe walks: it is on unless
 // FDB_EXPR_SHADOW is "off". Tests that assert on the tallies skip when it is
-// off, since nothing is observed. Any value other than on, off or unset panics.
+// off, since nothing is observed. Any value other than on, off or unset panics,
+// and so does "off" when CI is set, so a CI run cannot switch the gate off.
 func Enabled() bool {
 	switch v := os.Getenv(envKnob); v {
 	case "", "on":
 		return true
 	case "off":
+		if os.Getenv("CI") != "" {
+			panic(fmt.Sprintf("%s=off: the harness cannot be disabled in CI", envKnob))
+		}
 		return false
 	default:
 		panic(fmt.Sprintf("%s=%q: want on or off", envKnob, v))
@@ -55,63 +62,89 @@ func Install() {
 	}
 }
 
-// Run is Wrap over m.Run, for a TestMain: os.Exit(exprshadow.Run(m, name, n)).
-func Run(m *testing.M, name string, minFamilyHits int) int {
-	return Wrap(name, minFamilyHits, m.Run)
+// Lane is what a test binary linked to the harness must reach, enforced after
+// its tests ran. Every lane fails on any mismatch and on any walker call that
+// was not paired and compared (FloorFailures), whatever else it sets. The
+// population floors below describe the lane's whole corpus, so a -test.run or
+// -test.skip subset does not enforce them.
+type Lane struct {
+	// Name names the report artifact: Name+".txt".
+	Name string
+	// MinCalls is the fewest walker calls the lane's corpus makes: the floor is
+	// vacuous on a lane that stopped reaching the walker. Zero requires none.
+	MinCalls int
+	// FamilyHits is how often every ported family must be reached by each entry
+	// kind that has compared calls, except the cells in Exempt. Zero requires none.
+	FamilyHits int
+	// Exempt are the family cells the corpus does not carry (FamilyFloorFailuresExcept).
+	Exempt []FloorExemption
+	// Families, for a corpus that carries few families, names the ones each
+	// entry kind must reach FamilyHits times, instead of all of them: an entry
+	// kind absent from the map is not required to reach any, and a kind named
+	// here must have compared calls. It replaces Exempt.
+	Families map[expr.WalkKind][]string
+	// Macros is the macro body floor of a lane whose corpus defines and calls
+	// macros; the zero value requires none.
+	Macros MacroFloor
+	// Ran, when set, says whether the lane ran its corpus: a lane that could not
+	// (no Docker) has no walks to floor. Nil means it always did.
+	Ran func() bool
 }
 
-// WrapExcept is Wrap with the family floor's exempt cells not required
-// (FamilyFloorFailuresExcept).
-func WrapExcept(name string, minFamilyHits int, exempt []FloorExemption, run func() int) int {
-	return wrap(name, minFamilyHits, exempt, nil, run)
-}
-
-// WrapMacros is Wrap with a macro body floor: a lane whose corpus defines and
-// calls macros must reach macro body walks, in the shapes the floor names.
-// macros is asked after the run, and says whether the floor applies: a lane
-// that could not run its corpus (no Docker) has no macro bodies to reach.
-func WrapMacros(name string, minFamilyHits int, macros func() (MacroFloor, bool), run func() int) int {
-	return wrap(name, minFamilyHits, nil, macros, run)
-}
-
-// Wrap installs the harness (unless the knob is off), runs the test binary's
-// tests through run, and then reports: the tallies go to standard error and to
-// the artifact name, and a failed floor turns a passing exit code into 1. The
-// floors are FloorFailures and, when minFamilyHits is positive and the binary
-// runs all its tests, every ported family reached at least that often by each
-// entry kind that has compared calls.
-func Wrap(name string, minFamilyHits int, run func() int) int {
-	return wrap(name, minFamilyHits, nil, nil, run)
-}
-
-func wrap(name string, minFamilyHits int, exempt []FloorExemption, macros func() (MacroFloor, bool), run func() int) int {
+// Run is the TestMain body of a lane: Install, run the tests through run, and
+// Finish with their exit code.
+func (l Lane) Run(run func() int) int {
 	Install()
-	code := run()
+	return l.Finish(run())
+}
+
+// Finish reports the tallies, to standard error and to the artifact, and
+// returns code turned to 1 when a floor of the lane failed. It does nothing
+// when the knob is off.
+func (l Lane) Finish(code int) int {
 	if !Enabled() {
 		return code
 	}
 	rep := Snapshot()
 	fmt.Fprint(os.Stderr, rep.String())
-	if err := rep.WriteArtifact(name); err != nil {
+	if err := rep.WriteArtifact(l.Name); err != nil {
 		fmt.Fprintf(os.Stderr, "exprshadow: write artifact: %v\n", err)
 		code = max(code, 1)
 	}
 	msg := rep.FloorFailures()
-	if minFamilyHits > 0 && !Filtered() {
-		if fam := rep.Shadow.FamilyFloorFailuresExcept(minFamilyHits, exempt); fam != "" {
-			msg += fam
-		}
-	}
-	if macros != nil && !Filtered() {
-		if floor, applies := macros(); applies {
-			msg += floor.Failures(rep.Shadow)
-		}
+	if !Filtered() && (l.Ran == nil || l.Ran()) {
+		msg += l.populationFailures(rep)
 	}
 	if msg != "" {
 		fmt.Fprint(os.Stderr, msg)
 		code = max(code, 1)
 	}
 	return code
+}
+
+func (l Lane) populationFailures(rep Report) string {
+	var msgs []string
+	if n := rep.Total(); n < l.MinCalls {
+		msgs = append(msgs, fmt.Sprintf("%s: %d walker calls, want at least %d", l.Name, n, l.MinCalls))
+	}
+	if l.FamilyHits > 0 {
+		fam := rep.Shadow.FamilyFloorFailuresExcept(l.FamilyHits, l.Exempt)
+		if l.Families != nil {
+			fam = rep.Shadow.namedFamilyFailures(l.FamilyHits, l.Families)
+		}
+		if fam != "" {
+			msgs = append(msgs, fam)
+		}
+	}
+	if l.Macros.MinCalls > 0 || len(l.Macros.Shapes) > 0 {
+		if m := l.Macros.Failures(rep.Shadow); m != "" {
+			msgs = append(msgs, m)
+		}
+	}
+	if len(msgs) == 0 {
+		return ""
+	}
+	return strings.Join(msgs, "\n") + "\n"
 }
 
 // Filtered reports whether the test binary runs a subset of its tests

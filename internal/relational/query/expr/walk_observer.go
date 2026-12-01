@@ -120,6 +120,7 @@ func (r *Resolver) observePredicate(o *WalkObserver, ctx antlrgen.IExpressionCon
 	}
 	rp := o.before(r, WalkKindPredicate, ctx)
 	_, rp.where = ctx.GetParent().(antlrgen.IWhereExprContext)
+	rp.operand = isLogicalOperand(ctx)
 	p, err := func() (predicates.QueryPredicate, error) {
 		defer r.recordSubqueries(rp, o)()
 		return r.walkPredicateEntry(ctx)

@@ -58,6 +58,8 @@ type Replay struct {
 	// where is that the observed predicate walk was of a WHERE clause's
 	// expression.
 	where bool
+	// operand is that it was of a direct operand of NOT, AND, OR or XOR.
+	operand bool
 	// recorder holds the subquery planner calls of the observed walk, nil when
 	// it had no planner.
 	recorder *subqueryRecorder
@@ -102,9 +104,12 @@ func (p *Replay) Run(kind WalkKind, e ast.Expr, b *Bindings, tokens *ast.Tokens,
 	r.trace = func(h Hit) { out.Hits = append(out.Hits, h) }
 	switch kind {
 	case WalkKindPredicate:
-		if p.where {
+		switch {
+		case p.where:
 			out.Predicate, out.Err = r.WalkWherePredicateAST(e)
-		} else {
+		case p.operand:
+			out.Predicate, out.Err = r.WalkOperandPredicateAST(e)
+		default:
 			out.Predicate, out.Err = r.WalkPredicateAST(e)
 		}
 	case WalkKindExpression:

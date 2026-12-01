@@ -118,6 +118,7 @@ go_test(
         "//internal/relational/conformance/yamsql",
         "//internal/relational/embedded",
         "//internal/relational/keyspace",
+        "//internal/relational/query/expr/exprshadow",
         "//internal/relational/relapi",
         "//pkg/relational/sqldriver",
         "//pkg/testcontainers/foundationdb",

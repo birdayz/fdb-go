@@ -44,6 +44,7 @@ go_test(
         "//internal/dstwire",
         "//internal/relational/conformance/factorycorpus",
         "//internal/relational/keyspace",
+        "//internal/relational/query/expr/exprshadow",
         "//internal/simfdb",
         "//pkg/recordlayer",
     ],

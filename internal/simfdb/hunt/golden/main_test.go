@@ -4,9 +4,21 @@ import (
 	"os"
 	"testing"
 
+	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/expr/exprshadow"
 )
 
-// TestMain links the expr differential harness: every expression the golden
-// corpus plans is walked by the AST walker too, and the two must agree.
-func TestMain(m *testing.M) { os.Exit(exprshadow.Run(m, "exprshadow_golden", 0)) }
+// goldenShadowLane is what the golden corpus must reach in the expr
+// differential harness: every expression it plans is walked by the AST walker
+// too, and the two must agree. The corpus is small and writes no macro, so it
+// is floored on the families it does carry, in the entry kinds it calls them.
+var goldenShadowLane = exprshadow.Lane{
+	Name: "exprshadow_golden", MinCalls: 400, FamilyHits: 1,
+	Families: map[expr.WalkKind][]string{
+		expr.WalkKindPredicate:  {"literal", "column", "logic", "comparison", "is-in-between-like", "aggregate", "exists-subquery"},
+		expr.WalkKindExpression: {"literal", "column", "paren", "arithmetic-bitwise", "cast", "exists-subquery"},
+		expr.WalkKindProjection: {"literal", "column", "paren", "arithmetic-bitwise", "cast", "exists-subquery"},
+	},
+}
+
+func TestMain(m *testing.M) { os.Exit(goldenShadowLane.Run(m.Run)) }

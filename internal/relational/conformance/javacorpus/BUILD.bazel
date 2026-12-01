@@ -102,6 +102,7 @@ go_test(
         "//internal/recordlayer/keystoretest",
         "//internal/relational/conformance/javayamsql",
         "//internal/relational/keyspace",
+        "//internal/relational/query/expr/exprshadow",
         "//internal/relational/relapi",
         "//internal/relational/resultset",
         "//internal/simfdb",

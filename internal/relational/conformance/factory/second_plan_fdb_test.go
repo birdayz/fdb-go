@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"fdb.dev/internal/relational/conformance/factory"
+	"fdb.dev/internal/relational/query/expr/exprshadow"
 	foundationdbtc "fdb.dev/pkg/testcontainers/foundationdb"
 
 	_ "fdb.dev/pkg/relational/sqldriver"
@@ -17,7 +18,12 @@ import (
 
 var clusterFilePath string
 
-func TestMain(m *testing.M) { os.Exit(runTests(m)) }
+func TestMain(m *testing.M) {
+	os.Exit(exprshadow.Lane{
+		Name: "exprshadow_factory", MinCalls: 20000,
+		Ran: func() bool { return clusterFilePath != "" },
+	}.Run(func() int { return runTests(m) }))
+}
 
 func runTests(m *testing.M) (code int) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)

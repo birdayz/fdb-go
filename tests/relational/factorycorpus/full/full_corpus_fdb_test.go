@@ -18,6 +18,7 @@ import (
 	"fdb.dev/internal/dst"
 	"fdb.dev/internal/dstwire"
 	"fdb.dev/internal/relational/conformance/factorycorpus"
+	"fdb.dev/internal/relational/query/expr/exprshadow"
 	"fdb.dev/internal/simfdb"
 	"fdb.dev/pkg/recordlayer"
 )
@@ -35,7 +36,9 @@ func TestMain(m *testing.M) {
 	env.Buggify = dst.DisabledBuggifier()
 	sim := simfdb.New(env)
 	simBackend = recordlayer.NewFDBDatabaseWithBackend(sim).SetEnv(dstwire.Env(env))
-	os.Exit(m.Run())
+	// The target is sharded (each shard its own process), so MinCalls is a
+	// per-shard floor: each shard walks about 210k calls.
+	os.Exit(exprshadow.Lane{Name: "exprshadow_factorycorpus_full", MinCalls: 150000}.Run(m.Run))
 }
 
 // The corpus runs as fullShards top-level tests, one per Bazel shard

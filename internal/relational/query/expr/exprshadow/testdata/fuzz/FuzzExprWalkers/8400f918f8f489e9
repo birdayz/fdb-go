@@ -1,0 +1,4 @@
+go test fuzz v1
+string("seleCt 00from A WHERE 00 LIKE '000'A00000000 A")
+uint16(75)
+uint32(308842)

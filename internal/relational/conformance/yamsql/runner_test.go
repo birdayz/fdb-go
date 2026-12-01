@@ -46,7 +46,10 @@ var unreachedFamilies = []exprshadow.FloorExemption{
 // TestMain links the expr differential harness: every expression the corpus
 // plans is walked by the AST walker too, and the two walkers must agree.
 func TestMain(m *testing.M) {
-	os.Exit(exprshadow.WrapExcept("exprshadow_yamsql", 1, unreachedFamilies, func() int { return runTests(m) }))
+	os.Exit(exprshadow.Lane{
+		Name: "exprshadow_yamsql", MinCalls: 10000, FamilyHits: 1, Exempt: unreachedFamilies,
+		Ran: func() bool { return clusterFilePath != "" },
+	}.Run(func() int { return runTests(m) }))
 }
 
 func runTests(m *testing.M) (code int) {

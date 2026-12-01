@@ -28,6 +28,7 @@ go_test(
     embed = [":golden"],
     deps = [
         "//internal/relational/keyspace",
+        "//internal/relational/query/expr",
         "//internal/relational/query/expr/exprshadow",
     ],
 )

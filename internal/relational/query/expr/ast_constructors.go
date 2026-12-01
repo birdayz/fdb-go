@@ -116,11 +116,20 @@ func (r *Resolver) walkArrayConstructorAST(ac *ast.ArrayConstructorExpr, mode wa
 		vt := v.Type()
 		if elemType == nil {
 			elemType = vt
-		} else if elemType = values.MaximumType(elemType, vt); elemType == nil {
-			return nil, api.NewErrorf(api.ErrCodeCannotConvertType,
-				"could not resolve a common element type for the array literal")
+		} else if next, err := foldElementType(elemType, vt); err != nil {
+			return nil, err
+		} else {
+			elemType = next
 		}
 		children = append(children, v)
+	}
+	// The untyped empty array `[]` has the type NONE, which has no nullable form.
+	// Java's injectPromotions takes child.getResultType().nullable() of every
+	// element, so an element of type NONE, alone (`[[]]`) or next to typed ones
+	// (`[[], [1]]`), fails Verify, and the VerifyException surfaces as
+	// INTERNAL_ERROR (XX000). It is that error here, not a panic of the promotion.
+	if err := refuseUntypedEmptyArrayElement(children); err != nil {
+		return nil, err
 	}
 	// injectPromotions, with nullability normalized away; an unresolved element
 	// type skips it.

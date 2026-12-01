@@ -21,6 +21,14 @@ func (r *Resolver) WalkPredicateAST(e ast.Expr) (predicates.QueryPredicate, erro
 	return r.walkPredicateAST(e)
 }
 
+// WalkOperandPredicateAST is WalkPredicate over an AST expression that is a
+// direct operand of NOT, AND, OR or XOR. The ANTLR walker knows that from the
+// parent of the context, and then flattens a one-field record in a bare atom
+// as the argument it is; an AST expression has no parent, so the caller says.
+func (r *Resolver) WalkOperandPredicateAST(e ast.Expr) (predicates.QueryPredicate, error) {
+	return r.walkPredicateOperandAST(e, true)
+}
+
 // WalkWherePredicateAST is WalkPredicate over the expression of a WHERE clause.
 // The ANTLR walker knows that position from the parent of the context; an AST
 // expression has no parent, so the caller says. A WHERE expression may not hold
