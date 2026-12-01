@@ -1879,6 +1879,16 @@ all here (no index on a CASE expression; see "GROUP BY over unordered input"), s
 row of `conformance/orderby_groupkey_text_java_probe_test.go` is 0AF00 in Java and the Go column is
 the pinned contract; only plain-column shapes compare rows.
 
+The same identity binds a SELECT item or a HAVING expression to a computed GROUP BY key, and
+decides whether two keys are duplicates (42702). Java does all three by value (`QueryVisitor.java:311`,
+`LogicalOperator.java:455`), so `'pq'` and `'PQ'` are two keys there too; Go compares the keys'
+source with `sameExprText`, which keeps a string literal's case
+(`tests/sql/agg/orderby_groupkey_literal_case_fdb_test.go`,
+`conformance/groupby_key_literal_case_java_probe_test.go`: duplicate 42702, item outside the grouping
+42803 and unknown column 42703 agree with live Java; a computed key that plans is 0AF00 there). Go's text
+identity also misses what a value comparison finds: a select item that spells the key through another
+qualifier, or contains the key inside a larger expression (`<key> + 10`), is 42803 in Go (TODO.md).
+
 ## Record-key continuation upgrade — Unreleased (post-v0.2.0)
 
 `ScanRecordKeys` now follows Java 4.14.2.0's physical-map → adjacent-dedup →

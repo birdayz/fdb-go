@@ -2402,15 +2402,28 @@ fast and full lanes plus Java/FDB acceptance pass. Then move to WS-F.
   computed group key, so the live probe pins Java's 0AF00 and Go's contract). Tests:
   `tests/sql/agg/orderby_groupkey_literal_case_fdb_test.go`,
   `conformance/orderby_groupkey_text_java_probe_test.go`.
-- [ ] **Medium:** two GROUP BY keys that differ only in the case of a string literal collapse to
+- [x] **Medium:** two GROUP BY keys that differ only in the case of a string literal collapse to
   one: `SELECT CASE WHEN s='pq' THEN 1 ELSE 0 END, CASE WHEN s='PQ' THEN 1 ELSE 0 END, COUNT(*) FROM
   t GROUP BY CASE WHEN s='pq' THEN 1 ELSE 0 END, CASE WHEN s='PQ' THEN 1 ELSE 0 END` over rows
   (1,'pq'), (2,'pq'), (3,'PQ'), (4,'xx') answers `[0 0 1] [0 0 1] [1 1 2]` (want `[0 0 1] [0 1 1] [1 0 2]`):
-  the second select item reads the first key's slot. Not the ORDER BY match; the case-folded
-  group-key and select-item identity sets (`groupBySet` / `groupByExprSet` in
-  `logical_pred_groupby.go:149-174`, the `EqualFold` key compares in
-  `logical_builder_aggregate.go:194-220`) are the places to compare. Add the case to
-  `tests/sql/agg/orderby_groupkey_literal_case_fdb_test.go` with the fix.
+  the second select item reads the first key's slot. Fixed: the select item to key binding
+  (`buildAggregateOutputSlots`: the expression arm, and the qualifier-stripped arm for a key that
+  starts with the source alias, `x.s = 'pq'`) and the duplicate-key fallback
+  (`groupKeysEquivalent`, which only chose 42702 over the key's own error) now use
+  `sameExprText`; `groupByExprSet` (`logical_pred_groupby.go`) uses `exprIdentityText` too, but no
+  query reaches it with a wrong answer (a redirected item carries its key's exact display), so it
+  is consistency only. HAVING already bound by value; the select-item slot was the wrong answer.
+  Each reachable site fails the tests alone when reverted. Java agrees (`DIVERGENCES.md`).
+  Tests: `tests/sql/agg/orderby_groupkey_literal_case_fdb_test.go`
+  (`TestFDB_GroupByKeysDistinguishLiteralCase`),
+  `conformance/groupby_key_literal_case_java_probe_test.go`.
+- [ ] **Medium (found by that probe, not literal-case):** a SELECT item that spells a computed
+  GROUP BY key through another qualifier, or contains it in a larger expression, is 42803:
+  `SELECT CASE WHEN s = 'pq' THEN 1 ELSE 0 END + 10, COUNT(*) FROM t GROUP BY CASE WHEN s = 'pq'
+  THEN 1 ELSE 0 END` and `SELECT CASE WHEN x.s = 'pq' … FROM t x GROUP BY CASE WHEN s = 'pq' …`.
+  Java pulls the item up by value (`QueryVisitor.java:311`), which replaces each matching
+  sub-value; it cannot plan a computed key here, so the live answer is 0AF00 and the target
+  behavior needs a plain-column or indexed shape to compare. Bind by resolved value, not text.
 - [ ] **Medium (from reading the code, not yet reproduced):** an ORDER BY expression is matched to
   a GROUP BY key by token text (`exprIdentityText`, `internal/relational/planner/logical_expr_identity.go`),
   so two unnamed `?` markers are one identity whatever is bound: `SELECT COUNT(*) FROM t GROUP BY

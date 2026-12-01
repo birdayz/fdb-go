@@ -22,6 +22,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"testing"
 
@@ -199,6 +200,259 @@ func TestFDB_OrderByGroupKeyDistinguishesLiteralCase(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := run(tc.q, tc.args...)
+			if err != nil {
+				var ae *api.Error
+				if errors.As(err, &ae) {
+					got = "ERR " + string(ae.Code)
+				} else {
+					got = "ERR " + err.Error()
+				}
+			}
+			if got != tc.want {
+				t.Errorf("%s\n  query: %s\n  got:  %s\n  want: %s\n  %s", tc.name, tc.q, got, tc.want, tc.why)
+			}
+		})
+	}
+}
+
+// Two GROUP BY keys that differ only in the case of a string literal are two
+// keys: `CASE WHEN s = 'pq' …` and `CASE WHEN s = 'PQ' …` are different
+// expressions, so each select item reads its own key's slot. The group-key and
+// select-item bindings used to compare the keys' source text case-folded, so the
+// second select item read the first key's slot and answered [0 0 1] [0 0 1]
+// [1 1 2] for the rows below. Java binds a select item to a key, and rejects a
+// duplicate key, by structural value equality, which compares constants exactly.
+func TestFDB_GroupByKeysDistinguishLiteralCase(t *testing.T) {
+	if testkit.ClusterFile() == "" {
+		t.Skip("FDB not available (no Docker)")
+	}
+	t.Parallel()
+	ctx := context.Background()
+	setup := testkit.OpenDB(t, "/FRL/testdb_gb_key_literal")
+	testkit.MustExecCtx(t, setup, ctx, "CREATE DATABASE /FRL/testdb_gb_key_literal")
+	testkit.MustExecCtx(t, setup, ctx, "CREATE SCHEMA TEMPLATE gb_key_literal "+
+		`CREATE TABLE t (id BIGINT, s STRING, PRIMARY KEY (id))`)
+	testkit.MustExecCtx(t, setup, ctx, "CREATE SCHEMA /FRL/testdb_gb_key_literal/s WITH TEMPLATE gb_key_literal")
+	db, err := sql.Open("fdbsql",
+		fmt.Sprintf("fdbsql:///FRL/TESTDB_GB_KEY_LITERAL?cluster_file=%s&schema=S", testkit.ClusterFile()))
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+	testkit.MustExecCtx(t, db, ctx, "INSERT INTO t VALUES (1, 'pq'), (2, 'pq'), (3, 'PQ'), (4, 'xx')")
+
+	// rows are sorted, so the check does not depend on the group order.
+	run := func(q string) (string, error) {
+		rows, err := db.QueryContext(ctx, q)
+		if err != nil {
+			return "", err
+		}
+		defer rows.Close()
+		cols, err := rows.Columns()
+		if err != nil {
+			return "", err
+		}
+		var out []string
+		for rows.Next() {
+			cells := make([]any, len(cols))
+			ptrs := make([]any, len(cols))
+			for i := range cells {
+				ptrs[i] = &cells[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				return "", err
+			}
+			parts := make([]string, len(cells))
+			for i, c := range cells {
+				parts[i] = fmt.Sprintf("%v", c)
+			}
+			out = append(out, "["+strings.Join(parts, " ")+"]")
+		}
+		sort.Strings(out)
+		return strings.Join(out, " "), rows.Err()
+	}
+
+	const (
+		lower = "CASE WHEN s = 'pq' THEN 1 ELSE 0 END"
+		upper = "CASE WHEN s = 'PQ' THEN 1 ELSE 0 END"
+		// the same two expressions, spelled with other keyword, identifier and
+		// whitespace case
+		lowerSpelled = "case  when S='pq' then 1 else 0 end"
+		upperSpelled = "Case When S = 'PQ' Then 1 Else 0 End"
+	)
+	for _, tc := range []struct {
+		name string
+		q    string
+		want string // rows, or "ERR <sqlstate>"
+		why  string
+	}{
+		{
+			name: "both_keys_selected",
+			q:    "SELECT " + lower + ", " + upper + ", COUNT(*) FROM t GROUP BY " + lower + ", " + upper,
+			want: "[0 0 1] [0 1 1] [1 0 2]",
+			why:  "answered [0 0 1] [0 0 1] [1 1 2]: the second item read the first key's slot",
+		},
+		{
+			name: "both_keys_selected_reversed",
+			q:    "SELECT " + upper + ", " + lower + ", COUNT(*) FROM t GROUP BY " + lower + ", " + upper,
+			want: "[0 0 1] [0 1 2] [1 0 1]",
+			why:  "select order is not group order: each item finds its own key",
+		},
+		{
+			name: "both_keys_selected_group_reversed",
+			q:    "SELECT " + lower + ", " + upper + ", COUNT(*) FROM t GROUP BY " + upper + ", " + lower,
+			want: "[0 0 1] [0 1 1] [1 0 2]",
+			why:  "group order is not select order",
+		},
+		{
+			name: "second_key_only",
+			q:    "SELECT " + upper + ", COUNT(*) FROM t GROUP BY " + lower + ", " + upper,
+			want: "[0 1] [0 2] [1 1]",
+			why:  "the 'PQ' item reads the 'PQ' key's slot, not the 'pq' key's",
+		},
+		{
+			name: "second_key_only_alias",
+			q:    "SELECT " + upper + " AS u, COUNT(*) FROM t GROUP BY " + lower + ", " + upper,
+			want: "[0 1] [0 2] [1 1]",
+			why:  "an aliased select item binds by expression too",
+		},
+		{
+			name: "both_keys_spelled_differently",
+			q: "SELECT " + lowerSpelled + ", " + upperSpelled + ", COUNT(*) FROM t GROUP BY " +
+				lower + ", " + upper,
+			want: "[0 0 1] [0 1 1] [1 0 2]",
+			why:  "control: keyword, identifier and whitespace case is not part of the expression",
+		},
+		{
+			name: "keys_spelled_differently",
+			q: "SELECT " + lower + ", " + upper + ", COUNT(*) FROM t GROUP BY " +
+				lowerSpelled + ", " + upperSpelled,
+			want: "[0 0 1] [0 1 1] [1 0 2]",
+			why:  "control: the same, with the spelling on the GROUP BY side",
+		},
+		{
+			name: "having_on_lower_key",
+			q: "SELECT " + lower + ", " + upper + ", COUNT(*) FROM t GROUP BY " + lower + ", " + upper +
+				" HAVING " + lower + " = 1",
+			want: "[1 0 2]",
+			why:  "HAVING reads the 'pq' key",
+		},
+		{
+			name: "having_on_upper_key",
+			q: "SELECT " + lower + ", " + upper + ", COUNT(*) FROM t GROUP BY " + lower + ", " + upper +
+				" HAVING " + upper + " = 1",
+			want: "[0 1 1]",
+			why:  "HAVING reads the 'PQ' key, not the 'pq' one",
+		},
+		{
+			name: "having_on_upper_key_not_selected",
+			q:    "SELECT COUNT(*) FROM t GROUP BY " + lower + ", " + upper + " HAVING " + upper + " = 1",
+			want: "[1]",
+			why:  "a key read only by HAVING",
+		},
+		{
+			name: "having_on_upper_key_spelled_differently",
+			q: "SELECT " + upper + ", COUNT(*) FROM t GROUP BY " + lower + ", " + upper +
+				" HAVING " + upperSpelled + " = 1",
+			want: "[1 1]",
+			why:  "control: HAVING matches a key whatever its keyword case",
+		},
+		{
+			name: "having_unrelated_literal_case",
+			q: "SELECT " + lower + ", COUNT(*) FROM t GROUP BY " + lower +
+				" HAVING " + upper + " = 1",
+			want: "ERR 42803",
+			why:  "'PQ' is not a grouping expression when only the 'pq' key groups",
+		},
+		{
+			name: "select_item_not_a_key",
+			q:    "SELECT " + upper + ", COUNT(*) FROM t GROUP BY " + lower,
+			want: "ERR 42803",
+			why:  "the 'PQ' item is covered by no grouping expression",
+		},
+		{
+			name: "select_item_not_a_key_reversed",
+			q:    "SELECT " + lower + ", COUNT(*) FROM t GROUP BY " + upper,
+			want: "ERR 42803",
+			why:  "the fold is symmetric",
+		},
+		{
+			name: "select_item_not_a_key_beside_a_key",
+			q:    "SELECT " + lower + ", " + upper + ", COUNT(*) FROM t GROUP BY " + lower,
+			want: "ERR 42803",
+			why:  "one covered item must not cover its literal-case twin",
+		},
+		{
+			name: "select_item_under_column_key",
+			q:    "SELECT " + upper + ", COUNT(*) FROM t GROUP BY s",
+			want: "[0 1] [0 2] [1 1]",
+			why:  "a function of the group key s is covered",
+		},
+		{
+			name: "alias_prefixed_keys",
+			q:    "SELECT x.s = 'pq', x.s = 'PQ', COUNT(*) FROM t x GROUP BY x.s = 'pq', x.s = 'PQ'",
+			want: "[false false 1] [false true 1] [true false 2]",
+			why:  "an expression key starting with the source alias is stripped, then still differs by literal",
+		},
+		{
+			name: "unresolvable_alias_prefixed_keys",
+			q:    "SELECT COUNT(*) FROM t x GROUP BY x.nope = 'pq', x.nope = 'PQ'",
+			want: "ERR 42703",
+			why:  "the keys fail on their own unknown column, not as duplicates of one another",
+		},
+		{
+			name: "group_by_aliases",
+			q:    "SELECT a, b, COUNT(*) FROM t GROUP BY " + lower + " AS a, " + upper + " AS b",
+			want: "[0 0 1] [0 1 1] [1 0 2]",
+			why:  "a GROUP BY alias names its own key",
+		},
+		{
+			name: "group_by_positions",
+			q:    "SELECT " + lower + ", " + upper + ", COUNT(*) FROM t GROUP BY 1, 2",
+			want: "[0 0 1] [0 1 1] [1 0 2]",
+			why:  "a position names the key of its own select item",
+		},
+		{
+			name: "qualified_keys",
+			q: "SELECT CASE WHEN x.s = 'pq' THEN 1 ELSE 0 END, CASE WHEN x.s = 'PQ' THEN 1 ELSE 0 END, COUNT(*) " +
+				"FROM t x GROUP BY CASE WHEN x.s = 'pq' THEN 1 ELSE 0 END, CASE WHEN x.s = 'PQ' THEN 1 ELSE 0 END",
+			want: "[0 0 1] [0 1 1] [1 0 2]",
+			why:  "the qualifier is stripped from both sides, then the keys still differ",
+		},
+		{
+			name: "derived_table",
+			q: "SELECT a, b, c FROM (SELECT " + lower + " AS a, " + upper + " AS b, COUNT(*) AS c FROM t GROUP BY " +
+				lower + ", " + upper + ") d",
+			want: "[0 0 1] [0 1 1] [1 0 2]",
+			why:  "the same select under a derived table",
+		},
+		{
+			name: "duplicate_key_same_literal",
+			q:    "SELECT COUNT(*) FROM t GROUP BY " + lower + ", " + lower,
+			want: "ERR 42702",
+			why:  "control: a repeated expression is a duplicate key",
+		},
+		{
+			name: "duplicate_key_other_spelling",
+			q:    "SELECT COUNT(*) FROM t GROUP BY " + lower + ", " + lowerSpelled,
+			want: "ERR 42702",
+			why:  "control: keyword and whitespace case do not make a key different",
+		},
+		{
+			name: "no_duplicate_key_literal_case",
+			q:    "SELECT COUNT(*) FROM t GROUP BY " + lower + ", " + upper,
+			want: "[1] [1] [2]",
+			why:  "two keys that differ in a literal's case are not duplicates",
+		},
+		{
+			name: "no_duplicate_key_literal_case_not_adjacent",
+			q:    "SELECT COUNT(*) FROM t GROUP BY " + lower + ", s, " + upper,
+			want: "[1] [1] [2]",
+			why:  "the same, with a key between them",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := run(tc.q)
 			if err != nil {
 				var ae *api.Error
 				if errors.As(err, &ae) {

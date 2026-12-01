@@ -190,7 +190,7 @@ func groupKeysEquivalent(a, b logical.GroupKey) bool {
 	}
 	if a.Bare != "" && b.Bare != "" {
 		return a.Qualified == b.Qualified &&
-			unicode15.EqualFold(a.Bare, b.Bare) &&
+			sameExprText(a.Bare, b.Bare) &&
 			(!a.Qualified || unicode15.EqualFold(a.Qualifier, b.Qualifier))
 	}
 	return false

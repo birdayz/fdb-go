@@ -208,7 +208,7 @@ func buildAggregateOutputSlots(keys []logical.GroupKey, aggCols []aggSelectCol, 
 					// the projection failed its native-ordinal contract. For a
 					// flat stripped key Display and Bare are the same string,
 					// so this is the previous rule at that shape.
-					same = unicode15.EqualFold(groupName, key.Display)
+					same = sameExprText(groupName, key.Display)
 				case ac.groupColBare != "" && key.Bare != "":
 					same = ac.groupColQualified == key.Qualified &&
 						unicode15.EqualFold(ac.groupColBare, key.Bare) &&
@@ -217,7 +217,7 @@ func buildAggregateOutputSlots(keys []logical.GroupKey, aggCols []aggSelectCol, 
 					// Expression-redirected GROUP BY items have no column
 					// segments. Their parse-derived canonical rendering is
 					// the remaining identity channel.
-					same = unicode15.EqualFold(strings.TrimSpace(strip(ac.groupCol)), strings.TrimSpace(key.Display))
+					same = sameExprText(strings.TrimSpace(strip(ac.groupCol)), strings.TrimSpace(key.Display))
 				}
 				if same {
 					// FIRST-MATCH, AND THE REASON IT IS SAFE IS NOT THE ONE THAT
