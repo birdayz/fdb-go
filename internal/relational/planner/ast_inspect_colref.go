@@ -62,27 +62,6 @@ func astShapeOf(e ast.Expr) astShape {
 	return shapeAtom
 }
 
-// astAtomOf is the expressionAtom of a predicated expression: e itself for an
-// atom, the tested operand for a predicate, and nil for an expression that has
-// no atom. It is the read walkScalarSubqueries makes of a PredicatedExpression
-// without looking at its predicate.
-func astAtomOf(e ast.Expr) ast.Expr {
-	switch x := e.(type) {
-	case *ast.BetweenExpr:
-		return x.Expr()
-	case *ast.InExpr:
-		return x.Expr()
-	case *ast.LikeExpr:
-		return x.Expr()
-	case *ast.IsExpr:
-		return x.Expr()
-	}
-	if astShapeOf(e) == shapeExpression {
-		return nil
-	}
-	return e
-}
-
 // astUnpredicatedAtom is unpredicatedAtom: e when it is an expression atom
 // alone, and nil for a predicate (IS, IN, BETWEEN, LIKE) or an expression with
 // no atom. A predicate changes the value of the operand it tests.

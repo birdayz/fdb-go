@@ -36,85 +36,28 @@ func containsTableRef(tree antlr.Tree, upperName string) bool {
 	return false
 }
 
-// walkScalarSubqueries recurses through an expression AST, invoking
-// callback for every SubqueryExpressionAtomContext. Mirrors the atom
-// shapes understood by the expression evaluators so a subquery nested
-// inside arithmetic, comparison, function args, or parenthesis groups
-// is not missed. Used by the Cascades planner to reject scalar
-// subqueries in ORDER BY keys.
-func walkScalarSubqueries(expr antlrgen.IExpressionContext, cb func(antlrgen.IQueryContext)) {
-	if expr == nil {
+// walkScalarSubqueries calls cb for every scalar subquery atom of the parse
+// tree, wherever it sits: inside any operator, predicate, function, CASE, CAST,
+// subscript or constructor, in source order. A scalar subquery, an EXISTS and an
+// IN subquery each open their own query scope, so the walk does not look inside
+// them; the subquery's own clauses are that query's concern. Used by the
+// Cascades planner to reject scalar subqueries in ORDER BY keys, whose sort-key
+// resolver carries no subquery planner.
+func walkScalarSubqueries(tree antlr.Tree, cb func(antlrgen.IQueryContext)) {
+	switch t := tree.(type) {
+	case nil:
 		return
-	}
-	switch e := expr.(type) {
-	case *antlrgen.PredicatedExpressionContext:
-		walkScalarSubqueriesAtom(e.ExpressionAtom(), cb)
-	case *antlrgen.LogicalExpressionContext:
-		for i := 0; ; i++ {
-			sub := e.Expression(i)
-			if sub == nil {
-				break
-			}
-			walkScalarSubqueries(sub, cb)
-		}
-	case *antlrgen.NotExpressionContext:
-		walkScalarSubqueries(e.Expression(), cb)
-	}
-}
-
-func walkScalarSubqueriesAtom(atom antlrgen.IExpressionAtomContext, cb func(antlrgen.IQueryContext)) {
-	if atom == nil {
-		return
-	}
-	switch a := atom.(type) {
 	case *antlrgen.SubqueryExpressionAtomContext:
-		cb(a.Query())
-	case *antlrgen.MathExpressionAtomContext:
-		walkScalarSubqueriesAtom(a.GetLeft(), cb)
-		walkScalarSubqueriesAtom(a.GetRight(), cb)
-	case *antlrgen.BitExpressionAtomContext:
-		walkScalarSubqueriesAtom(a.GetLeft(), cb)
-		walkScalarSubqueriesAtom(a.GetRight(), cb)
-	case *antlrgen.BinaryComparisonPredicateContext:
-		walkScalarSubqueriesAtom(a.GetLeft(), cb)
-		walkScalarSubqueriesAtom(a.GetRight(), cb)
-	case *antlrgen.RecordConstructorExpressionAtomContext:
-		if rc := a.RecordConstructor(); rc != nil {
-			for _, f := range rc.AllExpressionWithOptionalName() {
-				walkScalarSubqueries(f.Expression(), cb)
-			}
-		}
-	case *antlrgen.ArrayConstructorExpressionAtomContext:
-		if ac := a.ArrayConstructor(); ac != nil {
-			if exprs := ac.Expressions(); exprs != nil {
-				for _, e := range exprs.AllExpression() {
-					walkScalarSubqueries(e, cb)
-				}
-			}
-		}
-	case *antlrgen.FunctionCallExpressionAtomContext:
-		// Function arguments may contain scalar subqueries (e.g.
-		// UPPER((SELECT name FROM t WHERE id = 1))). Recurse into each.
-		fc := a.FunctionCall()
-		if fc == nil {
+		cb(t.Query())
+		return
+	case *antlrgen.ExistsExpressionAtomContext:
+		return
+	case *antlrgen.InListContext:
+		if t.QueryExpressionBody() != nil {
 			return
 		}
-		switch f := fc.(type) {
-		case *antlrgen.ScalarFunctionCallContext:
-			if args := f.FunctionArgs(); args != nil {
-				for _, fa := range args.AllFunctionArg() {
-					walkScalarSubqueries(fa.Expression(), cb)
-				}
-			}
-		case *antlrgen.UserDefinedScalarFunctionCallContext:
-			if args := f.NamedOrUnnamedFunctionArgs(); args != nil {
-				for _, fa := range args.AllFunctionArg() {
-					walkScalarSubqueries(fa.Expression(), cb)
-				}
-				for _, na := range args.AllNamedFunctionArg() {
-					walkScalarSubqueries(na.GetValue(), cb)
-				}
-			}
-		}
+	}
+	for i := 0; i < tree.GetChildCount(); i++ {
+		walkScalarSubqueries(tree.GetChild(i), cb)
 	}
 }

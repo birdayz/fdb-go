@@ -85,6 +85,7 @@ go_test(
         "null_supplied_exists_outer_fdb_test.go",
         "nway_comma_join_projected_exists_fdb_test.go",
         "nway_join_correlated_exists_fdb_test.go",
+        "orderby_nested_scalar_subquery_fdb_test.go",
         "orderby_subquery_probe_test.go",
         "ordered_grouped_scalar_subquery_fdb_test.go",
         "projected_exists_enclosure_lift_fdb_test.go",
