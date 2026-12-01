@@ -10,11 +10,12 @@ import (
 // MacroShapeFamily is the family the hits of the macro body walk's own shapes
 // are tallied under; the position of such a hit is the shape (the MacroShape
 // constants). A body that is no macro shape is the ordinary projection walk and
-// is tallied as MacroShapePlain.
+// is tallied as MacroShapePlain. Test and harness API: exprshadow floors the
+// shapes a lane's macros reach.
 const MacroShapeFamily = "macro-shape"
 
-// The shapes of a macro body WalkMacroBodyAST builds itself, which the
-// differential harness tallies and its floors require.
+// The shapes of a macro body WalkMacroBodyAST builds itself, which the test
+// harness tallies and its floors require.
 const (
 	MacroShapePlain    = "plain"
 	MacroShapeAnd      = "and"
@@ -36,6 +37,7 @@ const (
 )
 
 // MacroShapes are the shapes a macro body can take, in the order of the walk.
+// Test and harness API, with MacroShapeFamily.
 func MacroShapes() []string {
 	return []string{
 		MacroShapePlain, MacroShapeAnd, MacroShapeOr, MacroShapeXor, MacroShapeNot, MacroShapeExists, MacroShapeCompare,
@@ -44,14 +46,15 @@ func MacroShapes() []string {
 	}
 }
 
-// macroHit reports a shape of the macro body walk to the replay that traces it.
+// macroHit reports a shape of the macro body walk to the observed walk that
+// traces it.
 func (r *Resolver) macroHit(shape string) {
 	if r.trace != nil {
 		r.trace(Hit{Family: MacroShapeFamily, Pos: shape})
 	}
 }
 
-// WalkMacroBodyAST is WalkMacroBody over an AST expression: a body that is a
+// WalkMacroBodyAST walks a macro body: a body that is a
 // boolean shape is built as the Value tree Java's ExpressionVisitor builds (a
 // RelOpValue over its operands as written, AndOrValue, NotValue, InOpValue,
 // LikeOperatorValue, a PickValue over a ConditionSelectorValue), and any other
@@ -64,9 +67,9 @@ func (r *Resolver) WalkMacroBodyAST(e ast.Expr) (values.Value, error) {
 	return r.walkExpressionInnerAST(e, posProjection)
 }
 
-// isMacroBooleanShapeAST is isMacroBooleanShape: an expression WalkMacroBody
+// isMacroBooleanShapeAST: an expression WalkMacroBody
 // builds itself. A comparison, a searched CASE and a parenthesised boolean
-// shape are the atoms the ANTLR walker lists.
+// shape are among them.
 func isMacroBooleanShapeAST(e ast.Expr) bool {
 	switch c := e.(type) {
 	case *ast.UnaryExpr, *ast.ExistsExpr, *ast.IsExpr, *ast.InExpr, *ast.LikeExpr, *ast.BetweenExpr:
@@ -81,7 +84,7 @@ func isMacroBooleanShapeAST(e ast.Expr) bool {
 	return false
 }
 
-// macroValueAST is macroValue.
+// macroValueAST walks an expression of a macro body to the Value tree Java persists for it.
 func (r *Resolver) macroValueAST(e ast.Expr) (values.Value, error) {
 	switch c := e.(type) {
 	case *ast.BinaryExpr:
@@ -129,7 +132,7 @@ func macroPredicateSubject(p ast.Expr) ast.Expr {
 	return nil
 }
 
-// macroLogicalAST is the LogicalExpression arm of macroValue: both operands are
+// macroLogicalAST walks AND, OR and XOR of a macro body: both operands are
 // built before the operator is looked at, so XOR is refused after them.
 func (r *Resolver) macroLogicalAST(b *ast.BinaryExpr) (values.Value, error) {
 	left, err := r.macroOperandAST(b.Left())
@@ -152,7 +155,7 @@ func (r *Resolver) macroLogicalAST(b *ast.BinaryExpr) (values.Value, error) {
 	return nil, macroUnsupported("XOR")
 }
 
-// macroOperandAST is macroOperand: an argument of a built-in, which
+// macroOperandAST: an argument of a built-in, which
 // resolveFunction flattens when it is a single-item record
 // (BaseVisitor.java:253-261).
 func (r *Resolver) macroOperandAST(e ast.Expr) (values.Value, error) {
@@ -177,7 +180,7 @@ func (r *Resolver) macroAtomOperandAST(a ast.Expr) (values.Value, error) {
 	return functions.FlattenRecordWithOneField(v)
 }
 
-// macroAtomAST is macroAtom.
+// macroAtomAST walks an atom of a macro body.
 func (r *Resolver) macroAtomAST(a ast.Expr) (values.Value, error) {
 	switch c := a.(type) {
 	case *ast.BinaryExpr:
@@ -207,7 +210,7 @@ func (r *Resolver) macroAtomAST(a ast.Expr) (values.Value, error) {
 	return r.walkAtomInnerAST(a, walkMode{pos: posOperand})
 }
 
-// macroCaseAST is macroCase.
+// macroCaseAST walks a searched CASE of a macro body to a PickValue over a ConditionSelectorValue.
 func (r *Resolver) macroCaseAST(c *ast.CaseExpr) (values.Value, error) {
 	r.macroHit(MacroShapeCase)
 	var implications, alternatives []values.Value

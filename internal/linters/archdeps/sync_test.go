@@ -95,7 +95,7 @@ func TestAllowlistsInSyncWithRepo(t *testing.T) {
 	}
 
 	if len(r12Allow) != 0 {
-		t.Errorf("r12Allow has %d entries; the AST walker must not import the generated parser or ANTLR", len(r12Allow))
+		t.Errorf("r12Allow has %d entries; the expression walker must not import the generated parser or ANTLR", len(r12Allow))
 	}
 
 	if len(r9Allow) != 0 {
@@ -179,7 +179,7 @@ func TestAllowlistsInSyncWithRepo(t *testing.T) {
 			name:  "r12Allow",
 			allow: r12Allow,
 			appliesFn: func(pkgPath, relPath, imp string) bool {
-				return isExprASTWalkerFile(pkgPath, relPath, strings.HasSuffix(relPath, "_test.go")) && withinAny(imp, r12ForbiddenRoots)
+				return isExprWalkerFile(pkgPath, strings.HasSuffix(relPath, "_test.go")) && withinAny(imp, r12ForbiddenRoots)
 			},
 		},
 		{
@@ -284,38 +284,49 @@ func TestAllowlistsInSyncWithRepo(t *testing.T) {
 	}
 }
 
-// R12 is by file name, so it is vacuous unless the repository has AST walker
-// files and ANTLR walker files beside them that it must not touch.
-func TestExprASTWalkerRuleSeesItsFiles(t *testing.T) {
+// R12 covers the production files of the expr package, so it is vacuous unless
+// the package has any: it checks the rule sees them, and that none imports what
+// it forbids.
+func TestExprWalkerRuleSeesItsFiles(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(repoRoot(t), filepath.FromSlash(strings.TrimPrefix(exprWalkerPackage, "fdb.dev/")))
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	astFiles, antlrFiles := 0, 0
+	// The package path the rule is asked about comes from where the files were
+	// found, not from the constant the rule compares with.
+	rel, err := filepath.Rel(repoRoot(t), dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkgPath := "fdb.dev/" + filepath.ToSlash(rel)
+	if isExprWalkerFile(pkgPath+"/exprshadow", false) {
+		t.Fatalf("a subpackage of the expression walker is seen as a file of it")
+	}
+	files := 0
 	for _, e := range entries {
 		name := e.Name()
-		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+		if e.IsDir() || !strings.HasSuffix(name, ".go") {
+			continue
+		}
+		isTest := strings.HasSuffix(name, "_test.go")
+		if got := isExprWalkerFile(pkgPath, isTest); got == isTest {
+			t.Fatalf("%s: seen as a production file of the expression walker = %v, want %v", name, got, !isTest)
+		}
+		if isTest {
 			continue
 		}
 		_, imps := parseFileImports(t, filepath.Join(dir, name))
-		isAST := isExprASTWalkerFile(exprWalkerPackage, name, false)
-		forbidden := false
 		for imp := range imps {
-			forbidden = forbidden || withinAny(imp, r12ForbiddenRoots)
+			if withinAny(imp, r12ForbiddenRoots) {
+				t.Errorf("%s imports the generated parser or ANTLR: %s", name, imp)
+			}
 		}
-		switch {
-		case isAST && forbidden:
-			t.Errorf("%s imports the generated parser or ANTLR", name)
-		case isAST:
-			astFiles++
-		case forbidden:
-			antlrFiles++
-		}
+		files++
 	}
-	if astFiles < 3 || antlrFiles < 3 {
-		t.Errorf("found %d ast_ files and %d ANTLR walker files in %s, want at least 3 of each", astFiles, antlrFiles, dir)
+	if files < 20 {
+		t.Errorf("found %d production files in %s, want at least 20", files, dir)
 	}
 }
 

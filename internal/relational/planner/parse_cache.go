@@ -18,8 +18,9 @@ const (
 // ParseCache keeps a connection's recent parse trees by exact SQL text, so a
 // repeated statement skips the ANTLR parse that precedes the plan cache. A
 // tree is a pure function of its text and is only read after parsing. It is reused by one connection only,
-// one statement at a time: parameter values are bound to its tokens for the
-// statement (bindStatementParameters) and released at the statement's end,
+// one statement at a time: parameter values are bound for the statement
+// (bindStatementParameters), in a table keyed by byte offset that is in force for
+// the tree until the statement's end,
 // so two statements must not hold one tree at once. Nothing mutates a tree
 // after parsing. A failed parse is not kept. The cache outlives ResetSession,
 // which changes nothing a parse reads.

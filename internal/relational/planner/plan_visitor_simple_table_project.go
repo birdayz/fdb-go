@@ -79,6 +79,9 @@ func bindProjectionExpression(resolver *expr.Resolver, sq *selectQuery, proj *lo
 	if proj != nil {
 		wv, walkErr := walkExpression(resolver, sq.projItems[i].expr)
 		if walkErr != nil {
+			if ie := internalWalkError(walkErr); ie != nil {
+				return ie
+			}
 			var corrErr *CorrelatedExistsError
 			if errors.As(walkErr, &corrErr) {
 				return corrErr

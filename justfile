@@ -601,7 +601,7 @@ verify:
     "$FUZZRUN" -label FuzzRYWCache -- bazelisk run //internal/fdbgo/client:client_test -- \
         -test.run='^$' -test.fuzz='^FuzzRYWCache$' \
         -test.fuzzcachedir=/tmp/fuzz_verify -test.fuzztime=10s
-    # The ANTLR/AST expression walker differential: no FDB, seeded by the yamsql corpus.
+    # The expression walker fuzz (locator against pairing, AST walker): no FDB, seeded by the yamsql corpus.
     "$FUZZRUN" -label FuzzExprWalkers -- bazelisk run //internal/relational/query/expr/exprshadow:exprshadow_test -- \
         -test.run='^$' -test.fuzz='^FuzzExprWalkers$' \
         -test.fuzzcachedir=/tmp/fuzz_verify -test.fuzztime=10s

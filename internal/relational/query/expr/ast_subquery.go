@@ -6,21 +6,30 @@ import (
 	"fdb.dev/internal/relational/ast"
 )
 
-// ASTSubqueryPlanner is SubqueryPlanner for the AST walker: the callback that
-// plans the query of an EXISTS or of a scalar subquery and returns what the
-// ANTLR walker's planner returns for it.
+// ASTSubqueryPlanner is the callback that plans the query of an EXISTS or of a
+// scalar subquery.
+//
+// BuildExists returns a unique CorrelationIdentifier for the existential
+// quantifier and the inner plan's exact whole-row type; BuildScalar returns one
+// for the scalar subquery and the inner plan's single output column type
+// (UnknownType when the shape is underivable). The planner keeps the (alias,
+// plan) mapping; the walker only references the alias.
 type ASTSubqueryPlanner interface {
 	BuildExists(query ast.QueryExpr) (alias values.CorrelationIdentifier, flowed values.Type, err error)
 	BuildScalar(query ast.QueryExpr) (alias values.CorrelationIdentifier, typ values.Type, err error)
 }
 
-// SetASTSubqueryPlanner installs the callback the AST walker plans subqueries
+// SetASTSubqueryPlanner installs the callback the walker plans subqueries
 // with. With none, a subquery declines with an UnsupportedExpressionShapeError.
 func (r *Resolver) SetASTSubqueryPlanner(p ASTSubqueryPlanner) {
 	r.astSubqueryPlanner = p
 }
 
-// walkScalarSubqueryAST is walkScalarSubquery.
+// ASTSubqueryPlanner returns the callback that plans subqueries, nil when there
+// is none.
+func (r *Resolver) ASTSubqueryPlanner() ASTSubqueryPlanner { return r.astSubqueryPlanner }
+
+// walkScalarSubqueryAST walks a scalar subquery: the planner plans its query.
 func (r *Resolver) walkScalarSubqueryAST(s *ast.SubqueryExpr, pos walkPos) (values.Value, error) {
 	r.hit(famSubquery, pos)
 	if r.astSubqueryPlanner == nil {
@@ -46,7 +55,7 @@ func (r *Resolver) buildExistsAST(e *ast.ExistsExpr, pos walkPos) (*values.Exist
 	return values.NewExistsValue(alias, flowed)
 }
 
-// walkExistsPredicateAST is walkExistsPredicate.
+// walkExistsPredicateAST walks EXISTS to a predicate over the planner's existential alias.
 func (r *Resolver) walkExistsPredicateAST(e *ast.ExistsExpr, pos walkPos) (predicates.QueryPredicate, error) {
 	exists, err := r.buildExistsAST(e, pos)
 	if err != nil {
@@ -55,7 +64,7 @@ func (r *Resolver) walkExistsPredicateAST(e *ast.ExistsExpr, pos walkPos) (predi
 	return predicates.ExistsValueToQueryPredicate(exists), nil
 }
 
-// walkExistsValueAST is walkExistsValue: the EXISTS of a SELECT item, a column
+// walkExistsValueAST: the EXISTS of a SELECT item, a column
 // value that reads the existential binding.
 func (r *Resolver) walkExistsValueAST(e *ast.ExistsExpr, pos walkPos) (values.Value, error) {
 	exists, err := r.buildExistsAST(e, pos)

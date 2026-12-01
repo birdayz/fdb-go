@@ -122,6 +122,9 @@ func resolveProjectionColumns(resolver *expr.Resolver, op logical.LogicalOperato
 func bindProjectionExprValue(resolver *expr.Resolver, proj *logical.LogicalProject, sq *selectQuery, i int) error {
 	v, walkErr := walkExpression(resolver, sq.projItems[i].expr)
 	if walkErr != nil {
+		if ie := internalWalkError(walkErr); ie != nil {
+			return ie
+		}
 		var corrErr *CorrelatedExistsError
 		if errors.As(walkErr, &corrErr) {
 			return walkErr
@@ -261,7 +264,11 @@ func rejectUnsupportedOrderByKeys(sq *selectQuery) error {
 			// evaluated → a silent WRONG ORDERING (all rows tie on a constant).
 			// Reject cleanly rather than mis-order (mirrors the scalar-subquery
 			// rejection above).
-			if containsExistsAtom(ob.rawExpr) {
+			hasExists, guardErr := containsExistsAtom(ob.rawExpr)
+			if guardErr != nil {
+				return guardErr
+			}
+			if hasExists {
 				return api.NewError(api.ErrCodeUnsupportedQuery,
 					"EXISTS in an ORDER BY clause is not yet supported")
 			}
@@ -301,6 +308,9 @@ func validateOrderByReferences(resolver *expr.Resolver, sq *selectQuery, md *rec
 			}
 			if ob.rawExpr != nil {
 				if _, walkErr := walkExpression(resolver, ob.rawExpr); walkErr != nil {
+					if ie := internalWalkError(walkErr); ie != nil {
+						return ie
+					}
 					var ambigErr *semantic.AmbiguousColumnError
 					if errors.As(walkErr, &ambigErr) {
 						// Java's exact text, from the reference as written (M5).
@@ -404,6 +414,9 @@ func validateProjectionExprWalks(resolver *expr.Resolver, sq *selectQuery, md *r
 				continue
 			}
 			if _, walkErr := walkProjection(resolver, e); walkErr != nil {
+				if ie := internalWalkError(walkErr); ie != nil {
+					return ie
+				}
 				var nfe *recordlayer.NumberFormatError
 				if errors.As(walkErr, &nfe) {
 					return walkErr
@@ -504,7 +517,11 @@ func attachPostBuildWherePredicate(op logical.LogicalOperator, sq *selectQuery, 
 	// behaves identically whether it runs standalone or embedded in an outer query
 	// (the boundary stop makes the OUTER detector NOT pre-empt this — the
 	// subquery owns its own clause; this guard is where that ownership is enforced).
-	if sq.whereExpr.Expression() != nil && whereExistsInScalarPosition(sq.whereExpr.Expression()) {
+	buried, guardErr := whereExistsInScalarPosition(sq.whereExpr.Expression())
+	if guardErr != nil {
+		return nil, guardErr
+	}
+	if buried {
 		return nil, api.NewError(api.ErrCodeUnsupportedQuery,
 			"EXISTS nested in a scalar expression is not yet supported")
 	}
@@ -641,14 +658,23 @@ func installFallbackWherePredicate(op logical.LogicalOperator, sq *selectQuery, 
 		if src, found := queryCTEScopes[unicode15.ToUpperString(sq.tableName)]; found && src.Table != nil {
 			// A TOMBSTONE entry (nil Table: declared CTE, schema underivable)
 			// must not reach scope construction — ResolveColumn nil-derefs.
-			pred, ok = buildWherePredicateFromCTEScope(src, sq.tableAlias, sq.whereExpr, md)
+			var err error
+			if pred, ok, err = buildWherePredicateFromCTEScope(src, sq.tableAlias, sq.whereExpr, md); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if !ok && queryCTEScopes != nil && len(sq.joins) > 0 {
-		pred, ok = buildWherePredicateForJoinsWithCTEScopes(md, templateName, sq, sq.whereExpr, queryCTEScopes)
+		var err error
+		if pred, ok, err = buildWherePredicateForJoinsWithCTEScopes(md, templateName, sq, sq.whereExpr, queryCTEScopes); err != nil {
+			return nil, err
+		}
 	}
 	if !ok {
-		pred, ok = buildWherePredicate(md, templateName, sq, sq.whereExpr)
+		var err error
+		if pred, ok, err = buildWherePredicate(md, templateName, sq, sq.whereExpr); err != nil {
+			return nil, err
+		}
 	}
 	// QUALIFY (vector K-NN ROW_NUMBER() filter) is AND-combined with the WHERE
 	// predicate onto the same LogicalFilter — upgradeFirstFilter replaces, so

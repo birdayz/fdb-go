@@ -7,13 +7,12 @@ import (
 
 	"fdb.dev/internal/relational/ast"
 	"fdb.dev/internal/relational/ast/parse"
-	"fdb.dev/internal/relational/query/expr"
 )
 
-// A statement's walker calls all read the text of one input stream: its bridge,
-// its token table and its offset converter. Reading the stream's text is linear
-// in the statement, so a statement with thousands of walked cells would be
-// quadratic. The last few streams keep what is derived from them.
+// A statement's walks all read the text of one input stream: its bridge and its
+// token table. Reading the stream's text is linear in the statement, so a
+// statement with thousands of walked cells would be quadratic. The last few
+// streams keep what is derived from them.
 
 const streamCacheMax = 16
 
@@ -21,7 +20,6 @@ const streamCacheMax = 16
 type streamData struct {
 	stream antlr.CharStream
 	text   string
-	size   int // code points in the stream
 
 	bridgeOnce sync.Once
 	bridge     *Bridge
@@ -53,7 +51,7 @@ func streamOf(ctx antlr.ParserRuleContext) *streamData {
 	}
 	streamMu.Unlock()
 	// The stream keeps the original case; the lexer folds case on lookahead only.
-	d := &streamData{stream: in, size: in.Size(), text: in.GetText(0, in.Size()-1)}
+	d := &streamData{stream: in, text: in.GetText(0, in.Size()-1)}
 	streamMu.Lock()
 	defer streamMu.Unlock()
 	if len(streamCache) >= streamCacheMax {
@@ -72,11 +70,6 @@ func (d *streamData) bridgeOf() *Bridge {
 func (d *streamData) tokensOf() *ast.Tokens {
 	d.tokOnce.Do(func() { d.tokens, _ = parse.Tokenize(d.text) })
 	return d.tokens
-}
-
-// offsets returns a fresh converter over the text, sharing its storage.
-func (d *streamData) offsets() *expr.TokenOffsets {
-	return expr.NewTokenOffsetsOfText(d.text, d.size)
 }
 
 func resetStreams() {

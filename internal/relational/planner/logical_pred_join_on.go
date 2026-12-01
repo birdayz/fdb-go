@@ -332,7 +332,7 @@ func upgradeJoinOnPredicate(j *logical.LogicalJoin, sqIdx int, sources []semanti
 	if sq.joins[sqIdx].onExpr != nil && j.OnPredicate == nil {
 		// EXISTS in a JOIN ON clause (RFC-154 §5, Java parity). For an INNER
 		// join this IS EXISTS in WHERE (no null-extension): install a
-		// SubqueryPlanner so WalkPredicate builds the ON predicate's
+		// subquery planner so the predicate walk builds the ON predicate's
 		// ExistentialValuePredicate, then park the collected EXISTS subqueries
 		// on the join for foldInnerOnExistsIntoWhere to move into the WHERE.
 		//
@@ -341,7 +341,11 @@ func upgradeJoinOnPredicate(j *logical.LogicalJoin, sqIdx int, sources []semanti
 		// shape cannot express (the existential peel would drop preserved
 		// rows whose EXISTS is false instead of null-extending). Reject
 		// fail-closed so OUTER EXISTS-in-ON never returns wrong rows.
-		if containsExistsAtom(sq.joins[sqIdx].onExpr) {
+		hasExists, guardErr := containsExistsAtom(sq.joins[sqIdx].onExpr)
+		if guardErr != nil {
+			return guardErr
+		}
+		if hasExists {
 			if j.Kind != logical.JoinInner {
 				return api.NewError(api.ErrCodeUnsupportedQuery,
 					"EXISTS in an OUTER JOIN ON clause is not yet supported")
@@ -376,13 +380,17 @@ func upgradeJoinOnPredicate(j *logical.LogicalJoin, sqIdx int, sources []semanti
 		}
 		// A scalar `(SELECT ...)` or `x IN (SELECT ...)` subquery in the ON
 		// clause: Go (like Java) does not support correlated scalar subqueries
-		// or IN-subqueries anywhere. The ON resolver installs no SubqueryPlanner,
-		// so WalkPredicate would decline with UnsupportedExpressionShapeError and
+		// or IN-subqueries anywhere. The ON resolver installs no subquery planner,
+		// so the predicate walk would decline with UnsupportedExpressionShapeError and
 		// the fail-closed backstop below would surface it — but detect it
 		// structurally first to emit a clear, position-specific message (mirroring
 		// the EXISTS-in-ON rejection above) rather than leaking the resolver's
 		// internal shape string.
-		if expr.ContainsSubqueryAtom(sq.joins[sqIdx].onExpr) {
+		hasSubquery, guardErr := containsSubqueryAtom(sq.joins[sqIdx].onExpr)
+		if guardErr != nil {
+			return guardErr
+		}
+		if hasSubquery {
 			return api.NewError(api.ErrCodeUnsupportedQuery,
 				"subquery in a JOIN ON clause is not supported")
 		}

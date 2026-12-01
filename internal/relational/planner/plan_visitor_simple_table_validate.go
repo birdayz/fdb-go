@@ -46,7 +46,11 @@ func (v *PlanVisitor) validateOrderByColumns(sq *selectQuery, resolver *expr.Res
 			// raw text form, and the existential is never evaluated → a silent
 			// WRONG ORDERING (every row ties on a constant). Reject cleanly rather
 			// than mis-order (mirrors the scalar-subquery rejection above).
-			if containsExistsAtom(ob.rawExpr) {
+			hasExists, guardErr := containsExistsAtom(ob.rawExpr)
+			if guardErr != nil {
+				return guardErr
+			}
+			if hasExists {
 				return api.NewError(api.ErrCodeUnsupportedQuery,
 					"EXISTS in an ORDER BY clause is not yet supported")
 			}
@@ -65,6 +69,9 @@ func (v *PlanVisitor) validateOrderByColumns(sq *selectQuery, resolver *expr.Res
 			}
 			if ob.rawExpr != nil {
 				if _, walkErr := walkExpression(resolver, ob.rawExpr); walkErr != nil {
+					if ie := internalWalkError(walkErr); ie != nil {
+						return ie
+					}
 					var ambigErr *semantic.AmbiguousColumnError
 					if errors.As(walkErr, &ambigErr) {
 						// Java's exact SemanticAnalyzer text — the reference as
@@ -178,6 +185,9 @@ func (v *PlanVisitor) validateGroupingAndProjectionExprs(sq *selectQuery, resolv
 				continue
 			}
 			if _, walkErr := walkProjection(resolver, e); walkErr != nil {
+				if ie := internalWalkError(walkErr); ie != nil {
+					return ie
+				}
 				var nfe *recordlayer.NumberFormatError
 				if errors.As(walkErr, &nfe) {
 					return walkErr

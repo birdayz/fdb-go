@@ -7,10 +7,9 @@ import (
 	"fdb.dev/internal/relational/relapi"
 )
 
-// walkBinaryAtomAST is walkMathExpression and walkBitExpression: an arithmetic
+// walkBinaryAtomAST: an arithmetic
 // or a bitwise operator over two atoms, each walked in a boolean context, left
-// before right. The tree is the grammar's, so its precedence is the ANTLR
-// walker's.
+// before right. The tree is the grammar's, so its precedence is the grammar's.
 func (r *Resolver) walkBinaryAtomAST(b *ast.BinaryExpr, pos walkPos) (values.Value, error) {
 	r.hit(famArithmetic, pos)
 	op, name, ok := arithmeticOpAST(b.Op())
@@ -65,8 +64,7 @@ func arithmeticOpAST(op ast.BinaryOp) (values.ArithmeticOp, string, bool) {
 	return values.OpAdd, "", false
 }
 
-// walkSubscriptAST is walkSubscript. The index is walked before the base, as
-// the ANTLR walker does.
+// walkSubscriptAST walks a subscript. The index is walked before the base.
 func (r *Resolver) walkSubscriptAST(s *ast.SubscriptExpr, pos walkPos) (values.Value, error) {
 	r.hit(famSubscript, pos)
 	index, err := r.walkAtomAST(s.Index())
@@ -93,7 +91,7 @@ func (r *Resolver) walkSubscriptAST(s *ast.SubscriptExpr, pos walkPos) (values.V
 	return values.NewSubscriptValue(base, index, elem), nil
 }
 
-// walkArrayConstructorAST is walkArrayConstructor.
+// walkArrayConstructorAST walks an ARRAY constructor: its elements promote to their common type.
 func (r *Resolver) walkArrayConstructorAST(ac *ast.ArrayConstructorExpr, mode walkMode) (values.Value, error) {
 	r.hit(famArray, mode.pos)
 	allowNullElements := mode.allowNullArrayElements
@@ -148,7 +146,7 @@ func (r *Resolver) walkArrayConstructorAST(ac *ast.ArrayConstructorExpr, mode wa
 	return values.NewArrayConstructorValue(elemType, children), nil
 }
 
-// walkRecordConstructorAST is walkRecordConstructorInner for every record
+// walkRecordConstructorAST walks every record
 // constructor but the parenthesised one (walkParenValueAST): STRUCT, named
 // fields, several fields and the star forms.
 func (r *Resolver) walkRecordConstructorAST(rc *ast.RecordConstructorExpr, pos walkPos) (values.Value, error) {
@@ -196,7 +194,7 @@ func (r *Resolver) walkRecordConstructorAST(rc *ast.RecordConstructorExpr, pos w
 	return rcv, nil
 }
 
-// inherentElementNameAST is inherentElementName: the AS alias, else a column
+// inherentElementNameAST: the AS alias, else a column
 // reference's own (last) name, else none.
 func inherentElementNameAST(e ast.NamedExpr, caseSensitive bool) string {
 	if e.HasAlias() {

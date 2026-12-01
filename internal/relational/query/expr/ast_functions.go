@@ -9,8 +9,8 @@ import (
 	"fdb.dev/internal/relational/query/semantic"
 )
 
-// walkFunctionCallAST is walkAtomInner's FunctionCallExpressionAtom arm, and
-// the specific functions of the grammar that the ANTLR walker refuses.
+// walkFunctionCallAST walks a function call atom: a cast, a call, and the
+// specific functions of the grammar that are refused.
 func (r *Resolver) walkFunctionCallAST(e ast.Expr, pos walkPos) (values.Value, error) {
 	switch c := e.(type) {
 	case *ast.CastExpr:
@@ -32,7 +32,7 @@ func (r *Resolver) walkFunctionCallAST(e ast.Expr, pos walkPos) (values.Value, e
 			return r.walkWindowAST(c)
 		case ast.FuncSpecific:
 			// CURRENT_DATE and the other no-argument functions; CHAR is no
-			// SimpleFunctionCall and the ANTLR walker refuses it.
+			// SimpleFunctionCall and is refused.
 			if !c.Niladic() {
 				return nil, unsupportedShape(c)
 			}
@@ -41,12 +41,12 @@ func (r *Resolver) walkFunctionCallAST(e ast.Expr, pos walkPos) (values.Value, e
 		}
 		return nil, unsupportedShape(c)
 	}
-	// POSITION, SUBSTR, TRIM, EXTRACT and VALUES(col) are SpecificFunctions the
-	// ANTLR walker has no arm for.
+	// POSITION, SUBSTR, TRIM, EXTRACT and VALUES(col) are SpecificFunctions with
+	// no arm.
 	return nil, unsupportedShape(e)
 }
 
-// walkScalarFunctionAST is walkScalarFunction: the arguments walk in order as
+// walkScalarFunctionAST: the arguments walk in order as
 // operands, each flattened, and the call resolves over them.
 func (r *Resolver) walkScalarFunctionAST(f *ast.FuncCallExpr) (values.Value, error) {
 	name := f.Name().Name
@@ -71,7 +71,7 @@ func (r *Resolver) walkScalarFunctionAST(f *ast.FuncCallExpr) (values.Value, err
 	return r.resolveScalarCall(name, args)
 }
 
-// walkCastAST is the CAST and CONVERT arm of walkSpecificFunction: the operand
+// walkCastAST walks CAST and CONVERT: the operand
 // walks first, in a boolean context, and then the target type is read.
 func (r *Resolver) walkCastAST(c *ast.CastExpr) (values.Value, error) {
 	inner, err := r.walkExpressionInnerAST(c.Expr(), posPredicate)
@@ -130,7 +130,7 @@ func columnTypeToValueType(t ast.ColumnType) (values.Type, bool) {
 	return values.TypeUnknown, false
 }
 
-// walkAggregateAST is the aggregate arm of walkFunctionCall. The OVER clause is
+// walkAggregateAST walks an aggregate call. The OVER clause is
 // not read here (the statement guards refuse a windowed aggregate), and neither
 // are DISTINCT and ALL.
 func (r *Resolver) walkAggregateAST(f *ast.FuncCallExpr) (values.Value, error) {
@@ -146,8 +146,8 @@ func (r *Resolver) walkAggregateAST(f *ast.FuncCallExpr) (values.Value, error) {
 	fcat := r.functionCatalog()
 	var args []values.Value
 	// Only the grammar's single functionArg is read: COUNT(DISTINCT a) writes
-	// its argument as a functionArgs list, which the ANTLR walker does not look
-	// at, so that call resolves with no argument.
+	// its argument as a functionArgs list, which is not read, so that call
+	// resolves with no argument.
 	if !f.Star() && !f.ArgList() && len(f.Args()) > 0 {
 		v, err := r.walkExpressionInnerAST(f.Args()[0].Value(), posOperand)
 		if err != nil {
@@ -158,7 +158,7 @@ func (r *Resolver) walkAggregateAST(f *ast.FuncCallExpr) (values.Value, error) {
 	return r.ResolveFunctionCall(fcat, semantic.NewUnquoted(name), f.Star(), args)
 }
 
-// walkArrayAggAST is walkArrayAgg.
+// walkArrayAggAST walks ARRAY_AGG: its argument, null treatment and limit.
 func (r *Resolver) walkArrayAggAST(f *ast.FuncCallExpr) (values.Value, error) {
 	args := f.Args()
 	if f.ArgList() || len(args) == 0 {
@@ -175,7 +175,7 @@ func (r *Resolver) walkArrayAggAST(f *ast.FuncCallExpr) (values.Value, error) {
 	return arrayAggValue(arg, ignore, limit)
 }
 
-// ArrayAggOptionsAST is ArrayAggOptions for the AST.
+// ArrayAggOptionsAST reads ARRAY_AGG's null treatment (default RESPECT) and in-call LIMIT, a literal in [0, Integer.MAX_VALUE].
 func ArrayAggOptionsAST(f *ast.FuncCallExpr) (ignoreNulls bool, limit int, err error) {
 	limit = values.ArrayAggNoLimit
 	ignoreNulls = f.NullTreatment() == ast.NullTreatmentIgnore
@@ -184,7 +184,7 @@ func ArrayAggOptionsAST(f *ast.FuncCallExpr) (ignoreNulls bool, limit int, err e
 		if lit, ok := lim.(*ast.LiteralExpr); ok {
 			text = lit.NumText()
 		}
-		if limit, err = arrayAggLimit(text); err != nil {
+		if limit, err = ArrayAggLimit(text); err != nil {
 			return false, 0, err
 		}
 	}

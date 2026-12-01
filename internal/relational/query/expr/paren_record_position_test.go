@@ -39,7 +39,7 @@ func TestParenScalar_ProjectionPosition_IsAOneFieldRecord(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE (1 + 2)")
 
-	v, err := r.WalkExpression(ctx)
+	v, err := walkExpressionCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -72,7 +72,7 @@ func TestParenScalar_DoubleParens_NestTwice(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE ((1 + 2))")
 
-	v, err := r.WalkExpression(ctx)
+	v, err := walkExpressionCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -104,7 +104,7 @@ func TestParenColumn_IsARecordNamedByItsColumn(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE (id)")
 
-	v, err := r.WalkExpression(ctx)
+	v, err := walkExpressionCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -131,7 +131,7 @@ func TestParenColumn_ArithmeticOperand_StaysScalar(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE (id) + 1")
 
-	v, err := r.WalkExpression(ctx)
+	v, err := walkExpressionCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -168,7 +168,7 @@ func TestParenColumn_ComparisonOperand_StaysScalar(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE (id) = 1")
 
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}

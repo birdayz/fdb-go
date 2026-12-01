@@ -7,21 +7,29 @@ import (
 	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
 	"fdb.dev/internal/relational/ast"
-	antlrgen "fdb.dev/internal/relational/parser/gen"
 )
 
-// WalkKind names the exported entry point of an observed walk.
+// WalkKind names the entry point of an observed walk.
 type WalkKind uint8
 
 const (
-	// WalkKindPredicate is Resolver.WalkPredicate.
+	// WalkKindPredicate is a predicate walk.
 	WalkKindPredicate WalkKind = iota + 1
-	// WalkKindExpression is Resolver.WalkExpression.
+	// WalkKindExpression is an expression walk.
 	WalkKindExpression
-	// WalkKindProjection is Resolver.WalkExpressionForProjection.
+	// WalkKindProjection is the walk of a SELECT item.
 	WalkKindProjection
-	// WalkKindMacroBody is Resolver.WalkMacroBody.
+	// WalkKindMacroBody is the walk of a macro body.
 	WalkKindMacroBody
+	// WalkKindGuard is a structural guard the planner answers over the AST, which
+	// is no walk but also needs the AST node of its tree.
+	WalkKindGuard
+	// WalkKindSubquery is the handoff of the query of a subquery to the planner,
+	// which needs the parse tree query of the AST query.
+	WalkKindSubquery
+	// WalkKindBinding is the read of a bound value of a literal or a parameter,
+	// which needs the statement's state.
+	WalkKindBinding
 )
 
 func (k WalkKind) String() string {
@@ -34,76 +42,80 @@ func (k WalkKind) String() string {
 		return "WalkExpressionForProjection"
 	case WalkKindMacroBody:
 		return "WalkMacroBody"
+	case WalkKindGuard:
+		return "Guard"
+	case WalkKindSubquery:
+		return "SubqueryHandoff"
+	case WalkKindBinding:
+		return "BoundValue"
 	default:
 		return "unknown"
 	}
 }
 
-// WalkResult is what a walk returned: Predicate for WalkKindPredicate, Value
-// for the others, and the error. Replay is set on the result Done receives.
+// Hit is one AST node the AST walker dispatched during an observed walk: its
+// family (one of PortedFamilies, or MacroShapeFamily for a macro body's shape)
+// and the position it was walked in (predicate, projection or operand; for a
+// macro shape, the shape). It is test and harness API: only an observed walk
+// makes hits, and the harness floors them.
+type Hit struct {
+	Family string
+	Pos    string
+}
+
+// hit reports a dispatched node to the observed walk that traces it. A walk with
+// no trace, which is every production walk, pays a nil check.
+func (r *Resolver) hit(f astFamily, pos walkPos) {
+	if r.trace != nil {
+		r.trace(Hit{Family: string(f), Pos: pos.String()})
+	}
+}
+
+func (p walkPos) String() string {
+	switch p {
+	case posPredicate:
+		return "predicate"
+	case posProjection:
+		return "projection"
+	case posOperand:
+		return "operand"
+	}
+	return "unknown"
+}
+
+// WalkResult is what an observed walk returned: Predicate for WalkKindPredicate,
+// Value for the others, the error, and the AST nodes the walk dispatched. Sites
+// and Pooled are the statement's bindings in force when the walk began: every
+// bound site, and those that are statement-pool references. Observe fills Hits,
+// Sites and Pooled.
 type WalkResult struct {
 	Value     values.Value
 	Predicate predicates.QueryPredicate
 	Err       error
-	Replay    *Replay
+	Hits      []Hit
+	Sites     int
+	Pooled    int
 }
 
-// WalkObserver sees every call of the exported entry points, for the
-// differential harness in exprshadow. The walker recurses through the
-// unexported walk*Entry functions, never the exported ones, so only calls from
-// outside the walk are reported; a walk of a nil context is not reported. The
-// only state an observed walk writes on its Resolver is subqueryPlanner, and
-// only when it has one: it is wrapped in a recorder when the walk starts and
-// put back when the walk returns (also when it panics), on the walking
-// goroutine. That is no new hazard: a walk may write the Resolver's
-// positional-parameter counter, so a Resolver with a planner is walked by one
-// goroutine at a time, and Replay reads none of it. Walks of other Resolvers,
-// such as a subquery planner's, are reported when they finish.
-//
-// Before, when set, runs before the walk and returns state that Done finds in
-// res.Replay.State. Done runs after the walk, on the walking goroutine, and
-// must not change the result; res.Replay lets it run the AST walker on the
-// input of the walk. While the walk runs, the Resolver's subquery planner is
-// wrapped in a recorder, which Replay.Run replays to the AST walker.
-//
-// Pinned, when set, returns the positions the statement's bindings table has
-// pinned, for the state Before returned. A planner call pins the constants of the
-// query it plans as it goes, and the AST walk that replays the call plans nothing,
-// so the recorder notes what each call pins and the replay pins it again.
-//
-// The planner walks with the AST walker (Resolver.WalkPredicateOf and its
-// siblings). DoneAST, when set, is told of each such walk, after it, with the
-// AST expression it walked; res.Replay then runs the ANTLR walker on the same
-// input (Replay.RunLegacy) to compare. The walk is the same one Before and
-// Pinned see, with its subquery planner (the AST walker's) recorded the same way.
+// WalkObserver sees every walk the planner makes with the AST walker, for the
+// harness in exprshadow. Site is the planner's handle of the walked
+// expression, which the observer reads as the planner's own type.
 type WalkObserver struct {
-	Before  func(kind WalkKind, ctx antlrgen.IExpressionContext) any
-	Done    func(kind WalkKind, ctx antlrgen.IExpressionContext, res WalkResult)
-	DoneAST func(kind WalkKind, ctx antlrgen.IExpressionContext, e ast.Expr, res WalkResult)
-	// Aborted is told of an AST walk that panicked, which DoneAST then never sees.
-	Aborted func(kind WalkKind, ctx antlrgen.IExpressionContext)
-	// Fallback is told of a planner walk whose context has no AST expression,
-	// which the planner hands to the ANTLR walker (planner/ast_walk.go). The
-	// ANTLR walk is then reported to Done like any other, so without this the
-	// fallback would count as an ordinary paired call.
-	Fallback func(kind WalkKind, ctx antlrgen.IExpressionContext)
-	Pinned   func(state any) []int
-}
-
-func (o *WalkObserver) before(r *Resolver, kind WalkKind, ctx antlrgen.IExpressionContext) *Replay {
-	var state any
-	if o.Before != nil {
-		state = o.Before(kind, ctx)
-	}
-	return r.beginReplay(state)
+	// Done is told of a walk after it, with the AST expression it walked.
+	Done func(kind WalkKind, site any, e ast.Expr, res WalkResult)
+	// Aborted is told of a walk that panicked, which Done then never sees.
+	Aborted func(kind WalkKind, site any)
+	// Unlocated is told of a planner context (the walk's or the guard's kind, and
+	// the parse tree as the site) that has no AST node, before the planner fails
+	// it as an internal error: no walk follows, so Done never sees it.
+	Unlocated func(kind WalkKind, site any)
 }
 
 var walkObserver atomic.Pointer[WalkObserver]
 
 // SetWalkObserverForTesting installs o, or removes the observer when o is nil.
 // It panics outside a test binary, so no production configuration can turn the
-// hook on: the walk then costs one atomic load and a nil check, and nothing
-// else.
+// hook on: a walk then costs one atomic load and a nil check, and nothing else.
 func SetWalkObserverForTesting(o *WalkObserver) {
 	if !testing.Testing() {
 		panic("expr.SetWalkObserverForTesting called outside a test binary")
@@ -111,45 +123,44 @@ func SetWalkObserverForTesting(o *WalkObserver) {
 	walkObserver.Store(o)
 }
 
-// ObserveFallback reports that the planner walks ctx with the ANTLR walker
-// because it has no AST expression. It costs one atomic load without an
-// observer.
-func ObserveFallback(kind WalkKind, ctx antlrgen.IExpressionContext) {
-	if o := walkObserver.Load(); o != nil && o.Fallback != nil {
-		o.Fallback(kind, ctx)
+// ReportUnlocated tells the observer, if one is installed, that the planner found
+// no AST node for site. It is the planner's call, made where it fails the context.
+func ReportUnlocated(kind WalkKind, site any) {
+	if o := walkObserver.Load(); o != nil && o.Unlocated != nil {
+		o.Unlocated(kind, site)
 	}
 }
 
-// observeValue runs walk and reports it to o.
-func (r *Resolver) observeValue(o *WalkObserver, kind WalkKind, ctx antlrgen.IExpressionContext,
-	walk func(antlrgen.IExpressionContext) (values.Value, error),
-) (values.Value, error) {
-	if ctx == nil {
-		return walk(ctx)
+// Observe runs walk, the AST walk of e that the planner makes for site, and
+// reports it to the observer, if one is installed. The only state it writes on
+// the Resolver is the trace, which it puts back when the walk returns, also when
+// it panics: a panic is the caller's to recover (the planner's guard turns it
+// into an error), which would hide it from the tallies unless it is reported.
+func (r *Resolver) Observe(kind WalkKind, site any, e ast.Expr, walk func() WalkResult) WalkResult {
+	o := walkObserver.Load()
+	if o == nil {
+		return walk()
 	}
-	rp := o.before(r, kind, ctx)
-	v, err := func() (values.Value, error) {
-		defer r.recordSubqueries(rp, o)()
-		return walk(ctx)
+	var res WalkResult
+	finished := false
+	defer func() {
+		if !finished && o.Aborted != nil {
+			o.Aborted(kind, site)
+		}
 	}()
-	rp.Ordinal = r.nextOrdinal
-	o.Done(kind, ctx, WalkResult{Value: v, Err: err, Replay: rp})
-	return v, err
-}
-
-// observePredicate is observeValue for WalkPredicate.
-func (r *Resolver) observePredicate(o *WalkObserver, ctx antlrgen.IExpressionContext) (predicates.QueryPredicate, error) {
-	if ctx == nil {
-		return r.walkPredicateEntry(ctx)
+	func() {
+		var hits []Hit
+		trace := r.trace
+		r.trace = func(h Hit) { hits = append(hits, h) }
+		defer func() { r.trace = trace }()
+		sites, pooled := r.bindings.Counts()
+		res = walk()
+		res.Hits = hits
+		res.Sites, res.Pooled = sites, pooled
+	}()
+	finished = true
+	if o.Done != nil {
+		o.Done(kind, site, e, res)
 	}
-	rp := o.before(r, WalkKindPredicate, ctx)
-	_, rp.where = ctx.GetParent().(antlrgen.IWhereExprContext)
-	rp.operand = isLogicalOperand(ctx)
-	p, err := func() (predicates.QueryPredicate, error) {
-		defer r.recordSubqueries(rp, o)()
-		return r.walkPredicateEntry(ctx)
-	}()
-	rp.Ordinal = r.nextOrdinal
-	o.Done(WalkKindPredicate, ctx, WalkResult{Predicate: p, Err: err, Replay: rp})
-	return p, err
+	return res
 }

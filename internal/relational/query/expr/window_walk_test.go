@@ -35,7 +35,7 @@ func TestWalk_DistanceFunction(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstSelectExpr(t, "SELECT euclidean_distance(id, id) FROM users")
 
-	v, err := r.WalkExpression(ctx)
+	v, err := walkExpressionCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -55,7 +55,7 @@ func TestWalk_RowNumberOverDistance(t *testing.T) {
 	ctx := parseFirstSelectExpr(t,
 		"SELECT ROW_NUMBER() OVER (PARTITION BY name ORDER BY euclidean_distance(id, id) ASC OPTIONS ef_search = 50) FROM users")
 
-	v, err := r.WalkExpression(ctx)
+	v, err := walkExpressionCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -94,7 +94,7 @@ func TestWalk_ArrayConstructorNumeric(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstSelectExpr(t, "SELECT [1.5, -2.5, 3, 0] FROM users")
 
-	v, err := r.WalkExpression(ctx)
+	v, err := walkExpressionCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -135,7 +135,7 @@ func TestWalk_ArrayConstructorColumnElement(t *testing.T) {
 	a, s := buildScope(t)
 	r := expr.New(a, s)
 	ctx := parseFirstSelectExpr(t, "SELECT [1.0, id, 3.0] FROM users")
-	v, err := r.WalkExpression(ctx)
+	v, err := walkExpressionCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -157,7 +157,7 @@ func TestWalk_ArrayConstructorIncompatibleElements(t *testing.T) {
 	a, s := buildScope(t)
 	r := expr.New(a, s)
 	ctx := parseFirstSelectExpr(t, "SELECT [1, 'a'] FROM users")
-	_, err := r.WalkExpression(ctx)
+	_, err := walkExpressionCtx(r, ctx)
 	if err == nil {
 		t.Fatal("expected CANNOT_CONVERT_TYPE for [1, 'a'], got nil")
 	}
@@ -183,7 +183,7 @@ func TestWalk_RowNumberRejects(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			ctx := parseFirstSelectExpr(t, tc.sql)
-			if _, err := r.WalkExpression(ctx); err == nil {
+			if _, err := walkExpressionCtx(r, ctx); err == nil {
 				t.Fatalf("expected error for %s, got nil", tc.name)
 			}
 		})
@@ -205,7 +205,7 @@ func TestWalk_WindowClauseErrors(t *testing.T) {
 			t.Parallel()
 			a, s := buildScope(t)
 			r := expr.New(a, s)
-			_, err := r.WalkPredicate(parseFirstWhereExpr(t, tc.sql))
+			_, err := walkPredicateCtx(r, parseFirstWhereExpr(t, tc.sql))
 			var e *api.Error
 			if !errors.As(err, &e) || e.Code != tc.code {
 				t.Fatalf("got %v, want %s", err, tc.code)

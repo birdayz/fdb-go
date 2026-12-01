@@ -27,13 +27,13 @@ func TestWalk_NullableArrayAdmissionIsScopedToTheComparison(t *testing.T) {
 		}
 	}
 
-	if _, err := r.WalkPredicate(parseFirstWhereExpr(t, "SELECT * FROM users WHERE [1, NULL] = [1, NULL]")); err != nil {
+	if _, err := walkPredicateCtx(r, parseFirstWhereExpr(t, "SELECT * FROM users WHERE [1, NULL] = [1, NULL]")); err != nil {
 		t.Fatalf("literal-array comparison with NULL: %v", err)
 	}
 	// A column element is not a literal: the extension does not apply.
-	_, err := r.WalkPredicate(parseFirstWhereExpr(t, "SELECT * FROM users WHERE [1, NULL] = [1, id]"))
+	_, err := walkPredicateCtx(r, parseFirstWhereExpr(t, "SELECT * FROM users WHERE [1, NULL] = [1, id]"))
 	refused(t, err)
 	// A non-comparison position never admits it.
-	_, err = r.WalkExpression(parseFirstSelectExpr(t, "SELECT [1, NULL] FROM users"))
+	_, err = walkExpressionCtx(r, parseFirstSelectExpr(t, "SELECT [1, NULL] FROM users"))
 	refused(t, err)
 }

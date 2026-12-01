@@ -24,7 +24,7 @@ import (
 // to a constant false (JOIN ON: the ON condition vanishes → every joined row
 // passes; ORDER BY: the key never evaluates → wrong/no ordering; WHERE scalar:
 // the existential lowers to a constant → every row dropped). Each is now detected
-// structurally (expr.ContainsExistsAtom / expr.WhereExistsInScalarPosition) and
+// structurally (expr.ContainsExistsAtomAST / expr.WhereExistsInScalarPositionAST) and
 // rejected cleanly. Controls prove the directly-handled shapes still work.
 func TestFDB_ProjectedExistsRound12_OtherPositions(t *testing.T) {
 	t.Parallel()

@@ -53,7 +53,7 @@ func fieldTypeIsNotNullable(fd protoreflect.FieldDescriptor) bool {
 // runs here at plan time, matching Java's visitor and the SQLSTATE codes
 // the naive execInsert produced. VALUES expressions are constant after
 // parameter substitution, so they fold NOW through the ONE evaluator:
-// expr.WalkExpressionForProjection lowers each cell to a values.Value
+// the projection walk (walkProjection) lowers each cell to a values.Value
 // (Java-typed literals — an int32-range literal is INT, so the INT32
 // arithmetic/cast lanes apply exactly as they do on the SELECT path)
 // and Evaluate runs the same typed lanes SELECT runs. The legacy

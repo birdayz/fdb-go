@@ -47,7 +47,7 @@ func TestWalkPredicate_InListWithParameterTakesTheRuntimeFork(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE id IN (?, 999)")
 
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}

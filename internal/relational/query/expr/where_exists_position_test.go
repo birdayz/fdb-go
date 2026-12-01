@@ -6,6 +6,7 @@ import (
 	"fdb.dev/internal/relational/parser"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/expr"
+	"fdb.dev/internal/relational/query/expr/exprshadow"
 )
 
 // parseWhere extracts the WHERE expression parse node from a single SELECT.
@@ -101,7 +102,11 @@ func TestWhereExistsInScalarPosition(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			where := parseWhere(t, c.sql)
-			if got := expr.WhereExistsInScalarPosition(where); got != c.want {
+			e, outcome := exprshadow.Pair(where)
+			if outcome != exprshadow.Paired {
+				t.Fatalf("%q: the WHERE does not pair: %v", c.sql, outcome)
+			}
+			if got := expr.WhereExistsInScalarPositionAST(e); got != c.want {
 				t.Fatalf("WhereExistsInScalarPosition(%q) = %v, want %v", c.sql, got, c.want)
 			}
 		})
@@ -161,7 +166,11 @@ func TestContainsExistsAtom_SubqueryBoundary(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			item := parseProjectionItem(t, c.sql, c.projItem)
-			if got := expr.ContainsExistsAtom(item); got != c.want {
+			e, outcome := exprshadow.Pair(item)
+			if outcome != exprshadow.Paired {
+				t.Fatalf("%q: the item does not pair: %v", c.sql, outcome)
+			}
+			if got := expr.ContainsExistsAtomAST(e); got != c.want {
 				t.Fatalf("ContainsExistsAtom(item %d of %q) = %v, want %v", c.projItem, c.sql, got, c.want)
 			}
 		})

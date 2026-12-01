@@ -1,16 +1,14 @@
 package planner
 
 // The offset-keyed binding table (expr.Bindings) a statement's binding walk
-// emits next to its token-keyed bindings: keyed by byte offset, so text before
-// a site in more than one byte per code point must not move it.
+// emits: keyed by byte offset, so text before a site in more than one byte per
+// code point must not move it.
 
 import (
 	"database/sql/driver"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/antlr4-go/antlr/v4"
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
 	"fdb.dev/internal/relational/ast"
@@ -52,25 +50,6 @@ func astSitesByOffset(t *testing.T, sql string) []int {
 	return offs
 }
 
-// tokensByOffset maps each token of tree to its byte offset.
-func tokensByOffset(tree antlr.Tree, conv *expr.TokenOffsets) map[int]antlr.Token {
-	out := map[int]antlr.Token{}
-	var visit func(antlr.Tree)
-	visit = func(n antlr.Tree) {
-		if term, ok := n.(antlr.TerminalNode); ok {
-			if tok := term.GetSymbol(); tok != nil && tok.GetTokenType() != antlr.TokenEOF {
-				out[conv.TokenOffset(tok)] = tok
-			}
-			return
-		}
-		for i := range n.GetChildCount() {
-			visit(n.GetChild(i))
-		}
-	}
-	visit(tree)
-	return out
-}
-
 func stateOf(v values.Value, ok bool) siteState {
 	switch {
 	case !ok:
@@ -87,8 +66,7 @@ func isPoolRef(v values.Value) bool {
 }
 
 // A statement's table holds each bound site at the byte offset the AST's span
-// starts at, however many bytes the text before it takes per code point, and
-// agrees with the token-keyed binding on every site.
+// starts at, however many bytes the text before it takes per code point.
 func TestBindingTableKeysSitesByByteOffset(t *testing.T) {
 	t.Parallel()
 	exactMD := literalProofMetaData(t)
@@ -182,31 +160,18 @@ func TestBindingTableKeysSitesByByteOffset(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				toks := tokensByOffset(root, expr.NewTokenOffsets(root.GetStart().GetInputStream()))
 				for i, off := range offs {
 					w := tc.want[i]
 					if !strings.HasPrefix(tc.sql[off:], w.prefix) {
 						t.Errorf("site %d at byte %d is %q, want it to start with %q", i, off, tc.sql[off:], w.prefix)
 						continue
 					}
-					tok, ok := toks[off]
-					if !ok {
-						t.Errorf("site %d (%s): no token at byte %d", i, w.prefix, off)
-						continue
-					}
-					tv, tBound := expr.BoundParameter(tok)
 					ev, eBound := bindings.table.BoundValue(off)
 					if bindings.table == nil {
 						eBound = false
 					}
-					if got := stateOf(tv, tBound); got != w.state {
-						t.Errorf("withParams=%t site %d (%s): token binding is %s, want %s", withParams, i, w.prefix, got, w.state)
-					}
 					if got := stateOf(ev, eBound); got != w.state {
 						t.Errorf("withParams=%t site %d (%s): offset entry is %s, want %s", withParams, i, w.prefix, got, w.state)
-					}
-					if tBound && eBound && !values.ValuesStructurallyEqual(tv, ev) {
-						t.Errorf("site %d (%s): token binding %v, offset entry %v", i, w.prefix, tv, ev)
 					}
 				}
 				releaseBindings()
@@ -229,16 +194,16 @@ func TestBindingTableTextIsTheSource(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := expr.NewTokenOffsets(root.GetStart().GetInputStream()).Text(); got != sql {
+		if got := newTokenOffsets(root.GetStart().GetInputStream()).Text(); got != sql {
 			t.Errorf("stream text %q, source %q", got, sql)
 		}
 	}
 }
 
-// The pins of a walk through the offset-keyed table equal the pins the
-// token-keyed specialize records: the same positions, the same constants. Both
-// sets reach the statement's constraint through the table's pin callback.
-func TestBindingTablePinsEqualTokenPins(t *testing.T) {
+// The pins of a decision made from pooled constants are the positions of those
+// constants, and reach the statement's constraint through the table's pin
+// callback.
+func TestBindingTablePinsReachTheConstraint(t *testing.T) {
 	t.Parallel()
 	const sql = "SELECT a FROM t WHERE a = 'é' AND b = 2 AND c = ? AND d = '日本' AND e = 5"
 	args := []driver.NamedValue{{Ordinal: 1, Value: int64(8)}}
@@ -259,14 +224,10 @@ func TestBindingTablePinsEqualTokenPins(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(releaseBindings)
-		toks := tokensByOffset(root, expr.NewTokenOffsets(root.GetStart().GetInputStream()))
 		var refs []*values.ConstantObjectValue
 		bindings.table.Each(func(b expr.Binding) {
 			if !b.Pooled() {
 				return
-			}
-			if tv, _ := expr.BoundParameter(toks[b.Offset]); tv != b.Value {
-				t.Fatalf("offset %d: token binding %v, entry %v", b.Offset, tv, b.Value)
 			}
 			if b.Position != len(refs) {
 				t.Fatalf("offset %d: position %d, want %d", b.Offset, b.Position, len(refs))
@@ -283,32 +244,35 @@ func TestBindingTablePinsEqualTokenPins(t *testing.T) {
 		slices.Sort(out)
 		return out
 	}
+	wantLiterals := []any{"é", int64(2), int64(8), "日本", int64(5)}
 	for _, pick := range [][]int{{}, {0}, {1, 3}, {2, 4}, {0, 1, 2, 3, 4}} {
-		token, tokenRefs := run(t)
-		offset, offsetRefs := run(t)
-		if len(tokenRefs) != 5 || len(offsetRefs) != 5 {
-			t.Fatalf("%d and %d pooled sites, want 5", len(tokenRefs), len(offsetRefs))
+		bindings, refs := run(t)
+		other, otherRefs := run(t)
+		if len(refs) != 5 || len(otherRefs) != 5 {
+			t.Fatalf("%d and %d pooled sites, want 5", len(refs), len(otherRefs))
 		}
 		for _, i := range pick {
-			expr.PinConstants(tokenRefs[i])
-			want, ok := expr.SpecializableLiteral(tokenRefs[i])
-			got, gotOK := offset.table.Specialize(offsetRefs[i])
-			if !ok || !gotOK || !values.ValuesStructurallyEqual(want, got) || want.Type().String() != got.Type().String() {
-				t.Fatalf("pick %v site %d: token literal %v (%t), offset literal %v (%t)", pick, i, want, ok, got, gotOK)
+			bindings.table.PinConstants(refs[i])
+			got, ok := bindings.table.Specialize(refs[i])
+			if c, isConst := got.(*values.ConstantValue); !ok || !isConst || c.Value != wantLiterals[i] {
+				t.Fatalf("pick %v site %d: literal %v (%t), want %v", pick, i, got, ok, wantLiterals[i])
 			}
 		}
 		// A reference of another statement, and a value that is none, pin nothing.
-		if v, ok := offset.table.Specialize(tokenRefs[0]); ok || v != values.Value(tokenRefs[0]) {
+		if v, ok := bindings.table.Specialize(otherRefs[0]); ok || v != values.Value(otherRefs[0]) {
 			t.Fatalf("a reference of another statement specialized to %v", v)
 		}
-		if v, ok := offset.table.Specialize(values.NewNullValue(values.NullType)); ok {
+		if v, ok := bindings.table.Specialize(values.NewNullValue(values.NullType)); ok {
 			t.Fatalf("a constant specialized to %v", v)
 		}
-		if a, b := positions(token), positions(offset); !slices.Equal(a, b) || !slices.Equal(a, append([]int{}, pick...)) {
-			t.Fatalf("pick %v: token pins %v, offset pins %v", pick, a, b)
+		if got := positions(bindings); !slices.Equal(got, append([]int{}, pick...)) {
+			t.Fatalf("pick %v: constraint pins %v", pick, got)
 		}
-		if a, b := token.table.Pinned(), offset.table.Pinned(); !slices.Equal(a, b) || !slices.Equal(a, append([]int{}, pick...)) {
-			t.Fatalf("pick %v: token table pinned %v, offset table pinned %v", pick, a, b)
+		if got := bindings.table.Pinned(); !slices.Equal(got, append([]int{}, pick...)) {
+			t.Fatalf("pick %v: table pinned %v", pick, got)
+		}
+		if len(positions(other)) != 0 || len(other.table.Pinned()) != 0 {
+			t.Fatalf("pick %v: a pin reached another statement's table", pick)
 		}
 	}
 }

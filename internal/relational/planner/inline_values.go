@@ -211,6 +211,9 @@ func buildInlineValuesLogical(
 		for ordinal, cell := range cells {
 			value, walkErr := walkProjection(resolver, cell.Expression())
 			if walkErr != nil {
+				if ie := internalWalkError(walkErr); ie != nil {
+					return nil, ie
+				}
 				if mapped := mapPredicateWalkError(walkErr); mapped != nil {
 					return nil, mapped
 				}
@@ -396,9 +399,21 @@ func parsedInlineValuesScopeSource(
 	alias, binding string,
 	md *recordlayer.RecordMetaData,
 ) (semantic.ScopeSource, bool) {
+	src, ok, _ := parsedInlineValuesScopeSourceChecked(item, alias, binding, md)
+	return src, ok
+}
+
+// parsedInlineValuesScopeSourceChecked is parsedInlineValuesScopeSource with the
+// error of building the source, which is the planner's own when internalWalkError
+// says so.
+func parsedInlineValuesScopeSourceChecked(
+	item antlrgen.ITableSourceItemContext,
+	alias, binding string,
+	md *recordlayer.RecordMetaData,
+) (semantic.ScopeSource, bool, error) {
 	source, err := buildInlineValuesLogical(item, alias, binding, md)
 	if err != nil {
-		return semantic.ScopeSource{}, false
+		return semantic.ScopeSource{}, false, err
 	}
 	scopeSource, ok := inlineValuesScopeSource(source)
 	switch item := item.(type) {
@@ -407,7 +422,7 @@ func parsedInlineValuesScopeSource(
 	case *antlrgen.TableValuedFunctionContext:
 		scopeSource.UnqualifiedOutput = item.GetAlias() == nil
 	}
-	return scopeSource, ok
+	return scopeSource, ok, nil
 }
 
 func selectHasInlineValuesSource(sq *selectQuery) bool {

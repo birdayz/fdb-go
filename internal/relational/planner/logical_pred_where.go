@@ -34,7 +34,8 @@ import (
 // canonical source text. Error discrimination is intentionally
 // coarse — unsupported shape, catalog miss, nil metadata all land
 // in the same (nil, false) bucket — because every error at this
-// boundary has the same handling: use text.
+// boundary has the same handling: use text. The one error it returns is the
+// planner's own (a context with no AST node), which is never a shape to decline.
 //
 // tableAlias may be empty; the table's own name fills in.
 func buildWherePredicateForTable(
@@ -42,9 +43,9 @@ func buildWherePredicateForTable(
 	tableName, tableAlias string,
 	tablePath []string,
 	whereExpr antlrgen.IWhereExprContext,
-) (predicates.QueryPredicate, bool) {
-	pred, ok, _ := buildWherePredicateForTableE(md, tableName, tableAlias, tablePath, whereExpr)
-	return pred, ok
+) (predicates.QueryPredicate, bool, error) {
+	pred, ok, err := buildWherePredicateForTableE(md, tableName, tableAlias, tablePath, whereExpr)
+	return pred, ok, internalWalkError(err)
 }
 
 // buildWherePredicateForTableE is buildWherePredicateForTable that also carries
@@ -121,20 +122,23 @@ func buildWherePredicate(
 	templateName string,
 	sq *selectQuery,
 	whereExpr antlrgen.IWhereExprContext,
-) (predicates.QueryPredicate, bool) {
+) (predicates.QueryPredicate, bool, error) {
 	if sq == nil {
-		return nil, false
+		return nil, false, nil
 	}
 	if selectHasInlineValuesSource(sq) {
-		resolver := buildSelectScope(sq, md, templateName, nil)
+		resolver, err := buildSelectScopeChecked(sq, md, templateName, nil)
+		if ie := internalWalkError(err); ie != nil {
+			return nil, false, ie
+		}
 		if resolver == nil || whereExpr == nil || whereExpr.Expression() == nil {
-			return nil, false
+			return nil, false, nil
 		}
 		pred, err := walkPredicate(resolver, whereExpr.Expression())
 		if err != nil {
-			return nil, false
+			return nil, false, internalWalkError(err)
 		}
-		return pred, true
+		return pred, true, nil
 	}
 	if sq.derivedQuery != nil {
 		return buildWherePredicateForDerived(md, sq, whereExpr)
@@ -160,27 +164,27 @@ func buildWherePredicateForDerived(
 	md *recordlayer.RecordMetaData,
 	sq *selectQuery,
 	whereExpr antlrgen.IWhereExprContext,
-) (predicates.QueryPredicate, bool) {
+) (predicates.QueryPredicate, bool, error) {
 	if md == nil || sq == nil || sq.tableName == "" || sq.derivedQuery == nil ||
 		whereExpr == nil || whereExpr.Expression() == nil {
-		return nil, false
+		return nil, false, nil
 	}
 	src, sourceErr := boundDerivedSource(md, sq.tableName, sq.bindingID, sq.catalogAwareInnerPlan, nil)
 	if sourceErr != nil {
-		return nil, false
+		return nil, false, nil
 	}
 	cat := rlcatalog.Wrap(md)
 	analyzer := semantic.NewAnalyzer(cat, false)
 	scope := semantic.NewScope(sq.enclosingScope)
 	if err := scope.AddSource(src); err != nil {
-		return nil, false
+		return nil, false, nil
 	}
 	resolver := expr.New(analyzer, scope)
 	pred, err := walkPredicate(resolver, whereExpr.Expression())
 	if err != nil {
-		return nil, false
+		return nil, false, internalWalkError(err)
 	}
-	return pred, true
+	return pred, true, nil
 }
 
 // whereFaultFirst is Java's clause order on a failed SELECT build: the WHERE
@@ -216,7 +220,14 @@ func whereFaultFirst(resolver *expr.Resolver, sq *selectQuery, err error) error 
 // clauseFault is the fault a clause reports when resolved alone, or nil when
 // it resolves (or holds a subquery, which needs the clause's planner).
 func clauseFault(resolver *expr.Resolver, where antlrgen.IExpressionContext, err error) error {
-	if where == nil || expr.ContainsSubqueryAtom(where) {
+	if where == nil {
+		return nil
+	}
+	hasSubquery, guardErr := containsSubqueryAtom(where)
+	if guardErr != nil {
+		return guardErr
+	}
+	if hasSubquery {
 		return nil
 	}
 	_, walkErr := walkPredicate(resolver, where)
@@ -238,7 +249,7 @@ func clauseFault(resolver *expr.Resolver, where antlrgen.IExpressionContext, err
 	return whereErr
 }
 
-// mapPredicateWalkError converts a resolver.WalkPredicate failure into the
+// mapPredicateWalkError converts a predicate walk failure into the
 // SQLSTATE-classified *api.Error it should surface as, or nil when the error is
 // not one of the recognized semantic / IN-shape errors (the caller then decides
 // whether to fall back to a text predicate or fail closed). Shared by the
@@ -337,9 +348,9 @@ func buildWherePredicateFromCTEScope(
 	tableAlias string,
 	whereExpr antlrgen.IWhereExprContext,
 	md *recordlayer.RecordMetaData,
-) (predicates.QueryPredicate, bool) {
+) (predicates.QueryPredicate, bool, error) {
 	if whereExpr == nil || whereExpr.Expression() == nil || md == nil {
-		return nil, false
+		return nil, false, nil
 	}
 	cat := rlcatalog.Wrap(md)
 	analyzer := semantic.NewAnalyzer(cat, false)
@@ -348,14 +359,14 @@ func buildWherePredicateFromCTEScope(
 		src = cteSourceAs(src, semantic.FromNormalized(tableAlias), tableAlias)
 	}
 	if err := scope.AddSource(src); err != nil {
-		return nil, false
+		return nil, false, nil
 	}
 	resolver := expr.New(analyzer, scope)
 	pred, err := walkPredicate(resolver, whereExpr.Expression())
 	if err != nil {
-		return nil, false
+		return nil, false, internalWalkError(err)
 	}
-	return pred, true
+	return pred, true, nil
 }
 
 // splitNonExistsPredicatesFromWalked extracts conjuncts without existential

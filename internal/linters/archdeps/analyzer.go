@@ -74,11 +74,11 @@
 //     itself, its parse subpackage, the ANTLR parser wrapper and relapi (never
 //     query, embedded, catalog, ...); the ast package proper must not import
 //     the parser, the generated parser or ANTLR at all (empty baseline).
-//   - R12 (AST walker free of ANTLR): production files named ast_*.go in
+//   - R12 (expression walker free of ANTLR): production files of
 //     internal/relational/query/expr must not import the generated parser or
-//     ANTLR (empty baseline r12Allow). The rule is by file, as the package
-//     still holds the ANTLR walker; it widens to the whole package when that
-//     walker is deleted. Test files are exempt: they drive the ANTLR walker too.
+//     ANTLR (empty baseline r12Allow). The planner's parse-tree skeleton and the
+//     DDL compiler read ANTLR trees; the walker reads the AST. Test files are
+//     exempt: they parse statements with ANTLR to pair them with their AST.
 package archdeps
 
 import (
@@ -201,9 +201,8 @@ var (
 		"github.com/antlr4-go/antlr",
 	}
 	// exprWalkerPackage is the expression walker's package; its production files
-	// named exprASTFilePrefix* are the AST walker (R12).
+	// are free of the generated parser and ANTLR (R12).
 	exprWalkerPackage = "fdb.dev/internal/relational/query/expr"
-	exprASTFilePrefix = "ast_"
 	r12ForbiddenRoots = []string{
 		"fdb.dev/internal/relational/parser/gen",
 		"github.com/antlr4-go/antlr",
@@ -474,17 +473,18 @@ func checkSQLASTIsolation(pass *analysis.Pass, spec *ast.ImportSpec, pkgPath, im
 	}
 }
 
-// isExprASTWalkerFile reports whether filename is a production file of the AST
-// walker: ast_*.go in the expr package itself (not a subpackage).
-func isExprASTWalkerFile(pkgPath, filename string, isTest bool) bool {
-	return !isTest && pkgPath == exprWalkerPackage && strings.HasPrefix(path.Base(filename), exprASTFilePrefix)
+// isExprWalkerFile reports whether a file is a production file of the
+// expression walker: any non-test file of the expr package itself (not a
+// subpackage).
+func isExprWalkerFile(pkgPath string, isTest bool) bool {
+	return !isTest && pkgPath == exprWalkerPackage
 }
 
-// checkExprASTWalker enforces R12: an AST walker file imports neither the
-// generated parser nor ANTLR.
+// checkExprASTWalker enforces R12: a file of the expression walker imports
+// neither the generated parser nor ANTLR.
 func checkExprASTWalker(pass *analysis.Pass, spec *ast.ImportSpec, pkgPath, filename, imp string, isTest bool) {
-	if isExprASTWalkerFile(pkgPath, filename, isTest) && withinAny(imp, r12ForbiddenRoots) && !isFileImportAllowed(r12Allow, filename, imp) {
-		report(pass, spec, "archdeps (R12): AST walker file "+filename+" must not import generated parser or ANTLR package "+imp)
+	if isExprWalkerFile(pkgPath, isTest) && withinAny(imp, r12ForbiddenRoots) && !isFileImportAllowed(r12Allow, filename, imp) {
+		report(pass, spec, "archdeps (R12): expression walker file "+filename+" must not import generated parser or ANTLR package "+imp)
 	}
 }
 

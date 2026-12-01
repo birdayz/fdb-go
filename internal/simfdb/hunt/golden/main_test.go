@@ -8,9 +8,9 @@ import (
 	"fdb.dev/internal/relational/query/expr/exprshadow"
 )
 
-// goldenShadowLane is what the golden corpus must reach in the expr
-// differential harness: every expression it plans is walked by the AST walker
-// too, and the two must agree. The corpus is small and writes no macro, so it
+// goldenShadowLane is what the golden corpus must reach in the expr walker
+// harness: every expression it plans is walked by the AST walker, located as the
+// harness's own pairing finds it. The corpus is small and writes no macro, so it
 // is floored on the families it does carry, in the entry kinds it calls them.
 var goldenShadowLane = exprshadow.Lane{
 	Name: "exprshadow_golden", MinCalls: 400, FamilyHits: 1,

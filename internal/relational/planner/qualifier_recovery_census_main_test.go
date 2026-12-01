@@ -56,13 +56,13 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// plannerShadowLane is what this package's tests must reach in the expr
-// differential harness: every walker call pairs and the AST walker agrees (the
-// floors hold over any -test.run population), the walker is reached, and the
-// package's tests define and call macros, so macro body walks are reached, in
-// the shapes below. The others (XOR, and IN over a column, a parameter or a
-// subquery) are not written by any test here, and the expr package's tests walk
-// them.
+// plannerShadowLane is what this package's tests must reach in the expr walker
+// harness: every walk is of the AST expression the harness's own pairing finds,
+// and no context lacks one (the floors hold over any -test.run population), the
+// walker is reached, and the package's tests define and call macros, so macro
+// body walks are reached, in the shapes below. The others (XOR, and IN over a
+// column, a parameter or a subquery) are not written by any test here, and the
+// expr package's tests walk them.
 var plannerShadowLane = exprshadow.Lane{
 	Name: "exprshadow_planner", MinCalls: 3500, FamilyHits: 1,
 	// The cells this package's corpus does not reach.

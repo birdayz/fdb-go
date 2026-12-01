@@ -6,7 +6,6 @@ import (
 	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
 	"fdb.dev/internal/relational/functions"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
-	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/pkg/recordlayer/metadatapb"
 	"google.golang.org/protobuf/proto"
 )
@@ -37,7 +36,7 @@ func slidingWindowQualify(q antlrgen.IQueryContext, definition string) (*metadat
 	if !ok {
 		return nil, "", false
 	}
-	if op, err := expr.ComparisonOpFromCtx(cmp.ComparisonOperator()); err != nil || op != predicates.ComparisonLessThanOrEq {
+	if op, err := comparisonOpFromCtx(cmp.ComparisonOperator()); err != nil || op != predicates.ComparisonLessThanOrEq {
 		return nil, "", false
 	}
 	size, ok := integerConstant(cmp.GetRight())

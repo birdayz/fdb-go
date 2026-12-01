@@ -16,10 +16,8 @@ import (
 
 	"fdb.dev/internal/pb/demopb"
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
-	relexec "fdb.dev/internal/relational/executor"
 	"fdb.dev/internal/relational/parser"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
-	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/session"
 	"fdb.dev/internal/unicode15"
 	"fdb.dev/pkg/recordlayer"
@@ -312,37 +310,19 @@ func TestStatementProgramsAreBounded(t *testing.T) {
 
 // referenceQueryBindings is the binding walk as normalizeQueryBindings ran it
 // before it was compiled into a program (one interleaved walk of the tree):
-// the oracle the compiled program's replay must match. Its bindings are
-// released with the returned func, as the code under test's are.
+// the oracle the compiled program's replay must match. It binds nothing, so
+// the returned func has nothing to release.
 func referenceQueryBindings(tree antlr.ParseTree, runtimeTop bool) (queryBindings, func(), error) {
 	result := queryBindings{constants: make(map[string]any), pins: literalPins{}}
 	var text, equivalence strings.Builder
 	byValue := make(map[string]int)
-	type replacement struct {
-		token antlr.Token
-		value values.Value
-	}
-	var replaced []replacement
-	var refs []*values.ConstantObjectValue
-	release := func() {
-		for _, ref := range refs {
-			expr.ForgetSpecializable(ref)
-		}
-		for _, old := range replaced {
-			if old.value == nil {
-				expr.UnbindParameter(old.token)
-			} else {
-				expr.BindParameter(old.token, old.value)
-			}
-		}
-	}
 	appendText := func(s string) {
 		if text.Len() != 0 {
 			text.WriteByte(' ')
 		}
 		text.WriteString(s)
 	}
-	bind := func(token antlr.Token, v values.Value, runtime bool) {
+	bind := func(v values.Value, runtime bool) {
 		var exact strings.Builder
 		writeLengthPrefixed(&exact, v.Type().String())
 		writeBindingKey(&exact, constantPayload(v))
@@ -370,12 +350,6 @@ func referenceQueryBindings(tree antlr.ParseTree, runtimeTop bool) (queryBinding
 		equivalence.WriteByte('R')
 		writeLengthPrefixed(&equivalence, v.Type().String())
 		writeLengthPrefixed(&equivalence, id)
-		old, _ := expr.BoundParameter(token)
-		replaced = append(replaced, replacement{token: token, value: old})
-		ref := values.NewConstantObjectValue(relexec.QueryConstantsAlias, id, v.Type())
-		refs = append(refs, ref)
-		pins := result.pins
-		expr.BindSpecializableParameter(token, ref, v, func() { pins[position] = true })
 	}
 	var walk func(antlr.Tree, bool) error
 	walk = func(node antlr.Tree, runtime bool) error {
@@ -395,12 +369,12 @@ func referenceQueryBindings(tree antlr.ParseTree, runtimeTop bool) (queryBinding
 				runtime = false
 			}
 		case *antlrgen.PreparedStatementParameterContext:
-			if value, ok := expr.BoundParameter(n.GetStart()); ok {
-				bind(n.GetStart(), value, runtime)
+			if value, ok := boundValueOf(tree, n.GetStart()); ok {
+				bind(value, runtime)
 			}
 		case antlrgen.IConstantContext:
 			if runtime {
-				value, err := expr.ResolveLiteral(n)
+				value, err := resolveLiteral(n)
 				if err != nil {
 					if mapped := mapPredicateWalkError(err); mapped != nil {
 						return mapped
@@ -408,7 +382,7 @@ func referenceQueryBindings(tree antlr.ParseTree, runtimeTop bool) (queryBinding
 					return err
 				}
 				if value.Type().Code() != values.TypeCodeNull {
-					bind(n.GetStart(), value, true)
+					bind(value, true)
 					appendText("?")
 					return nil
 				}
@@ -433,9 +407,8 @@ func referenceQueryBindings(tree antlr.ParseTree, runtimeTop bool) (queryBinding
 		return nil
 	}
 	if err := walk(tree, runtimeTop); err != nil {
-		release()
 		return queryBindings{}, func() {}, err
 	}
 	result.text, result.equivalence = text.String(), equivalence.String()
-	return result, release, nil
+	return result, func() {}, nil
 }

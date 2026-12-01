@@ -23,7 +23,7 @@ var clusterFilePath string
 // none of its walker calls of that entry kind carries the node (no call has a
 // subscript at all, none an ARRAY constructor in a WHERE, none a record or an
 // aggregate in a projection, and none a window function or a vector distance:
-// the legacy walker enters neither anywhere in the corpus, and the only window
+// the walker enters neither anywhere in the corpus, and the only window
 // text in it is refused before the walker). None is hidden under a node the AST
 // walker skips: the cells that waited for the functions to be ported are
 // filled now. Each is dropped (the floor fails when it is stale) once the
@@ -43,8 +43,9 @@ var unreachedFamilies = []exprshadow.FloorExemption{
 	{Kind: expr.WalkKindProjection, Family: "vector-distance"},
 }
 
-// TestMain links the expr differential harness: every expression the corpus
-// plans is walked by the AST walker too, and the two walkers must agree.
+// TestMain links the expr walker harness: every expression the corpus plans is
+// walked by the AST walker, and the planner must locate each in the AST that the
+// harness's own pairing finds.
 func TestMain(m *testing.M) {
 	os.Exit(exprshadow.Lane{
 		Name: "exprshadow_yamsql", MinCalls: 10000, FamilyHits: 1, Exempt: unreachedFamilies,

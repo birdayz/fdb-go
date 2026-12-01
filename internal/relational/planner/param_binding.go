@@ -33,16 +33,17 @@ import (
 // (Type.fromObject, MutablePlanGenerationContext.java:473-495): a positional
 // `?` takes the next unnamed argument, a named `?x` or `$x` the argument named
 // x (repeatable, mixable with positional ones). A missing value is 42F02; an
-// unused argument is ignored. It returns a release that removes the bindings.
+// unused argument is ignored. It returns a release that takes the bindings out
+// of force.
 func bindStatementParameters(tree antlr.Tree, args []driver.NamedValue) (func(), error) {
 	release, _, err := bindStatementTable(tree, args)
 	return release, err
 }
 
 // bindStatementTable is bindStatementParameters that also returns the bound
-// parameters by byte offset (nil when the statement has none), for a walk that
-// reads them by span. The table lives until the statement is planned; the
-// release does not need it.
+// parameters by byte offset (nil when the statement has none). The table is in
+// force for the statement's tree until the release, and lives until the
+// statement is planned.
 func bindStatementTable(tree antlr.Tree, args []driver.NamedValue) (func(), *expr.Bindings, error) {
 	var positional []any
 	named := map[string]any{}
@@ -53,20 +54,10 @@ func bindStatementTable(tree antlr.Tree, args []driver.NamedValue) (func(), *exp
 			positional = append(positional, a.Value)
 		}
 	}
-	var bound []antlr.Token
 	var table *expr.Bindings
 	var offsets siteOffsets
-	observed := false
 	unuse := func() {}
-	release := func() {
-		unuse()
-		if observed {
-			expr.ObserveReleased(table, tree)
-		}
-		for _, tok := range bound {
-			expr.UnbindParameter(tok)
-		}
-	}
+	release := func() { unuse() }
 	next := 0
 	var walk func(antlr.Tree) error
 	walk = func(n antlr.Tree) error {
@@ -116,8 +107,6 @@ func bindStatementTable(tree antlr.Tree, args []driver.NamedValue) (func(), *exp
 			if err != nil {
 				return err
 			}
-			expr.BindParameter(pp.GetStart(), v)
-			bound = append(bound, pp.GetStart())
 			if table == nil {
 				table = expr.NewBindings(pp.GetStart().GetInputStream(), nil, nil)
 			}
@@ -135,8 +124,6 @@ func bindStatementTable(tree antlr.Tree, args []driver.NamedValue) (func(), *exp
 		release()
 		return func() {}, nil, err
 	}
-	observed = true
-	expr.ObserveBound(table, tree)
 	unuse = useTable(tree, table)
 	return release, table, nil
 }

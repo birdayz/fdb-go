@@ -15,7 +15,7 @@ package planner
 // type information.
 //
 // This file is the catalog-aware variant: when a *recordlayer.RecordMetaData
-// is in scope, WHERE clauses walk through expr.WalkPredicate (via
+// is in scope, WHERE clauses walk through the expression walker (via
 // rlcatalog → semantic.Analyzer + Scope) and produce a real
 // predicates.QueryPredicate tree on LogicalFilter.Predicate alongside
 // the source text. Best-effort throughout — any walker error,
@@ -183,7 +183,7 @@ func (visitor *PlanVisitor) buildLogicalPlanForSelect(sq *selectQuery) (logical.
 	// first masks the intended WRONG_OBJECT_TYPE (42809) with a scope-level
 	// undefined-column (42703) — the AT source registers a virtual unnest binding
 	// that SHADOWS the real table, so `U.ID` fails to resolve during _postBuild's
-	// WalkPredicate. The post-attach backstop (cascades_generator.go) only walks an
+	// predicate walk. The post-attach backstop (cascades_generator.go) only walks an
 	// already-attached subquery tree, so it never sees a subquery whose construction
 	// fails first; running the same early rejection on the built FROM tree here, in
 	// EVERY SELECT build path, surfaces 42809 regardless of which path plans the

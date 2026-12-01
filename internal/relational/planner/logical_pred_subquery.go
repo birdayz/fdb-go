@@ -162,7 +162,7 @@ func correlatedStarColumnsToExpressions(aggCols []aggSelectCol, outerSegs func([
 	return nil
 }
 
-// existsSubqueryPlanner implements expr.SubqueryPlanner. It builds
+// existsSubqueryPlanner plans subqueries for the walker (querySubqueries). It builds
 // logical plans for EXISTS and scalar subqueries and collects the
 // (alias, plan) pairs that the LogicalFilter/LogicalProject need to
 // carry to the Cascades translator.

@@ -43,22 +43,31 @@ func upgradeHavingPredicate(op logical.LogicalOperator, sq *selectQuery, md *rec
 		// against: the aggregate block's unnamed view.
 		havingOwner.outerScope = resolver.Scope()
 		clause = havingOwner.newClause()
-		resolver.SetSubqueryPlanner(clause)
+		setSubqueryPlanner(resolver, clause)
 	}
 	pred, err := walkPredicate(resolver, sq.havingExpr)
 	// An EXISTS in HAVING is no expression over the grouping keys and
 	// aggregates: once HAVING resolves, Java's generateGroupBy finds it not
 	// composable from them and raises 42803 (LogicalOperator.java:437-440),
 	// correlated or not. QUALIFY is conjoined after that check.
-	if err == nil && !sq.havingIsQualify && containsExistsAtom(sq.havingExpr) {
-		return api.NewErrorf(api.ErrCodeGroupingError,
-			"Invalid reference to non-grouping expression %s", sq.havingExpr.GetText())
+	if err == nil && !sq.havingIsQualify {
+		hasExists, guardErr := containsExistsAtom(sq.havingExpr)
+		if guardErr != nil {
+			return guardErr
+		}
+		if hasExists {
+			return api.NewErrorf(api.ErrCodeGroupingError,
+				"Invalid reference to non-grouping expression %s", sq.havingExpr.GetText())
+		}
 	}
 	if err == nil && sq.qualifyAfterAggregate != nil {
 		var qualify predicates.QueryPredicate
 		if qualify, err = walkPredicate(resolver, sq.qualifyAfterAggregate); err == nil {
 			pred = predicates.NewAnd(pred, qualify)
 		}
+	}
+	if ie := internalWalkError(err); ie != nil {
+		return ie
 	}
 	if err != nil {
 		// SEMANTIC errors surface with Java's codes: a bare HAVING re-read

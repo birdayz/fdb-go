@@ -11,8 +11,8 @@ import (
 	"fdb.dev/internal/relational/relapi"
 )
 
-// boundAt is BoundParameter for the AST: the value bound at the byte offset of
-// a literal's or parameter's first byte.
+// boundAt is the value bound at the byte offset of a literal's or parameter's
+// first byte.
 func (r *Resolver) boundAt(e ast.Expr) (values.Value, bool) {
 	if r.bindings == nil {
 		return nil, false
@@ -20,13 +20,13 @@ func (r *Resolver) boundAt(e ast.Expr) (values.Value, bool) {
 	return r.bindings.BoundValue(e.Pos().Start.Offset)
 }
 
-// walkColumnRefAST is walkColumnRef: every segment is carried through as its
+// walkColumnRefAST: every segment is carried through as its
 // own Identifier.
 func (r *Resolver) walkColumnRefAST(c *ast.ColumnRefExpr) (values.Value, error) {
 	return r.walkFullIDAST(c.Name())
 }
 
-// walkFullIDAST is walkColumnRef over a qualified name: the column reference
+// walkFullIDAST walks a qualified name as a column reference: the column reference
 // of an expression and a PARTITION BY item.
 func (r *Resolver) walkFullIDAST(name ast.QualifiedName) (values.Value, error) {
 	parts := name.Parts()
@@ -40,7 +40,7 @@ func (r *Resolver) walkFullIDAST(name ast.QualifiedName) (values.Value, error) {
 	return r.ResolveIdentifierPath(segs)
 }
 
-// walkLiteralAST is walkConstant: a bound literal reads its binding, any other
+// walkLiteralAST: a bound literal reads its binding, any other
 // is decoded by its kind.
 func (r *Resolver) walkLiteralAST(l *ast.LiteralExpr) (values.Value, error) {
 	if bound, ok := r.boundAt(l); ok {
@@ -52,17 +52,17 @@ func (r *Resolver) walkLiteralAST(l *ast.LiteralExpr) (values.Value, error) {
 	case ast.LitBool:
 		return r.ResolveConstant(l.BoolVal())
 	case ast.LitInt, ast.LitFloat:
-		return r.resolveDecimalText(l.NumText())
+		return r.ResolveDecimalText(l.NumText())
 	case ast.LitString:
 		return r.walkStringLiteralAST(l)
 	case ast.LitBytes:
 		return r.walkBytesLiteralAST(l)
 	}
-	// A bit string has no value in the ANTLR walker either.
+	// A bit string has no value.
 	return nil, unsupportedShape(l)
 }
 
-// walkStringLiteralAST is decodeStringLiteral: the lowering already decoded and
+// walkStringLiteralAST: the lowering already decoded and
 // joined the tokens, and kept the flags the walker refuses.
 func (r *Resolver) walkStringLiteralAST(l *ast.LiteralExpr) (values.Value, error) {
 	switch {
@@ -76,7 +76,7 @@ func (r *Resolver) walkStringLiteralAST(l *ast.LiteralExpr) (values.Value, error
 	return r.ResolveConstant(l.StrVal())
 }
 
-// walkBytesLiteralAST is walkBytesConstant. The error quotes the literal as
+// walkBytesLiteralAST decodes a bytes literal. The error quotes the literal as
 // written, which the AST does not keep (it holds the body), so it is read from
 // the token table.
 func (r *Resolver) walkBytesLiteralAST(l *ast.LiteralExpr) (values.Value, error) {
@@ -113,7 +113,7 @@ func (r *Resolver) literalSpelling(l *ast.LiteralExpr) string {
 	return "x'" + l.StrVal() + "'"
 }
 
-// walkParamAST is walkPreparedParameter: a bound parameter reads its binding,
+// walkParamAST: a bound parameter reads its binding,
 // a named one keeps its name, and a positional one takes the next ordinal in
 // source order.
 func (r *Resolver) walkParamAST(p *ast.ParamExpr) (values.Value, error) {
@@ -130,7 +130,7 @@ func (r *Resolver) walkParamAST(p *ast.ParamExpr) (values.Value, error) {
 	return values.NewParameterValue(r.nextOrdinal), nil
 }
 
-// walkParenValueAST is walkRecordConstructorInner for the one-element
+// walkParenValueAST walks the one-element
 // unnamed constructor (x): a one-field record, not x. Java does not unwrap it
 // either; an argument position flattens it back (walkFunctionOperandAST).
 func (r *Resolver) walkParenValueAST(p *ast.ParenExpr, pos walkPos) (values.Value, error) {

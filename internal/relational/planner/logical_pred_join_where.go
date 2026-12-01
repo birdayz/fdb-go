@@ -146,20 +146,23 @@ func buildWherePredicateForJoinsWithCTEScopes(
 	sq *selectQuery,
 	whereExpr antlrgen.IWhereExprContext,
 	cteScopes map[string]semantic.ScopeSource,
-) (predicates.QueryPredicate, bool) {
+) (predicates.QueryPredicate, bool, error) {
 	if md == nil || sq == nil || sq.tableName == "" || whereExpr == nil || whereExpr.Expression() == nil {
-		return nil, false
+		return nil, false, nil
 	}
 	if selectHasInlineValuesSource(sq) {
-		resolver := buildSelectScope(sq, md, templateName, cteScopes)
+		resolver, err := buildSelectScopeChecked(sq, md, templateName, cteScopes)
+		if ie := internalWalkError(err); ie != nil {
+			return nil, false, ie
+		}
 		if resolver == nil {
-			return nil, false
+			return nil, false, nil
 		}
 		pred, err := walkPredicate(resolver, whereExpr.Expression())
 		if err != nil {
-			return nil, false
+			return nil, false, internalWalkError(err)
 		}
-		return pred, true
+		return pred, true, nil
 	}
 	cat := rlcatalog.Wrap(md)
 	analyzer := semantic.NewAnalyzer(cat, false)
@@ -197,30 +200,30 @@ func buildWherePredicateForJoinsWithCTEScopes(
 	addUnnestSource := unnestScopeSourceAdder(scope)
 	resolvesToTable := newUnnestTableResolver(md, templateName)
 	if !addSource(sq.tableName, sq.tableAlias, sq.bindingID, sq.tableNamePath) {
-		return nil, false
+		return nil, false, nil
 	}
 	for _, j := range sq.joins {
 		if isLateralUnnestJoin(j, resolvesToTable) {
 			if !addUnnestSource(j) {
-				return nil, false
+				return nil, false, nil
 			}
 			continue
 		}
 		if !addSource(j.tableName, j.alias, j.bindingID, j.namePath) {
-			return nil, false
+			return nil, false, nil
 		}
 	}
 	// A WHERE after an outer join resolves against the join's unnamed operator.
 	marked, ok := withUnnamedFromLegs(scope, sq.joins)
 	if !ok {
-		return nil, false
+		return nil, false, nil
 	}
 	resolver := expr.New(analyzer, marked)
 	pred, err := walkPredicate(resolver, whereExpr.Expression())
 	if err != nil {
-		return nil, false
+		return nil, false, internalWalkError(err)
 	}
-	return pred, true
+	return pred, true, nil
 }
 
 // buildWherePredicateForJoins handles the JOIN case: builds a scope
@@ -237,9 +240,9 @@ func buildWherePredicateForJoins(
 	templateName string,
 	sq *selectQuery,
 	whereExpr antlrgen.IWhereExprContext,
-) (predicates.QueryPredicate, bool) {
+) (predicates.QueryPredicate, bool, error) {
 	if md == nil || sq == nil || sq.tableName == "" || whereExpr == nil || whereExpr.Expression() == nil {
-		return nil, false
+		return nil, false, nil
 	}
 	cat := rlcatalog.Wrap(md)
 	analyzer := semantic.NewAnalyzer(cat, false)
@@ -265,30 +268,30 @@ func buildWherePredicateForJoins(
 	addUnnestSource := unnestScopeSourceAdder(scope)
 	resolvesToTable := newUnnestTableResolver(md, templateName)
 	if !addSource(sq.tableName, sq.tableAlias, sq.bindingID, sq.tableNamePath) {
-		return nil, false
+		return nil, false, nil
 	}
 	for _, j := range sq.joins {
 		if isLateralUnnestJoin(j, resolvesToTable) {
 			if !addUnnestSource(j) {
-				return nil, false
+				return nil, false, nil
 			}
 			continue
 		}
 		if !addSource(j.tableName, j.alias, j.bindingID, j.namePath) {
-			return nil, false
+			return nil, false, nil
 		}
 	}
 	// A WHERE after an outer join resolves against the join's unnamed operator.
 	marked, ok := withUnnamedFromLegs(scope, sq.joins)
 	if !ok {
-		return nil, false
+		return nil, false, nil
 	}
 	resolver := expr.New(analyzer, marked)
 	pred, err := walkPredicate(resolver, whereExpr.Expression())
 	if err != nil {
-		return nil, false
+		return nil, false, internalWalkError(err)
 	}
-	return pred, true
+	return pred, true, nil
 }
 
 // paddedAt reads the null-supplying verdict for one FROM position. Out of

@@ -11,7 +11,6 @@ import (
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
 	"fdb.dev/internal/relational/functions"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
-	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/logical"
 	"fdb.dev/internal/unicode15"
 	"github.com/antlr4-go/antlr/v4"
@@ -302,7 +301,7 @@ func aggOperandCanonicalText(ctx antlr.Tree) string {
 		// operand text matches fresh planning of another value.
 		switch n := t.(type) {
 		case antlrgen.IConstantContext, *antlrgen.PreparedStatementParameterContext:
-			if bound, ok := expr.BoundParameter(n.(antlr.ParserRuleContext).GetStart()); ok {
+			if bound, ok := boundValueOf(n, n.(antlr.ParserRuleContext).GetStart()); ok {
 				if ref, isRef := bound.(*values.ConstantObjectValue); isRef {
 					b.WriteString("@" + ref.ConstantID)
 					return

@@ -238,8 +238,8 @@ func TestSubqueryClauseCallbacksRemainPrivateAfterLaterResolutionError(t *testin
 		t.Fatal("no outer scope")
 	}
 	clause := owner.newClause()
-	resolver.SetSubqueryPlanner(clause)
-	_, err := resolver.WalkPredicate(sq.whereExpr.Expression())
+	setSubqueryPlanner(resolver, clause)
+	_, err := walkPredicate(resolver, sq.whereExpr.Expression())
 	if err == nil {
 		t.Fatal("missing column was accepted")
 	}

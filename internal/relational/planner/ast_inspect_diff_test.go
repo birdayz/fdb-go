@@ -581,25 +581,18 @@ func (c *checker) run(cx contexts, withBlocks bool) {
 }
 
 // bindConstants binds every constant of cx to a pool reference, and every
-// fourth to a plain value, in the ANTLR token table and in an offset table.
-// The returned func unbinds the tokens.
-func bindConstants(ti *textInfo, cx contexts) (*expr.Bindings, func()) {
+// fourth to a plain value, in an offset table that is in force for the tree
+// root is. The returned func takes it out of force.
+func bindConstants(root antlr.Tree, ti *textInfo, cx contexts) (*expr.Bindings, func()) {
 	table := expr.NewBindings(nil, nil, nil)
-	var toks []antlr.Token
 	for i, k := range cx.consts {
 		var v values.Value = values.NewConstantObjectValue(relexec.QueryConstantsAlias, strconv.Itoa(i), values.NotNullInt)
 		if i%4 == 3 {
 			v = &values.ConstantValue{Value: int64(i), Typ: values.NotNullInt}
 		}
-		expr.BindParameter(k.GetStart(), v)
-		toks = append(toks, k.GetStart())
 		table.Bind(expr.Binding{Offset: ti.offs[k.GetStart().GetStart()], Value: v})
 	}
-	return table, func() {
-		for _, tok := range toks {
-			expr.UnbindParameter(tok)
-		}
-	}
+	return table, useTable(root, table)
 }
 
 // checkInspectStatement runs both checks over every context of sql.
@@ -625,7 +618,7 @@ func checkInspectStatement(rep *inspectReport, ins astInspectors, sql string) {
 	c := &checker{rep: rep, sql: sql, ti: ti, ins: ins}
 	c.run(cx, true)
 
-	table, unbind := bindConstants(ti, cx)
+	table, unbind := bindConstants(st.root, ti, cx)
 	defer unbind()
 	bound := *ti
 	bound.src = newASTSource(ti.src.toks, table)

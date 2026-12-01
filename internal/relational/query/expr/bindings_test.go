@@ -148,8 +148,43 @@ func TestBindingsPinConstantsPinsEveryReferenceUnderAValue(t *testing.T) {
 func TestBindingsStream(t *testing.T) {
 	t.Parallel()
 	s := antlr.NewInputStream("SELECT 1")
-	if b := expr.NewBindings(s, nil, nil); b.Stream() != antlr.CharStream(s) {
+	if b := expr.NewBindings(s, nil, nil); b.Stream() != any(s) {
 		t.Error("Stream")
+	}
+}
+
+// A stream that cannot be compared identifies nothing, so comparing the table's
+// identity with another cannot panic.
+func TestBindingsStreamThatIsNotComparableIdentifiesNothing(t *testing.T) {
+	t.Parallel()
+	for _, stream := range []any{[]int{1}, map[string]int{}, func() {}} {
+		b := expr.NewBindings(stream, nil, nil)
+		if b.Stream() != nil {
+			t.Errorf("%T: Stream = %v, want none", stream, b.Stream())
+		}
+		same := b.Stream() == any(antlr.NewInputStream("SELECT 1"))
+		if same {
+			t.Errorf("%T: the table shares a stream with another", stream)
+		}
+	}
+}
+
+// Counts reports the sites in effect and the pool references among them, a
+// parent's included and a shadowed one's not.
+func TestBindingsCounts(t *testing.T) {
+	t.Parallel()
+	var nilTable *expr.Bindings
+	if s, p := nilTable.Counts(); s != 0 || p != 0 {
+		t.Errorf("a nil table counts %d, %d", s, p)
+	}
+	parent := expr.NewBindings(nil, nil, nil)
+	parent.Bind(expr.Binding{Offset: 1, Value: intConst(1)})
+	parent.Bind(expr.Binding{Offset: 5, Value: intConst(2)})
+	child := expr.NewBindings(nil, parent, nil)
+	child.Bind(expr.Binding{Offset: 5, Value: poolRef("0"), Literal: intConst(2), Position: 0})
+	child.Bind(expr.Binding{Offset: 9, Value: poolRef("1"), Literal: intConst(3), Position: 1})
+	if s, p := child.Counts(); s != 3 || p != 2 {
+		t.Errorf("counts %d sites, %d pooled, want 3 and 2", s, p)
 	}
 }
 
@@ -173,38 +208,5 @@ func TestBindingsNilTableIsEmpty(t *testing.T) {
 	}
 	if b.Len() != 0 || b.Stream() != nil || b.Parent() != nil || b.IsPinned(3) || len(b.Pinned()) != 0 || b.Pinned() == nil {
 		t.Errorf("nil table: len %d stream %v parent %v pinned %v", b.Len(), b.Stream(), b.Parent(), b.Pinned())
-	}
-	if b.Fork(nil) != nil {
-		t.Error("Fork of a nil table is not nil")
-	}
-}
-
-func TestBindingsForkSharesSitesAndNothingElse(t *testing.T) {
-	t.Parallel()
-	var calls []int
-	parent := expr.NewBindings(nil, nil, func(p int) { calls = append(calls, p) })
-	pref := poolRef("p")
-	parent.Bind(expr.Binding{Offset: 2, Value: pref, Literal: intConst(2), Position: 0})
-	parent.Pin(0)
-	child := expr.NewBindings(nil, parent, func(p int) { calls = append(calls, 100+p) })
-	cref := poolRef("c")
-	child.Bind(expr.Binding{Offset: 5, Value: cref, Literal: intConst(5), Position: 1})
-	child.Pin(1)
-	calls = nil
-
-	f := child.Fork([]int{})
-	if len(f.Pinned()) != 0 || !slices.Equal(f.Parent().Pinned(), []int{0}) || f.Len() != 1 || f.Parent().Len() != 1 {
-		t.Fatalf("fork: pinned %v, parent pinned %v, len %d/%d", f.Pinned(), f.Parent().Pinned(), f.Len(), f.Parent().Len())
-	}
-	if lit, ok := f.Specialize(cref); !ok || lit.(*values.ConstantValue).Value != int64(5) {
-		t.Fatalf("fork Specialize = %v %t", lit, ok)
-	}
-	f.Specialize(pref)
-	f.Bind(expr.Binding{Offset: 9, Value: intConst(9)})
-	if len(calls) != 0 || child.Len() != 1 || !slices.Equal(child.Pinned(), []int{1}) || !slices.Equal(parent.Pinned(), []int{0}) {
-		t.Errorf("the fork reached the table: callbacks %v, len %d, pinned %v / %v", calls, child.Len(), child.Pinned(), parent.Pinned())
-	}
-	if !slices.Equal(f.Pinned(), []int{1}) {
-		t.Errorf("fork pinned %v, want [1]", f.Pinned())
 	}
 }

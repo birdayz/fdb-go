@@ -20,7 +20,6 @@ import (
 func TestWalkExpression_TypedNumericSuffixes(t *testing.T) {
 	t.Parallel()
 	a, s := buildScope(t)
-	r := expr.New(a, s)
 
 	cases := []struct {
 		lit      string
@@ -50,7 +49,7 @@ func TestWalkExpression_TypedNumericSuffixes(t *testing.T) {
 		t.Run(tc.lit, func(t *testing.T) {
 			t.Parallel()
 			ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE "+tc.lit)
-			v, err := r.WalkExpression(ctx)
+			v, err := walkExpressionCtx(expr.New(a, s), ctx)
 			if err != nil {
 				t.Fatalf("walk %s: %v", tc.lit, err)
 			}
@@ -70,7 +69,7 @@ func TestWalkExpression_TypedNumericSuffixes(t *testing.T) {
 	t.Run("0.1f is the rounded binary32, not 0.1", func(t *testing.T) {
 		t.Parallel()
 		ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE 0.1f")
-		v, err := r.WalkExpression(ctx)
+		v, err := walkExpressionCtx(expr.New(a, s), ctx)
 		if err != nil {
 			t.Fatalf("walk: %v", err)
 		}
@@ -88,7 +87,7 @@ func TestWalkExpression_TypedNumericSuffixes(t *testing.T) {
 		// Java: Integer.parseInt throws — the suffix pins the width, it
 		// does not clamp or widen.
 		ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE 99999999999I")
-		_, err := r.WalkExpression(ctx)
+		_, err := walkExpressionCtx(expr.New(a, s), ctx)
 		var nfe *recordlayer.NumberFormatError
 		if err == nil || !errors.As(err, &nfe) || nfe.Input != "99999999999" {
 			t.Fatalf("99999999999I: expected Integer.parseInt's NumberFormatException, got %v", err)
@@ -104,10 +103,10 @@ func TestWalkExpression_TypedNumericSuffixes(t *testing.T) {
 		// and Long.parseLong("1e5f") throws; Go's ParseFloat("1e5f") fails
 		// the same way — both engines reject.
 		ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE 1e5f")
-		if _, err := r.WalkExpression(ctx); err == nil {
+		if _, err := walkExpressionCtx(expr.New(a, s), ctx); err == nil {
 			t.Fatalf("1e5f: expected an error, parsed")
 		}
-		_, err := r.WalkExpression(ctx)
+		_, err := walkExpressionCtx(expr.New(a, s), ctx)
 		if err == nil || !strings.Contains(err.Error(), "1e5f") {
 			t.Fatalf("1e5f: error should carry the literal text, got %v", err)
 		}

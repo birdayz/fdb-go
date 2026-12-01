@@ -177,8 +177,8 @@ func extractJoinClause(jp antlrgen.IJoinPartContext) (joinClause, error) {
 		// Grammar is `tableName (AS? alias=uid)?` — AS is optional.
 		// `atom.AS()` being nil does NOT mean no alias; check
 		// `GetAlias() != nil` so implicit aliases like
-		// `JOIN Customer c` are picked up. Mirrors the FROM-clause
-		// path in semantic.BuildScopeFromFromClause.
+		// `JOIN Customer c` are picked up. The primary
+		// source reads its alias the same way.
 		if atomItem.GetAlias() != nil {
 			alias = functions.NormalizeIdentifier(atomItem.GetAlias().GetText())
 		}

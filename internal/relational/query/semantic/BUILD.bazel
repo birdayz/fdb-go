@@ -12,7 +12,6 @@ go_library(
         "parse_bridge.go",
         "qualified_name.go",
         "scope.go",
-        "scope_build.go",
         "scope_nested_path.go",
     ],
     importpath = "fdb.dev/internal/relational/query/semantic",
@@ -38,7 +37,6 @@ go_test(
         "qualified_column_nested_decline_test.go",
         "qualified_name_test.go",
         "resolver_at_mint_capability_test.go",
-        "scope_build_test.go",
         "scope_duplicate_qualifier_gate_test.go",
         "scope_nested_test.go",
         "scope_path_test.go",
@@ -49,8 +47,4 @@ go_test(
         "table_lookup_contract_test.go",
     ],
     embed = [":semantic"],
-    deps = [
-        "//internal/relational/parser",
-        "//internal/relational/parser/gen",
-    ],
 )

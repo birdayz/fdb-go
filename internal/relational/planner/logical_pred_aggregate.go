@@ -246,7 +246,7 @@ func upgradeAggregateOperands(op logical.LogicalOperator, sq *selectQuery, md *r
 
 	// Resolve GROUP BY key Values. Two sources:
 	//   - COMPUTED keys (`GROUP BY x.col1 + x.col2`) carry a parse expr in
-	//     sq.groupByExprs[i] → resolve via WalkExpressionForProjection.
+	//     sq.groupByExprs[i] → resolve via walkProjection.
 	//   - SIMPLE column keys (`GROUP BY V`) do NOT populate groupByExprs, so they
 	//     fall through to the translator's bare FieldValue{V} fallback. For a bare
 	//     key that binds to a lateral-unnest SHADOWING source (`FROM t, t.arr AS V,

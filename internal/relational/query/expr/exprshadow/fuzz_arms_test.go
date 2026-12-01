@@ -1,9 +1,14 @@
 package exprshadow
 
 import (
+	"errors"
 	"fmt"
-	"runtime"
 	"testing"
+
+	"github.com/antlr4-go/antlr/v4"
+
+	"fdb.dev/internal/relational/ast"
+	antlrgen "fdb.dev/internal/relational/parser/gen"
 
 	"fdb.dev/internal/relational/ast/parse"
 	"fdb.dev/internal/relational/parser"
@@ -11,69 +16,8 @@ import (
 	"fdb.dev/internal/relational/query/semantic"
 )
 
-// fatalRecorder is a testing.TB that records a Fatalf instead of failing.
-type fatalRecorder struct {
-	testing.TB
-	msg string
-}
-
-func (f *fatalRecorder) Fatalf(format string, args ...any) {
-	f.msg = fmt.Sprintf(format, args...)
-	runtime.Goexit()
-}
-
-// fatalOf runs fn on its own goroutine, so that a Fatalf ends only it, and
-// returns what it recorded.
-func fatalOf(t *testing.T, fn func(tb testing.TB)) string {
-	t.Helper()
-	rec := &fatalRecorder{TB: t}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		fn(rec)
-	}()
-	<-done
-	return rec.msg
-}
-
-// Each way a walk can diverge fails the input, and only those do: a walk the
-// ANTLR walker refused may have no AST expression.
-func TestFuzzRecordFailsOnEveryDivergence(t *testing.T) {
-	t.Parallel()
-	root, err := parser.Parse("SELECT 1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := exprContexts(root)[0]
-	refused := fmt.Errorf("refused")
-	for _, tc := range []struct {
-		name string
-		err  error
-		d    counters
-		fail bool
-	}{
-		{"agreed", nil, counters{}, false},
-		{"mismatch", nil, counters{mismatches: 1}, true},
-		{"paired but not compared", nil, counters{skipped: 1}, true},
-		{"accepted without an AST expression", nil, counters{unpaired: map[Outcome]int{NoSpanMatch: 1}}, true},
-		{"accepted on text the AST rejects", nil, counters{unpaired: map[Outcome]int{NoAST: 1}}, true},
-		{"refused without an AST expression", refused, counters{unpaired: map[Outcome]int{NoAST: 1}}, false},
-		{"refused and mismatched", refused, counters{mismatches: 1}, true},
-	} {
-		ft := newFuzzTally()
-		msg := fatalOf(t, func(tb testing.TB) { ft.record(tb, "SELECT 1", ctx, expr.WalkKindPredicate, tc.err, tc.d) })
-		if (msg != "") != tc.fail {
-			t.Errorf("%s: failure %q, want failure %v", tc.name, msg, tc.fail)
-		}
-		if ft.walks != 1 {
-			t.Errorf("%s: %d walks tallied, want 1", tc.name, ft.walks)
-		}
-	}
-}
-
-// The checker compares real walks (it reaches the families of the statement),
-// and a panic of the AST walk is not swallowed.
-func TestFuzzCheckerComparesAndDoesNotSwallowPanics(t *testing.T) {
+// The checker walks real expressions: it reaches the families of the statement.
+func TestFuzzCheckerWalksTheStatement(t *testing.T) {
 	withHarness(t)
 	const sql = "SELECT id FROM users WHERE id = 1"
 	sc := newFuzzSchema("create table users(id integer, active boolean, primary key(id))")
@@ -81,25 +25,177 @@ func TestFuzzCheckerComparesAndDoesNotSwallowPanics(t *testing.T) {
 		t.Fatalf("schema has %d tables", len(sc.tables))
 	}
 	ft := newFuzzTally()
-	if msg := fatalOf(t, func(tb testing.TB) { checkFuzzInput(tb, sc, sql, ft) }); msg != "" {
-		t.Fatalf("a statement the walkers agree on failed: %s", msg)
-	}
-	if ft.compared == 0 || ft.walks == 0 {
-		t.Errorf("the check compared nothing:\n%s", ft)
+	checkFuzzInput(t, sc, sql, ft)
+	if ft.walks == 0 || ft.paired == 0 {
+		t.Errorf("the check walked nothing:\n%s", ft)
 	}
 	if ft.hitsOf("column") == 0 || ft.hitsOf("comparison") == 0 {
 		t.Errorf("the walk reached no column or comparison:\n%s", ft)
 	}
-	// A hook that makes the AST walk panic is not swallowed.
-	replayHookForTest = func() { panic("injected") }
-	t.Cleanup(func() { replayHookForTest = nil })
-	panicked := false
-	func() {
-		defer func() { panicked = recover() != nil }()
-		checkFuzzInput(t, sc, sql, newFuzzTally())
-	}()
-	if !panicked {
-		t.Error("a panicking AST walk did not reach the fuzz target")
+}
+
+// A statement the AST rejects as unsupported syntax is not walked, and one the
+// ANTLR parser rejects is not either.
+func TestFuzzCheckerSkipsWhatDoesNotLower(t *testing.T) {
+	withHarness(t)
+	sc := newFuzzSchema("create table users(id integer, primary key(id))")
+	ft := newFuzzTally()
+	checkFuzzInput(t, sc, "SELECT FROM WHERE", ft)
+	if ft.inputs != 1 || ft.parsed != 0 || ft.walks != 0 {
+		t.Errorf("a statement ANTLR rejects was walked:\n%s", ft)
+	}
+}
+
+// recordingTB records what a check reports with Errorf instead of failing.
+type recordingTB struct {
+	testing.TB
+	errs []string
+}
+
+func (r *recordingTB) Helper() {}
+
+func (r *recordingTB) Errorf(format string, args ...any) {
+	r.errs = append(r.errs, fmt.Sprintf(format, args...))
+}
+
+// The check compares the planner's locator with the bridge: they agree on a
+// paired context, a context of a tree the AST has no node for is unpaired in both,
+// and a locator that finds another expression or none is reported.
+func TestFuzzLocatorCheckComparesThePlannerWithTheBridge(t *testing.T) {
+	const sql = "SELECT id + 1, active FROM users WHERE id = 1 AND active"
+	root := parseRoot(t, sql)
+	ctxs := exprContexts(root)
+	if len(ctxs) < 3 {
+		t.Fatalf("%d expression contexts", len(ctxs))
+	}
+	for _, ctx := range ctxs {
+		rec := &recordingTB{TB: t}
+		if _, outcome := checkLocatorAgainstBridge(rec, ctx, sql); outcome != Paired || len(rec.errs) != 0 {
+			t.Errorf("%q: outcome %s, reports %v", ctx.GetText(), outcome, rec.errs)
+		}
+	}
+	fn, err := parser.ParseFunction("CREATE FUNCTION f(a BIGINT) RETURNS BIGINT AS a + 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fnCtxs := exprContexts(fn)
+	if len(fnCtxs) == 0 {
+		t.Fatal("no expression in the function")
+	}
+	for _, ctx := range fnCtxs {
+		rec := &recordingTB{TB: t}
+		if _, outcome := checkLocatorAgainstBridge(rec, ctx, sql); outcome == Paired || len(rec.errs) != 0 {
+			t.Errorf("the function body %q: outcome %s, reports %v", ctx.GetText(), outcome, rec.errs)
+		}
+	}
+	defer func(saved func(antlrgen.IExpressionContext) (ast.Expr, error)) { locate = saved }(locate)
+	for name, broken := range map[string]func(antlrgen.IExpressionContext) (ast.Expr, error){
+		"another expression": func(antlrgen.IExpressionContext) (ast.Expr, error) { return pairedExpr(t, ctxs[len(ctxs)-1]), nil },
+		"no expression":      func(antlrgen.IExpressionContext) (ast.Expr, error) { return nil, errors.New("no AST") },
+	} {
+		locate = broken
+		rec := &recordingTB{TB: t}
+		checkLocatorAgainstBridge(rec, ctxs[0], sql)
+		if len(rec.errs) != 1 {
+			t.Errorf("a locator that finds %s: %d reports, want 1: %v", name, len(rec.errs), rec.errs)
+		}
+	}
+	locate = func(antlrgen.IExpressionContext) (ast.Expr, error) { return pairedExpr(t, ctxs[0]), nil }
+	rec := &recordingTB{TB: t}
+	checkLocatorAgainstBridge(rec, fnCtxs[0], sql)
+	if len(rec.errs) != 1 {
+		t.Errorf("a locator that finds an expression the bridge has none for: %d reports, want 1: %v", len(rec.errs), rec.errs)
+	}
+}
+
+// The reverse locator check finds the query context of the same span for every
+// subquery the walker hands off, and reports a locator that fails, finds no
+// tokens or finds another query, once per subquery.
+func TestFuzzQueryHandoffCheckComparesTheReverseLocator(t *testing.T) {
+	const sql = "SELECT id FROM users WHERE EXISTS (SELECT 1 FROM users u WHERE u.id = users.id) AND id > (SELECT 1 FROM users)"
+	root := parseRoot(t, sql)
+	rec := &recordingTB{TB: t}
+	handoffs := checkQueryHandoffs(rec, root, sql)
+	if handoffs != 2 || len(rec.errs) != 0 {
+		t.Fatalf("the control: %d handoffs, reports %v, want 2 and none", handoffs, rec.errs)
+	}
+	outer := root.Statements().AllStatement()[0].SelectStatement().Query()
+	defer func(saved func(antlr.Tree, ast.QueryExpr) (antlrgen.IQueryContext, error)) { queryCtx = saved }(queryCtx)
+	for name, broken := range map[string]func(antlr.Tree, ast.QueryExpr) (antlrgen.IQueryContext, error){
+		"no context":      func(antlr.Tree, ast.QueryExpr) (antlrgen.IQueryContext, error) { return nil, errors.New("no query") },
+		"nil context":     func(antlr.Tree, ast.QueryExpr) (antlrgen.IQueryContext, error) { return nil, nil },
+		"another context": func(antlr.Tree, ast.QueryExpr) (antlrgen.IQueryContext, error) { return outer, nil },
+	} {
+		queryCtx = broken
+		rec := &recordingTB{TB: t}
+		if n := checkQueryHandoffs(rec, root, sql); n != handoffs || len(rec.errs) != handoffs {
+			t.Errorf("a reverse locator with %s: %d handoffs, %d reports %v, want %d of each", name, n, len(rec.errs), rec.errs, handoffs)
+		}
+	}
+}
+
+// The check counts the handoffs of a lowered statement, and a statement with no
+// subquery has none.
+func TestFuzzCheckerCountsTheSubqueryHandoffs(t *testing.T) {
+	withHarness(t)
+	sc := newFuzzSchema("create table users(id integer, primary key(id))")
+	ft := newFuzzTally()
+	checkFuzzInput(t, sc, "SELECT id FROM users WHERE id = 1", ft)
+	if ft.handoffs != 0 {
+		t.Errorf("a statement with no subquery has %d handoffs", ft.handoffs)
+	}
+	checkFuzzInput(t, sc, "SELECT id FROM users WHERE EXISTS (SELECT 1 FROM users u WHERE u.id = users.id)", ft)
+	if ft.handoffs != 1 {
+		t.Errorf("an EXISTS statement has %d handoffs, want 1:\n%s", ft.handoffs, ft)
+	}
+}
+
+// Every outcome but a pairing fails the fuzz, in any statement kind that is
+// planned; NoAST and Fragment are excused only for the kinds named never planned.
+func TestFuzzUnpairedOutcomesFailUnlessTheKindIsNeverPlanned(t *testing.T) {
+	saved := neverPlanned
+	defer func() { neverPlanned = saved }()
+	if len(saved) != 0 {
+		t.Logf("the allowlist of never planned kinds: %v", saved)
+	}
+	neverPlanned = map[string]bool{"UtilityStatement": true}
+	for _, c := range []struct {
+		outcome Outcome
+		stmt    string
+		fails   bool
+	}{
+		{Paired, "SelectStatement", false},
+		{NoAST, "SelectStatement", true},
+		{Fragment, "SelectStatement", true},
+		{NoSpanMatch, "SelectStatement", true},
+		{LowerFailed, "SelectStatement", true},
+		{NoAST, "UtilityStatement", false},
+		{Fragment, "UtilityStatement", false},
+		{NoSpanMatch, "UtilityStatement", true},
+		{LowerFailed, "UtilityStatement", true},
+	} {
+		if got := unpairedFailure(c.outcome, c.stmt) != ""; got != c.fails {
+			t.Errorf("%s in a %s: fails = %v, want %v", c.outcome, c.stmt, got, c.fails)
+		}
+	}
+}
+
+func TestFuzzStatementKinds(t *testing.T) {
+	t.Parallel()
+	for sql, want := range map[string]string{
+		"SELECT 1":                  "SelectStatement",
+		"INSERT INTO t VALUES (1)":  "DmlStatement/InsertStatement",
+		"DELETE FROM t WHERE a = 1": "DmlStatement/DeleteStatement",
+		"CREATE SCHEMA TEMPLATE x CREATE TABLE t(a bigint, primary key(a))": "DdlStatement/CreateSchemaTemplateStatement",
+		"START TRANSACTION": "TransactionStatement",
+	} {
+		root, err := parser.Parse(sql)
+		if err != nil {
+			t.Fatalf("%q: %v", sql, err)
+		}
+		if got := statementKind(root); got != want {
+			t.Errorf("%q: kind %q, want %q", sql, got, want)
+		}
 	}
 }
 
