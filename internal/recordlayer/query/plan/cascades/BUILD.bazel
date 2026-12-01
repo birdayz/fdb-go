@@ -304,6 +304,7 @@ go_test(
         "constraint_dependencies_test.go",
         "correlated_intersection_guard_test.go",
         "cost_fuzz_test.go",
+        "cost_model_hash_sort_alias_test.go",
         "cost_model_total_preorder_test.go",
         "cost_monotonicity_test.go",
         "cost_selectivity_test.go",
@@ -1281,6 +1282,7 @@ go_test(
         "unified_tasks_transform_impl.go",
         "max_match_map_nil_rebuild_test.go",
         "rule_eliminate_null_on_empty_nil_rebuild_test.go",
+        "cost_model_hash_sort_alias_test.go",
     ],
     tags = ["resources:cpu:2"],
     deps = [

@@ -2448,6 +2448,19 @@ fast and full lanes plus Java/FDB acceptance pass. Then move to WS-F.
   bind correctly today, so these binders are not reached for them; make the comparison exact (or
   structural) and add a case that reaches each binder.
 
+## Planning history: follow-ups from the tie-break fix
+
+- [ ] **Low:** EXPLAIN text can still print correlation names minted by the process-global
+  counter (`uniqueCorrelationCounter`, `values/correlation.go`), e.g. `{_0: _current.(q$464.F + 1)#0}`
+  for `SELECT w.f + 1, COUNT(*) FROM w, h GROUP BY w.f + 1`. The plan is the same, but the text
+  of one statement's EXPLAIN varies with what the process planned before. Render these values
+  without the generated alias, as the plan hash already ignores it.
+- [ ] **Low:** `TestRepeatedPlanningIsStable` (`explaindiff`) replans the corpus concurrently and
+  relies on worker interleaving to vary the counter; no corpus statement both ties and sorts on a
+  generated alias, so it did not catch the tie-break leak fixed with
+  `TestPlanChoiceDoesNotDependOnPlanningHistory`. Advance the counter by a different amount
+  before each replan, and add the four statements of that test to a yamsql scenario.
+
 ## Java-corpus plan comparison (quality review 2026-10-24, RFC-273)
 
 The javacorpus runner books every plan directive as a counted skip

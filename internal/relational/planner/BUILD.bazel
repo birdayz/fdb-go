@@ -311,6 +311,7 @@ go_test(
         "plan_cache_planner_bench_test.go",
         "plan_cache_scope_encoding_test.go",
         "plan_cache_test.go",
+        "plan_choice_history_test.go",
         "plan_determinism_test.go",
         "plan_harness_dml_test.go",
         "plan_harness_exists_guard_test.go",
@@ -688,6 +689,7 @@ go_test(
         "locator_census_test.go",
         "logical_expr_identity.go",
         "logical_expr_identity_test.go",
+        "plan_choice_history_test.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [
