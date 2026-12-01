@@ -10,7 +10,6 @@ import (
 	"github.com/antlr4-go/antlr/v4"
 
 	"fdb.dev/internal/relational/ast"
-	"fdb.dev/internal/relational/ast/parse"
 	"fdb.dev/internal/relational/parser"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/expr/exprshadow"
@@ -404,39 +403,32 @@ func TestPairBlockFailsOnAMutatedLegacyList(t *testing.T) {
 			sq.joins[0].inlineValues = sq.joins[1].inlineValues
 			return sq.joins[0].inlineValues != before
 		}},
-		{"a join's table renamed", "SELECT a.x, COUNT(*) FROM a JOIN b ON a.i = b.i GROUP BY a.x", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
-			sq.joins[0].segments = []string{"Z"}
-			return true
+		{"a join's item from another join", "SELECT a.x, COUNT(*) FROM a JOIN b ON a.i = b.i JOIN c ON b.i = c.i GROUP BY a.x", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
+			before := sq.joins[0].item
+			sq.joins[0].item = sq.joins[1].item
+			return sq.joins[0].item != before
 		}},
-		{"a join's alias changed", "SELECT a.x, COUNT(*) FROM a JOIN b y ON a.i = y.i GROUP BY a.x", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
-			sq.joins[0].alias = "Z"
-			return true
-		}},
-		{"a join's alias dropped", "SELECT a.x, COUNT(*) FROM a JOIN b y ON a.i = y.i GROUP BY a.x", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
-			had := sq.joins[0].aliasExplicit
-			sq.joins[0].aliasExplicit = false
+		{"a join's item dropped", "SELECT a.x, COUNT(*) FROM a JOIN b ON a.i = b.i GROUP BY a.x", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
+			had := sq.joins[0].item != nil
+			sq.joins[0].item = nil
 			return had
 		}},
-		{"an AT alias dropped", "SELECT a.x, COUNT(*) FROM a, a.arr AS e AT o GROUP BY a.x", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
-			had := sq.joins[0].atAlias != ""
-			sq.joins[0].atAlias = ""
-			return had
-		}},
-		{"the primary table renamed", "SELECT a, COUNT(*) FROM t GROUP BY a", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
-			sq.sourceSegments = []string{"Z"}
+		{"swapped join items beneath their own ON", "SELECT a.x, COUNT(*) FROM a JOIN b ON a.i = b.i JOIN c ON b.i = c.i GROUP BY a.x", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
+			sq.joins[0].item, sq.joins[1].item = sq.joins[1].item, sq.joins[0].item
 			return true
 		}},
-		{"the primary table dropped", "SELECT a, COUNT(*) FROM t GROUP BY a", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
-			had := len(sq.sourceSegments) > 0
-			sq.sourceSegments = nil
+		{"the primary's item dropped", "SELECT a, COUNT(*) FROM t GROUP BY a", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
+			had := sq.tableItem != nil
+			sq.tableItem = nil
 			return had
 		}},
-		{"the primary's alias changed", "SELECT a, COUNT(*) FROM t x GROUP BY a", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
-			sq.tableAlias = "Z"
+		{"the primary's item from a join", "SELECT x.a, COUNT(*) FROM t JOIN u ON t.i = u.i GROUP BY x.a", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
+			sq.tableItem = sq.joins[0].item
 			return true
 		}},
-		{"the primary made a join's table", "SELECT x.a, COUNT(*) FROM t JOIN u ON t.i = u.i GROUP BY x.a", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
-			sq.sourceSegments = sq.joins[0].segments
+		{"a table made a derived table", "SELECT x.a, COUNT(*) FROM t JOIN u ON t.i = u.i GROUP BY x.a", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
+			_, sub := classifiedBlock(t, "SELECT q.x, COUNT(*) FROM (SELECT 1 AS x FROM z) q GROUP BY q.x")
+			sq.joins[0].derivedQuery = sub.derivedQuery
 			return true
 		}},
 		{"the primary's derived query from a join", "SELECT q.x, COUNT(*) FROM (SELECT 1 AS x FROM z) q JOIN (SELECT 2 AS x FROM y) r ON q.x = r.x GROUP BY q.x", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
@@ -473,6 +465,21 @@ func TestPairBlockFailsOnAMutatedLegacyList(t *testing.T) {
 			before := sq.groupBy[0].segs
 			sq.groupBy[0].segs = []string{"A"}
 			return len(before) == 1 && before[0] != "A"
+		}},
+		{"a position key with no element", "SELECT a, b, COUNT(*) FROM t GROUP BY 2", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
+			had := sq.groupBy[0].element != nil
+			sq.groupBy[0].element = nil
+			return had
+		}},
+		{"a position key on another element", "SELECT a, b, COUNT(*) FROM t GROUP BY 2", func(sq *selectQuery, block *antlrgen.SimpleTableContext) bool {
+			before := sq.groupBy[0].element
+			sq.groupBy[0].element = block.SelectElements().AllSelectElement()[0]
+			return before != nil && sq.groupBy[0].element != before
+		}},
+		{"an expression position key moved onto the aggregate", "SELECT a + 1, COUNT(*) FROM t GROUP BY 1", func(sq *selectQuery, block *antlrgen.SimpleTableContext) bool {
+			before := sq.groupBy[0].element
+			sq.groupBy[0].element = block.SelectElements().AllSelectElement()[1]
+			return before != nil && sq.groupBy[0].element != before
 		}},
 		{"HAVING from the select list", "SELECT a, COUNT(*) FROM t GROUP BY a HAVING COUNT(*) > 1", func(sq *selectQuery, block *antlrgen.SimpleTableContext) bool {
 			before := sq.havingExpr
@@ -835,45 +842,6 @@ func TestPairBlockRejectsAClauseOfAnotherTree(t *testing.T) {
 			exprshadow.ExpectUnlocated(tc.foreign(other))
 			requireNoAST(t, "foreign clause", bindBlock(sq))
 		})
-	}
-}
-
-// The nth output position is the nth item with no star before it; after a star,
-// which expands to any number of columns, it is any item that can be as far.
-func TestPositionPairsReadsTheNthOutputPosition(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		sql     string
-		n       int
-		item    string // the item's expression the match accepts
-		starOK  bool
-		want    bool
-		comment string
-	}{
-		{"SELECT a, b, c FROM t", 2, "b", false, true, "the nth item"},
-		{"SELECT a, b, c FROM t", 2, "a", false, false, "another item"},
-		{"SELECT a, b, c FROM t", 4, "c", false, false, "past the end"},
-		{"SELECT *, b FROM t", 1, "", true, true, "a star stands for its column"},
-		{"SELECT *, b FROM t", 1, "", false, false, "a star is no expression"},
-		{"SELECT *, b FROM t", 1, "b", false, true, "after a star that expands to nothing"},
-		{"SELECT *, b FROM t", 2, "b", false, true, "after a star, the item"},
-		{"SELECT *, b FROM t", 3, "b", false, true, "after a star that expands to two"},
-		{"SELECT a, *, b FROM t", 1, "a", false, true, "before the first star it is exact"},
-		{"SELECT a, *, b FROM t", 1, "b", false, false, "before the first star another item is not it"},
-		{"SELECT a, *, b FROM t", 2, "b", false, true, "after a star that expands to nothing"},
-		{"SELECT a, *, b FROM t", 2, "a", false, false, "an item before the first star is only at its place"},
-		{"SELECT a, *, b FROM t", 9, "b", false, true, "after a star that expands to many"},
-		{"SELECT a, *, b FROM t", 9, "a", false, false, "an item before the first star is not at a later position"},
-	} {
-		stmt, err := parse.ParseSQL(tc.sql)
-		if err != nil {
-			t.Fatal(err)
-		}
-		q := stmt.(*ast.SelectStmt).Query().(*ast.SelectQuery)
-		got := positionPairs(q, tc.n, func(se *ast.SelectExpr) bool { return ast.Format(se.Expr()) == tc.item }, tc.starOK)
-		if got != tc.want {
-			t.Errorf("%q position %d item %q (star ok %v): %v, want %v (%s)", tc.sql, tc.n, tc.item, tc.starOK, got, tc.want, tc.comment)
-		}
 	}
 }
 

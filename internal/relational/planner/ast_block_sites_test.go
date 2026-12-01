@@ -20,9 +20,16 @@ import (
 // every site that binds, and each is accounted for. A site that is new fails the
 // test until it is classified here.
 
-type siteKey struct{ file, fn, what string }
+// siteKey names a site by its file, its function, its kind and its position among
+// the sites of that kind in the function (source order), so that a second literal
+// in a function that has one is a site of its own, unaccounted for until it is
+// classified.
+type siteKey struct {
+	file, fn, what string
+	n              int
+}
 
-func (k siteKey) String() string { return k.file + ": " + k.fn + " (" + k.what + ")" }
+func (k siteKey) String() string { return fmt.Sprintf("%s: %s (%s #%d)", k.file, k.fn, k.what, k.n) }
 
 // sourceSites is what a scan of production source found.
 type sourceSites struct {
@@ -36,6 +43,41 @@ type sourceSites struct {
 	emptyCalls map[siteKey]bool
 	// calls are the functions called by name, by the function that calls them.
 	calls map[string]map[string]bool
+	// counts is how many sites of a kind each function has had so far.
+	counts map[siteKey]int
+}
+
+// next is the key of the next site of the kind what in fn of file.
+func (s *sourceSites) next(file, fn, what string) siteKey {
+	kind := siteKey{file: file, fn: fn, what: what}
+	site := kind
+	site.n = s.counts[kind]
+	s.counts[kind]++
+	return site
+}
+
+// reaches reports the entry point that fn calls, directly or through the planner's
+// own functions (by name, so a method stands for every function of its name), or
+// "" when it calls none.
+func (s *sourceSites) reaches(fn string, entries []string) string {
+	seen := map[string]bool{fn: true}
+	queue := []string{fn}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		for _, e := range entries {
+			if s.calls[cur][e] {
+				return e
+			}
+		}
+		for callee := range s.calls[cur] {
+			if !seen[callee] {
+				seen[callee] = true
+				queue = append(queue, callee)
+			}
+		}
+	}
+	return ""
 }
 
 func calleeName(call *ast.CallExpr) string {
@@ -75,11 +117,12 @@ func (s *sourceSites) scan(file, src string) error {
 				if !ok || (id.Name != "selectQuery" && id.Name != "selectClassification") {
 					return true
 				}
-				s.literals[siteKey{file, fn, id.Name}] = true
+				site := s.next(file, fn, id.Name)
+				s.literals[site] = true
 				for _, el := range n.Elts {
 					if kv, ok := el.(*ast.KeyValueExpr); ok && id.Name == "selectClassification" {
 						if key, ok := kv.Key.(*ast.Ident); ok && key.Name == "block" {
-							s.blockKeys[siteKey{file, fn, id.Name}] = true
+							s.blockKeys[site] = true
 						}
 					}
 				}
@@ -95,7 +138,7 @@ func (s *sourceSites) scan(file, src string) error {
 				if name == "selectQueryFromClassification" && len(n.Args) > 0 {
 					if u, ok := n.Args[0].(*ast.UnaryExpr); ok && u.Op == token.AND {
 						if lit, ok := isClassLiteral(u.X, "selectClassification"); ok && len(lit.Elts) == 0 {
-							s.emptyCalls[siteKey{file, fn, name}] = true
+							s.emptyCalls[s.next(file, fn, name)] = true
 						}
 					}
 				}
@@ -109,6 +152,7 @@ func (s *sourceSites) scan(file, src string) error {
 func newSourceSites() *sourceSites {
 	return &sourceSites{
 		literals: map[siteKey]bool{}, blockKeys: map[siteKey]bool{}, emptyCalls: map[siteKey]bool{}, calls: map[string]map[string]bool{},
+		counts: map[siteKey]int{},
 	}
 }
 
@@ -142,20 +186,20 @@ func scanPlannerSites(t *testing.T) *sourceSites {
 // blockCarriers are the functions that make a selectQuery from a classification
 // that classifySelectElements made, and so carry the block's locator.
 var blockCarriers = map[siteKey]string{
-	{"select_classify.go", "classifySelectElements", "selectClassification"}: "the one site that sets block",
-	{"select_parser.go", "selectQueryFromClassification", "selectQuery"}:     "copies a classification, block included",
+	{"select_classify.go", "classifySelectElements", "selectClassification", 0}: "the one site that sets block",
+	{"select_parser.go", "selectQueryFromClassification", "selectQuery", 0}:     "copies a classification, block included",
 }
 
 // scopeShells are the sites that make a selectQuery or a selectClassification
 // with no block: the shells that only describe FROM sources, or ORDER BY keys, to
 // a resolver. None is a SELECT block the planner builds, so none needs binding.
 var scopeShells = map[siteKey]string{
-	{"logical_pred_dml.go", "upgradeDMLWhereWithCatalog", "selectQuery"}:             "the DML target's scope for its WHERE",
-	{"logical_pred_dml.go", "resolveUpdateSetElements", "selectQuery"}:               "the UPDATE target's scope for its SET",
-	{"logical_pred_union.go", "validateUnionOrderByColumns", "selectQuery"}:          "the keys of a set operation's ORDER BY",
-	{"logical_pred_union.go", "validateUnionOrderByColumns", "selectClassification"}: "the keys of a set operation's ORDER BY",
-	{"logical_predicate.go", "buildFromOnlySelectScope", "selectClassification"}:     "the FROM-only scope that star expansion reads",
-	{"plan_visitor_from.go", "fromPrefixScope", "selectClassification"}:              "the scope of the FROM sources before a join",
+	{"logical_pred_dml.go", "upgradeDMLWhereWithCatalog", "selectQuery", 0}:             "the DML target's scope for its WHERE",
+	{"logical_pred_dml.go", "resolveUpdateSetElements", "selectQuery", 0}:               "the UPDATE target's scope for its SET",
+	{"logical_pred_union.go", "validateUnionOrderByColumns", "selectQuery", 0}:          "the keys of a set operation's ORDER BY",
+	{"logical_pred_union.go", "validateUnionOrderByColumns", "selectClassification", 0}: "the keys of a set operation's ORDER BY",
+	{"logical_predicate.go", "buildFromOnlySelectScope", "selectClassification", 0}:     "the FROM-only scope that star expansion reads",
+	{"plan_visitor_from.go", "fromPrefixScope", "selectClassification", 0}:              "the scope of the FROM sources before a join",
 }
 
 // entryPoints are the functions that bind or build a block: a scope shell calls
@@ -191,24 +235,27 @@ func TestEverySelectQuerySiteIsAccountedFor(t *testing.T) {
 	}
 
 	// Only the classifier gives a classification its block.
-	carriers := map[siteKey]bool{{"select_classify.go", "classifySelectElements", "selectClassification"}: true}
+	carriers := map[siteKey]bool{{"select_classify.go", "classifySelectElements", "selectClassification", 0}: true}
 	if !maps.Equal(s.blockKeys, carriers) {
 		t.Errorf("block is set at %v, want only %v", slices.Collect(maps.Keys(s.blockKeys)), slices.Collect(maps.Keys(carriers)))
 	}
 
-	// A scope shell never reaches the pairing: it calls no entry point.
+	// A scope shell never reaches the pairing: it calls no entry point, directly or
+	// through the functions it calls.
 	for k := range scopeShells {
-		for _, entry := range entryPoints {
-			if s.calls[k.fn][entry] {
-				t.Errorf("%s: a scope shell calls %s, so it may be paired without a block", k, entry)
-			}
+		if entry := s.reaches(k.fn, entryPoints); entry != "" {
+			t.Errorf("%s: a scope shell reaches %s, so it may be paired without a block", k, entry)
 		}
 	}
 
 	// A classification literal handed to selectQueryFromClassification is empty
 	// and belongs to a shell.
 	for k := range s.emptyCalls {
-		if _, shell := scopeShells[siteKey{k.file, k.fn, "selectClassification"}]; !shell {
+		shell := false
+		for sk := range scopeShells {
+			shell = shell || sk.file == k.file && sk.fn == k.fn && sk.what == "selectClassification"
+		}
+		if !shell {
 			t.Errorf("%s builds a selectQuery from an empty classification outside a scope shell", k)
 		}
 	}
@@ -230,8 +277,9 @@ func TestEverySelectQuerySiteIsAccountedFor(t *testing.T) {
 }
 
 // The scan finds a literal in a function, in a package-level variable and in an
-// argument; a block key; an empty classification handed to the constructor; and
-// the calls by name, methods included.
+// argument, each of two literals of a function as a site of its own; a block key;
+// an empty classification handed to the constructor; the calls by name, methods
+// included; and what a function reaches through the functions it calls.
 func TestSelectQuerySiteScanFindsEachShape(t *testing.T) {
 	t.Parallel()
 	s := newSourceSites()
@@ -246,24 +294,56 @@ func b() { sq := selectQueryFromClassification(&selectClassification{}, nil); v.
 func c() { _ = &selectClassification{block: newBlockRef(nil), distinct: true} }
 
 func d() { _ = selectQueryFromClassification(cls, nil) }
+
+func e() {
+	_ = &selectQuery{}
+	_ = &selectQuery{}
+	_ = &selectClassification{distinct: true, block: nil}
+	_ = &selectClassification{block: newBlockRef(nil)}
+}
+
+func f() { g() }
+
+func g() { h() }
+
+func h() { x.needsBinding() }
+
+func i() { f(); other() }
 `); err != nil {
 		t.Fatal(err)
 	}
 	want := fmt.Sprint(map[siteKey]bool{
-		{"x.go", "<package>", "selectQuery"}: true, {"x.go", "a", "selectQuery"}: true, {"x.go", "b", "selectClassification"}: true,
-		{"x.go", "c", "selectClassification"}: true,
+		{"x.go", "<package>", "selectQuery", 0}: true, {"x.go", "a", "selectQuery", 0}: true,
+		{"x.go", "b", "selectClassification", 0}: true, {"x.go", "c", "selectClassification", 0}: true,
+		{"x.go", "e", "selectQuery", 0}: true, {"x.go", "e", "selectQuery", 1}: true,
+		{"x.go", "e", "selectClassification", 0}: true, {"x.go", "e", "selectClassification", 1}: true,
 	})
 	if got := fmt.Sprint(s.literals); got != want {
 		t.Errorf("literals %s, want %s", got, want)
 	}
-	if !s.blockKeys[siteKey{"x.go", "c", "selectClassification"}] || len(s.blockKeys) != 1 {
-		t.Errorf("block keys %v", s.blockKeys)
+	wantBlock := fmt.Sprint(map[siteKey]bool{{"x.go", "c", "selectClassification", 0}: true, {"x.go", "e", "selectClassification", 0}: true, {"x.go", "e", "selectClassification", 1}: true})
+	if got := fmt.Sprint(s.blockKeys); got != wantBlock {
+		t.Errorf("block keys %s, want %s", got, wantBlock)
 	}
-	if !s.emptyCalls[siteKey{"x.go", "b", "selectQueryFromClassification"}] || len(s.emptyCalls) != 1 {
+	if !s.emptyCalls[siteKey{"x.go", "b", "selectQueryFromClassification", 0}] || len(s.emptyCalls) != 1 {
 		t.Errorf("empty calls %v", s.emptyCalls)
 	}
 	if !s.calls["b"]["bindBlock"] || !s.calls["d"]["selectQueryFromClassification"] {
 		t.Errorf("calls %v", s.calls)
+	}
+	for _, tc := range []struct{ fn, want string }{
+		{"h", "needsBinding"},
+		{"g", "needsBinding"},
+		{"f", "needsBinding"},
+		{"i", "needsBinding"},
+		{"b", "bindBlock"},
+		{"a", ""},
+		{"d", ""},
+		{"unknown", ""},
+	} {
+		if got := s.reaches(tc.fn, []string{"needsBinding", "bindBlock"}); got != tc.want {
+			t.Errorf("%s reaches %q, want %q", tc.fn, got, tc.want)
+		}
 	}
 	if err := newSourceSites().scan("bad.go", "package"); err == nil {
 		t.Error("a source that does not parse was scanned")

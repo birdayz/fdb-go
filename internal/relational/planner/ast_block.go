@@ -8,6 +8,7 @@ import (
 	"github.com/antlr4-go/antlr/v4"
 
 	"fdb.dev/internal/relational/ast"
+	"fdb.dev/internal/relational/functions"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/binder"
 	"fdb.dev/internal/relational/query/expr"
@@ -136,10 +137,7 @@ func pairJoins(s *astState, sq *selectQuery, b *binder.Block) error {
 			site = j.onExpr
 		}
 		if !joinTypesAgree(j.joinType, bj.Type) || j.fromComma != bj.Comma || !joinConditionPairs(s, j, bj) ||
-			!sourcePairs(s, legacySource{
-				segments: j.segments, alias: j.alias, aliasExplicit: j.aliasExplicit, atAlias: j.atAlias,
-				derived: j.derivedQuery, inline: j.inlineValues,
-			}, bj.Right) {
+			!sourcePairs(s, legacySource{item: j.item, derived: j.derivedQuery, inline: j.inlineValues}, bj.Right) {
 			return unpaired(site)
 		}
 	}
@@ -181,10 +179,10 @@ func pairGroupBy(s *astState, sq *selectQuery, b *binder.Block) error {
 		item := b.GroupBy[i].Expr()
 		switch {
 		case k.expr == nil:
-			if !bareKeyPairs(k, item, b.Query) {
+			if !bareKeyPairs(s, sq, k, item, b.Query) {
 				return unpaired(sq.block.ctx)
 			}
-		case !exprKeyPairs(s, k.expr, item, b.Query):
+		case !exprKeyPairs(s, sq, k, item, b.Query):
 			return unpaired(k.expr)
 		}
 	}
@@ -205,31 +203,44 @@ func positionOf(e ast.Expr) int {
 	return n
 }
 
-// positionPairs reports whether the nth output position of q is an item that
-// match accepts. With no star before an item, its position is exactly its place
-// in the list. A star expands to any number of columns, none included (SELECT *
-// with no FROM), so an item after one is at least as far as the expressions
-// before it and no further. A star stands for the columns it expands to, which
-// only a key with no expression of its own (starOK) can name.
-func positionPairs(q *ast.SelectQuery, n int, match func(*ast.SelectExpr) bool, starOK bool) bool {
-	expressions, stars := 0, 0
-	for _, item := range q.Items() {
-		_, star := item.(*ast.SelectStar)
-		switch it := item.(type) {
-		case *ast.SelectStar:
-			if starOK && expressions+1 <= n {
-				return true
-			}
-		case *ast.SelectExpr:
-			if (stars == 0 && expressions+1 == n || stars > 0 && expressions+1 <= n) && match(it) {
-				return true
-			}
+// positionItem is the SELECT item of q that a position key names: the item at
+// the place of the SELECT element the classifier took the position from, exact
+// whatever number of columns a star before it expanded to, and the item must be
+// that element's own (an expression of the same span, a star of the same
+// qualifier). A position the classifier did not resolve to an element (a
+// hand-built key) names none.
+func positionItem(s *astState, sq *selectQuery, k groupKeyRef, q *ast.SelectQuery) ast.SelectItem {
+	if k.element == nil || sq.block.ctx.SelectElements() == nil {
+		return nil
+	}
+	i := slices.Index(sq.block.ctx.SelectElements().AllSelectElement(), k.element)
+	items := q.Items()
+	if i < 0 || i >= len(items) {
+		return nil
+	}
+	switch it := items[i].(type) {
+	case *ast.SelectStar:
+		if !starElementPairs(k.element, it) {
+			return nil
 		}
-		if star {
-			stars++
-		} else {
-			expressions++
+	case *ast.SelectExpr:
+		e, ok := k.element.(*antlrgen.SelectExpressionElementContext)
+		if !ok || pairedExpr(s, e.Expression()) != it.Expr() {
+			return nil
 		}
+	}
+	return items[i]
+}
+
+// starElementPairs reports whether the star element of the parse tree is the
+// star of the AST: both bare, or both qualified by the same name.
+func starElementPairs(elem antlrgen.ISelectElementContext, star *ast.SelectStar) bool {
+	q, qualified := star.Qualifier()
+	switch e := elem.(type) {
+	case *antlrgen.SelectStarElementContext:
+		return !qualified
+	case *antlrgen.SelectQualifierStarElementContext:
+		return qualified && e.Uid() != nil && functions.NormalizeIdentifier(e.Uid().GetText()) == q.Normalized()
 	}
 	return false
 }
@@ -237,14 +248,18 @@ func positionPairs(q *ast.SelectQuery, n int, match func(*ast.SelectExpr) bool, 
 // bareKeyPairs checks a key with no expression. A position's key is the column
 // of the SELECT item it names, or none when that item is no column; any other
 // key is a column reference that spells the key's segments.
-func bareKeyPairs(k groupKeyRef, item ast.Expr, q *ast.SelectQuery) bool {
-	if n := positionOf(item); n > 0 {
-		return positionPairs(q, n, func(se *ast.SelectExpr) bool {
-			if c, ok := se.Expr().(*ast.ColumnRefExpr); ok {
+func bareKeyPairs(s *astState, sq *selectQuery, k groupKeyRef, item ast.Expr, q *ast.SelectQuery) bool {
+	if positionOf(item) > 0 {
+		switch it := positionItem(s, sq, k, q).(type) {
+		case *ast.SelectStar:
+			return true
+		case *ast.SelectExpr:
+			if c, ok := it.Expr().(*ast.ColumnRefExpr); ok {
 				return slices.Equal(c.Name().NormalizedParts(), k.segs)
 			}
 			return len(k.segs) == 0
-		}, true)
+		}
+		return false
 	}
 	c, ok := item.(*ast.ColumnRefExpr)
 	return ok && slices.Equal(c.Name().NormalizedParts(), k.segs)
@@ -252,29 +267,33 @@ func bareKeyPairs(k groupKeyRef, item ast.Expr, q *ast.SelectQuery) bool {
 
 // exprKeyPairs checks a key with an expression: the expression of the GROUP BY
 // item; for a position, the expression of the SELECT item at that position; for
-// a name, the expression of the first SELECT item that carries it as its alias
-// (the classifier redirects a name to the first alias it matches).
-func exprKeyPairs(s *astState, ctx antlrgen.IExpressionContext, item ast.Expr, q *ast.SelectQuery) bool {
-	node := pairedExpr(s, ctx)
+// a name, the expression of the first SELECT item that carries it as its output
+// name (the classifier redirects a name to the first output name it matches, an
+// alias or the name of a record constructor).
+func exprKeyPairs(s *astState, sq *selectQuery, k groupKeyRef, item ast.Expr, q *ast.SelectQuery) bool {
+	node := pairedExpr(s, k.expr)
 	if node == nil {
 		return false
 	}
 	if node == item {
 		return true
 	}
-	if n := positionOf(item); n > 0 {
-		return positionPairs(q, n, func(se *ast.SelectExpr) bool { return se.Expr() == node }, false)
+	if positionOf(item) > 0 {
+		se, ok := positionItem(s, sq, k, q).(*ast.SelectExpr)
+		return ok && se.Expr() == node
 	}
 	c, ok := item.(*ast.ColumnRefExpr)
 	if !ok {
 		return false
 	}
 	parts := c.Name().NormalizedParts()
-	if len(parts) != 1 {
+	toks := s.doc.tokensOf()
+	if len(parts) != 1 || toks == nil {
 		return false
 	}
+	names := newASTSource(toks, nil)
 	for _, it := range q.Items() {
-		if se, ok := it.(*ast.SelectExpr); ok && se.HasAlias() && se.Alias().Normalized() == parts[0] {
+		if se, ok := it.(*ast.SelectExpr); ok && names.selectOutputAlias(se, q) == parts[0] {
 			return se.Expr() == node
 		}
 	}
@@ -290,25 +309,23 @@ func pairedExpr(s *astState, ctx antlr.ParserRuleContext) ast.Expr {
 	return s.exprOf(ctx)
 }
 
-// legacySource is a FROM source as the planner's lists hold it: a table by its
-// segments, a derived query, or an inline source by its context.
+// legacySource is a FROM source as the planner's lists hold it: the item of the
+// parse tree it was parsed from, and the derived query or inline source the
+// lists carry beside it. The name fields of the lists are not read: the planner
+// rewrites them after the block is classified (the template qualifier of a
+// source it builds apart, an enclosing alias), while the item is what the text
+// wrote.
 type legacySource struct {
-	segments      []string
-	alias         string
-	aliasExplicit bool
-	atAlias       string
-	derived       antlrgen.IQueryContext
-	inline        antlrgen.ITableSourceItemContext
+	item    antlrgen.ITableSourceItemContext
+	derived antlrgen.IQueryContext
+	inline  antlrgen.ITableSourceItemContext
 }
 
 // pairPrimary pairs the primary source. A block with no FROM has none.
 func pairPrimary(s *astState, sq *selectQuery, b *binder.Block) error {
-	src := legacySource{
-		segments: sq.sourceSegments, alias: sq.tableAlias, aliasExplicit: sq.tableAliasExplicit, atAlias: sq.tableAtAlias,
-		derived: sq.derivedQuery, inline: sq.inlineValues,
-	}
+	src := legacySource{item: sq.tableItem, derived: sq.derivedQuery, inline: sq.inlineValues}
 	if b.Primary == nil {
-		if len(src.segments) > 0 || src.derived != nil || src.inline != nil {
+		if src.item != nil || src.derived != nil || src.inline != nil {
 			return unpaired(sq.block.ctx)
 		}
 		return nil
@@ -319,22 +336,32 @@ func pairPrimary(s *astState, sq *selectQuery, b *binder.Block) error {
 	return nil
 }
 
-// sourcePairs checks a FROM source against the node of the AST at that position:
-// a derived query is the node's query, an inline source the node it spans, and a
-// table the node that names the same segments with the same aliases.
+// sourcePairs checks a FROM source against the node of the AST at that position.
+// The item's kind says what the lists must carry: a derived table the item's
+// query, an inline source the item itself, a table neither. A derived query is
+// the node's query, an inline source the node it spans, and a table the node that
+// names the same segments with the same aliases.
 func sourcePairs(s *astState, src legacySource, t ast.TableExpr) bool {
-	switch {
-	case src.derived != nil:
-		sub, ok := t.(*ast.SubqueryTable)
-		return ok && astStateOf(src.derived) == s && s.nodeOf(src.derived) == ast.Node(sub.Query()) &&
-			sub.HasAlias() && sub.Alias().Normalized() == src.alias
-	case src.inline != nil:
-		return astStateOf(src.inline) == s && s.tableOf(src.inline) == t
+	if src.item == nil || astStateOf(src.item) != s {
+		return false
 	}
-	ref, ok := t.(*ast.TableRef)
-	return ok && slices.Equal(ref.Name().NormalizedParts(), src.segments) &&
-		ref.HasAlias() == src.aliasExplicit && (!ref.HasAlias() || ref.Alias().Normalized() == src.alias) &&
-		ref.HasAtAlias() == (src.atAlias != "") && (!ref.HasAtAlias() || ref.AtAlias().Normalized() == src.atAlias)
+	switch it := src.item.(type) {
+	case *antlrgen.SubqueryTableItemContext:
+		sub, ok := t.(*ast.SubqueryTable)
+		return ok && src.derived == it.Query() && src.inline == nil && s.nodeOf(it.Query()) == ast.Node(sub.Query()) &&
+			it.GetAlias() != nil && sub.HasAlias() && sub.Alias().Normalized() == itemAlias(it.GetAlias())
+	case *antlrgen.AtomTableItemContext:
+		ref, ok := t.(*ast.TableRef)
+		return ok && src.derived == nil && src.inline == nil && slices.Equal(ref.Name().NormalizedParts(), uidSegments(it.TableName())) &&
+			ref.HasAlias() == (it.GetAlias() != nil) && (!ref.HasAlias() || ref.Alias().Normalized() == itemAlias(it.GetAlias())) &&
+			ref.HasAtAlias() == (atAliasOf(it) != "") && (!ref.HasAtAlias() || ref.AtAlias().Normalized() == atAliasOf(it))
+	}
+	return isInlineSourceItem(src.item) && src.derived == nil && src.inline == src.item && s.tableOf(src.item) == t
+}
+
+// itemAlias is the normalized alias a FROM item names.
+func itemAlias(alias antlrgen.IUidContext) string {
+	return functions.NormalizeIdentifier(alias.GetText())
 }
 
 // pairHaving pairs HAVING and QUALIFY. An aggregated block without a HAVING keeps
