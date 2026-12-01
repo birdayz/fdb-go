@@ -6,12 +6,14 @@ go_library(
     name = "lower",
     srcs = [
         "doc.go",
+        "groupkeys.go",
         "on.go",
     ],
     importpath = "fdb.dev/internal/relational/query/lower",
     visibility = ["//:__subpackages__"],
     deps = [
         "//internal/recordlayer/query/plan/cascades/predicates",
+        "//internal/recordlayer/query/plan/cascades/values",
         "//internal/relational/ast",
         "//internal/relational/query/expr",
     ],
@@ -19,10 +21,14 @@ go_library(
 
 go_test(
     name = "lower_test",
-    srcs = ["on_test.go"],
+    srcs = [
+        "groupkeys_test.go",
+        "on_test.go",
+    ],
     embed = [":lower"],
     deps = [
         "//internal/recordlayer/query/plan/cascades/predicates",
+        "//internal/recordlayer/query/plan/cascades/values",
         "//internal/relational/ast",
         "//internal/relational/ast/parse",
         "//internal/relational/query/binder",

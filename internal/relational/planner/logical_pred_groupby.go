@@ -98,15 +98,12 @@ func validateGroupByProjection(sq *selectQuery, md *recordlayer.RecordMetaData, 
 	// never resolves to a Value and the group key silently evaluates to a
 	// constant. Reject cleanly rather than ship a constant-false grouped column.
 	// Structural detection (typed ANTLR node), no text matching.
-	for _, gb := range sq.groupBy {
-		if gb.expr == nil {
-			continue
-		}
-		hasExists, err := containsExistsAtom(gb.expr)
-		if err != nil {
-			return err
-		}
-		if hasExists {
+	_, keys, err := sq.groupKeys(len(sq.groupBy))
+	if err != nil {
+		return err
+	}
+	for _, k := range keys {
+		if k.Expr != nil && expr.ContainsExistsAtomAST(k.Expr) {
 			return api.NewError(api.ErrCodeUnsupportedQuery,
 				"projected EXISTS in this query shape is not yet supported")
 		}

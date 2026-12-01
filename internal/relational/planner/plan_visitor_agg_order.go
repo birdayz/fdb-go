@@ -15,6 +15,7 @@ import (
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/logical"
+	"fdb.dev/internal/relational/query/lower"
 	"fdb.dev/internal/relational/query/semantic"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/internal/unicode15"
@@ -122,21 +123,30 @@ func (v *PlanVisitor) rejectDuplicateGroupKeys(cls *selectClassification, fs *fr
 		}
 		return n
 	}(); exprKeyCount > 1 {
-		if resolver := buildSelectScope(selectQueryFromClassification(cls, fs), v.md, v.templateName, v.cteScopes); resolver != nil {
-			for i, k := range cls.groupBy {
-				if k.bare != "" || k.expr == nil {
-					continue
+		sq := selectQueryFromClassification(cls, fs)
+		if resolver := buildSelectScope(sq, v.md, v.templateName, v.cteScopes); resolver != nil {
+			walker, walks, err := sq.groupKeys(len(cls.groupBy))
+			if err != nil {
+				return err
+			}
+			exprKeyVals, err = lower.GroupKeys(walker, resolver, walks, func(i int, walk lower.KeyWalk) (values.Value, error) {
+				if cls.groupBy[i].bare != "" || walk == nil {
+					return nil, nil
 				}
-				val, walkErr := walkProjection(resolver, k.expr)
+				val, walkErr := walk()
 				if ie := internalWalkError(walkErr); ie != nil {
-					return ie
+					return nil, ie
 				}
-				if walkErr == nil {
-					// The comparison below reads the keys' literals and
-					// parameters, so the plan holds only for these values.
-					tableInForce(k.expr).PinConstants(val)
-					exprKeyVals[i] = val
+				if walkErr != nil {
+					return nil, nil
 				}
+				// The comparison below reads the keys' literals and
+				// parameters, so the plan holds only for these values.
+				walker.state.table().PinConstants(val)
+				return val, nil
+			})
+			if err != nil {
+				return err
 			}
 		}
 	}

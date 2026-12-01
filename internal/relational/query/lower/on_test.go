@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
+	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
 	"fdb.dev/internal/relational/ast"
 	"fdb.dev/internal/relational/ast/parse"
 	"fdb.dev/internal/relational/query/binder"
@@ -39,6 +40,24 @@ type recorder struct {
 	site     any
 	walked   []ast.Expr
 	err      error
+
+	// Projection walks: every one is recorded and returns value, the one at
+	// index projectionErrAt (1-based, 0 for none) returns projectionErr instead.
+	projections     []recordedProjection
+	value           values.Value
+	projectionErrAt int
+	projectionErr   error
+}
+
+func (w *recorder) Projection(r *expr.Resolver, site any, e ast.Expr) (values.Value, error) {
+	if w.value == nil {
+		w.value = values.LiteralValue(int64(len(w.projections) + 1))
+	}
+	w.projections = append(w.projections, recordedProjection{r, site, e})
+	if len(w.projections) == w.projectionErrAt {
+		return nil, w.projectionErr
+	}
+	return w.value, nil
 }
 
 func (w *recorder) Predicate(r *expr.Resolver, site any, e ast.Expr) (predicates.QueryPredicate, error) {

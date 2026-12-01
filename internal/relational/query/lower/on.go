@@ -2,6 +2,7 @@ package lower
 
 import (
 	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
+	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
 	"fdb.dev/internal/relational/ast"
 	"fdb.dev/internal/relational/query/expr"
 )
@@ -13,6 +14,8 @@ import (
 type Walker interface {
 	// Predicate walks e as a predicate: a JOIN ON or HAVING condition.
 	Predicate(r *expr.Resolver, site any, e ast.Expr) (predicates.QueryPredicate, error)
+	// Projection walks e as a value in the select list's position: a GROUP BY key.
+	Projection(r *expr.Resolver, site any, e ast.Expr) (values.Value, error)
 }
 
 // Walk is the walk of a clause, which the path that is handed it makes, or does

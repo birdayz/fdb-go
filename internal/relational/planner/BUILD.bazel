@@ -255,6 +255,7 @@ go_test(
         "from_item_classification_test.go",
         "fromless_metadata_test.go",
         "group_by_unindexed_key_index_scan_test.go",
+        "group_by_binding_test.go",
         "group_by_diagnostic_order_test.go",
         "group_key_pull_up_guard_test.go",
         "harness_template_builders_test.go",
@@ -703,6 +704,7 @@ go_test(
         "join_on_diagnostic_order_test.go",
         "join_on_binding_test.go",
         "group_by_diagnostic_order_test.go",
+        "group_by_binding_test.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [

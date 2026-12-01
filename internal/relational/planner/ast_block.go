@@ -144,7 +144,7 @@ func pairBlock(s *astState, sq *selectQuery, b *binder.Block) error {
 	if err := pairJoins(s, sq, b); err != nil {
 		return err
 	}
-	if err := pairGroupBy(s, sq, b); err != nil {
+	if _, err := pairGroupBy(s, sq, b); err != nil {
 		return err
 	}
 	return pairHaving(s, sq, b)
@@ -202,22 +202,67 @@ func joinConditionPairs(s *astState, j joinClause, bj binder.Join) bool {
 	return bj.On == nil && len(bj.Using) == 0
 }
 
-func pairGroupBy(s *astState, sq *selectQuery, b *binder.Block) error {
+// pairGroupBy pairs the keys and returns the node of each key that has an
+// expression, nil for one that has none.
+func pairGroupBy(s *astState, sq *selectQuery, b *binder.Block) ([]ast.Expr, error) {
 	if len(sq.groupBy) != len(b.GroupBy) {
-		return unpaired(sq.block.ctx)
+		return nil, unpaired(sq.block.ctx)
 	}
+	nodes := make([]ast.Expr, len(sq.groupBy))
 	for i, k := range sq.groupBy {
 		item := b.GroupBy[i].Expr()
 		switch {
 		case k.expr == nil:
 			if !bareKeyPairs(s, sq, k, item, b.Query) {
-				return unpaired(sq.block.ctx)
+				return nil, unpaired(sq.block.ctx)
 			}
 		case !exprKeyPairs(s, sq, k, item, b.Query):
-			return unpaired(k.expr)
+			return nil, unpaired(k.expr)
+		default:
+			nodes[i] = pairedExpr(s, k.expr)
 		}
 	}
-	return nil
+	return nodes, nil
+}
+
+// groupKeys is the walker of sq's GROUP BY keys and the first n of them, each with
+// the node of the AST its expression is: for a key that names a position or a
+// SELECT alias, the SELECT item's expression, which is the context the planner
+// holds for it. Keys past sq's have no expression. A block with no key that has
+// one is not located: the planner resolves its keys by name. A key the block
+// cannot be paired with is the planner's own defect, and fails the plan.
+func (sq *selectQuery) groupKeys(n int) (astWalker, []lower.Key, error) {
+	keys := make([]lower.Key, n)
+	var first antlr.ParserRuleContext
+	for i := 0; i < n && i < len(sq.groupBy); i++ {
+		if k := sq.groupBy[i]; k.expr != nil {
+			first = k.expr
+			break
+		}
+	}
+	if first == nil {
+		return astWalker{}, keys, nil
+	}
+	if sq.block == nil {
+		return astWalker{}, nil, unpaired(first)
+	}
+	bb := sq.bound
+	if bb == nil {
+		var err error
+		if bb, err = sq.block.get(); err != nil {
+			return astWalker{}, nil, err
+		}
+	}
+	nodes, err := pairGroupBy(bb.state, sq, bb.block)
+	if err != nil {
+		return astWalker{}, nil, err
+	}
+	for i := 0; i < n && i < len(nodes); i++ {
+		if nodes[i] != nil {
+			keys[i] = lower.Key{Site: sq.groupBy[i].expr, Expr: nodes[i]}
+		}
+	}
+	return astWalker{bb.state}, keys, nil
 }
 
 // positionOf is the position a GROUP BY item names, 0 when it names none: a

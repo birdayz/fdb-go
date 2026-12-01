@@ -13,6 +13,7 @@ import (
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
 	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/logical"
+	"fdb.dev/internal/relational/query/lower"
 	"fdb.dev/internal/relational/query/semantic"
 	"fdb.dev/internal/relational/query/semantic/rlcatalog"
 	"fdb.dev/internal/relational/relapi"
@@ -246,7 +247,7 @@ func upgradeAggregateOperands(op logical.LogicalOperator, sq *selectQuery, md *r
 
 	// Resolve GROUP BY key Values. Two sources:
 	//   - COMPUTED keys (`GROUP BY x.col1 + x.col2`) carry a parse expr in
-	//     sq.groupByExprs[i] → resolve via walkProjection.
+	//     sq.groupByExprs[i] → resolve through the key's walk.
 	//   - SIMPLE column keys (`GROUP BY V`) do NOT populate groupByExprs, so they
 	//     fall through to the translator's bare FieldValue{V} fallback. For a bare
 	//     key that binds to a lateral-unnest SHADOWING source (`FROM t, t.arr AS V,
@@ -373,38 +374,33 @@ func aggOrderByError(resolver *expr.Resolver, ac aggSelectCol) error {
 
 // resolveAggregateGroupKeyValues resolves each grouping key's Value in place.
 func resolveAggregateGroupKeyValues(resolver *expr.Resolver, agg *logical.LogicalAggregate, sq *selectQuery) error {
-	keyValues := make([]values.Value, len(agg.GroupKeys))
-	filled := false
-	for i := range agg.GroupKeys {
-		if agg.GroupKeys[i].Value != nil {
-			keyValues[i] = agg.GroupKeys[i].Value
-			filled = true
-			continue
-		}
-		v, err := resolveAggregateGroupKey(resolver, sq, agg.GroupKeys[i], i)
-		if err != nil {
-			return err
-		}
-		if v != nil {
-			keyValues[i] = v
-			filled = true
-		}
+	walker, keys, err := sq.groupKeys(len(agg.GroupKeys))
+	if err != nil {
+		return err
 	}
-	if filled {
-		for i := range agg.GroupKeys {
-			if keyValues[i] != nil {
-				agg.GroupKeys[i].Value = keyValues[i]
-			}
+	keyValues, err := lower.GroupKeys(walker, resolver, keys, func(i int, walk lower.KeyWalk) (values.Value, error) {
+		if agg.GroupKeys[i].Value != nil {
+			return agg.GroupKeys[i].Value, nil
+		}
+		return resolveAggregateGroupKey(resolver, sq, agg.GroupKeys[i], walk)
+	})
+	if err != nil {
+		return err
+	}
+	for i := range agg.GroupKeys {
+		if keyValues[i] != nil {
+			agg.GroupKeys[i].Value = keyValues[i]
 		}
 	}
 	return nil
 }
 
 // resolveAggregateGroupKey resolves one unresolved grouping key to a Value;
-// nil leaves the key to the translator's bare FieldValue fallback.
-func resolveAggregateGroupKey(resolver *expr.Resolver, sq *selectQuery, gk logical.GroupKey, i int) (values.Value, error) {
-	if i < len(sq.groupBy) && sq.groupBy[i].expr != nil {
-		v, err := walkProjection(resolver, sq.groupBy[i].expr)
+// nil leaves the key to the translator's bare FieldValue fallback. walk is the
+// walk of the key's expression, nil for a key with none.
+func resolveAggregateGroupKey(resolver *expr.Resolver, sq *selectQuery, gk logical.GroupKey, walk lower.KeyWalk) (values.Value, error) {
+	if walk != nil {
+		v, err := walk()
 		if err != nil {
 			if mapped := mapPredicateWalkError(err); mapped != nil {
 				return nil, mapped
