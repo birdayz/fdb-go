@@ -181,6 +181,15 @@ func (w astWalker) Projection(r *expr.Resolver, site any, e ast.Expr) (values.Va
 	return res.Value, res.Err
 }
 
+func (w astWalker) Expression(r *expr.Resolver, site any, e ast.Expr) (values.Value, error) {
+	w.state.arm(r)
+	res := r.Observe(expr.WalkKindExpression, site, e, func() expr.WalkResult {
+		v, err := r.WalkExpressionAST(e)
+		return expr.WalkResult{Value: v, Err: err}
+	})
+	return res.Value, res.Err
+}
+
 func walkPredicate(r *expr.Resolver, ctx antlrgen.IExpressionContext) (predicates.QueryPredicate, error) {
 	if ctx == nil {
 		return r.WalkPredicateAST(nil)

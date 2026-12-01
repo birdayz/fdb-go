@@ -87,7 +87,7 @@ func buildLogicalPlanForSelectWithCTECatalog_postBuildUnfolded(op logical.Logica
 	}
 
 	if len(sq.aggCols) > 0 {
-		if uerr := upgradeAggregateOperands(op, sq, md, templateName, queryCTEScopes); uerr != nil {
+		if uerr := bindAggregate(op, sq, md, templateName, queryCTEScopes); uerr != nil {
 			return nil, uerr
 		}
 	}

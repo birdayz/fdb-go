@@ -16,6 +16,8 @@ type Walker interface {
 	Predicate(r *expr.Resolver, site any, e ast.Expr) (predicates.QueryPredicate, error)
 	// Projection walks e as a value in the select list's position: a GROUP BY key.
 	Projection(r *expr.Resolver, site any, e ast.Expr) (values.Value, error)
+	// Expression walks e as a value: an aggregate's argument.
+	Expression(r *expr.Resolver, site any, e ast.Expr) (values.Value, error)
 }
 
 // Walk is the walk of a clause, which the path that is handed it makes, or does

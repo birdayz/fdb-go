@@ -168,7 +168,7 @@ func groupKeyOrdinalsByDisplay(agg *logical.LogicalAggregate) map[string]int {
 			// group key flows under its bare Field NAME (`V`), NOT its qualified explain
 			// (`V.V`). A qualified group key value arises from a lateral-unnest SHADOWING
 			// group key (`FROM t, t.arr AS V, u GROUP BY V`, resolved to FieldValue(QOV(V),
-			// V) by upgradeAggregateOperands) — using the raw explain `V.V` here would key
+			// V) by bindAggregate) — using the raw explain `V.V` here would key
 			// the sort by a column the aggregate output does not carry → a no-op sort
 			// (ORDER BY DESC silently ignored, P2b). Mirror aggKeyName:
 			// the field name for a FieldValue, the explain for a computed key (whose

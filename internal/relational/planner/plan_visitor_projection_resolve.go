@@ -110,7 +110,7 @@ func mintQualifiedDatumKey(proj *logical.LogicalProject, i int, col projCol) {
 //     Always admissible.
 //   - CHILDLESS + source-relative — an ordinal relative to the reference's OWN
 //     source row, correct where there is no leg choice to lose. Over a merged
-//     row it would address another leg's slot. `upgradeAggregateOperands`
+//     row it would address another leg's slot. `bindAggregate`
 //     (`logical_predicate.go`, the aggregate GROUP-key filler) states that same
 //     rule inline as `len(sq.joins) == 0`, with "on a join, childless would lose
 //     the defining leg and remains forbidden".

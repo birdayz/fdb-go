@@ -388,7 +388,7 @@ func TestFDB_ComputedGroupKeyRereadBindsItsOwnSlot(t *testing.T) {
 	// THE THREE ARMS BELOW PIN A COMPOSITION NEITHER CHANGE COULD TEST. A NESTED
 	// path is only usable as a grouping key since RFC-230 retired the
 	// `0AF00 grouping by the nested field %q is not supported` refusal and
-	// replaced it with the struct-descent arm in upgradeAggregateOperands. So a
+	// replaced it with the struct-descent arm in bindAggregate. So a
 	// nested key re-read in HAVING became constructible at the same moment this
 	// file's fix changed how a re-read key binds — and the two met without ever
 	// having been run together.

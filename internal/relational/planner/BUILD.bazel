@@ -7,7 +7,9 @@ package(default_visibility = ["//internal/relational/embedded:__pkg__"])
 go_library(
     name = "planner",
     srcs = [
+        "agg_binding.go",
         "ast_block.go",
+        "ast_block_agg.go",
         "ast_inspect_agg.go",
         "ast_inspect_colref.go",
         "ast_inspect_text.go",
@@ -187,7 +189,7 @@ go_test(
     timeout = "long",
     srcs = [
         "agg_output_cols_nullability_test.go",
-        "aggregate_call_provenance_test.go",
+        "aggregate_binding_test.go",
         "aggregate_distinct_latent_bind_test.go",
         "aggregate_group_key_accessor_name_test.go",
         "aggregate_group_key_call_site_guard_test.go",
@@ -397,7 +399,6 @@ go_test(
     embed = [":planner"],
     embedsrcs = [
         "agg_output_cols_nullability_test.go",
-        "aggregate_call_provenance_test.go",
         "aggregate_distinct_latent_bind_test.go",
         "aggregate_group_key_accessor_name_test.go",
         "aggregate_group_key_call_site_guard_test.go",
@@ -707,6 +708,9 @@ go_test(
         "group_by_diagnostic_order_test.go",
         "group_by_binding_test.go",
         "aggregate_operand_diagnostic_order_test.go",
+        "agg_binding.go",
+        "ast_block_agg.go",
+        "aggregate_binding_test.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [

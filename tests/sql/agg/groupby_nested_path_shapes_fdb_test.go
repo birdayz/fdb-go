@@ -31,7 +31,7 @@ import (
 // in the executor as internal state, or was turned away by
 // validateGroupByProjection's existence check comparing a PROJECTED column's
 // BARE LEAF against the union of top-level source field names. Both are
-// downstream of the mint: the group-key ladder in upgradeAggregateOperands
+// downstream of the mint: the group-key ladder in bindAggregate
 // minted a qualified key as `colRef{table: Qualifier, col: Bare}`, reading a
 // qualified key as `table.column` and never as `column.member`, so a nested key
 // degraded to a flat dotted FieldValue no runtime row can answer. The executor

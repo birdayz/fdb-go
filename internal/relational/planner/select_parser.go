@@ -379,8 +379,12 @@ func projColRef(col projCol, rendered string) logical.ColumnRef {
 type selectClassification struct {
 	// block locates the block's AST when a build needs it, and bound is the
 	// located block once its clauses are paired (ast_block.go).
-	block       *blockRef
-	bound       *boundBlock
+	block *blockRef
+	bound *boundBlock
+	// aggBind is which column of aggCols each call of the block's aggregate was
+	// built from, recorded where the aggregate is built and checked where its
+	// operands are bound (agg_binding.go). Nil when no aggregate was built.
+	aggBind     *aggBinding
 	selectSlots []selectOutputSlot // identity and typed syntax of every expanded visible position, retained across aggregate reclassification
 	// projItems is the explicit SELECT list, one item per output position.
 	// nil = SELECT * or SELECT <qualifier>.* (and a list reclassified into

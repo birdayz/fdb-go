@@ -263,7 +263,7 @@ func correlatedColumnRef(col semantic.Column, src semantic.ScopeSource, accessor
 // nil,nil (column validation owns 42703 on this path, as before). The
 // AmbiguousColumnError disposition is per-caller: the projection path
 // SURFACES it; the ORDER BY (qualifyShadowedSortKeys) and GROUP BY
-// (upgradeAggregateOperands) callers deliberately DISCARD it, because the
+// (bindAggregate) callers deliberately DISCARD it, because the
 // upstream reference validation has already terminated an ambiguous
 // sort/group key with 42702 before those helpers run — the swallow is not a
 // dead error path, do not "fix" it into one.

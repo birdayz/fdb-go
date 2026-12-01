@@ -501,14 +501,12 @@ func buildShellAggregate(op logical.LogicalOperator, sq *selectQuery, strip func
 			keys[i] = stripGroupKeyLeadingSegments(keys[i], stripped)
 		}
 	}
-	aggCalls, aggProvenance, hasDistinct := logicalAggregateCalls(sq.aggCols, sq.countStar, strip)
+	aggCalls, aggSources, hasDistinct := logicalAggregateCalls(sq.aggCols, sq.countStar, strip)
 	outputAggCols := visibleAggregateOutputColumns(sq.aggCols, sq.countStar, sq.countStarAlias)
 	aggAliases := make([]string, len(aggCalls))
 	aggOp := logical.NewAggregate(op, keys, aggCalls, aggAliases, sq.havingExpr != nil)
 	aggOp.OuterCorrelations = aggregateOuterCorrelations(sq.enclosingScope, op)
-	aggOp.CallProvenance = aggProvenance
-	aggOp.HasCallProvenance = true
-	aggOp.CallProvenanceCols = len(sq.aggCols)
+	sq.aggBind = newAggBinding(aggOp, aggSources, len(sq.aggCols))
 	aggOp.HasDistinctAggregate = hasDistinct
 	aggOp.OutputSlots = buildAggregateOutputSlots(keys, outputAggCols, strip)
 	op = aggOp

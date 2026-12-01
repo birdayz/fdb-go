@@ -47,6 +47,23 @@ type recorder struct {
 	value           values.Value
 	projectionErrAt int
 	projectionErr   error
+
+	// Expression walks: recorded the same way, the one at expressionErrAt
+	// returns expressionErr instead.
+	expressions     []recordedProjection
+	expressionErrAt int
+	expressionErr   error
+}
+
+func (w *recorder) Expression(r *expr.Resolver, site any, e ast.Expr) (values.Value, error) {
+	if w.value == nil {
+		w.value = values.LiteralValue(int64(len(w.projections) + 1))
+	}
+	w.expressions = append(w.expressions, recordedProjection{r, site, e})
+	if len(w.expressions) == w.expressionErrAt {
+		return nil, w.expressionErr
+	}
+	return w.value, nil
 }
 
 func (w *recorder) Projection(r *expr.Resolver, site any, e ast.Expr) (values.Value, error) {

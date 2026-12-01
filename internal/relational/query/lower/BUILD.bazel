@@ -5,6 +5,7 @@ package(default_visibility = ["//:__subpackages__"])
 go_library(
     name = "lower",
     srcs = [
+        "aggregate.go",
         "doc.go",
         "groupkeys.go",
         "on.go",
@@ -22,6 +23,7 @@ go_library(
 go_test(
     name = "lower_test",
     srcs = [
+        "aggregate_test.go",
         "groupkeys_test.go",
         "on_test.go",
     ],

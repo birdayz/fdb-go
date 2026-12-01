@@ -94,7 +94,7 @@ func (v *PlanVisitor) visitSimpleTableBodyUnfolded(simpleTable *antlrgen.SimpleT
 
 	// (10) Upgrade aggregate operands + GROUP BY key values.
 	if len(sq.aggCols) > 0 {
-		if uerr := upgradeAggregateOperands(op, sq, v.md, v.templateName, queryCTEScopes); uerr != nil {
+		if uerr := bindAggregate(op, sq, v.md, v.templateName, queryCTEScopes); uerr != nil {
 			return nil, uerr
 		}
 	}

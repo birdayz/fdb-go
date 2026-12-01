@@ -239,7 +239,7 @@ func (c *groupByProjectionCheck) existsAsField(upper string) bool {
 	//     runs BEFORE validateGroupByProjection (~L1019), so a wrong qualifier is
 	//     rejected before it ever reaches this union check.
 	//   - correlated scalar subquery: validateGroupByProjection runs first,
-	//     then the shared upgradeAggregateOperands semantic GROUP BY walk
+	//     then the shared bindAggregate semantic GROUP BY walk
 	//     rejects a wrong qualifier before translation.
 	// Both orderings are pinned by TestFDB_GroupByWrongQualifierRejected. The real
 	// hazard is a NEW call site with NO resolver gate on either side; converging
