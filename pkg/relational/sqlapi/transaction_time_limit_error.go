@@ -14,6 +14,50 @@ import (
 	"time"
 )
 
+// TimeLimitSource names WHICH ceiling stopped the transaction.
+//
+// THE CONDITION HAS EXACTLY TWO PRODUCERS, and this is where that set is stated.
+// Both attach the marker, so a consumer asks ONE question rather than enumerating
+// spellings — which is the bug this type was introduced to close. A detector that
+// named one producer and missed the other shipped green and took a CI lane down
+// the first time the box was slow enough for the other to fire.
+//
+//   - TimeLimitPreempted — the driver's own budget check
+//     (paginatingRows.preflightTxBudget) at 4s. On this driver it is the
+//     COMMON case by a wide margin: it fires a full second before FDB's wall,
+//     so a caller inside an explicit transaction almost never sees the other.
+//   - TimeLimitFDBTooOld — FDB's transaction_too_old (1007) at 5s, attached by
+//     exceptionutil.TranslateFDBError. It is the residual: it arrives when the driver could not
+//     pre-empt, which is any read outside the page preflight or a backend that
+//     reports no read-version instant (the cgo escape hatch has no accessor).
+//
+// HOW RESIDUAL 1007 IS, corroborated by the reference implementation: Java's
+// relational layer does not map it AT ALL. ExceptionUtil.java's instanceof chain
+// has an arm for FDBStoreTransactionTimeoutException (1031) and none for
+// FDBStoreTransactionIsTooOldException (1007) — zero references to that class in
+// fdb-relational-core — so a 1007 reaching Java falls through to the default
+// ErrorCode.UNKNOWN at ExceptionUtil.java:63. Java has the identical two-ceiling
+// structure (its own scan/time limits stop the cursor before FDB's wall) with the
+// identical consequence: nobody ever needed to map the ceiling that does not
+// fire. That is exactly the trap the Go-side detector fell into — matching the
+// unreachable ceiling and missing the one that actually stops the query — which
+// is why BOTH are marked here rather than only the common one.
+//
+// A THIRD SPELLING WOULD BE A BUG IN THIS LIST, not in the consumers. Adding a
+// producer means adding a constant here and attaching the marker there; nothing
+// downstream changes. The near misses that must NOT be marked are recorded
+// because they are the tempting mistakes: FDB's not_committed (1020) also maps to
+// 40001 but is a genuine conflict, and transaction_timed_out (1031) is the
+// client's own transaction timeout rather than the MVCC window.
+type TimeLimitSource string
+
+const (
+	// TimeLimitPreempted is the driver's read-budget pre-emption.
+	TimeLimitPreempted TimeLimitSource = "driver-preempted"
+	// TimeLimitFDBTooOld is FDB's own transaction_too_old (1007).
+	TimeLimitFDBTooOld TimeLimitSource = "fdb-transaction-too-old"
+)
+
 // TransactionTimeLimitError marks an error as the driver PRE-EMPTING an explicit
 // transaction whose reads have outlived FDB's 5-second MVCC window, as opposed to
 // any other condition that shares its SQLSTATE.
@@ -88,51 +132,6 @@ import (
 // and becomes a continuation boundary carrying Java's TRANSACTION_LIMIT_REACHED
 // reason. The type is what that boundary will be named from; it is not deleted
 // then, it is moved.
-
-// TimeLimitSource names WHICH ceiling stopped the transaction.
-//
-// THE CONDITION HAS EXACTLY TWO PRODUCERS, and this is where that set is stated.
-// Both attach the marker, so a consumer asks ONE question rather than enumerating
-// spellings — which is the bug this type was introduced to close. A detector that
-// named one producer and missed the other shipped green and took a CI lane down
-// the first time the box was slow enough for the other to fire.
-//
-//   - TimeLimitPreempted — the driver's own budget check
-//     (paginatingRows.preflightTxBudget) at 4s. On this driver it is the
-//     COMMON case by a wide margin: it fires a full second before FDB's wall,
-//     so a caller inside an explicit transaction almost never sees the other.
-//   - TimeLimitFDBTooOld — FDB's transaction_too_old (1007) at 5s, attached by
-//     exceptionutil.TranslateFDBError. It is the residual: it arrives when the driver could not
-//     pre-empt, which is any read outside the page preflight or a backend that
-//     reports no read-version instant (the cgo escape hatch has no accessor).
-//
-// HOW RESIDUAL 1007 IS, corroborated by the reference implementation: Java's
-// relational layer does not map it AT ALL. ExceptionUtil.java's instanceof chain
-// has an arm for FDBStoreTransactionTimeoutException (1031) and none for
-// FDBStoreTransactionIsTooOldException (1007) — zero references to that class in
-// fdb-relational-core — so a 1007 reaching Java falls through to the default
-// ErrorCode.UNKNOWN at ExceptionUtil.java:63. Java has the identical two-ceiling
-// structure (its own scan/time limits stop the cursor before FDB's wall) with the
-// identical consequence: nobody ever needed to map the ceiling that does not
-// fire. That is exactly the trap the Go-side detector fell into — matching the
-// unreachable ceiling and missing the one that actually stops the query — which
-// is why BOTH are marked here rather than only the common one.
-//
-// A THIRD SPELLING WOULD BE A BUG IN THIS LIST, not in the consumers. Adding a
-// producer means adding a constant here and attaching the marker there; nothing
-// downstream changes. The near misses that must NOT be marked are recorded
-// because they are the tempting mistakes: FDB's not_committed (1020) also maps to
-// 40001 but is a genuine conflict, and transaction_timed_out (1031) is the
-// client's own transaction timeout rather than the MVCC window.
-type TimeLimitSource string
-
-const (
-	// TimeLimitPreempted is the driver's read-budget pre-emption.
-	TimeLimitPreempted TimeLimitSource = "driver-preempted"
-	// TimeLimitFDBTooOld is FDB's own transaction_too_old (1007).
-	TimeLimitFDBTooOld TimeLimitSource = "fdb-transaction-too-old"
-)
-
 type TransactionTimeLimitError struct {
 	// Source names which of the two producers raised it. Callers that only need
 	// "was the window lost" ignore it; it exists so a run can record WHICH
@@ -159,6 +158,10 @@ type TransactionTimeLimitError struct {
 // Unwrap keeps the original FDB error visible to errors.As/Is through the marker.
 func (e *TransactionTimeLimitError) Unwrap() error { return e.cause }
 
+// Error renders the budget overrun ("read version 4.2s old, budget 4s") for a
+// driver pre-emption, or just the Source name when no Limit was recorded, as
+// with TimeLimitFDBTooOld. Match the condition with IsTransactionTimeLimit or
+// errors.As, never on this text.
 func (e *TransactionTimeLimitError) Error() string {
 	if e.Limit == 0 {
 		return string(e.Source)

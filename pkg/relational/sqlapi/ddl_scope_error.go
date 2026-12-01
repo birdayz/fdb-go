@@ -28,6 +28,8 @@ type CrossDatabaseDDLError struct {
 	TargetDatabase string
 }
 
+// Error names the rejected operation, the database it targeted and the
+// connection's own database.
 func (e *CrossDatabaseDDLError) Error() string {
 	return fmt.Sprintf("%s targets database %q, outside this connection's database %q",
 		e.Operation, e.TargetDatabase, e.SessionDatabase)
@@ -53,6 +55,8 @@ type SchemaTemplateDDLRestrictedError struct {
 	SessionDatabase string
 }
 
+// Error names the refused operation and the database the connection is
+// restricted to, and states why schema templates are out of reach.
 func (e *SchemaTemplateDDLRestrictedError) Error() string {
 	return fmt.Sprintf("%s is not permitted on a connection restricted to database %q: "+
 		"schema templates are cluster-global and have no owning database",

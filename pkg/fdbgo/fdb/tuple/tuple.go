@@ -115,6 +115,8 @@ func printTuple(tuple Tuple, sb *strings.Builder) {
 // an instance of this type.
 type UUID [16]byte
 
+// String formats the UUID in the canonical lowercase hexadecimal 8-4-4-4-12
+// form, for example "123e4567-e89b-12d3-a456-426614174000".
 func (uuid UUID) String() string {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", uuid[0:4], uuid[4:6], uuid[6:8], uuid[8:10], uuid[10:])
 }

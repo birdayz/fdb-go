@@ -17,38 +17,13 @@ import (
 
 var update = flag.Bool("update", false, "rewrite baseline.txt from the current tree. Only for pruning (or the initial seeding): run via `just publicdoc-prune` and check that the diff is deletions only")
 
-// frozenBaseline is the exact set of entries baseline.txt may contain: the
-// exported symbols that were undocumented when the gate was introduced, minus
-// those pruned since. TestBaselineMatchesTree requires baseline.txt to equal
-// it, so adding, swapping or re-filling an entry is a reviewed edit to both
-// files, and every prune (`just publicdoc-prune`) must delete the same lines
-// here. Never add a line: document the symbol instead. P5.1 drains this to
-// empty and deletes baseline.txt.
-var frozenBaseline = []string{
-	"fdb.dev/pkg/fdbgo/fdb/tuple\tfunc\tGetPacker",
-	"fdb.dev/pkg/fdbgo/fdb/tuple\tfunc\tPutPacker",
-	"fdb.dev/pkg/fdbgo/fdb/tuple\tmethod\tDecodeError.Error",
-	"fdb.dev/pkg/fdbgo/fdb/tuple\tmethod\tDecodeError.Unwrap",
-	"fdb.dev/pkg/fdbgo/fdb/tuple\tmethod\tPacker.AppendInto",
-	"fdb.dev/pkg/fdbgo/fdb/tuple\tmethod\tPacker.EncodeElement",
-	"fdb.dev/pkg/fdbgo/fdb/tuple\tmethod\tPacker.EncodeInt",
-	"fdb.dev/pkg/fdbgo/fdb/tuple\tmethod\tPacker.EncodeString",
-	"fdb.dev/pkg/fdbgo/fdb/tuple\tmethod\tPacker.EncodeTuple",
-	"fdb.dev/pkg/fdbgo/fdb/tuple\tmethod\tPacker.Reset",
-	"fdb.dev/pkg/fdbgo/fdb/tuple\tmethod\tUUID.String",
-	"fdb.dev/pkg/relational/sqlapi\tmethod\tCrossDatabaseDDLError.Error",
-	"fdb.dev/pkg/relational/sqlapi\tmethod\tSchemaTemplateDDLRestrictedError.Error",
-	"fdb.dev/pkg/relational/sqlapi\tmethod\tTransactionTimeLimitError.Error",
-	"fdb.dev/pkg/relational/sqlapi\ttype\tTransactionTimeLimitError",
-	"fdb.dev/pkg/relational/sqldriver\tconst\tPlanCacheHit",
-	"fdb.dev/pkg/relational/sqldriver\tconst\tPlanCacheInconclusive",
-	"fdb.dev/pkg/relational/sqldriver\tconst\tPlanCacheMiss",
-	"fdb.dev/pkg/relational/sqldriver\tconst\tPlanCacheSkip",
-	"fdb.dev/pkg/testcontainers/foundationdb\tmethod\tDockerUnavailableError.Error",
-	"fdb.dev/pkg/testcontainers/foundationdb\tmethod\tDockerUnavailableError.Unwrap",
-	"fdb.dev/pkg/testcontainers/foundationdb\tmethod\tTerminationError.Error",
-	"fdb.dev/pkg/testcontainers/foundationdb\tmethod\tTerminationError.Unwrap",
-}
+// frozenBaseline is the exact set of entries baseline.txt may contain. It is
+// empty: the symbols that were undocumented when the gate was introduced are all
+// documented now. TestBaselineMatchesTree requires baseline.txt to equal it, so
+// re-adding an entry is a reviewed edit to both files. Never add a line:
+// document the symbol instead. baseline.txt itself stays, header only, because
+// the analyzer embeds it.
+var frozenBaseline = []string{}
 
 // undocumentedInTree parses the non-test, non-generated files of the public
 // package in dir and returns their undocumented exported declarations.
