@@ -122,3 +122,70 @@ func TestInsertSelectReplaysPinnedBodies(t *testing.T) {
 		t.Errorf("replayed %d bodies, %d of them failing to classify; the corpora shrank", replayed, failing)
 	}
 }
+
+// ORDER BY zz.f, where no source is called zz: the top-level SELECT reports the
+// qualifier (42703) from the ORDER BY validation, after the select list's own
+// unknown columns and ahead of the grouping, aggregate and later-clause faults;
+// the INSERT … SELECT build did not report it there. The bodies are
+// INSERT-compatible (three columns) so one list serves both.
+var orderByUnknownQualifier = []diagnosticOrderCase{
+	{"alone", "SELECT id, f, g FROM w ORDER BY zz.f", "42703", "Attempting to query non existing column ZZ.F"},
+	{"behind an unknown select column", "SELECT nope, f, g FROM w ORDER BY zz.f", "42703", "Attempting to query non existing column NOPE"},
+	{"behind an unknown select qualifier", "SELECT yy.g, f, g FROM w ORDER BY zz.f", "42703", "Attempting to query non existing column YY.G"},
+	{"behind an unknown aggregate argument", "SELECT MAX(nope), 1, 2 FROM w ORDER BY zz.f", "42703", "Attempting to query non existing column ZZ.F"},
+	{"behind an ungrouped column", "SELECT g, COUNT(*), 1 FROM w GROUP BY f ORDER BY zz.f", "42703", "Attempting to query non existing column ZZ.F"},
+	{"behind an unknown GROUP BY key", "SELECT f, COUNT(*), 1 FROM w GROUP BY nope ORDER BY zz.f", "42703", "Attempting to query non existing column ZZ.F"},
+	{"behind an unknown HAVING column", "SELECT f, COUNT(*), 1 FROM w GROUP BY f HAVING nope > 1 ORDER BY zz.f", "42703", "Attempting to query non existing column ZZ.F"},
+	{"behind an ambiguous FROM column", "SELECT f, 1, 2 FROM w, h ORDER BY zz.f", "42702", "Ambiguous reference F"},
+	{"behind a WHERE fault", "SELECT id, f, g FROM w WHERE nope = 1 ORDER BY zz.f", "42703", "Attempting to query non existing column NOPE"},
+	{"behind an ON fault", "SELECT w.id, w.f, w.g FROM w JOIN h ON w.nope = h.id ORDER BY zz.f", "42703", "Attempting to query non existing column W.NOPE"},
+	{"a qualifier that names a source", "SELECT id, f, g FROM w ORDER BY w.f", "", ""},
+}
+
+func TestOrderByUnknownQualifierInInsertSelect(t *testing.T) {
+	t.Parallel()
+	for _, tc := range orderByUnknownQualifier {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if code, message := planOutcome(tc.sql); code != tc.code || message != tc.message {
+				t.Fatalf("the top-level SELECT %s\n got  %s %q\n want %s %q", tc.sql, code, message, tc.code, tc.message)
+			}
+			code, message := lowerInsertOutcome(t, "INSERT INTO k "+tc.sql)
+			if code != tc.code || message != tc.message {
+				t.Errorf("INSERT INTO k %s\n got  %s %q\n want %s %q", tc.sql, code, message, tc.code, tc.message)
+			}
+		})
+	}
+}
+
+// A trailing ORDER BY on an unparenthesized UNION binds to the right leg's scope
+// in Java (the grammar attaches it to the last SELECT), so an unknown qualifier
+// is an error as in the single SELECT. The ORDER BY is validated after the leg's
+// own clauses, as Java visits it (select list, then ORDER BY).
+var unionOrderByUnknownQualifier = []diagnosticOrderCase{
+	{"alone", "SELECT id, f FROM w UNION ALL SELECT id, f FROM w ORDER BY zz.f", "42703", "Attempting to query non existing column ZZ.F"},
+	{"descending", "SELECT id, f FROM w UNION ALL SELECT id, f FROM w ORDER BY zz.f DESC", "42703", "Attempting to query non existing column ZZ.F"},
+	{"after a good key", "SELECT id, f FROM w UNION ALL SELECT id, f FROM w ORDER BY id, zz.f", "42703", "Attempting to query non existing column ZZ.F"},
+	{"over three legs", "SELECT id, f FROM w UNION ALL SELECT id, f FROM w UNION ALL SELECT id, f FROM h ORDER BY zz.f", "42703", "Attempting to query non existing column ZZ.F"},
+	{"behind a fault in the right leg", "SELECT id, f FROM w UNION ALL SELECT id, nope FROM w ORDER BY zz.f", "42703", "Attempting to query non existing column NOPE"},
+	{"with a LIMIT", "SELECT id, f FROM w UNION ALL SELECT id, f FROM w ORDER BY zz.f LIMIT 1", "42703", "Attempting to query non existing column ZZ.F"},
+	{"a qualifier naming the right leg's source", "SELECT id, f FROM w UNION ALL SELECT id, f FROM w ORDER BY w.f", "", ""},
+	{"an alias of the right leg", "SELECT id, f FROM w UNION ALL SELECT x.id, x.f FROM w x ORDER BY x.f", "", ""},
+	{"a bare key", "SELECT id, f FROM w UNION ALL SELECT id, f FROM w ORDER BY f", "", ""},
+	{"a position", "SELECT id, f FROM w UNION ALL SELECT id, f FROM w ORDER BY 2", "", ""},
+	{"an unknown bare key", "SELECT id, f FROM w UNION ALL SELECT id, f FROM w ORDER BY nope", "42703", "column \"NOPE\" not found in UNION result columns"},
+	{"the single SELECT's own error", "SELECT id, f FROM w ORDER BY zz.f", "42703", "Attempting to query non existing column ZZ.F"},
+}
+
+func TestOrderByUnknownQualifierInUnion(t *testing.T) {
+	t.Parallel()
+	for _, tc := range unionOrderByUnknownQualifier {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			code, message := planOutcome(tc.sql)
+			if code != tc.code || message != tc.message {
+				t.Errorf("%s\n got  %s %q\n want %s %q", tc.sql, code, message, tc.code, tc.message)
+			}
+		})
+	}
+}

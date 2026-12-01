@@ -8,9 +8,12 @@
 package planner
 
 import (
+	"errors"
+
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query"
 	"fdb.dev/internal/relational/query/logical"
+	"fdb.dev/internal/relational/query/semantic"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/internal/unicode15"
 	recordlayer "fdb.dev/pkg/recordlayer"
@@ -220,7 +223,32 @@ func (v *PlanVisitor) buildUnionRightBranchStrippingOrderBy(body antlrgen.IQuery
 	if err != nil {
 		return nil, lifted, err
 	}
+	if err := v.rejectUnionOrderByUnknownSource(sq, lifted.orderBy); err != nil {
+		return nil, lifted, err
+	}
 	return op, lifted, nil
+}
+
+// rejectUnionOrderByUnknownSource reports an ORDER BY key of an unparenthesized
+// UNION whose qualifier names no source of the right leg. The grammar attaches the
+// clause to the last SELECT, so Java resolves it in that leg's scope, after the
+// leg's select list; the lifted key is otherwise matched on its bare name alone.
+func (v *PlanVisitor) rejectUnionOrderByUnknownSource(sq *selectQuery, authored []orderByClause) error {
+	resolver := buildSelectScope(sq, v.md, v.templateName, singleSourceQueryBlockCTEScopes(sq, v.cteScopes, v.cteOnScopes))
+	if resolver == nil {
+		return nil
+	}
+	for _, ob := range authored {
+		if !ob.qualified || ob.bare == "" {
+			continue
+		}
+		_, err := resolver.ResolveIdentifierPath(colRefIdentifiers(ob.bare, ob.qualifier, ob.qualified, ob.segs))
+		var srcNotFound *semantic.SourceNotFoundError
+		if errors.As(err, &srcNotFound) {
+			return unknownSourceError(srcNotFound)
+		}
+	}
+	return nil
 }
 
 // validateUnionColumnCounts checks that all UNION branches project the

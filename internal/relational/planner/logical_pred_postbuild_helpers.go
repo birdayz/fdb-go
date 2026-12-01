@@ -318,6 +318,10 @@ func validateOrderByReferences(resolver *expr.Resolver, sq *selectQuery, md *rec
 						return api.NewErrorf(api.ErrCodeAmbiguousColumn,
 							"Ambiguous reference %s", ambigErr.Reference())
 					}
+					var srcNotFound *semantic.SourceNotFoundError
+					if errors.As(walkErr, &srcNotFound) {
+						return unknownSourceError(srcNotFound)
+					}
 					var notFoundErr *semantic.ColumnNotFoundError
 					if errors.As(walkErr, &notFoundErr) {
 						// The ORDER BY rawExpr may reference a GROUP BY
