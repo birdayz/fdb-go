@@ -263,6 +263,7 @@ go_test(
         "group_by_binding_test.go",
         "group_by_diagnostic_order_test.go",
         "group_key_pull_up_guard_test.go",
+        "grouping_check_diagnostic_order_test.go",
         "harness_template_builders_test.go",
         "having_binding_test.go",
         "having_diagnostic_order_test.go",
@@ -719,6 +720,7 @@ go_test(
         "having_diagnostic_order_test.go",
         "ast_block_having.go",
         "having_binding_test.go",
+        "grouping_check_diagnostic_order_test.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [
