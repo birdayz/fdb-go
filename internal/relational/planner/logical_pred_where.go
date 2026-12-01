@@ -243,6 +243,7 @@ func onClauseFault(resolver *expr.Resolver, sq *selectQuery, i int, err error) e
 	if lookupErr != nil {
 		return lookupErr
 	}
+	// skip deliberately means "no fault from this clause", not "walked and passed".
 	skip := func(lower.Walk) (predicates.QueryPredicate, error) { return nil, nil }
 	_, walkErr := lower.JoinOn(walker, resolver, site, on, lower.OnPaths{
 		Plain:    func(walk lower.Walk) (predicates.QueryPredicate, error) { return walk() },

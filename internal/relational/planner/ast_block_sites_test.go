@@ -205,7 +205,7 @@ var scopeShells = map[siteKey]string{
 // entryPoints are the functions that bind or build a block: a scope shell calls
 // none of them, so none can be handed to the pairing.
 var entryPoints = []string{
-	"bindBlock", "needsBinding", "visitSimpleTableBodyUnfolded", "visitSimpleTableClauses",
+	"bindBlock", "needsBinding", "pairClauses", "joinOn", "visitSimpleTableBodyUnfolded", "visitSimpleTableClauses",
 	"buildLogicalPlanForSelectWithCTECatalog_postBuild", "buildLogicalPlanForSelectWithCTECatalog_postBuildUnfolded",
 }
 
