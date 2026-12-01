@@ -192,6 +192,18 @@ func TestTokenTextOperandSeparatesTokensThatWouldFuse(t *testing.T) {
 		"\"a\" IS NULL":              "a IS NULL",
 		"\"Q\"+\"r\"":                "Q+r",
 		"t.x":                        "T.X",
+		"a / b":                      "A / B",
+		"a/b":                        "A/B",
+		"\"A.B\"":                    "\"A.B\"",
+		"a.b":                        "A.B",
+		"\"A.B\" IS NULL":            "\"A.B\"IS NULL",
+		"\"A IS NULL\"":              "\"A IS NULL\"",
+		"\"A$B\"":                    "\"A$B\"",
+		"\"1a\"":                     "\"1a\"",
+		"\"NULL\"":                   "\"NULL\"",
+		"\"null\"":                   "null",
+		"\"TRUE\" OR TRUE":           "\"TRUE\"OR TRUE",
+		"\"QTY\"":                    "QTY",
 	} {
 		if got := text(sql); got != want {
 			t.Errorf("%q: operand text %q, want %q", sql, got, want)

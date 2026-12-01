@@ -10,7 +10,6 @@ import (
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
 	"fdb.dev/internal/relational/ast"
-	"fdb.dev/internal/relational/functions"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/logical"
 	"fdb.dev/internal/unicode15"
@@ -327,9 +326,7 @@ func aggOperandCanonicalText(ctx antlr.Tree) string {
 			}
 			switch sym.GetTokenType() {
 			case antlrgen.RelationalParserDOUBLE_QUOTE_ID:
-				// NormalizeIdentifier on a delimited token is the strip; it
-				// cannot fold, because the token still carries its quotes.
-				write(functions.NormalizeIdentifier(sym.GetText()))
+				write(ast.OperandDelimitedIdent(sym.GetText()))
 				return
 			}
 			// Only a keyword, punctuation or unquoted identifier folds — the

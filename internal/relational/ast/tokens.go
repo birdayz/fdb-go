@@ -113,8 +113,8 @@ type TokenStyle uint8
 const (
 	// StyleOperand is aggOperandCanonicalText: tokens are concatenated without
 	// whitespace (but for the one space OperandPiecesFuse asks for), a
-	// TokenFold token is upper-cased, a TokenQuotedIdent is replaced by its
-	// inner text, and every other token is kept verbatim.
+	// TokenFold token is upper-cased, a TokenQuotedIdent is rendered by
+	// OperandDelimitedIdent, and every other token is kept verbatim.
 	StyleOperand TokenStyle = iota + 1
 	// StyleCache is the plan-cache text (planCacheText and the binding program):
 	// tokens are joined by one space, a TokenFold token is upper-cased and every
@@ -163,11 +163,13 @@ func (t *Tokens) TokenText(span Span, style TokenStyle, sub Substitute) string {
 
 // OperandPiecesFuse reports whether the operand rendering of the next token
 // needs a space after the text so far. StyleOperand writes tokens without
-// separators, so two words (A IS NULL) or two adjacent string literals would
-// read as one different token (AISNULL, or one literal with a doubled quote)
-// and an operand would name the same text as another. It separates only where
-// the join could re-lex as a single token, so a word beside an operator (A+B)
-// is unchanged.
+// separators, so two words (A IS NULL), a word and a slash (A / B against the
+// identifier A/B, which the lexer reads as one word) or two adjacent string
+// literals would read as one different token (AISNULL, A/B, or one literal with
+// a doubled quote) and an operand would name the same text as another. It
+// separates only there, so a word beside any other operator (A+B) is unchanged.
+// A delimited identifier keeps its delimiters unless its name reads the same
+// bare (OperandDelimitedIdent), so no name inside quotes can pose as tokens.
 func OperandPiecesFuse(prev, next string) bool {
 	if prev == "" || next == "" {
 		return false
@@ -178,7 +180,58 @@ func OperandPiecesFuse(prev, next string) bool {
 }
 
 func isOperandWordRune(r rune) bool {
-	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
+	return r == '_' || r == '/' || unicode.IsLetter(r) || unicode.IsDigit(r)
+}
+
+// OperandDelimitedIdent renders a delimited identifier, given as written with
+// its delimiters, in operand text. The name is written bare when that cannot
+// read as anything else, so SUM("qty") stays SUM(qty), and as written
+// otherwise: a name holding a dot, a dollar or a space ("A.B" against the
+// qualified a.b) or spelling a keyword that is an expression of its own
+// ("NULL" against the literal NULL) would otherwise name a different operand.
+func OperandDelimitedIdent(raw string) string {
+	if len(raw) < 2 {
+		return raw
+	}
+	inner := raw[1 : len(raw)-1]
+	if !operandBareName(inner) {
+		return raw
+	}
+	return inner
+}
+
+// operandBareName reports whether a delimited identifier's name can be written
+// bare in operand text: letters, digits and underscores, not starting with a
+// digit, and, when it has no lower-case letter (so an unquoted spelling folds
+// to it), not one of the keywords that are an expression atom by themselves.
+// Such a bare name either holds a lower-case letter, which no folded token
+// renders, or reads as the unquoted identifier that names the same column.
+func operandBareName(name string) bool {
+	if name == "" {
+		return false
+	}
+	lower := false
+	for i, r := range name {
+		switch {
+		case unicode.IsDigit(r):
+			if i == 0 {
+				return false
+			}
+		case r == '_' || unicode.IsLetter(r):
+			lower = lower || unicode.IsLower(r)
+		default:
+			return false
+		}
+	}
+	return lower || !keywordAtoms[name]
+}
+
+// keywordAtoms are the keywords that form an expression atom alone (the
+// grammar's booleanLiteral, nullLiteral and simpleFunctionCall).
+var keywordAtoms = map[string]bool{
+	"NULL": true, "TRUE": true, "FALSE": true,
+	"CURRENT_DATE": true, "CURRENT_TIME": true, "CURRENT_TIMESTAMP": true,
+	"CURRENT_USER": true, "LOCALTIME": true,
 }
 
 func (t *Tokens) render(tok Token, style TokenStyle) string {
@@ -188,8 +241,8 @@ func (t *Tokens) render(tok Token, style TokenStyle) string {
 		return raw
 	case tok.Class == TokenFold:
 		return unicode15.ToUpperString(raw)
-	case tok.Class == TokenQuotedIdent && style == StyleOperand && len(raw) >= 2:
-		return raw[1 : len(raw)-1]
+	case tok.Class == TokenQuotedIdent && style == StyleOperand:
+		return OperandDelimitedIdent(raw)
 	default:
 		return raw
 	}

@@ -54,7 +54,7 @@ func TestFDB_AggregateOperandsThatJoinToOneTextStayDistinct(t *testing.T) {
 	//   COUNT(a IS NULL)  2 | 3        COUNT(aisnull)  2 | 0
 	//   COUNT(a OR b)     2 | 1        COUNT(aorb)     0 | 3
 	//   COUNT(NOT a)      1 | 2        COUNT(nota)     2 | 0
-	//   COUNT(s='pq')     2 | 0        COUNT(s="p'q")  0 | 1
+	//   COUNT(s='pq')     2 | 0        COUNT(s='p''q') 0 | 1
 	for _, v := range []string{
 		"(1, 1, NULL, true, 5, NULL, 1, 'pq')",
 		"(2, 1, true, false, 6, NULL, 2, 'pq')",
@@ -196,6 +196,73 @@ func TestFDB_AggregateOperandsThatJoinToOneTextStayDistinct(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Errorf("%s\n  query: %s\n  got:  %s\n  want: %s\n  %s", tc.name, tc.q, got, tc.want, tc.why)
+			}
+		})
+	}
+}
+
+// A delimited identifier's name is written bare in operand text only where that
+// cannot read as something else. A column named "A.B" written bare is the
+// qualified reference a.b, and a column named "NULL" is the literal NULL, so
+// each keeps its quotes and stays a different aggregate from its look-alike.
+func TestFDB_AggregateOperandsOverDelimitedLookAlikesStayDistinct(t *testing.T) {
+	if testkit.ClusterFile() == "" {
+		t.Skip("FDB not available (no Docker)")
+	}
+	t.Parallel()
+	ctx := context.Background()
+	setup := testkit.OpenDB(t, "/FRL/testdb_agg_tokdelim")
+	exec := func(db *sql.DB, stmt string) {
+		t.Helper()
+		if _, err := db.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("exec %q: %v", stmt, err)
+		}
+	}
+	exec(setup, "CREATE DATABASE /FRL/testdb_agg_tokdelim")
+	exec(setup, "CREATE SCHEMA TEMPLATE agg_tokdelim "+
+		`CREATE TABLE u (id BIGINT, g BIGINT, b BIGINT, "A.B" BIGINT, "NULL" BIGINT, PRIMARY KEY (id))`)
+	exec(setup, "CREATE SCHEMA /FRL/testdb_agg_tokdelim/s WITH TEMPLATE agg_tokdelim")
+	db, err := sql.Open("fdbsql",
+		fmt.Sprintf("fdbsql:///FRL/TESTDB_AGG_TOKDELIM?cluster_file=%s&schema=S", testkit.ClusterFile()))
+	if err != nil {
+		t.Fatalf("sql.Open: %v", err)
+	}
+	t.Cleanup(func() { db.Close() })
+	// Per group:  COUNT(a.b) 2 | 1   COUNT("A.B") 0 | 2   COUNT("NULL") 0 | 1   COUNT(NULL) 0 | 0
+	for _, v := range []string{
+		"(1, 1, 10, NULL, NULL)",
+		"(2, 1, 20, NULL, NULL)",
+		"(3, 2, 30, 7, NULL)",
+		"(4, 2, NULL, 8, 9)",
+	} {
+		exec(db, "INSERT INTO u VALUES "+v)
+	}
+	for _, tc := range []struct{ name, q, want string }{
+		{"having_qualified_against_dotted_name", `SELECT g, COUNT("A.B") FROM u AS a GROUP BY g HAVING COUNT(a.b) = 2`, "[1 0]"},
+		{"having_dotted_name_against_qualified", `SELECT g, COUNT(a.b) FROM u AS a GROUP BY g HAVING COUNT("A.B") = 2`, "[2 1]"},
+		{"order_by_qualified_against_dotted_name", `SELECT g, COUNT("A.B") FROM u AS a GROUP BY g ORDER BY COUNT(a.b) DESC`, "[1 0] [2 2]"},
+		{"order_by_dotted_name_against_qualified", `SELECT g, COUNT(a.b) FROM u AS a GROUP BY g ORDER BY COUNT("A.B") DESC`, "[2 1] [1 2]"},
+		{"having_column_named_null_against_literal", `SELECT g, COUNT(NULL) FROM u GROUP BY g HAVING COUNT("NULL") = 1`, "[2 0]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rows, err := db.QueryContext(ctx, tc.q)
+			if err != nil {
+				t.Fatalf("query: %s\n  error: %v", tc.q, err)
+			}
+			defer rows.Close()
+			var out []string
+			for rows.Next() {
+				var g, n any
+				if err := rows.Scan(&g, &n); err != nil {
+					t.Fatalf("scan %q: %v", tc.q, err)
+				}
+				out = append(out, fmt.Sprintf("[%v %v]", g, n))
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatalf("query: %s\n  error: %v", tc.q, err)
+			}
+			if got := strings.Join(out, " "); got != tc.want {
+				t.Errorf("query: %s\n  got:  %s\n  want: %s", tc.q, got, tc.want)
 			}
 		})
 	}

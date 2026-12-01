@@ -257,7 +257,7 @@ shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryScanPlan
 === aggregate_expr.yaml#4
 sql:   SELECT AVG(price / 2) FROM t
-plan:  Map(StreamingAgg(keys=[], Scan(T)), {_0: _current.AVG(PRICE/2)#0})
+plan:  Map(StreamingAgg(keys=[], Scan(T)), {_0: _current.AVG(PRICE / 2)#0})
 shape: RecordQueryMapPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryScanPlan
@@ -1548,13 +1548,13 @@ sql:   SELECT NULL / 0 FROM t WHERE id = 1
 plan:  <PLAN-ERROR: XX000: unable to encapsulate arithmetic operation due to type mismatch(es)>
 === arithmetic.yaml#21 expect-error=22012
 sql:   SELECT SUM(a / 0) FROM t
-plan:  Map(StreamingAgg(keys=[], Scan(T)), {_0: _current.SUM(A/0)#0})
+plan:  Map(StreamingAgg(keys=[], Scan(T)), {_0: _current.SUM(A / 0)#0})
 shape: RecordQueryMapPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryScanPlan
 === arithmetic.yaml#22 expect-error=22012
 sql:   SELECT b, SUM(a / 0) FROM t GROUP BY b
-plan:  Map(StreamingAgg(keys=[_current.B#2], InMemorySort([_current.B#2 ASC], Scan(T))), {B: _current.B#0, _1: _current.SUM(A/0)#1})
+plan:  Map(StreamingAgg(keys=[_current.B#2], InMemorySort([_current.B#2 ASC], Scan(T))), {B: _current.B#0, _1: _current.SUM(A / 0)#1})
 shape: RecordQueryMapPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryInMemorySortPlan
