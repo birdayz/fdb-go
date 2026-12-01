@@ -67,7 +67,8 @@ const (
 	// is and mutated; the corpus test runs all of them.
 	fuzzSeedCount = 150
 	maxFuzzSQL    = 4096
-	// maxFuzzWalks bounds the expression contexts walked per statement.
+	// maxFuzzWalks bounds the expression contexts walked per statement; the
+	// locator checks every context.
 	maxFuzzWalks = 150
 )
 
@@ -84,8 +85,11 @@ type fuzzTally struct {
 	// agreed on), outcomes all of them by how the bridge paired them; walks the
 	// walks made, walkErrs those the walker refused.
 	contexts, paired, walks, walkErrs int
-	outcomes                          map[outcomeKey]int
-	hits                              map[HitCell]int
+	// handoffs is the subquery queries of the lowered statements whose reverse
+	// locator was checked.
+	handoffs int
+	outcomes map[outcomeKey]int
+	hits     map[HitCell]int
 	// unlowered keeps the first statements the ANTLR parser accepts and the AST
 	// rejects as unsupported syntax, with the reason.
 	unlowered []string
@@ -109,8 +113,8 @@ func (ft *fuzzTally) String() string {
 	ft.mu.Lock()
 	defer ft.mu.Unlock()
 	var b strings.Builder
-	fmt.Fprintf(&b, "fuzz: %d inputs, %d parsed, %d lowered; %d expression contexts, %d paired; %d walks (%d refused by the walker)\n",
-		ft.inputs, ft.parsed, ft.lowered, ft.contexts, ft.paired, ft.walks, ft.walkErrs)
+	fmt.Fprintf(&b, "fuzz: %d inputs, %d parsed, %d lowered; %d expression contexts, %d paired; %d walks (%d refused by the walker); %d subquery handoffs located\n",
+		ft.inputs, ft.parsed, ft.lowered, ft.contexts, ft.paired, ft.walks, ft.walkErrs, ft.handoffs)
 	b.WriteString(ft.outcomeSummary())
 	fams := expr.PortedFamilies()
 	sort.Strings(fams)
@@ -128,8 +132,9 @@ func (ft *fuzzTally) String() string {
 func (ft *fuzzTally) seedFloor(inputs int) string {
 	ft.mu.Lock()
 	defer ft.mu.Unlock()
-	if ft.inputs < inputs || ft.parsed < inputs/2 || ft.walks < inputs*2 {
-		return fmt.Sprintf("the fuzz ran on nothing: %d inputs (want %d), %d parsed, %d walks", ft.inputs, inputs, ft.parsed, ft.walks)
+	if ft.inputs < inputs || ft.parsed < inputs/2 || ft.walks < inputs*2 || ft.handoffs == 0 {
+		return fmt.Sprintf("the fuzz ran on nothing: %d inputs (want %d), %d parsed, %d walks, %d subquery handoffs",
+			ft.inputs, inputs, ft.parsed, ft.walks, ft.handoffs)
 	}
 	return ""
 }
@@ -181,9 +186,6 @@ func checkFuzzInput(t testing.TB, sc *fuzzSchema, sql string, ft *fuzzTally) {
 	}
 	ft.mu.Unlock()
 	ctxs := exprContexts(root)
-	if len(ctxs) > maxFuzzWalks {
-		ctxs = ctxs[:maxFuzzWalks]
-	}
 	kind := statementKind(root)
 	var pairedCtxs []antlrgen.IExpressionContext
 	var pairedExprs []ast.Expr
@@ -199,15 +201,23 @@ func checkFuzzInput(t testing.TB, sc *fuzzSchema, sql string, ft *fuzzTally) {
 			pairedExprs = append(pairedExprs, e)
 		}
 	}
+	handoffs := 0
+	if lowered {
+		handoffs = checkQueryHandoffs(t, root, sql)
+	}
 	ft.mu.Lock()
 	ft.contexts += len(ctxs)
 	ft.paired += len(pairedCtxs)
+	ft.handoffs += handoffs
 	for k, n := range counted {
 		ft.outcomes[k] += n
 	}
 	ft.mu.Unlock()
 	if t.Failed() || !lowered {
 		return
+	}
+	if len(pairedCtxs) > maxFuzzWalks {
+		pairedCtxs, pairedExprs = pairedCtxs[:maxFuzzWalks], pairedExprs[:maxFuzzWalks]
 	}
 
 	Reset()

@@ -264,7 +264,7 @@ func TestObserveTalliesTheBindingsInForce(t *testing.T) {
 func TestUnlocatedContextFailsTheFloors(t *testing.T) {
 	withHarness(t)
 	where := whereExpr(t, "SELECT id FROM users WHERE id = 1")
-	for _, kind := range []expr.WalkKind{expr.WalkKindPredicate, expr.WalkKindGuard} {
+	for _, kind := range []expr.WalkKind{expr.WalkKindPredicate, expr.WalkKindGuard, expr.WalkKindSubquery, expr.WalkKindBinding} {
 		Reset()
 		if msg := Snapshot().FloorFailures(); msg != "" {
 			t.Fatalf("a clean harness fails the floors: %s", msg)
@@ -289,7 +289,7 @@ func TestUnlocatedContextFailsTheFloors(t *testing.T) {
 
 // A test that has the planner fail a context declares it, and only that site is
 // excused.
-func TestExpectedUnlockedContextIsTalliedApartFromTheFloors(t *testing.T) {
+func TestExpectedUnlocatedContextIsTalliedApartFromTheFloors(t *testing.T) {
 	withHarness(t)
 	declared := whereExpr(t, "SELECT id FROM users WHERE id = 1")
 	other := whereExpr(t, "SELECT id FROM users WHERE id = 2")

@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/antlr4-go/antlr/v4"
 
@@ -17,7 +18,10 @@ import (
 // every expression context of a statement and compares it with the bridge's
 // independent pairing (Pair), which parses the same text on its own. The two
 // must agree on every context, and a context the planner cannot locate is a
-// failure unless the statement is of a kind the planner never plans.
+// failure unless the statement is of a kind the planner never plans. It also
+// drives the reverse locator of the subquery handoff
+// (planner.QueryCtxForTesting): the query of every EXISTS and scalar subquery
+// of the planner's AST must get the query context of the same span.
 
 // outcomeKey counts the contexts of one statement kind by how the bridge paired
 // them.
@@ -37,6 +41,38 @@ var neverPlanned = map[string]bool{}
 // locate is the planner's locator; a test may replace it to prove the check
 // notices a locator that is wrong.
 var locate = planner.LocateForTesting
+
+// queryCtx is the planner's reverse locator, replaceable like locate.
+var queryCtx = planner.QueryCtxForTesting
+
+// checkQueryHandoffs checks the reverse locator over the queries of the planner's
+// AST of root that the walker hands to the subquery planner, and returns how many
+// there are. Each must get a query context of the same span; a disagreement is
+// reported with t.Errorf.
+func checkQueryHandoffs(t testing.TB, root antlrgen.IRootContext, sql string) int {
+	t.Helper()
+	queries, err := planner.HandedOffQueriesForTesting(root)
+	if err != nil {
+		t.Errorf("the planner has no AST for a statement the AST parser lowers: %v\n%s", err, clip(sql))
+		return 0
+	}
+	cp := func(off int) int { return utf8.RuneCountInString(sql[:off]) }
+	for _, q := range queries {
+		sp := q.Pos()
+		start, end := cp(sp.Start.Offset), cp(sp.End.Offset)
+		qc, err := queryCtx(root, q)
+		switch {
+		case err != nil:
+			t.Errorf("the reverse locator fails the subquery at [%d,%d): %v\n%s", start, end, err, clip(sql))
+		case qc == nil || qc.GetStart() == nil || qc.GetStop() == nil:
+			t.Errorf("the reverse locator finds no tokens for the subquery at [%d,%d)\n%s", start, end, clip(sql))
+		case qc.GetStart().GetStart() != start || qc.GetStop().GetStop()+1 != end:
+			t.Errorf("the reverse locator finds the context at [%d,%d) for the subquery at [%d,%d)\n%s",
+				qc.GetStart().GetStart(), qc.GetStop().GetStop()+1, start, end, clip(sql))
+		}
+	}
+	return len(queries)
+}
 
 // statementKind names the kind of the first statement of root, such as
 // "SelectStatement" or "DdlStatement/CreateSchemaTemplateStatement".

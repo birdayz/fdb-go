@@ -127,7 +127,10 @@ func buildWherePredicate(
 		return nil, false, nil
 	}
 	if selectHasInlineValuesSource(sq) {
-		resolver := buildSelectScope(sq, md, templateName, nil)
+		resolver, err := buildSelectScopeChecked(sq, md, templateName, nil)
+		if ie := internalWalkError(err); ie != nil {
+			return nil, false, ie
+		}
 		if resolver == nil || whereExpr == nil || whereExpr.Expression() == nil {
 			return nil, false, nil
 		}

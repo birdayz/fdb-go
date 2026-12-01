@@ -397,6 +397,9 @@ func resolveSortKeyExprValues(sort *logical.LogicalSort, sq *selectQuery, proj *
 			continue
 		}
 		if err != nil {
+			if ie := internalWalkError(err); ie != nil {
+				return ie
+			}
 			if exactAggregateBoundary {
 				if mapped := mapPredicateWalkError(err); mapped != nil {
 					return mapped

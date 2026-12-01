@@ -30,9 +30,10 @@ const (
 	// walkLocator is a located expression that is not the one the harness's own
 	// pairing finds, or a walk whose expression the harness cannot pair at all.
 	walkLocator = "locator differs from the bridge"
-	// walkUnlocated is a planner context (of a walk or a guard) that has no AST
-	// node: the planner fails it as an internal error, which a best-effort path
-	// may swallow, so it is tallied before it is failed.
+	// walkUnlocated is a planner context (of a walk, a guard or a bound value)
+	// that has no AST node, or an AST query with no parse tree query (the
+	// subquery handoff): the planner fails it as an internal error, which a
+	// best-effort path may swallow, so it is tallied before it is failed.
 	walkUnlocated = "planner context with no AST node"
 )
 
@@ -119,8 +120,11 @@ func observeUnlocated(kind expr.WalkKind, site any) {
 		wMu.Unlock()
 	}
 	text := fmt.Sprintf("%T", site)
-	if ctx, ok := site.(antlr.ParserRuleContext); ok {
-		text = ctx.GetText()
+	switch s := site.(type) {
+	case antlr.ParserRuleContext:
+		text = s.GetText()
+	case ast.Node:
+		text = fmt.Sprintf("%T at %v", s, s.Pos())
 	}
 	mismatch(walkUnlocated, "%s of %q", kind, text)
 }

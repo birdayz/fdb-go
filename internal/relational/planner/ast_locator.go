@@ -391,6 +391,9 @@ func useTable(tree antlr.Tree, t *expr.Bindings) (release func()) {
 func boundValueOf(tree antlr.Tree, tok antlr.Token) (values.Value, bool) {
 	s := astStateOfTree(tree)
 	if s == nil {
+		// A tree with no state cannot be bound to anything: reported, and read as
+		// unbound as before.
+		expr.ReportUnlocated(expr.WalkKindBinding, tree)
 		return nil, false
 	}
 	t := s.table()

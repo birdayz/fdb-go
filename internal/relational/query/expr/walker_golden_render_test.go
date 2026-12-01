@@ -115,14 +115,8 @@ func goldenErrorLine(err error) string {
 	}
 	var shape *expr.UnsupportedExpressionShapeError
 	if errors.As(err, &shape) {
-		// The shape describes what the walker declined (a parse tree node, an AST node,
-		// a function by the spelling of the call), which is not part of what it
-		// answers; the planner it lacks is.
-		name := "<shape>"
-		if strings.HasSuffix(shape.Shape, "(no SubqueryPlanner)") {
-			name = shape.Shape
-		}
-		return fmt.Sprintf("ERR types=%s sqlstate=%s unsupported-shape=%q", strings.Join(chain, ">"), state, name)
+		// The shape text reaches the user, so the golden pins it.
+		return fmt.Sprintf("ERR types=%s sqlstate=%s unsupported-shape=%q", strings.Join(chain, ">"), state, shape.Shape)
 	}
 	return fmt.Sprintf("ERR types=%s sqlstate=%s msg=%q", strings.Join(chain, ">"), state, err.Error())
 }

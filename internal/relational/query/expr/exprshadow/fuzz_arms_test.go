@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/antlr4-go/antlr/v4"
+
 	"fdb.dev/internal/relational/ast"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 
@@ -103,6 +105,48 @@ func TestFuzzLocatorCheckComparesThePlannerWithTheBridge(t *testing.T) {
 	checkLocatorAgainstBridge(rec, fnCtxs[0], sql)
 	if len(rec.errs) != 1 {
 		t.Errorf("a locator that finds an expression the bridge has none for: %d reports, want 1: %v", len(rec.errs), rec.errs)
+	}
+}
+
+// The reverse locator check finds the query context of the same span for every
+// subquery the walker hands off, and reports a locator that fails, finds no
+// tokens or finds another query, once per subquery.
+func TestFuzzQueryHandoffCheckComparesTheReverseLocator(t *testing.T) {
+	const sql = "SELECT id FROM users WHERE EXISTS (SELECT 1 FROM users u WHERE u.id = users.id) AND id > (SELECT 1 FROM users)"
+	root := parseRoot(t, sql)
+	rec := &recordingTB{TB: t}
+	handoffs := checkQueryHandoffs(rec, root, sql)
+	if handoffs != 2 || len(rec.errs) != 0 {
+		t.Fatalf("the control: %d handoffs, reports %v, want 2 and none", handoffs, rec.errs)
+	}
+	outer := root.Statements().AllStatement()[0].SelectStatement().Query()
+	defer func(saved func(antlr.Tree, ast.QueryExpr) (antlrgen.IQueryContext, error)) { queryCtx = saved }(queryCtx)
+	for name, broken := range map[string]func(antlr.Tree, ast.QueryExpr) (antlrgen.IQueryContext, error){
+		"no context":      func(antlr.Tree, ast.QueryExpr) (antlrgen.IQueryContext, error) { return nil, errors.New("no query") },
+		"nil context":     func(antlr.Tree, ast.QueryExpr) (antlrgen.IQueryContext, error) { return nil, nil },
+		"another context": func(antlr.Tree, ast.QueryExpr) (antlrgen.IQueryContext, error) { return outer, nil },
+	} {
+		queryCtx = broken
+		rec := &recordingTB{TB: t}
+		if n := checkQueryHandoffs(rec, root, sql); n != handoffs || len(rec.errs) != handoffs {
+			t.Errorf("a reverse locator with %s: %d handoffs, %d reports %v, want %d of each", name, n, len(rec.errs), rec.errs, handoffs)
+		}
+	}
+}
+
+// The check counts the handoffs of a lowered statement, and a statement with no
+// subquery has none.
+func TestFuzzCheckerCountsTheSubqueryHandoffs(t *testing.T) {
+	withHarness(t)
+	sc := newFuzzSchema("create table users(id integer, primary key(id))")
+	ft := newFuzzTally()
+	checkFuzzInput(t, sc, "SELECT id FROM users WHERE id = 1", ft)
+	if ft.handoffs != 0 {
+		t.Errorf("a statement with no subquery has %d handoffs", ft.handoffs)
+	}
+	checkFuzzInput(t, sc, "SELECT id FROM users WHERE EXISTS (SELECT 1 FROM users u WHERE u.id = users.id)", ft)
+	if ft.handoffs != 1 {
+		t.Errorf("an EXISTS statement has %d handoffs, want 1:\n%s", ft.handoffs, ft)
 	}
 }
 

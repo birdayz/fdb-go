@@ -117,13 +117,17 @@ func (a *astSubqueries) BuildScalar(q ast.QueryExpr) (values.CorrelationIdentifi
 	return a.planner.BuildScalar(qc)
 }
 
+// queryCtx is the query context of q. A query with none is the planner's own
+// defect, reported to the observer and failed as errNoAST, which a best-effort
+// path re-raises.
 func (a *astSubqueries) queryCtx(q ast.QueryExpr) (antlrgen.IQueryContext, error) {
 	if a.state != nil {
 		if qc, ok := a.state.queryCtx(q); ok {
 			return qc, nil
 		}
 	}
-	return nil, api.NewError(api.ErrCodeInternalError, "a subquery of the AST has no parse tree")
+	expr.ReportUnlocated(expr.WalkKindSubquery, q)
+	return nil, errNoAST("a subquery")
 }
 
 // isLogicalOperand reports whether the expression is a direct operand of NOT,

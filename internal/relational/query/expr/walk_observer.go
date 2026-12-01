@@ -24,6 +24,12 @@ const (
 	// WalkKindGuard is a structural guard the planner answers over the AST, which
 	// is no walk but also needs the AST node of its tree.
 	WalkKindGuard
+	// WalkKindSubquery is the handoff of the query of a subquery to the planner,
+	// which needs the parse tree query of the AST query.
+	WalkKindSubquery
+	// WalkKindBinding is the read of a bound value of a literal or a parameter,
+	// which needs the statement's state.
+	WalkKindBinding
 )
 
 func (k WalkKind) String() string {
@@ -38,6 +44,10 @@ func (k WalkKind) String() string {
 		return "WalkMacroBody"
 	case WalkKindGuard:
 		return "Guard"
+	case WalkKindSubquery:
+		return "SubqueryHandoff"
+	case WalkKindBinding:
+		return "BoundValue"
 	default:
 		return "unknown"
 	}

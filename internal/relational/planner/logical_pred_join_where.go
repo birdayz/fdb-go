@@ -151,7 +151,10 @@ func buildWherePredicateForJoinsWithCTEScopes(
 		return nil, false, nil
 	}
 	if selectHasInlineValuesSource(sq) {
-		resolver := buildSelectScope(sq, md, templateName, cteScopes)
+		resolver, err := buildSelectScopeChecked(sq, md, templateName, cteScopes)
+		if ie := internalWalkError(err); ie != nil {
+			return nil, false, ie
+		}
 		if resolver == nil {
 			return nil, false, nil
 		}

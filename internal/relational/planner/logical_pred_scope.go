@@ -247,7 +247,10 @@ func (b *selectScopeBuilder) addSource(tableName, alias, bindingID string, path,
 // addPrimarySource registers the block's first FROM item.
 func (b *selectScopeBuilder) addPrimarySource() error {
 	if b.sq.inlineValues != nil {
-		src, ok := parsedInlineValuesScopeSource(b.sq.inlineValues, b.sq.tableAlias, b.sq.bindingID, b.md)
+		src, ok, err := parsedInlineValuesScopeSourceChecked(b.sq.inlineValues, b.sq.tableAlias, b.sq.bindingID, b.md)
+		if ie := internalWalkError(err); ie != nil {
+			return ie
+		}
 		if !ok {
 			return api.NewError(api.ErrCodeUnsupportedQuery, "inline VALUES has no exact semantic schema")
 		}
@@ -287,7 +290,10 @@ func (b *selectScopeBuilder) addPrimarySource() error {
 // addJoinSource registers the i-th join leg (FROM position i+1).
 func (b *selectScopeBuilder) addJoinSource(i int, j joinClause, resolvesToTable tableResolver) error {
 	if j.inlineValues != nil {
-		src, ok := parsedInlineValuesScopeSource(j.inlineValues, j.alias, j.bindingID, b.md)
+		src, ok, err := parsedInlineValuesScopeSourceChecked(j.inlineValues, j.alias, j.bindingID, b.md)
+		if ie := internalWalkError(err); ie != nil {
+			return ie
+		}
 		if !ok {
 			return api.NewError(api.ErrCodeUnsupportedQuery, "inline VALUES has no exact semantic schema")
 		}
