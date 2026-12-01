@@ -106,7 +106,7 @@ func (v *PlanVisitor) upgradeWherePredicate(op logical.LogicalOperator, sq *sele
 	// constant false → a silent wrong result (every row dropped). Detect such a
 	// buried EXISTS structurally on the parse tree (the WHERE companion to the
 	// projected nested-EXISTS guard) and reject cleanly.
-	if expr.WhereExistsInScalarPosition(sq.whereExpr.Expression()) {
+	if whereExistsInScalarPosition(sq.whereExpr.Expression()) {
 		return nil, api.NewError(api.ErrCodeUnsupportedQuery,
 			"EXISTS nested in a scalar expression is not yet supported")
 	}

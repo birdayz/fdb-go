@@ -60,7 +60,7 @@ func BuildMacroFunction(spec antlrgen.IFunctionSpecificationContext, body *antlr
 			}
 			var def values.Value
 			if d.GetParameterDefault() != nil {
-				v, err := expr.New(analyzer, semantic.NewScope(nil)).WalkExpressionForProjection(d.GetParameterDefault())
+				v, err := walkProjection(expr.New(analyzer, semantic.NewScope(nil)), d.GetParameterDefault())
 				if err != nil {
 					return nil, err
 				}
@@ -78,7 +78,7 @@ func BuildMacroFunction(spec antlrgen.IFunctionSpecificationContext, body *antlr
 	}
 	r := expr.New(analyzer, semantic.NewScope(nil))
 	r.SetMacroParameters(names, bound)
-	v, err := r.WalkMacroBody(body.Expression())
+	v, err := walkMacroBody(r, body.Expression())
 	if err != nil {
 		return nil, err
 	}

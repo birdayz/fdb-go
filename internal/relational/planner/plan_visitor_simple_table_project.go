@@ -77,7 +77,7 @@ func resolveProjectionColumn(resolver *expr.Resolver, sq *selectQuery, proj *log
 // channel.
 func bindProjectionExpression(resolver *expr.Resolver, sq *selectQuery, proj *logical.LogicalProject, i int) error {
 	if proj != nil {
-		wv, walkErr := resolver.WalkExpression(sq.projItems[i].expr)
+		wv, walkErr := walkExpression(resolver, sq.projItems[i].expr)
 		if walkErr != nil {
 			var corrErr *CorrelatedExistsError
 			if errors.As(walkErr, &corrErr) {

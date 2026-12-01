@@ -90,7 +90,7 @@ func buildWherePredicateForTableE(
 		return nil, false, nil
 	}
 	resolver := expr.New(analyzer, scope)
-	pred, err := resolver.WalkPredicate(whereExpr.Expression())
+	pred, err := walkPredicate(resolver, whereExpr.Expression())
 	if err != nil {
 		// Classify with the shared mapper (the same the SELECT WHERE / JOIN-ON paths
 		// use) so a bare semantic failure — undefined column (ColumnNotFoundError →
@@ -130,7 +130,7 @@ func buildWherePredicate(
 		if resolver == nil || whereExpr == nil || whereExpr.Expression() == nil {
 			return nil, false
 		}
-		pred, err := resolver.WalkPredicate(whereExpr.Expression())
+		pred, err := walkPredicate(resolver, whereExpr.Expression())
 		if err != nil {
 			return nil, false
 		}
@@ -176,7 +176,7 @@ func buildWherePredicateForDerived(
 		return nil, false
 	}
 	resolver := expr.New(analyzer, scope)
-	pred, err := resolver.WalkPredicate(whereExpr.Expression())
+	pred, err := walkPredicate(resolver, whereExpr.Expression())
 	if err != nil {
 		return nil, false
 	}
@@ -219,7 +219,7 @@ func clauseFault(resolver *expr.Resolver, where antlrgen.IExpressionContext, err
 	if where == nil || expr.ContainsSubqueryAtom(where) {
 		return nil
 	}
-	_, walkErr := resolver.WalkPredicate(where)
+	_, walkErr := walkPredicate(resolver, where)
 	if walkErr == nil {
 		return nil
 	}
@@ -351,7 +351,7 @@ func buildWherePredicateFromCTEScope(
 		return nil, false
 	}
 	resolver := expr.New(analyzer, scope)
-	pred, err := resolver.WalkPredicate(whereExpr.Expression())
+	pred, err := walkPredicate(resolver, whereExpr.Expression())
 	if err != nil {
 		return nil, false
 	}

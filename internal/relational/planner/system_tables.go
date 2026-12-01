@@ -187,7 +187,7 @@ func filterSysRows(ctx context.Context, h *Hooks, rows [][]driver.Value, cols []
 		return nil, err
 	}
 	resolver := expr.New(semantic.NewAnalyzer(semantic.NewInMemoryCatalog(table), false), scope)
-	predicate, err := resolver.WalkPredicate(where.Expression())
+	predicate, err := walkPredicate(resolver, where.Expression())
 	if err != nil {
 		if mapped := mapPredicateWalkError(err); mapped != nil {
 			return nil, mapped

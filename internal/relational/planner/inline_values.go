@@ -209,7 +209,7 @@ func buildInlineValuesLogical(
 		}
 		rows[rowIndex] = make([]values.Value, width)
 		for ordinal, cell := range cells {
-			value, walkErr := resolver.WalkExpressionForProjection(cell.Expression())
+			value, walkErr := walkProjection(resolver, cell.Expression())
 			if walkErr != nil {
 				if mapped := mapPredicateWalkError(walkErr); mapped != nil {
 					return nil, mapped
