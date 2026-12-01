@@ -2561,6 +2561,39 @@ planner's (`PlanPhysicalForTestWithArgs`), and each needs a JVM probe before Go 
   unpartitioned rank over a partitioned index. A user error should carry 0AF00 or 42xxx and name the
   index's metric.
 
+## Planner: error-order gaps between the visitor and the postbuild pipelines (D4)
+
+The postbuild pipeline builds the unparenthesized UNION right leg and the body of INSERT … SELECT;
+everything else runs the visitor. `planner/d4_postbuild_error_gaps_test.go` pins what was fixed:
+the SELECT body's own error under INSERT, an unknown ORDER BY qualifier (INSERT and UNION), an unknown
+function in the select list, a derived table over a missing table, and the 42803 wording beside a
+template-qualified source. The owner kept the visitor's diagnostic order; what follows is left open.
+
+- [ ] **Medium:** the duplicate GROUP BY key (42702) is raised first by the visitor (at aggregate
+  build) and last by the postbuild pipeline (at `bindAggregate`); the owner decided visitor order for
+  the later pipeline merge (D4-A), so no pin moves. Java raises it after FROM/ON, WHERE, the keys, the
+  select list, HAVING and the grouping check, and before ORDER BY and QUALIFY (`LogicalOperator.java:454`,
+  see the entry above); the JVM probe rows are listed in the D4 report. Wording also differs on a
+  single duplicate over an expression or a join (visitor "f + g" / "W.F", postbuild "(W.F + W.G)" / "F").
+- [ ] **Medium:** both pipelines validate ORDER BY before the select list's aggregate arguments and the
+  grouping check; Java resolves it after them (`QueryVisitor.java:315-324`). `SELECT g, COUNT(*) FROM w
+  GROUP BY f ORDER BY nope` is 42703 NOPE here and 42803 in Java (source reading, no probe).
+- [ ] **Low:** `INSERT INTO k SELECT * FROM w GROUP BY id, f, g, s` (a valid statement: every column is a
+  key) ends in 42803 "SELECT * cannot be used with GROUP BY …" from the text pass's classification,
+  while the same SELECT at the top level plans. It used to end in 0AF00 "INSERT has no exact source
+  row"; the text-pass rule is the Go limitation, not Java's.
+- [ ] **Low:** a CTE over a missing table, `WITH c AS (SELECT f FROM nosuchtable) SELECT * FROM c`, is
+  0AF00 'CTE "C" has no exact semantic schema' (`logical_pred_scope.go`); Java and the derived-table
+  case say 42F01 (the same `missingScanTable` probe applies).
+- [ ] **Low:** the UNION right leg still runs its own static unsupported-function check
+  (`findUnsupportedFunctionInSelectQuery`, before the build) beside the postbuild entry's md-aware
+  `unknownSelectListFunction`; the pipeline merge keeps one of them.
+- [ ] **Low:** Go's 42803 says 'column "G" must appear in the GROUP BY clause …' for a source the
+  coverage tables can look up and "Invalid reference to non-grouping expression W.G#2" (Java's text)
+  for a template-qualified one or an expression; Java uses the second everywhere
+  (`LogicalOperator.java:439`). Choosing one wording moves the pinned rows of `grouping_check`,
+  `having` and `group_by`.
+
 ## Java-corpus plan comparison (quality review 2026-10-24, RFC-273)
 
 The javacorpus runner books every plan directive as a counted skip

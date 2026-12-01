@@ -1849,6 +1849,11 @@ OUTPUT slot by ordinal (SortKey.Pos carried through the union lift;
 translateSort bakes the slot). Both are Go read-side extensions on a surface
 where Java's own behavior is non-standard; wire compat is untouched.
 
+A QUALIFIED trailing key (`ORDER BY zz.f`) is still resolved in the right leg's scope,
+as Java does: a qualifier that names no source of that leg is 42703 "Attempting to
+query non existing column ZZ.F", checked after the leg's own clauses (Java visits the
+select list, then the ORDER BY). Only the sort itself is combined-result.
+
 ## Positional ORDER BY / GROUP BY: only a bare integer is a position; predicated aggregates
 
 A position is a bare positive integer literal. `ORDER BY 1 IS NULL, b`, `ORDER BY 2 IN (1)` and
