@@ -527,13 +527,11 @@ func TestPlanningCostModel_PrimaryIndexSARGRichIndexWins(t *testing.T) {
 	assertStrictPlanningPreference(t, less, primary, leanIndex)
 }
 
-// TestPlanningCostModel_PrimaryVsIndexRungIgnoresSortBearingPlans pins the
-// symmetric sort treatment. A plan carrying an in-memory sort has no stake in
-// the primary-versus-index trade-off, on EITHER side, so criterion #7 ranks it
-// last and the sort-count rung immediately below decides. The pre-fix rung
-// applied that guard to the primary side only, which let an
-// InMemorySort(IndexScan) win here and pre-empt the sort rung.
-func TestPlanningCostModel_PrimaryVsIndexRungIgnoresSortBearingPlans(t *testing.T) {
+// TestPlanningCostModel_SortCountRungPrecedesPrimaryVsIndex pins the order of
+// the two rungs. Criterion #7 is sort-transparent and would prefer the
+// sort-bearing SARG-rich index here, but the sort-count rung runs first, so the
+// sort-free primary scan wins the full comparator regardless.
+func TestPlanningCostModel_SortCountRungPrecedesPrimaryVsIndex(t *testing.T) {
 	t.Parallel()
 
 	shared := rungEqualityRange(t, rungLongLiteral(1))
@@ -561,8 +559,14 @@ func TestPlanningCostModel_PrimaryVsIndexRungIgnoresSortBearingPlans(t *testing.
 			distinctSargCount(sortedIndex), distinctSargCount(primary),
 		)
 	}
-	if cmp := comparePrimaryScanVsIndexScan(primary, sortedIndex, opsPrimary, opsSorted, PreferScan); cmp >= 0 {
-		t.Fatalf("sort-bearing comparison = %d, want the sort-free primary scan to win", cmp)
+	// The rung alone is sort-transparent: it ranks the sorted index as the
+	// index scan it wraps, so it prefers it (the SARG-rich index wins).
+	if cmp := comparePrimaryScanVsIndexScan(primary, sortedIndex, opsPrimary, opsSorted, PreferScan); cmp <= 0 {
+		t.Fatalf("rung-level comparison = %d, want the sort-transparent rung to prefer the index", cmp)
+	}
+	// The sort-count rung runs first and decides for the sort-free plan.
+	if cmp := planningCostModelCompareWith(primary, sortedIndex, nil, ctx); cmp >= 0 {
+		t.Fatalf("full comparison = %d, want the sort-count rung to pick the sort-free primary", cmp)
 	}
 	assertStrictPlanningPreference(
 		t,

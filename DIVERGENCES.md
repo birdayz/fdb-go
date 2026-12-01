@@ -780,7 +780,10 @@ default):
 | 0 | a lone primary scan with no type filter; and every plan with no stake in the trade-off (covering index needing no fetch, multi-access plan, …) | flat |
 | 1 | the contested band: a type-filtered lone primary scan, and a singular index-scan-with-fetch with no type filter | more search arguments wins; a tie goes to the primary scan |
 | 2 | a singular index-scan-with-fetch that also pays a type filter | flat |
-| 3 | any plan carrying an in-memory sort | flat |
+
+The ladder is sort-transparent: an in-memory sort above a plan does not move its rank, because Java's
+guard counts operators over the whole plan (`FindExpressionVisitor`), so an aggregate or map above the
+scans does not switch it off either.
 
 The index-preferring configurations penalise the lone primary scan instead (tier 1) and leave
 everything else at tier 0 — Java's sub-case is moot there because both of its branches already return
@@ -806,12 +809,19 @@ Two things change versus Java, and nothing else:
    exposure is bounded by the guard the rung keeps: this only ever arises when the primary side pays
    a type-filter discard and the index side pays none. It does not arise on the corpus measured
    below — all 24 contested-band consultations carry one comparison per side.
-2. **The in-memory-sort guard becomes symmetric.** Go's `ImplementInMemorySortRule` is a read-side
-   extension Java's ordinal rungs never see, and Go already refused to treat an `InMemorySort(Scan)`
-   as a bare primary scan. A rank has no "abstain", so a sort-bearing plan has to land somewhere;
-   ranking it last reproduces the verdict of the sort-count rung immediately below, and extends the
-   same guard to the index side, where an `InMemorySort(IndexScan)` could previously win here and
-   pre-empt that rung.
+2. **The in-memory sort is transparent, and the sort-count rung runs first.** Go's
+   `ImplementInMemorySortRule` is a read-side extension Java's ordinal rungs never see (Java has no
+   physical sort; `RemoveSortRule` implements a sort only when the input already provides the order).
+   The rung ranks the data access beneath a sort exactly as it would without one, as Java's tree-wide
+   guard does. The sort-count rung (fewer in-memory sorts wins) sits immediately BEFORE this rung, so a
+   sorted plan never competes with a sort-free one here and only pairs with EQUAL sort counts reach it.
+   Both are total preorders, so the lexicographic composition stays transitive. Earlier revisions ranked
+   every sort-bearing plan last (a "sorted" tier 3); two alternatives under the same sort then tied here
+   and in the sort-count rung and fell to the plan hash, which picked `Scan(W)` for some statements and
+   `IndexScan(W_F)` for others under PREFER_INDEX, the configuration both engines plan SQL with. Now
+   they follow the configured preference, as they do without a sort. Effect on the yamsql explain corpus:
+   one entry moves (`case_when_in_java.yaml#3`, `Scan(PRODUCTS)` to `IndexScan(IDX_CATEGORY, [*])`
+   beneath the grouping sort).
 
 Pinned by `TestCriterion7_AbstentionCycleIsGone` and `TestCriterion7_AdjudicatedCycleIsGone` (the two
 cycles above, red on the pre-fix rung), `TestCriterion7_RankIsATotalPreorder` (brute-force
@@ -819,7 +829,9 @@ irreflexivity / antisymmetry / strict-transitivity / INDIFFERENCE-transitivity o
 covering every tier, for all three `IndexScanPreference` values),
 `TestPlanningCostModel_PrimaryIndexSARGRichIndexWins` (the contested band end to end, isolated
 differentially: removing the index's extra comparison flips the winner back to the primary scan),
-`TestPlanningCostModel_PrimaryVsIndexRungIgnoresSortBearingPlans`, `TestDistinctSargCount`, and the
+`TestPlanningCostModel_SortCountRungPrecedesPrimaryVsIndex`,
+`TestPrimaryVsIndex_AlternativesUnderTheSameSortFollowThePreference` and
+`TestGroupByUnindexedKeyPlansTheIndexScan` (the sorted case, end to end), `TestDistinctSargCount`, and the
 widened `TestCostModel_InPlanComparisonIsOrderIndependent`, whose transitivity and
 permutation-independence sweeps now cover the WHOLE corpus, primary scans included (29,760 ordered
 triples, 64 permutations, 496 pairs over 32 plans).
@@ -845,7 +857,7 @@ disagrees with the subset test on this corpus because the comparison sets are al
 | pairs | shape | decided the same way by |
 |---|---|---|
 | 10,786 | primary-with-type-filter versus primary-without | the type-filter-count rung directly below (fewer wins) |
-| 14,147 | sort-bearing versus sort-free | the sort-count rung directly below (fewer wins) |
+| 14,147 | sort-bearing versus sort-free | the sort-count rung (fewer wins; it now runs before this rung, so these pairs no longer reach it) |
 | 1,150 | index-scan-with-fetch versus covering-index-needing-no-fetch | the fetch rung below (`indexScanCount + fetchCount`, 2 against 0) |
 
 The 1,150 are the only genuinely NEW class, and all 1,150 are the identical shape:

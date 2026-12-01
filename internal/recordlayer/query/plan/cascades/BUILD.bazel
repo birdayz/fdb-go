@@ -479,6 +479,7 @@ go_test(
         "primary_scan_match_candidate_type_filter_test.go",
         "primary_vs_index_sarg_test.go",
         "primary_vs_index_transitivity_test.go",
+        "primary_vs_index_under_sort_test.go",
         "pruned_final_rule_helpers_test.go",
         "quantifier_match_enumerator_test.go",
         "reference_winner_test.go",
@@ -1283,6 +1284,7 @@ go_test(
         "max_match_map_nil_rebuild_test.go",
         "rule_eliminate_null_on_empty_nil_rebuild_test.go",
         "cost_model_hash_sort_alias_test.go",
+        "primary_vs_index_under_sort_test.go",
     ],
     tags = ["resources:cpu:2"],
     deps = [

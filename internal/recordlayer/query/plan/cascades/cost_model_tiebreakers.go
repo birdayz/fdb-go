@@ -465,14 +465,6 @@ const (
 	// An index scan that pays a fetch AND a type filter — it bought neither of
 	// the two things this criterion trades off.
 	primaryVsIndexTierEncumberedIndex
-	// A plan carrying an in-memory sort. Go's ImplementInMemorySortRule is a
-	// read-side extension whose plans Java's ordinal rungs never see, and an
-	// InMemorySort(Scan) is not a bare primary scan — it pays O(n log n) on top.
-	// Ranking every sort-bearing plan last hands the decision to the sort-count
-	// rung immediately below, which is the same verdict that rung would reach on
-	// its own; the pair-restricted form applied this guard to the primary side
-	// only, so an InMemorySort(IndexScan) could still win here and pre-empt it.
-	primaryVsIndexTierSorted
 )
 
 func comparePrimaryVsIndexRank(a, b primaryVsIndexRank) int {
@@ -491,10 +483,12 @@ func comparePrimaryVsIndexRank(a, b primaryVsIndexRank) int {
 // scan that must pay for a fetch; under the index-preferring configurations it
 // is the lone primary scan, and Java's type-filter sub-case is moot there
 // because both of its branches already return "prefer the index".
+//
+// The rank is sort-transparent: it counts operators over the whole plan, as
+// Java's FindExpressionVisitor guard does, so two alternatives beneath the same
+// in-memory sort follow the configured preference. Plans with different sort
+// counts never reach it (the sort-count rung precedes criterion #7).
 func primaryVsIndexRankOf(e expressions.RelationalExpression, ops expressionCounts, pref IndexScanPreference) primaryVsIndexRank {
-	if ops.inMemorySortCount > 0 {
-		return primaryVsIndexRank{tier: primaryVsIndexTierSorted}
-	}
 	isPrimaryScan := ops.scanCount == 1 && ops.indexScanCount == 0 && ops.coveringIndexCount == 0
 	isIndexScanWithFetch := isSingularIndexScanWithFetch(ops)
 

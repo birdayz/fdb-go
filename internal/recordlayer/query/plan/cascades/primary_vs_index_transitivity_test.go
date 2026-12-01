@@ -281,6 +281,17 @@ func TestCriterion7_RankIsATotalPreorder(t *testing.T) {
 					pref)
 			}
 		}
+		// The rank is sort-transparent: a sort above a plan does not move it.
+		idx := map[string]int{}
+		for i, c := range corpus {
+			idx[c.name] = i
+		}
+		for sorted, base := range map[string]string{"sortedPrimary": "primary", "sortedIndex": "index+2sargs"} {
+			if cmp[idx[sorted]][idx[base]] != 0 || cmp[idx[base]][idx[sorted]] != 0 {
+				t.Errorf("pref=%v SORT-TRANSPARENCY: %s and %s must tie, got %d / %d",
+					pref, sorted, base, cmp[idx[sorted]][idx[base]], cmp[idx[base]][idx[sorted]])
+			}
+		}
 		for i := 0; i < n; i++ {
 			if cmp[i][i] != 0 {
 				t.Errorf("pref=%v IRREFLEXIVITY: compare(%s,%s)=%d, want 0",

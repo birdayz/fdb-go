@@ -2593,11 +2593,11 @@ shape:   RecordQueryPredicatesFilterPlan
 shape:     RecordQueryScanPlan
 === case_when_in_java.yaml#3
 sql:   SELECT CASE WHEN category <= 20 THEN 'low' ELSE 'high' END AS tier, COUNT(*) FROM products GROUP BY tier ORDER BY tier
-plan:  Map(StreamingAgg(keys=[CASE(WHEN(predicate, TRUE), ['low', 'high'])], InMemorySort([CASE(WHEN(predicate, TRUE), ['low', 'high']) ASC], Scan(PRODUCTS))), {TIER: _current.CASE(WHEN(predicate, TRUE), ['low', 'high'])#0, _1: _current.COUNT(*)#1})
+plan:  Map(StreamingAgg(keys=[CASE(WHEN(predicate, TRUE), ['low', 'high'])], InMemorySort([CASE(WHEN(predicate, TRUE), ['low', 'high']) ASC], IndexScan(IDX_CATEGORY, [*]))), {TIER: _current.CASE(WHEN(predicate, TRUE), ['low', 'high'])#0, _1: _current.COUNT(*)#1})
 shape: RecordQueryMapPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryInMemorySortPlan
-shape:       RecordQueryScanPlan
+shape:       RecordQueryIndexPlan
 === case_when_in_java.yaml#4
 sql:   SELECT id, CASE WHEN price > 400 THEN CASE WHEN category = 30 THEN 'premium-30' ELSE 'premium-other' END ELSE 'standard' END AS classification FROM products WHERE id IN (5, 6, 7, 8) ORDER BY id
 plan:  InJoin(Map(Scan(PRODUCTS, [=]), {ID: _current.ID#0, CLASSIFICATION: CASE(WHEN(predicate, TRUE), [CASE(WHEN(predicate, TRUE), ['premium-30', 'premium-other']), 'standard'])}), binding ASC)

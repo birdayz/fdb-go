@@ -28,8 +28,8 @@ import (
 //   - Recursive CTE tie-breaker: DFS beats level-based (#5)
 //   - Join-order cost (#15, broadened and hoisted in Go)
 //   - IN-plan penalty when IN-values are not SARGs (#6)
-//   - Primary scan vs index-scan-with-fetch preference (#7)
 //   - In-memory sort count, fewer wins (Go sort-elimination analogue)
+//   - Primary scan vs index-scan-with-fetch preference (#7)
 //   - Type filter count, fewer wins (#8)
 //   - Type filter depth, deeper wins (#9)
 //   - Index fetch metrics, fewer non-covering scans/fetches win (#10)
@@ -212,31 +212,29 @@ func planningCostModelCompareWith(a, b expressions.RelationalExpression, stats p
 		}
 	}
 
-	if cmp := comparePrimaryScanVsIndexScan(a, b, opsA, opsB, indexScanPreferenceOf(ctx)); cmp != 0 {
-		return cmp
-	}
-
-	// Reject a redundant in-memory sort HERE — before every sort-blind
-	// structural rung below (typeFilterCount/Depth, fetch metrics,
+	// Reject a redundant in-memory sort HERE — before criterion #7 and every
+	// sort-blind structural rung below (typeFilterCount/Depth, fetch metrics,
 	// distinctDepth, unmatchedFieldCount, inJoinCount, mapFilter). Go's
 	// RecordQueryInMemorySortPlan is a read-side extension Java has no cost
 	// rung for at all: Java eliminates a redundant sort STRUCTURALLY
 	// (RemoveSortRule), before its PlanningCostModel ever runs, so a
 	// "Sort(X)" candidate never competes against a sort-free "X" sibling in
-	// Java's memo in the first place. Promoting this rung to fire as soon as
-	// cardinality/residuals/data-access-count/join-ordering/IN-plan/
-	// primary-vs-index all TIE is the cost-time analog of that structural
-	// elimination: once two candidates have done provably the same amount of
-	// "real" work, the one carrying an extra full materializing sort is
-	// strictly worse, full stop — no structural rung below should ever get a
-	// chance to prefer the sorted candidate on some unrelated axis. This is a
-	// pure lexicographic REORDER (the rung's own comparison is unchanged,
-	// only its position moves earlier), so it cannot introduce a
-	// transitivity violation: an ordinal comparator built by lexicographic
+	// Java's memo in the first place. Firing once cardinality/residuals/
+	// data-access-count/join-ordering/IN-plan all TIE is the cost-time analog
+	// of that structural elimination: once two candidates have done provably
+	// the same amount of "real" work, the one carrying an extra full
+	// materializing sort is strictly worse. Criterion #7 is sort-transparent
+	// (Java's rung counts operators over the whole plan), so it only ever
+	// sees pairs with EQUAL sort counts and ranks the data accesses beneath
+	// the same sort by the configured IndexScanPreference. Lexicographic
 	// composition of total-preorder criteria is transitive regardless of
 	// criterion order.
 	if opsA.inMemorySortCount != opsB.inMemorySortCount {
 		return intCompare(opsA.inMemorySortCount, opsB.inMemorySortCount)
+	}
+
+	if cmp := comparePrimaryScanVsIndexScan(a, b, opsA, opsB, indexScanPreferenceOf(ctx)); cmp != 0 {
+		return cmp
 	}
 
 	if cmp := comparePostSortStructuralRungs(a, b, opsA, opsB); cmp != 0 {
@@ -370,7 +368,7 @@ func comparePostSortStructuralRungs(a, b expressions.RelationalExpression, opsA,
 	//
 	// The redundant-in-memory-sort rejection that used to sit HERE (just
 	// before this scalar fallback) is now promoted — see the
-	// inMemorySortCount rung right after comparePrimaryScanVsIndexScan,
+	// inMemorySortCount rung right before comparePrimaryScanVsIndexScan,
 	// above — so it runs before the sort-blind structural rungs instead of
 	// after them (RFC-190 190.2).
 

@@ -2460,6 +2460,11 @@ fast and full lanes plus Java/FDB acceptance pass. Then move to WS-F.
   generated alias, so it did not catch the tie-break leak fixed with
   `TestPlanChoiceDoesNotDependOnPlanningHistory`. Advance the counter by a different amount
   before each replan, and add the four statements of that test to a yamsql scenario.
+- [ ] **Low:** Criterion #7 now ranks the data access beneath an in-memory sort by the configured
+  index-scan preference, extending Java's tree-wide rung to a plan shape Java never plans. Pin
+  Java's side with a Docker probe in `conformance_probes_test`: the sort-free twin
+  (`SELECT g FROM w` with a non-covering secondary index) plans the index scan under PREFER_INDEX,
+  and `SELECT g, COUNT(*) FROM w GROUP BY g` fails with 0AF00.
 
 ## Java-corpus plan comparison (quality review 2026-10-24, RFC-273)
 

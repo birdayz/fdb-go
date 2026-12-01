@@ -251,6 +251,7 @@ go_test(
         "fold_tie_pins_test.go",
         "from_item_classification_test.go",
         "fromless_metadata_test.go",
+        "group_by_unindexed_key_index_scan_test.go",
         "group_key_pull_up_guard_test.go",
         "harness_template_builders_test.go",
         "having_pushdown_decider_test.go",
@@ -690,6 +691,7 @@ go_test(
         "logical_expr_identity.go",
         "logical_expr_identity_test.go",
         "plan_choice_history_test.go",
+        "group_by_unindexed_key_index_scan_test.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [
