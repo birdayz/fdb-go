@@ -2408,7 +2408,9 @@ fast and full lanes plus Java/FDB acceptance pass. Then move to WS-F.
   (1,'pq'), (2,'pq'), (3,'PQ'), (4,'xx') answers `[0 0 1] [0 0 1] [1 1 2]` (want `[0 0 1] [0 1 1] [1 0 2]`):
   the second select item reads the first key's slot. Fixed: the select item to key binding
   (`buildAggregateOutputSlots`: the expression arm, and the qualifier-stripped arm for a key that
-  starts with the source alias, `x.s = 'pq'`) and the duplicate-key fallback
+  starts with the source alias, `x.s = 'pq'`, and the bare arm, which a key reaches when the
+  strip removed a prefix from it but not from its twin, `x.s = 'pq'` beside `s = 'PQ'`) and the
+  duplicate-key fallback
   (`groupKeysEquivalent`, which only chose 42702 over the key's own error) now use
   `sameExprText`; `groupByExprSet` (`logical_pred_groupby.go`) uses `exprIdentityText` too, but no
   query reaches it with a wrong answer (a redirected item carries its key's exact display), so it

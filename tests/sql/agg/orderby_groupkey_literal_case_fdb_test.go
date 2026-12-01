@@ -395,6 +395,30 @@ func TestFDB_GroupByKeysDistinguishLiteralCase(t *testing.T) {
 			why:  "an expression key starting with the source alias is stripped, then still differs by literal",
 		},
 		{
+			name: "mixed_prefix_keys",
+			q:    "SELECT x.s = 'pq', s = 'PQ', COUNT(*) FROM t AS x GROUP BY x.s = 'pq', s = 'PQ'",
+			want: "[false false 1] [false true 1] [true false 2]",
+			why:  "one key loses its source prefix and the other has none: both become bare texts that differ by literal",
+		},
+		{
+			name: "mixed_prefix_keys_select_reversed",
+			q:    "SELECT s = 'PQ', x.s = 'pq', COUNT(*) FROM t AS x GROUP BY x.s = 'pq', s = 'PQ'",
+			want: "[false false 1] [false true 2] [true false 1]",
+			why:  "the unprefixed item first: it must not take the prefixed key's slot",
+		},
+		{
+			name: "mixed_prefix_keys_group_by_aliases",
+			q:    "SELECT x.s = 'pq' AS a, s = 'PQ' AS b, COUNT(*) FROM t x GROUP BY a, b",
+			want: "[false false 1] [false true 1] [true false 2]",
+			why:  "the same keys named by select aliases",
+		},
+		{
+			name: "mixed_prefix_keys_derived_source",
+			q:    "SELECT d.s = 'pq', s = 'PQ', COUNT(*) FROM (SELECT id, s FROM t) AS d GROUP BY d.s = 'pq', s = 'PQ'",
+			want: "[false false 1] [false true 1] [true false 2]",
+			why:  "the same over a derived table's alias",
+		},
+		{
 			name: "unresolvable_alias_prefixed_keys",
 			q:    "SELECT COUNT(*) FROM t x GROUP BY x.nope = 'pq', x.nope = 'PQ'",
 			want: "ERR 42703",
