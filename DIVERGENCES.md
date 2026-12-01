@@ -1285,6 +1285,8 @@ Confirmed via cross-engine probes. Go's correct behavior is pinned in Go-only po
 | EXISTS over a repeated field answered by a fan-out index, an element column unbound (`EXISTS (SELECT 1 FROM s.attrs a WHERE a.scope = 'span' AND a.k = 'tag')`, a span with two `tag` elements) | One row per span: the existential-to-ForEach match adds a required primary-key `Unique` (RFC-190 190.4c-8) | One row per matching element: `COVERING(SPANS_ATTR_STR [EQUALS, EQUALS])` with no distinct returns `[t1 s1]` twice (`OtelSQLShapesJavaProbe`) |
 | `SELECT DISTINCT s1.trace_id` from a trace-correlated spans self-join with one fully bound attribute EXISTS per side (model `gpt`, tag `y`) | One trace row, `[t1]` | Two `[t1]` rows; Java's plan omits distinct (`OtelSQLShapesJavaProbe`) |
 | EXISTS in a disjunction of a join condition (`ON (c.a_id = a.id AND EXISTS (…)) OR c.id > 100`) | Reapplies the existential predicate; correct rows | Drops it when the select carrying it is matched to an index: extra rows in the ON form, none in the WHERE form — see below |
+| An aggregate under IN in a select item (`COUNT(*) IN (0)`, `COUNT(*) IN (5)`) | Answers `false`/`true` (`true` over an empty table) | Fails at plan time with XXXXX "unable to eval an aggregation function with eval()": `InOpValue.toQueryPredicate` sees no correlation on the probe and folds it at compile time, and `CountValue.eval` throws; no row over an empty table. Measured by `PredicatedAggregateArgJavaProbe` (conformance/predicated_aggregate_arg_java_probe_test.go) |
+| An IN list over a NULL operand in a projection (`a IN (1, 5)` with a NULL `a`) | The SQL-standard NULL, for `IN` and for `NOT IN` | `false` for `IN` and `true` for `NOT IN`: `InOpValue.eval` returns false for a null probe unless the list holds a NULL. Visible through `COUNT(a IN (1, 5))` (Java 5, Go 3), measured by the same probe; a WHERE goes through a value predicate instead and is not measured |
 
 4.12.11 fixed three former entries, now removed from this table — they run as plain cross-engine
 equivalence in the corpus: PK literal-eq AND join predicate (`pk_literal_eq_in_join`) and 3-way join
@@ -1834,6 +1836,29 @@ supports positional keys as a read-side extension, binding them to the union
 OUTPUT slot by ordinal (SortKey.Pos carried through the union lift;
 translateSort bakes the slot). Both are Go read-side extensions on a surface
 where Java's own behavior is non-standard; wire compat is untouched.
+
+## Positional ORDER BY / GROUP BY: only a bare integer is a position; predicated aggregates
+
+A position is a bare positive integer literal. `ORDER BY 1 IS NULL, b`, `ORDER BY 2 IN (1)` and
+`GROUP BY 1 IS NULL` are expressions over a constant (a sort key that orders nothing, a group key
+that groups everything), not positions 1 and 2; the planner and the plan-cache binding program read
+the same test (`selectListPosition`). Java has no positions at all and cannot plan an ORDER BY over
+an unindexed column (0AF00), so the rows are Go's alone; `GROUP BY 1 IS NULL` with a bare `g` selected
+is 42803 in both. A trailing ORDER BY over a UNION treats a predicated integer as any other expression
+(42703, not a union result column).
+
+A predicate around an aggregate's argument (`COUNT(a IS NULL)`) is part of the argument, and one around
+a whole aggregate (`SUM(a) IS NULL`, `COUNT(*) IN (0)`) is applied to its value, as in Java
+(`conformance/predicated_aggregate_arg_java_probe_test.go`, live 4.14.2.0). Measured differences that
+remain, all on shapes Java mishandles or does not plan:
+
+- `COUNT(*) IN (0)` and an IN list over a NULL operand are Java upstream bugs, listed under "Java
+  Upstream Bugs". `COUNT(*) IS NULL`, `BETWEEN` and `SUM(a) IS NULL` agree.
+- `SUM`/`MIN`/`MAX` of a boolean argument (`SUM(a IS NULL)`): both refuse at plan time with "unable to
+  encapsulate aggregate operation due to type mismatch(es)"; Java XX000, Go 0A000, as for SUM over a
+  STRING.
+- Grouped forms (`GROUP BY g` with `COUNT(a IS NULL)`, HAVING, ORDER BY over it) fall under "GROUP BY
+  over unordered input": Java 0AF00 without an aggregate index, Go answers.
 
 ## Record-key continuation upgrade — Unreleased (post-v0.2.0)
 

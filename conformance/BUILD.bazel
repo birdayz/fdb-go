@@ -648,6 +648,7 @@ go_test(
         "paren_star_java_probe_test.go",
         "permuted_min_null_group_java_probe_test.go",
         "pk_intersection_leg_bound_key_java_probe_test.go",
+        "predicated_aggregate_arg_java_probe_test.go",
         "projected_exists_left_join_java_probe_test.go",
         "quoted_identifier_case_java_probe_test.go",
         "record_constructor_java_probe_test.go",

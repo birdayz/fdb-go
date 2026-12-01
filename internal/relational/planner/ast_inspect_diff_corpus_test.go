@@ -144,9 +144,23 @@ func TestASTInspectorsMatchLegacyOnHandwrittenShapes(t *testing.T) {
 			},
 		},
 		{
-			// extractAwfFields reads the atom of a predicated argument.
+			// A predicated argument is an expression, not the atom it tests.
 			"SELECT SUM(a IS NULL), SUM(a IN (1, 2)), COUNT(a BETWEEN 1 AND 2) FROM t",
-			map[string]int{"extractAwfFields: bare-column argument": 3},
+			map[string]int{"extractAwfFields: expression argument": 3},
+		},
+		{
+			// A predicate around a whole aggregate is not an aggregate element.
+			"SELECT SUM(a) IS NULL, COUNT(*) IN (0), COUNT(*) BETWEEN 1 AND 2, COUNT(*), SUM(a) FROM t",
+			map[string]int{"checkCountStar: true": 1, "checkCountStar: false": 4, "extractAggFunc: not an aggregate element": 3, "extractAggFunc: aggregate, aliased=false": 2},
+		},
+		{
+			// Only a bare integer is a position.
+			"SELECT a, b FROM t ORDER BY 1 IS NULL, 2 IN (1), 2",
+			map[string]int{"selectListPosition: true": 1, "hasPositionalOrderBy: true": 1},
+		},
+		{
+			"SELECT a, b FROM t ORDER BY 1 IS NULL, b IN (1)",
+			map[string]int{"selectListPosition: false": 2, "hasPositionalOrderBy: false": 1},
 		},
 		{
 			"SELECT BIT_AND(a), STDDEV(a), VARIANCE(a) FROM t",
@@ -250,6 +264,7 @@ func TestASTInspectorMutants(t *testing.T) {
 		"SELECT a, t.b, s.t.c, \"x.y\", COUNT(*), SUM(t.b), SUM(a * 2), COUNT(DISTINCT a), ARRAY_AGG(a ORDER BY b) FROM t WHERE a = 1 GROUP BY 2, a ORDER BY 1",
 		"SELECT a FROM t ORDER BY (SELECT 1 FROM u), a + (SELECT 2 FROM u), a IN (1, (SELECT 3 FROM u)), CASE WHEN (SELECT 4 FROM u) = 1 THEN a END, 0",
 		"SELECT SUM(COUNT(a)), (SELECT MAX(b) FROM u WHERE u.k = t.k) FROM t WHERE c IN (SELECT d FROM v)",
+		"SELECT SUM(a IS NULL), COUNT(*) IN (0), SUM(a) IS NULL FROM t ORDER BY 1 IS NULL, 2 IN (1), 3",
 	}
 	run := func(ins astInspectors) int {
 		rep := newInspectReport()
@@ -294,6 +309,19 @@ func TestASTInspectorMutants(t *testing.T) {
 					}
 					return true
 				})
+			}
+		},
+		"selectListPosition reads the atom of a predicated item": func(i *astInspectors) {
+			i.position = func(e ast.Expr) (int64, bool) { return selectListPositionAST(astAtomOf(e)) }
+		},
+		"extractAwfFields reads the atom of a predicated argument": func(i *astInspectors) {
+			i.extract = func(s astSource, f *ast.FuncCallExpr) (awfFields, bool) {
+				out, ok := s.extractAwfFieldsAST(f)
+				if atom, isCol := astAtomOf(out.argExpr).(*ast.ColumnRefExpr); out.argExpr != nil && isCol && atom != out.argExpr {
+					out.argCol, out.argExpr = astFullIDName(atom.Name()), nil
+					out.argBare, out.argQualifier, out.argQualified, out.argSegs = splitQualifiedName(atom.Name())
+				}
+				return out, ok
 			}
 		},
 		"extractAwfFields loses DISTINCT": func(i *astInspectors) {

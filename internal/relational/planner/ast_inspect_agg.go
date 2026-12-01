@@ -26,8 +26,8 @@ type awfFields struct {
 // DISTINCT flag and the default output name. It reports false for an aggregate
 // the legacy extraction does not classify (BIT_AND, STDDEV, GROUP_CONCAT, ...).
 //
-// Like the legacy code it reads the atom of a predicated argument without
-// looking at the predicate, so SUM(a IS NULL) is the bare column A.
+// Only a column reference alone is a bare column: SUM(a IS NULL) is an
+// expression over A, named and folded apart from SUM(a).
 func (s astSource) extractAwfFieldsAST(f *ast.FuncCallExpr) (awfFields, bool) {
 	var out awfFields
 	if f.Kind() != ast.FuncAggregate {
@@ -71,14 +71,14 @@ func (s astSource) extractAwfFieldsAST(f *ast.FuncCallExpr) (awfFields, bool) {
 	return out, true
 }
 
-// resolveArg reads the first argument: a column reference fills the bare-column
-// fields from its segments, anything else is the argument expression.
+// resolveArg reads the first argument: a column reference alone fills the
+// bare-column fields from its segments, anything else is the argument expression.
 func (o *awfFields) resolveArg(args []ast.FuncArg) {
 	if len(args) == 0 {
 		return
 	}
 	arg := args[0].Value()
-	if c, ok := astAtomOf(arg).(*ast.ColumnRefExpr); ok {
+	if c, ok := astUnpredicatedAtom(arg).(*ast.ColumnRefExpr); ok {
 		o.argCol = astFullIDName(c.Name())
 		o.argBare, o.argQualifier, o.argQualified, o.argSegs = splitQualifiedName(c.Name())
 		return
@@ -121,10 +121,10 @@ func (s astSource) aggColFromCallAST(f *ast.FuncCallExpr) (astAggCol, bool) {
 }
 
 // selectItemAggregateAST is the SELECT element unwrap of extractAggFunc and
-// checkCountStar: the aggregate call an element consists of, reading the atom
-// of a predicated element as the legacy code does. It is nil for any other element.
+// checkCountStar: the aggregate call an element consists of. It is nil for any
+// other element, SUM(a) IS NULL included.
 func selectItemAggregateAST(item *ast.SelectExpr) *ast.FuncCallExpr {
-	f, _ := astAtomOf(item.Expr()).(*ast.FuncCallExpr)
+	f, _ := astUnpredicatedAtom(item.Expr()).(*ast.FuncCallExpr)
 	if f == nil || f.Kind() != ast.FuncAggregate {
 		return nil
 	}

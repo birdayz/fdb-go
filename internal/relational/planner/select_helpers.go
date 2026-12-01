@@ -116,12 +116,10 @@ func resolveSelectListPosition(clause string, expr antlrgen.IExpressionContext, 
 
 // selectListPosition recognizes the positive integer literal used by Go's
 // positional GROUP BY and ORDER BY extensions, without consulting list width.
+// Only the literal alone is a position: `1 IS NULL` and `2 IN (1)` are
+// expressions over a constant.
 func selectListPosition(expr antlrgen.IExpressionContext) (int64, bool) {
-	pred, ok := expr.(*antlrgen.PredicatedExpressionContext)
-	if !ok {
-		return 0, false
-	}
-	atom, ok := pred.ExpressionAtom().(*antlrgen.ConstantExpressionAtomContext)
+	atom, ok := unpredicatedAtom(expr).(*antlrgen.ConstantExpressionAtomContext)
 	if !ok {
 		return 0, false
 	}

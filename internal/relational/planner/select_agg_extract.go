@@ -89,43 +89,42 @@ type aggSelectCol struct {
 	outExpr antlrgen.IExpressionContext
 }
 
-// checkCountStar returns true if e is a bare COUNT(*) expression.
-func checkCountStar(e *antlrgen.SelectExpressionElementContext) bool {
-	pred, ok := e.Expression().(*antlrgen.PredicatedExpressionContext)
-	if !ok {
-		return false
+// unpredicatedAtom is the expression atom of e when e is that atom alone. A
+// predicate (IS, IN, BETWEEN, LIKE) changes the value of the atom it tests, so
+// a predicated expression is not the atom and yields nil.
+func unpredicatedAtom(e antlrgen.IExpressionContext) antlrgen.IExpressionAtomContext {
+	pred, ok := e.(*antlrgen.PredicatedExpressionContext)
+	if !ok || pred.Predicate() != nil {
+		return nil
 	}
-	fc, ok := pred.ExpressionAtom().(*antlrgen.FunctionCallExpressionAtomContext)
+	return pred.ExpressionAtom()
+}
+
+// selectElementAwf is the aggregate call a SELECT element consists of, or nil
+// when the element is anything else, SUM(a) IS NULL and COUNT(*) IN (0) included.
+func selectElementAwf(e *antlrgen.SelectExpressionElementContext) *antlrgen.AggregateWindowedFunctionContext {
+	fc, ok := unpredicatedAtom(e.Expression()).(*antlrgen.FunctionCallExpressionAtomContext)
 	if !ok {
-		return false
+		return nil
 	}
 	agg, ok := fc.FunctionCall().(*antlrgen.AggregateFunctionCallContext)
 	if !ok {
-		return false
+		return nil
 	}
-	awf, ok := agg.AggregateWindowedFunction().(*antlrgen.AggregateWindowedFunctionContext)
-	if !ok {
-		return false
-	}
-	return awf.COUNT() != nil && awf.STAR() != nil
+	awf, _ := agg.AggregateWindowedFunction().(*antlrgen.AggregateWindowedFunctionContext)
+	return awf
+}
+
+// checkCountStar returns true if e is a bare COUNT(*) expression.
+func checkCountStar(e *antlrgen.SelectExpressionElementContext) bool {
+	awf := selectElementAwf(e)
+	return awf != nil && awf.COUNT() != nil && awf.STAR() != nil
 }
 
 // selectElementArrayAggOptions reads ARRAY_AGG's options and in-call ORDER BY
 // items off a SELECT element extractAggFunc accepted.
 func selectElementArrayAggOptions(e *antlrgen.SelectExpressionElementContext) (bool, int, []antlrgen.IExpressionContext) {
-	pred, _ := e.Expression().(*antlrgen.PredicatedExpressionContext)
-	if pred == nil {
-		return false, values.ArrayAggNoLimit, nil
-	}
-	fc, _ := pred.ExpressionAtom().(*antlrgen.FunctionCallExpressionAtomContext)
-	if fc == nil {
-		return false, values.ArrayAggNoLimit, nil
-	}
-	agg, _ := fc.FunctionCall().(*antlrgen.AggregateFunctionCallContext)
-	if agg == nil {
-		return false, values.ArrayAggNoLimit, nil
-	}
-	awf, _ := agg.AggregateWindowedFunction().(*antlrgen.AggregateWindowedFunctionContext)
+	awf := selectElementAwf(e)
 	if awf == nil {
 		return false, values.ArrayAggNoLimit, nil
 	}
@@ -155,20 +154,8 @@ func arrayAggCallParts(awf *antlrgen.AggregateWindowedFunctionContext) (bool, in
 // extraction with aggColFromAwf via extractAwfFields; this wrapper adds the
 // SELECT-list element unwrap + the alias-from-AS overlay.
 func extractAggFunc(e *antlrgen.SelectExpressionElementContext) (funcName, argCol string, argExpr antlrgen.IExpressionContext, alias string, distinct, argQualified bool, argBare, argQualifier string, argSegs []string, ok bool) {
-	pred, pok := e.Expression().(*antlrgen.PredicatedExpressionContext)
-	if !pok {
-		return "", "", nil, "", false, false, "", "", nil, false
-	}
-	fc, fcok := pred.ExpressionAtom().(*antlrgen.FunctionCallExpressionAtomContext)
-	if !fcok {
-		return "", "", nil, "", false, false, "", "", nil, false
-	}
-	agg, aggok := fc.FunctionCall().(*antlrgen.AggregateFunctionCallContext)
-	if !aggok {
-		return "", "", nil, "", false, false, "", "", nil, false
-	}
-	awf, awfok := agg.AggregateWindowedFunction().(*antlrgen.AggregateWindowedFunctionContext)
-	if !awfok {
+	awf := selectElementAwf(e)
+	if awf == nil {
 		return "", "", nil, "", false, false, "", "", nil, false
 	}
 	fn, arg, aExpr, outName, isDistinct, argQual, argBare, argQualifier, argSegs, fieldsOk := extractAwfFields(awf)
@@ -206,29 +193,29 @@ func extractAwfFields(awf *antlrgen.AggregateWindowedFunctionContext) (funcName,
 			return
 		}
 		expr := fa.Expression()
-		if pred, ok := expr.(*antlrgen.PredicatedExpressionContext); ok {
-			if col, ok := pred.ExpressionAtom().(*antlrgen.FullColumnNameExpressionAtomContext); ok {
-				fid := col.FullColumnName().FullId()
-				argCol = functions.FullIdToName(fid)
-				// Qualification and segments are PARSE-TREE truth, never a
-				// dot scan of the rendered name — a delimited identifier
-				// containing a literal dot ("a.b") is ONE unqualified
-				// segment.
-				uids := fid.AllUid()
-				argQualified = len(uids) > 1
-				argBare = functions.NormalizeIdentifier(uids[len(uids)-1].GetText())
-				// EVERY segment is carried, not just the leading ones joined:
-				// an aggregate over a struct descent (`COUNT(a.n.sk)`) needs the
-				// boundaries, and the joined form asks for a source "A.N".
-				argSegs = make([]string, len(uids))
-				for qi, u := range uids {
-					argSegs[qi] = functions.NormalizeIdentifier(u.GetText())
-				}
-				if argQualified {
-					argQualifier = strings.Join(argSegs[:len(uids)-1], ".")
-				}
-				return
+		// Only a column reference alone is a bare column: a predicated one
+		// (`a IS NULL`) is an expression over it.
+		if col, ok := unpredicatedAtom(expr).(*antlrgen.FullColumnNameExpressionAtomContext); ok {
+			fid := col.FullColumnName().FullId()
+			argCol = functions.FullIdToName(fid)
+			// Qualification and segments are PARSE-TREE truth, never a
+			// dot scan of the rendered name — a delimited identifier
+			// containing a literal dot ("a.b") is ONE unqualified
+			// segment.
+			uids := fid.AllUid()
+			argQualified = len(uids) > 1
+			argBare = functions.NormalizeIdentifier(uids[len(uids)-1].GetText())
+			// EVERY segment is carried, not just the leading ones joined:
+			// an aggregate over a struct descent (`COUNT(a.n.sk)`) needs the
+			// boundaries, and the joined form asks for a source "A.N".
+			argSegs = make([]string, len(uids))
+			for qi, u := range uids {
+				argSegs[qi] = functions.NormalizeIdentifier(u.GetText())
 			}
+			if argQualified {
+				argQualifier = strings.Join(argSegs[:len(uids)-1], ".")
+			}
+			return
 		}
 		argExpr = expr
 	}
@@ -339,20 +326,8 @@ func containsNestedAggregateInSelectElement(e *antlrgen.SelectExpressionElementC
 	if argExpr != nil {
 		return containsNestedAggregate(argExpr)
 	}
-	pred, ok := e.Expression().(*antlrgen.PredicatedExpressionContext)
-	if !ok {
-		return false
-	}
-	fc, ok := pred.ExpressionAtom().(*antlrgen.FunctionCallExpressionAtomContext)
-	if !ok {
-		return false
-	}
-	agg, ok := fc.FunctionCall().(*antlrgen.AggregateFunctionCallContext)
-	if !ok {
-		return false
-	}
-	awf, ok := agg.AggregateWindowedFunction().(*antlrgen.AggregateWindowedFunctionContext)
-	if !ok {
+	awf := selectElementAwf(e)
+	if awf == nil {
 		return false
 	}
 	if fa := awf.FunctionArgs(); fa != nil {
