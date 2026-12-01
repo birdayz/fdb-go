@@ -18,7 +18,6 @@ import (
 	"fdb.dev/internal/relational/parser"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	queryddl "fdb.dev/internal/relational/query/ddl"
-	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/logical"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/internal/unicode15"
@@ -390,7 +389,7 @@ func parseAsSelectIndexDefinition(def *antlrgen.IndexAsSelectDefinitionContext, 
 	// it is subject to the identical correct-or-loud boundary; without this the
 	// generator would build a bare aggregate index from a windowed declaration
 	// and persist it.
-	if err := expr.RejectWindowedAggregate(qt); err != nil {
+	if err := rejectWindowedAggregate(qt); err != nil {
 		return fmt.Errorf("index %q: %w", indexName, err)
 	}
 	// The query resolves against the template being created, so a table it
@@ -400,7 +399,7 @@ func parseAsSelectIndexDefinition(def *antlrgen.IndexAsSelectDefinitionContext, 
 	// is accepted, `FROM S.w` refused).
 	op, resolvedTemplate, err := h.PlanQueryTerm(qt, md, b.Name())
 	if err == nil {
-		err = expr.RejectArrayAggOrderBy(qt)
+		err = rejectArrayAggOrderBy(qt)
 	}
 	if err != nil {
 		return fmt.Errorf("index %q: %w", indexName, err)

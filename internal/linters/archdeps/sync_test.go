@@ -95,7 +95,7 @@ func TestAllowlistsInSyncWithRepo(t *testing.T) {
 	}
 
 	if len(r12Allow) != 0 {
-		t.Errorf("r12Allow has %d entries; the AST walker must not import the generated parser or ANTLR", len(r12Allow))
+		t.Errorf("r12Allow has %d entries; the expression walker must not import the generated parser or ANTLR", len(r12Allow))
 	}
 
 	if len(r9Allow) != 0 {
@@ -179,7 +179,7 @@ func TestAllowlistsInSyncWithRepo(t *testing.T) {
 			name:  "r12Allow",
 			allow: r12Allow,
 			appliesFn: func(pkgPath, relPath, imp string) bool {
-				return isExprASTWalkerFile(pkgPath, relPath, strings.HasSuffix(relPath, "_test.go")) && withinAny(imp, r12ForbiddenRoots)
+				return isExprWalkerFile(pkgPath, strings.HasSuffix(relPath, "_test.go")) && withinAny(imp, r12ForbiddenRoots)
 			},
 		},
 		{
@@ -284,38 +284,35 @@ func TestAllowlistsInSyncWithRepo(t *testing.T) {
 	}
 }
 
-// R12 is by file name, so it is vacuous unless the repository has AST walker
-// files and ANTLR walker files beside them that it must not touch.
-func TestExprASTWalkerRuleSeesItsFiles(t *testing.T) {
+// R12 covers the production files of the expr package, so it is vacuous unless
+// the package has any: it checks the rule sees them, and that none imports what
+// it forbids.
+func TestExprWalkerRuleSeesItsFiles(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(repoRoot(t), filepath.FromSlash(strings.TrimPrefix(exprWalkerPackage, "fdb.dev/")))
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	astFiles, antlrFiles := 0, 0
+	files := 0
 	for _, e := range entries {
 		name := e.Name()
 		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
+		if !isExprWalkerFile(exprWalkerPackage, false) {
+			t.Fatalf("%s is not seen as a file of the expression walker", name)
+		}
 		_, imps := parseFileImports(t, filepath.Join(dir, name))
-		isAST := isExprASTWalkerFile(exprWalkerPackage, name, false)
-		forbidden := false
 		for imp := range imps {
-			forbidden = forbidden || withinAny(imp, r12ForbiddenRoots)
+			if withinAny(imp, r12ForbiddenRoots) {
+				t.Errorf("%s imports the generated parser or ANTLR: %s", name, imp)
+			}
 		}
-		switch {
-		case isAST && forbidden:
-			t.Errorf("%s imports the generated parser or ANTLR", name)
-		case isAST:
-			astFiles++
-		case forbidden:
-			antlrFiles++
-		}
+		files++
 	}
-	if astFiles < 3 || antlrFiles < 3 {
-		t.Errorf("found %d ast_ files and %d ANTLR walker files in %s, want at least 3 of each", astFiles, antlrFiles, dir)
+	if files < 20 {
+		t.Errorf("found %d production files in %s, want at least 20", files, dir)
 	}
 }
 

@@ -10,10 +10,9 @@ import (
 	"fdb.dev/internal/relational/relapi"
 )
 
-// walkCaseAST is walkCaseFunctionCall and walkSimpleCaseFunctionCall: the
+// walkCaseAST: the
 // alternatives walk in source order, each a condition and then its consequent,
-// and the ELSE comes last. The two forms differ in how an arm is read, as in the
-// ANTLR walker.
+// and the ELSE comes last. The two forms differ in how an arm is read.
 func (r *Resolver) walkCaseAST(c *ast.CaseExpr, pos walkPos) (values.Value, error) {
 	r.hit(famCase, pos)
 	whens := c.Whens()
@@ -94,7 +93,7 @@ func (r *Resolver) walkSimpleCaseArmsAST(c *ast.CaseExpr, implications, alternat
 	return implications, alternatives, nil
 }
 
-// walkCaseConsequentAST is walkCaseConsequent.
+// walkCaseConsequentAST walks a CASE consequent as a function argument, which flattens a one-field record.
 func (r *Resolver) walkCaseConsequentAST(e ast.Expr) (values.Value, error) {
 	v, err := r.walkExpressionInnerAST(e, posOperand)
 	if err != nil {
@@ -103,7 +102,7 @@ func (r *Resolver) walkCaseConsequentAST(e ast.Expr) (values.Value, error) {
 	return functions.FlattenRecordWithOneField(v)
 }
 
-// flattenedExpressionAST is flattenedExpression.
+// flattenedExpressionAST walks e in a predicate position and flattens a one-field record.
 func (r *Resolver) flattenedExpressionAST(e ast.Expr) (values.Value, error) {
 	v, err := r.walkExpressionInnerAST(e, posPredicate)
 	if err != nil {
@@ -112,7 +111,7 @@ func (r *Resolver) flattenedExpressionAST(e ast.Expr) (values.Value, error) {
 	return functions.FlattenRecordWithOneField(v)
 }
 
-// walkCaseConditionAST is walkCaseCondition: the condition of a searched CASE is
+// walkCaseConditionAST: the condition of a searched CASE is
 // read as a predicate first, and as a value only when the predicate walk
 // declines. A DATATYPE_MISMATCH is an answer, not a decline, and the error of a
 // value walk that fails too is the predicate walk's.

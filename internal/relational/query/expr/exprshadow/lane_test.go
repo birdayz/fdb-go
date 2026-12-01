@@ -7,10 +7,10 @@ import (
 	"fdb.dev/internal/relational/query/expr"
 )
 
-func laneReport(compared map[expr.WalkKind]int, hits map[HitCell]int, total int) Report {
+func laneReport(walked map[expr.WalkKind]int, hits map[HitCell]int, total int) Report {
 	return Report{
-		Cells:  []Cell{{Kind: expr.WalkKindPredicate, Outcome: Paired, ASTKind: "BinaryExpr", N: total}},
-		Shadow: ShadowReport{Compared: compared, Hits: hits},
+		Cells: []Cell{{Kind: expr.WalkKindPredicate, ASTKind: "BinaryExpr", N: total}},
+		Walks: WalkReport{Walked: walked, Hits: hits},
 	}
 }
 
@@ -26,8 +26,8 @@ func TestLanePopulationFloors(t *testing.T) {
 		want string // a substring of the failure, or empty for none
 	}{
 		{"no floors", Lane{Name: "x"}, ""},
-		{"calls reached", Lane{Name: "x", MinCalls: 10}, ""},
-		{"calls collapsed", Lane{Name: "x", MinCalls: 11}, "10 walker calls, want at least 11"},
+		{"walks reached", Lane{Name: "x", MinCalls: 10}, ""},
+		{"walks collapsed", Lane{Name: "x", MinCalls: 11}, "10 walks, want at least 11"},
 		{"named families reached", Lane{Name: "x", FamilyHits: 3, Families: map[expr.WalkKind][]string{pred: {"literal", "column"}}}, ""},
 		{"named family short", Lane{Name: "x", FamilyHits: 4, Families: map[expr.WalkKind][]string{pred: {"literal", "column"}}}, `family "column" reached 3 times`},
 		{"named family unknown", Lane{Name: "x", FamilyHits: 1, Families: map[expr.WalkKind][]string{pred: {"no-such-family"}}}, `"no-such-family" reached 0`},
@@ -35,7 +35,7 @@ func TestLanePopulationFloors(t *testing.T) {
 		{"every family, exempt cells excused", Lane{Name: "x", FamilyHits: 1, Exempt: allCellsBut(pred, "literal", "column")}, ""},
 		{"every family, one not excused", Lane{Name: "x", FamilyHits: 1, Exempt: allCellsBut(pred, "literal")}, `family "column"`},
 		{"stale exemption", Lane{Name: "x", FamilyHits: 1, Exempt: append(allCellsBut(pred, "literal", "column"), FloorExemption{pred, "literal"})}, "exemption is stale"},
-		{"macro floor", Lane{Name: "x", Macros: MacroFloor{MinCalls: 1}}, "WalkMacroBody: 0 compared calls, want at least 1"},
+		{"macro floor", Lane{Name: "x", Macros: MacroFloor{MinCalls: 1}}, "WalkMacroBody: 0 walks, want at least 1"},
 	} {
 		got := tc.lane.populationFailures(rep)
 		if (tc.want == "") != (got == "") || !strings.Contains(got, tc.want) {
@@ -72,12 +72,13 @@ func TestLaneFinishRanAndFailedExitCodes(t *testing.T) {
 	}
 	ran = true
 	if code := lane.Finish(0); code != 1 {
-		t.Errorf("a lane that ran and made no walker call exited %d, want 1", code)
+		t.Errorf("a lane that ran and made no walk exited %d, want 1", code)
 	}
 	if code := (Lane{Name: "lane_test"}).Finish(3); code != 3 {
 		t.Errorf("a lane with no floors changed the exit code 3 to %d", code)
 	}
-	if _, err := newResolver(t).WalkPredicate(whereExpr(t, "SELECT id FROM users WHERE id = 1")); err != nil {
+	where := whereExpr(t, "SELECT id FROM users WHERE id = 1")
+	if err := observedWalk(newResolver(t), expr.WalkKindPredicate, where, pairedExpr(t, where)); err != nil {
 		t.Fatal(err)
 	}
 	if code := lane.Finish(0); code != 0 {
@@ -85,14 +86,12 @@ func TestLaneFinishRanAndFailedExitCodes(t *testing.T) {
 	}
 }
 
-// A mismatch fails every lane, whatever floors it sets.
-func TestLaneFinishFailsOnAMismatch(t *testing.T) {
+// A failed check fails every lane, whatever floors it sets.
+func TestLaneFinishFailsOnAFailedCheck(t *testing.T) {
 	withHarness(t)
-	shMu.Lock()
-	shMismatch[shadowResult]++
-	shMu.Unlock()
+	mismatch(walkLocator, "injected")
 	if code := (Lane{Name: "lane_test"}).Finish(0); code != 1 {
-		t.Errorf("a lane with a mismatch exited %d, want 1", code)
+		t.Errorf("a lane with a failed check exited %d, want 1", code)
 	}
 }
 

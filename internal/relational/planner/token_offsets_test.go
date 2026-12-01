@@ -1,4 +1,4 @@
-package expr_test
+package planner
 
 import (
 	"slices"
@@ -7,7 +7,6 @@ import (
 	"github.com/antlr4-go/antlr/v4"
 
 	antlrgen "fdb.dev/internal/relational/parser/gen"
-	"fdb.dev/internal/relational/query/expr"
 )
 
 // ByteOffset maps every code point index of the stream to the byte offset the
@@ -31,7 +30,7 @@ func TestTokenOffsetsByteOffsetPerCodePoint(t *testing.T) {
 			text += string(r)
 			want = append(want, len(text))
 		}
-		conv := expr.NewTokenOffsets(stream)
+		conv := newTokenOffsets(stream)
 		if conv.Text() != text {
 			t.Errorf("%q: Text() = %q, want %q", src, conv.Text(), text)
 		}
@@ -57,7 +56,7 @@ func TestTokenOffsetsByteOffsetPerCodePoint(t *testing.T) {
 // three-byte U+FFFD, so offsets into it differ from offsets into the source.
 func TestTokenOffsetsInvalidUTF8IsReplaced(t *testing.T) {
 	t.Parallel()
-	conv := expr.NewTokenOffsets(antlr.NewInputStream("a\xffb"))
+	conv := newTokenOffsets(antlr.NewInputStream("a\xffb"))
 	if got, want := conv.Text(), "a\uFFFDb"; got != want {
 		t.Fatalf("Text() = %q, want %q", got, want)
 	}
@@ -69,7 +68,7 @@ func TestTokenOffsetsInvalidUTF8IsReplaced(t *testing.T) {
 func TestTokenOffsetsOfToken(t *testing.T) {
 	t.Parallel()
 	stream := antlr.NewInputStream("SELECT 'é' , ?")
-	conv := expr.NewTokenOffsets(stream)
+	conv := newTokenOffsets(stream)
 	if got := conv.TokenOffset(nil); got != -1 {
 		t.Errorf("TokenOffset(nil) = %d, want -1", got)
 	}

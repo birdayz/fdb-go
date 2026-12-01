@@ -130,7 +130,7 @@ func (v *PlanVisitor) rejectDuplicateGroupKeys(cls *selectClassification, fs *fr
 				if val, walkErr := walkProjection(resolver, k.expr); walkErr == nil {
 					// The comparison below reads the keys' literals and
 					// parameters, so the plan holds only for these values.
-					expr.PinConstants(val)
+					tableInForce(k.expr).PinConstants(val)
 					exprKeyVals[i] = val
 				}
 			}
@@ -500,7 +500,7 @@ func resolveLimitAtom(atom antlrgen.ILimitClauseAtomContext) (val int64, ok bool
 		return 0, false, nil
 	}
 	if pp, isParam := atom.PreparedStatementParameter().(*antlrgen.PreparedStatementParameterContext); isParam && pp != nil {
-		if bound, ok := expr.BoundParameter(pp.GetStart()); ok {
+		if bound, ok := boundValueOf(pp, pp.GetStart()); ok {
 			if c, isConst := bound.(*values.ConstantValue); isConst {
 				// A LIMIT literal is unsigned; a negative binding must not
 				// reach the no-limit sentinel.

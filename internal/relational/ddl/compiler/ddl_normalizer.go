@@ -9,8 +9,8 @@ package compiler
 import (
 	"github.com/antlr4-go/antlr/v4"
 
+	"fdb.dev/internal/relational/parser"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
-	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/relapi"
 )
 
@@ -79,7 +79,7 @@ func rejectInListFaults(in antlrgen.IInListContext) error {
 		return nil
 	}
 	for _, item := range exprs.AllExpression() {
-		if expr.IsBareNullLiteral(item) {
+		if parser.IsBareNullLiteral(item) {
 			return api.NewError(api.ErrCodeWrongObjectType, "NULL values are not allowed in the IN list")
 		}
 	}

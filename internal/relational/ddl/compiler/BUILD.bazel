@@ -10,6 +10,7 @@ package(default_visibility = [
 go_library(
     name = "compiler",
     srcs = [
+        "antlr_guards.go",
         "ddl_index.go",
         "ddl_normalizer.go",
         "ddl_table.go",

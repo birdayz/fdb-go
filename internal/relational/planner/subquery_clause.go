@@ -31,8 +31,8 @@ func walkSubqueryPredicate(resolver *expr.Resolver, owner *existsSubqueryPlanner
 		return walkPredicate(resolver, syntax)
 	}
 	clause := owner.newClause()
-	resolver.SetSubqueryPlanner(clause)
-	defer resolver.SetSubqueryPlanner(nil)
+	setSubqueryPlanner(resolver, clause)
+	defer setSubqueryPlanner(resolver, nil)
 	pred, err := walkPredicate(resolver, syntax)
 	if err != nil {
 		return nil, err

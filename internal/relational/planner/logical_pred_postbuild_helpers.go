@@ -261,7 +261,11 @@ func rejectUnsupportedOrderByKeys(sq *selectQuery) error {
 			// evaluated → a silent WRONG ORDERING (all rows tie on a constant).
 			// Reject cleanly rather than mis-order (mirrors the scalar-subquery
 			// rejection above).
-			if containsExistsAtom(ob.rawExpr) {
+			hasExists, guardErr := containsExistsAtom(ob.rawExpr)
+			if guardErr != nil {
+				return guardErr
+			}
+			if hasExists {
 				return api.NewError(api.ErrCodeUnsupportedQuery,
 					"EXISTS in an ORDER BY clause is not yet supported")
 			}
@@ -504,7 +508,11 @@ func attachPostBuildWherePredicate(op logical.LogicalOperator, sq *selectQuery, 
 	// behaves identically whether it runs standalone or embedded in an outer query
 	// (the boundary stop makes the OUTER detector NOT pre-empt this — the
 	// subquery owns its own clause; this guard is where that ownership is enforced).
-	if sq.whereExpr.Expression() != nil && whereExistsInScalarPosition(sq.whereExpr.Expression()) {
+	buried, guardErr := whereExistsInScalarPosition(sq.whereExpr.Expression())
+	if guardErr != nil {
+		return nil, guardErr
+	}
+	if buried {
 		return nil, api.NewError(api.ErrCodeUnsupportedQuery,
 			"EXISTS nested in a scalar expression is not yet supported")
 	}

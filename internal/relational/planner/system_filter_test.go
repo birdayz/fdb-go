@@ -81,7 +81,7 @@ func TestSystemFilterTruthTables(t *testing.T) {
 		t.Helper()
 		q := parseSelect(t, "SELECT * FROM t WHERE "+sql)
 		resolver := expr.New(semantic.NewAnalyzer(semantic.NewInMemoryCatalog(), false), semantic.NewScope(nil))
-		predicate, err := resolver.WalkPredicate(q.whereExpr.Expression())
+		predicate, err := walkPredicate(resolver, q.whereExpr.Expression())
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -243,7 +243,7 @@ func resolvePostAggregateProjection(op logical.LogicalOperator, proj *logical.Lo
 		return nil
 	}
 	if subqPlanner != nil {
-		resolver.SetSubqueryPlanner(subqPlanner)
+		setSubqueryPlanner(resolver, subqPlanner)
 	}
 	vals := make([]values.Value, len(proj.Projections))
 	copy(vals, proj.ProjectedValues)
@@ -327,7 +327,7 @@ func resolveRegularProjection(proj *logical.LogicalProject, sq *selectQuery, md 
 		return nil
 	}
 	if subqPlanner != nil {
-		resolver.SetSubqueryPlanner(subqPlanner)
+		setSubqueryPlanner(resolver, subqPlanner)
 	}
 	vals := make([]values.Value, len(proj.Projections))
 	copy(vals, proj.ProjectedValues)

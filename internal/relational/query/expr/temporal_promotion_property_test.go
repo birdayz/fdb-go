@@ -240,7 +240,7 @@ func TestTemporalGreatestLeastPickByInstant(t *testing.T) {
 		} {
 			for fn, want := range map[string]string{"GREATEST": c.greatest, "LEAST": c.least} {
 				q := fmt.Sprintf("SELECT * FROM users WHERE %s(%s)", fn, c.args)
-				v, err := r.WalkExpression(parseFirstWhereExpr(t, q))
+				v, err := walkExpressionCtx(r, parseFirstWhereExpr(t, q))
 				if err != nil {
 					t.Fatalf("%s: %v", q, err)
 				}
@@ -255,7 +255,7 @@ func TestTemporalGreatestLeastPickByInstant(t *testing.T) {
 		}
 	}
 	// A NULL argument answers NULL.
-	v, err := r.WalkExpression(parseFirstWhereExpr(t, "SELECT * FROM users WHERE GREATEST(CAST(NULL AS DATE), CAST('2024-01-01 00:00:00' AS TIMESTAMP))"))
+	v, err := walkExpressionCtx(r, parseFirstWhereExpr(t, "SELECT * FROM users WHERE GREATEST(CAST(NULL AS DATE), CAST('2024-01-01 00:00:00' AS TIMESTAMP))"))
 	if err != nil {
 		t.Fatal(err)
 	}

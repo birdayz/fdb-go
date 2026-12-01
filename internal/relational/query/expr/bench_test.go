@@ -71,7 +71,7 @@ func BenchmarkWalkPredicate_Comparison(b *testing.B) {
 	ctx := parseWhereForBench(b, "SELECT * FROM users WHERE id = 1")
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		_, _ = r.WalkPredicate(ctx)
+		_, _ = walkPredicateCtx(r, ctx)
 	}
 }
 
@@ -82,7 +82,7 @@ func BenchmarkWalkPredicate_AndChain(b *testing.B) {
 	ctx := parseWhereForBench(b, "SELECT * FROM users WHERE id = 1 AND name = 'bob' AND id = 1")
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		_, _ = r.WalkPredicate(ctx)
+		_, _ = walkPredicateCtx(r, ctx)
 	}
 }
 
@@ -96,7 +96,7 @@ func BenchmarkWalkExpression_Aggregate(b *testing.B) {
 	ctx := parseWhereForBench(b, "SELECT * FROM users WHERE COUNT(*)")
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		_, _ = r.WalkExpression(ctx)
+		_, _ = walkExpressionCtx(r, ctx)
 	}
 }
 
@@ -109,7 +109,7 @@ func BenchmarkWalkPredicate_Between(b *testing.B) {
 	ctx := parseWhereForBench(b, "SELECT * FROM users WHERE id BETWEEN 1 AND 10")
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		_, _ = r.WalkPredicate(ctx)
+		_, _ = walkPredicateCtx(r, ctx)
 	}
 }
 
@@ -126,7 +126,7 @@ func BenchmarkFullStack(b *testing.B) {
 	b.ResetTimer()
 	b.ReportAllocs()
 	for i := 0; i < b.N; i++ {
-		pred, err := r.WalkPredicate(ctx)
+		pred, err := walkPredicateCtx(r, ctx)
 		if err != nil {
 			b.Fatal(err)
 		}

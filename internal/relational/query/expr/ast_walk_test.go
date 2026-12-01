@@ -3,6 +3,7 @@ package expr_test
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/antlr4-go/antlr/v4"
@@ -22,28 +23,6 @@ type walkOutcome struct {
 	v   values.Value
 	p   predicates.QueryPredicate
 	err error
-}
-
-func walkLegacy(r *expr.Resolver, kind expr.WalkKind, ctx antlrgen.IExpressionContext) walkOutcome {
-	var o walkOutcome
-	switch kind {
-	case expr.WalkKindPredicate:
-		o.p, o.err = r.WalkPredicate(ctx)
-	case expr.WalkKindExpression:
-		o.v, o.err = r.WalkExpression(ctx)
-	case expr.WalkKindMacroBody:
-		o.v, o.err = r.WalkMacroBody(ctx)
-	default:
-		o.v, o.err = r.WalkExpressionForProjection(ctx)
-	}
-	return o
-}
-
-// isWhereExpr is whether ctx is the expression of a WHERE clause, which the AST
-// walker is told by its entry point: an AST expression has no parent.
-func isWhereExpr(ctx antlrgen.IExpressionContext) bool {
-	_, ok := ctx.GetParent().(antlrgen.IWhereExprContext)
-	return ok
 }
 
 func walkAST(r *expr.Resolver, kind expr.WalkKind, e ast.Expr, where bool) walkOutcome {
@@ -68,122 +47,66 @@ func walkAST(r *expr.Resolver, kind expr.WalkKind, e ast.Expr, where bool) walkO
 // walkKinds are the three entry points, which differ in the position they walk in.
 var walkKinds = []expr.WalkKind{expr.WalkKindPredicate, expr.WalkKindExpression, expr.WalkKindProjection}
 
-// walkBoth walks ctx with the ANTLR walker on r and its AST expression e with
-// the AST walker on rAST, two resolvers of the same scope in the same state,
-// and requires everything to agree: the error, the value or predicate, the
-// value's explain text and type, and the positional-parameter counter, which it
-// reads off the ordinal the next '?' gets. It returns the ANTLR walk's outcome.
-func walkBoth(t *testing.T, kind expr.WalkKind, ctx antlrgen.IExpressionContext, e ast.Expr, r, rAST *expr.Resolver) (out walkOutcome) {
+// walkOne walks the AST expression e of ctx on r, with the token table of the
+// text.
+func walkOne(t *testing.T, kind expr.WalkKind, ctx antlrgen.IExpressionContext, e ast.Expr, r *expr.Resolver) walkOutcome {
 	t.Helper()
 	sql, _ := exprshadow.TextOf(ctx)
-	out = walkLegacy(r, kind, ctx)
-	got := walkAST(rAST, kind, e, isWhereExpr(ctx))
-	clause := kind.String()
-	if err := exprshadow.CompareErrors(sql, clause, out.err, got.err); err != nil {
-		t.Errorf("%v", err)
-		return out
-	}
-	if out.err == nil {
-		if kind == expr.WalkKindPredicate {
-			if err := exprshadow.ComparePredicates(sql, clause, out.p, got.p); err != nil {
-				t.Errorf("%v", err)
-			}
-		} else {
-			if err := exprshadow.CompareValues(sql, clause, []values.Value{out.v}, []values.Value{got.v}); err != nil {
-				t.Errorf("%v", err)
-			}
-			if lt, gt := out.v.Type().String(), got.v.Type().String(); lt != gt {
-				t.Errorf("%s: type %s, AST %s", sql, lt, gt)
-			}
-			if le, ge := values.ExplainValue(out.v), values.ExplainValue(got.v); le != ge {
-				t.Errorf("%s: explain %s, AST %s", sql, le, ge)
-			}
-		}
-	}
-	sentinel := parseFirstWhereExpr(t, "SELECT * FROM users WHERE ?")
-	sentinelAST, outcome := exprshadow.Pair(sentinel)
-	if outcome != exprshadow.Paired {
-		t.Fatalf("the sentinel does not pair: %v", outcome)
-	}
-	l, _ := r.WalkExpression(sentinel)
-	g, _ := rAST.WalkExpressionAST(sentinelAST)
-	if le, ge := values.ExplainValue(l), values.ExplainValue(g); le != ge {
-		t.Errorf("%s: the counter after the walk gives %s, AST %s", sql, le, ge)
-	}
-	return out
+	r.SetTokens(mustTokens(t, sql))
+	res := observed(r, kind, ctx, e, func() expr.WalkResult {
+		o := walkAST(r, kind, e, isWhereExpr(ctx))
+		return expr.WalkResult{Value: o.v, Predicate: o.p, Err: o.err}
+	})
+	return walkOutcome{v: res.Value, p: res.Predicate, err: res.Err}
 }
 
-// whereBoth walks a WHERE expression of sql with each entry kind, on fresh
-// resolvers, through walkBoth.
-func whereBoth(t *testing.T, where string, setup func(r *expr.Resolver)) {
+// whereWalk walks a WHERE expression of sql with each entry kind, on fresh
+// resolvers, and returns the outcomes in the order of walkKinds.
+func whereWalk(t *testing.T, where string, setup func(r *expr.Resolver)) []walkOutcome {
 	t.Helper()
-	whereBothIn(t, where, buildScope, setup)
+	return whereWalkIn(t, where, buildScope, setup)
 }
 
-// whereBothIn is whereBoth over the scope build makes.
-func whereBothIn(t *testing.T, where string, build func(*testing.T) (*semantic.Analyzer, *semantic.Scope), setup func(r *expr.Resolver)) {
+// whereWalkIn is whereWalk over the scope build makes.
+func whereWalkIn(t *testing.T, where string, build func(*testing.T) (*semantic.Analyzer, *semantic.Scope), setup func(r *expr.Resolver)) []walkOutcome {
 	t.Helper()
 	sql := "SELECT * FROM users u WHERE " + where
+	var outs []walkOutcome
 	for _, kind := range walkKinds {
 		a, s := build(t)
-		r, rAST := expr.New(a, s), expr.New(a, s)
+		r := expr.New(a, s)
 		if setup != nil {
 			setup(r)
-			setup(rAST)
 		}
 		ctx := parseFirstWhereExpr(t, sql)
 		e, outcome := exprshadow.Pair(ctx)
 		if outcome != exprshadow.Paired {
 			t.Fatalf("%s: the call does not pair: %v", sql, outcome)
 		}
-		toks, err := parse.Tokenize(sql)
-		if err != nil {
-			t.Fatal(err)
-		}
-		rAST.SetTokens(toks)
-		walkBoth(t, kind, ctx, e, r, rAST)
+		outs = append(outs, walkOne(t, kind, ctx, e, r))
 	}
+	return outs
 }
 
-// The families of PR3 walk to the same result as the ANTLR walker's, in every
-// position, including the errors and the quirks of the ANTLR walker.
-func TestASTWalkerMatchesTheANTLRWalkerOnThePortedFamilies(t *testing.T) {
+// Every family of the AST walker is listed, so that a lane's family floor sees it.
+func TestASTWalkerFamiliesAreAllPorted(t *testing.T) {
 	t.Parallel()
-	wheres := []string{
-		// literals
-		"1", "-5", "1.5", "-1.5", "2L", "3000000000", "1e3", "'a'", "'it''s'", "'a' 'b'", "NULL", "TRUE", "false",
-		"x'CAFE'", "X'cafe'", "b64'yv4='", "x'CAF'", "X'CAF'", "b64'a'", "B64'a=='",
-		"N'abc'", "_utf8'abc'", "'abc' COLLATE utf8_bin", "B'101'",
-		// parameters, in source order
-		"?", "?foo", "$bar", "? = ?", "id = ? AND name = ?foo AND ? = id", "(?) = (?)", "((?))",
-		// column references
-		"id", "u.id", "U.NAME", "\"name\"", "\"NAME\"", "u.\"name\"", "nosuch", "u.nosuch", "x.id", "users", "u", "a.b.c", "active", "u.active",
-		// parentheses, which keep a one-field record that an operand flattens
-		"(id)", "((id))", "(name) = 'x'", "(id = 1)", "(1)", "((id = 1) AND (name = 'x'))", "(nosuch)", "(id = nosuch)", "(id AND active)", "(? AND id)", "(id AND ?)", "(? AND active)",
-		"(active)", "(NOT active)", "((active))", "NOT (active)", "NOT ((active OR admin))", "(id) = (1)", "(id) + 1 = 2",
-		// logic
-		"active AND admin", "active OR admin", "active XOR admin", "NOT active", "!active", "NOT NOT active", "NOT (NOT active)",
-		"active AND NOT admin OR active", "active AND admin AND active", "active OR admin OR active", "active && admin", "active || admin",
-		"id AND active", "NOT id", "NOT name", "NOT 1", "NOT NULL", "NOT TRUE", "NOT ?", "NOT ? AND ?", "active AND nosuch", "nosuch AND active",
-		"(active XOR admin) XOR active", "NOT (id = 1)", "NOT (id = 1 AND name = 'x')", "NOT id = 1",
-		// comparisons
-		"id = 1", "1 = id", "id <> 1", "id != 1", "id < 1", "id <= 1", "id > 1", "id >= 1", "name = 'x'", "name <> 'x'",
-		"id IS DISTINCT FROM 1", "id IS NOT DISTINCT FROM ?", "name = ?foo", "id = nosuch", "nosuch = ?", "? = nosuch",
-		"id = name", "name = 1", "id >= 1.5", "id = 5000000000", "(id = 1) = (name = 'x')", "(id = 1) = TRUE", "id = NULL", "NULL = NULL",
-		"active = TRUE", "TRUE = TRUE", "1 = 1", "'a' = 'a'", "id = id", "u = u", "users = users", "(id, name) = (id, name)",
-		"id = 1 AND name = 'x' OR active", "id = 1 = TRUE",
+	want := []string{
+		"literal", "param", "column", "paren", "logic", "comparison",
+		"is-in-between-like", "arithmetic-bitwise", "array", "subscript", "record", "function", "cast", "aggregate",
+		"user-function", "window", "vector-distance", "case", "exists-subquery",
 	}
-	for _, where := range wheres {
-		t.Run(where, func(t *testing.T) {
-			t.Parallel()
-			whereBoth(t, where, nil)
-		})
+	got := expr.PortedFamilies()
+	slices.Sort(want)
+	slices.Sort(got)
+	if !slices.Equal(got, want) {
+		t.Errorf("families %v, want %v", got, want)
 	}
 }
 
 // An EXISTS nested below a projection is rejected before anything else is
-// walked, so the AST walker must stop at it before it reports an error of an
-// operand, as the ANTLR walker does; a predicate-position walk does not.
+// walked, so the walk must stop at it before it reports an error of an
+// operand; a predicate-position walk does not.
 func TestASTWalkerProjectionExistsComesFirst(t *testing.T) {
 	t.Parallel()
 	a, s := buildScope(t)
@@ -219,24 +142,25 @@ func TestASTWalkerNilExpression(t *testing.T) {
 // its body: the token table supplies the spelling.
 func TestASTWalkerBytesLiteralErrorQuotesTheSource(t *testing.T) {
 	t.Parallel()
-	for _, lit := range []string{"x'CAF'", "X'CAF'", "b64'a'", "B64'a=='"} {
-		sql := "SELECT * FROM users WHERE " + lit
+	for _, c := range []struct{ lit, canonical string }{
+		{"x'CAF'", "x'CAF'"},
+		{"X'CAF'", "x'CAF'"},
+		{"b64'a'", "b64'a'"},
+		{"B64'a=='", "b64'a=='"},
+	} {
+		sql := "SELECT * FROM users WHERE " + c.lit
 		a, s := buildScope(t)
 		ctx := parseFirstWhereExpr(t, sql)
 		e, _ := exprshadow.Pair(ctx)
-		var want, got *expr.InvalidBinaryLiteralError
-		legacy := walkLegacy(expr.New(a, s), expr.WalkKindExpression, ctx)
-		if !errors.As(legacy.err, &want) || want.Text != lit {
-			t.Fatalf("%s: ANTLR walker: %v", lit, legacy.err)
-		}
+		var got *expr.InvalidBinaryLiteralError
 		withTokens := expr.New(a, s)
 		withTokens.SetTokens(mustTokens(t, sql))
-		if _, err := withTokens.WalkExpressionAST(e); !errors.As(err, &got) || got.Text != lit || got.Reason != want.Reason {
-			t.Errorf("%s: AST walker error %v, want it to quote %q with %q", lit, err, lit, want.Reason)
+		if _, err := withTokens.WalkExpressionAST(e); !errors.As(err, &got) || got.Text != c.lit {
+			t.Errorf("%s: error %v, want it to quote %q", c.lit, err, c.lit)
 		}
 		// Without the table the canonical spelling is quoted.
-		if _, err := expr.New(a, s).WalkExpressionAST(e); !errors.As(err, &got) || got.Reason != want.Reason {
-			t.Errorf("%s: no table: %v", lit, err)
+		if _, err := expr.New(a, s).WalkExpressionAST(e); !errors.As(err, &got) || got.Text != c.canonical {
+			t.Errorf("%s: no table: %v, want it to quote %q", c.lit, err, c.canonical)
 		}
 	}
 }
@@ -250,8 +174,24 @@ func mustTokens(t *testing.T, sql string) *ast.Tokens {
 	return toks
 }
 
+// siteOffsets returns the byte offset of the first byte of each literal and each
+// parameter under e, in source order: the offsets a statement's bindings are
+// keyed by.
+func siteOffsets(e ast.Node) []int {
+	var out []int
+	ast.Inspect(e, func(n ast.Node) bool {
+		switch n.(type) {
+		case *ast.LiteralExpr, *ast.ParamExpr:
+			out = append(out, n.Pos().Start.Offset)
+			return false
+		}
+		return true
+	})
+	return out
+}
+
 // siteTokens returns the first token of each constant and each parameter of
-// tree, in source order: the tokens the ANTLR walker's bindings are keyed by.
+// tree, in source order.
 func siteTokens(tree antlr.Tree) []antlr.Token {
 	var out []antlr.Token
 	var visit func(antlr.Tree)
@@ -272,9 +212,9 @@ func siteTokens(tree antlr.Tree) []antlr.Token {
 	return out
 }
 
-// A bound literal and a bound parameter read their binding by offset, as the
-// ANTLR walker reads it by token, and a decision from a pooled constant's value
-// pins it in the table the resolver holds, not in the planner's.
+// A bound literal and a bound parameter read their binding by offset, and a
+// decision from a pooled constant's value pins it in the table the resolver
+// holds.
 func TestASTWalkerReadsBindingsAndPinsThroughTheTable(t *testing.T) {
 	t.Parallel()
 	tbl := &semantic.StaticTable{
@@ -306,56 +246,25 @@ func TestASTWalkerReadsBindingsAndPinsThroughTheTable(t *testing.T) {
 			t.Parallel()
 			sql := "SELECT * FROM t WHERE " + c.where
 			ctx := parseFirstWhereExpr(t, sql)
-			var root antlr.Tree = ctx
-			for root.GetParent() != nil {
-				root = root.GetParent()
-			}
 			e, _ := exprshadow.Pair(ctx)
-			stream := ctx.GetStart().GetInputStream()
-			conv := expr.NewTokenOffsets(stream)
-			legacyTable := expr.NewBindings(stream, nil, nil)
-			var toks []antlr.Token
-			var refs []*values.ConstantObjectValue
-			for i, tok := range siteTokens(ctx) {
+			table := expr.NewBindings(nil, nil, nil)
+			for i, off := range siteOffsets(e) {
 				v := values.Value(&values.ConstantValue{Value: int64(5), Typ: values.NullableLong})
 				if c.pooled {
 					ref := values.NewConstantObjectValue(values.NamedCorrelationIdentifier("q"), fmt.Sprint(i), v.Type())
-					legacyTable.Bind(expr.Binding{Offset: conv.TokenOffset(tok), Value: ref, Literal: v, Position: i})
-					expr.BindSpecializableParameter(tok, ref, v, func() { legacyTable.Pin(i) })
-					refs = append(refs, ref)
+					table.Bind(expr.Binding{Offset: off, Value: ref, Literal: v, Position: i})
 				} else {
-					legacyTable.Bind(expr.Binding{Offset: conv.TokenOffset(tok), Value: v})
-					expr.BindParameter(tok, v)
+					table.Bind(expr.Binding{Offset: off, Value: v})
 				}
-				toks = append(toks, tok)
 			}
-			expr.ObserveBound(legacyTable, root)
-			defer func() {
-				expr.ObserveReleased(legacyTable, root)
-				for _, tok := range toks {
-					expr.UnbindParameter(tok)
-				}
-				for _, ref := range refs {
-					expr.ForgetSpecializable(ref)
-				}
-			}()
-
-			r := expr.New(a, newScope())
-			legacy := walkLegacy(r, expr.WalkKindPredicate, ctx)
-			fork := legacyTable.Fork(nil)
 			rAST := expr.New(a, newScope())
-			rAST.SetBindings(fork)
+			rAST.SetBindings(table)
 			got := walkAST(rAST, expr.WalkKindPredicate, e, isWhereExpr(ctx))
-			if err := exprshadow.CompareErrors(sql, "predicate", legacy.err, got.err); err != nil {
-				t.Fatal(err)
+			if got.err != nil {
+				t.Fatal(got.err)
 			}
-			if legacy.err == nil {
-				if err := exprshadow.ComparePredicates(sql, "predicate", legacy.p, got.p); err != nil {
-					t.Fatal(err)
-				}
-			}
-			if want := legacyTable.Pinned(); fmt.Sprint(fork.Pinned()) != fmt.Sprint(want) || fmt.Sprint(want) != fmt.Sprint(append([]int{}, c.wantPinned...)) {
-				t.Errorf("pinned: AST %v, ANTLR %v, want %v", fork.Pinned(), want, c.wantPinned)
+			if fmt.Sprint(table.Pinned()) != fmt.Sprint(append([]int{}, c.wantPinned...)) {
+				t.Errorf("pinned %v, want %v", table.Pinned(), c.wantPinned)
 			}
 		})
 	}

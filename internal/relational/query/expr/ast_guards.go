@@ -5,9 +5,8 @@ import (
 	"fdb.dev/internal/relational/relapi"
 )
 
-// The statement guards of windowed_aggregate_guard.go over an AST. Each walks
-// the tree in source order, which is the order of the parse tree's children,
-// so the first error is the same. ast.Inspect prunes only a node's children
+// The statement guards over an AST. Each walks the tree in source order, so the
+// first error is the one in source order. ast.Inspect prunes only a node's children
 // when the callback returns false and still visits its later siblings, so each
 // callback stops at the top once it has a result: a later call must not
 // replace the first one's outcome.
@@ -17,7 +16,7 @@ func isArrayAggCall(n ast.Node) (*ast.FuncCallExpr, bool) {
 	return f, ok && f.Kind() == ast.FuncAggregate && f.Name().Name == "ARRAY_AGG"
 }
 
-// RejectWindowedAggregateAST is RejectWindowedAggregate over an AST.
+// RejectWindowedAggregateAST is the front-end pre-pass every surface that lowers a statement into a logical plan must run. The OVER clause is destroyed by lowering, so a surface that forgets the check cannot recover the distinction later: it can only produce a silently wrong plan.
 func RejectWindowedAggregateAST(node ast.Node) error {
 	if err := validateArrayAggCallsAST(node); err != nil {
 		return err
@@ -41,7 +40,7 @@ func RejectWindowedAggregateAST(node ast.Node) error {
 	return nil
 }
 
-// validateArrayAggCallsAST is validateArrayAggCalls over an AST.
+// validateArrayAggCallsAST applies Java's visitAggregateWindowedFunction checks that precede argument resolution: aggregator, OVER, LIMIT.
 func validateArrayAggCallsAST(node ast.Node) error {
 	var err error
 	ast.Inspect(node, func(n ast.Node) bool {
@@ -67,7 +66,7 @@ func validateArrayAggCallsAST(node ast.Node) error {
 	return err
 }
 
-// RejectArrayAggOrderByAST is RejectArrayAggOrderBy over an AST.
+// RejectArrayAggOrderByAST runs after the logical build, because Java resolves the arguments before refusing an in-call ORDER BY.
 func RejectArrayAggOrderByAST(node ast.Node) error {
 	var err error
 	ast.Inspect(node, func(n ast.Node) bool {

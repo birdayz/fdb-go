@@ -5,7 +5,6 @@ import (
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
-	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/pkg/recordlayer"
 )
@@ -33,15 +32,7 @@ func textFunctionType(name string) (predicates.ComparisonType, bool) {
 	}
 }
 
-func (r *Resolver) walkTextFunction(name string, typ predicates.ComparisonType, fa antlrgen.INamedOrUnnamedFunctionArgsContext) (values.Value, error) {
-	args, err := r.positionalFunctionArgs(fa)
-	if err != nil {
-		return nil, err
-	}
-	return r.textFunctionValue(name, typ, args)
-}
-
-// textFunctionValue is walkTextFunction over the walked arguments.
+// textFunctionValue resolves a text search call over its walked arguments.
 func (r *Resolver) textFunctionValue(name string, typ predicates.ComparisonType, args []values.Value) (values.Value, error) {
 	arity := 2
 	if typ == predicates.ComparisonTextContainsAllWithin {

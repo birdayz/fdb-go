@@ -6,6 +6,7 @@ go_library(
     name = "parser",
     srcs = [
         "attachment.go",
+        "bare_null.go",
         "case_insensitive.go",
         "doc.go",
         "lex.go",

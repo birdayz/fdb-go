@@ -5,7 +5,6 @@ import (
 	"sort"
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
-	"github.com/antlr4-go/antlr/v4"
 )
 
 // Binding is one bound site of a statement: a prepared-statement parameter or
@@ -31,15 +30,13 @@ type Binding struct {
 // Pooled reports whether Value is a statement-pool reference.
 func (b Binding) Pooled() bool { return b.Literal != nil }
 
-// Bindings is a statement's table of bound sites by byte offset: the AST
-// walker's replacement for the token-keyed BoundParameter and
-// BindSpecializableParameter, which are process-global. A walk looks up a
-// LiteralExpr or ParamExpr by Span.Start.Offset.
+// Bindings is a statement's table of bound sites by byte offset. A walk looks up
+// a LiteralExpr or ParamExpr by Span.Start.Offset. It is the only binding
+// mechanism: nothing is bound process-wide.
 //
 // Layers: a table may sit over a parent. A lookup finds the table's own site
-// first, so a pool reference shadows the parameter value it was made from, as
-// the later token binding replaces the earlier one. Dropping the table drops
-// its sites; the parent is untouched. Nothing is restored.
+// first, so a pool reference shadows the parameter value it was made from.
+// Dropping the table drops its sites; the parent is untouched.
 //
 // Pins: Specialize (specialize, keyed by the pool reference) and Pin record that a
 // decision depended on a pooled constant's value, and tell the table's pin
@@ -60,7 +57,7 @@ func (b Binding) Pooled() bool { return b.Literal != nil }
 // A cached parse tree or binding program never holds a table: the values are
 // the statement's arguments.
 type Bindings struct {
-	stream antlr.CharStream
+	stream any
 	parent *Bindings
 	sites  []Binding // ascending by Offset, one per offset
 	onPin  func(position int)
@@ -68,15 +65,16 @@ type Bindings struct {
 	byRef  map[*values.ConstantObjectValue]int // index into sites, built by the first Specialize
 }
 
-// NewBindings returns an empty table for sites of text read from stream, over
+// NewBindings returns an empty table for sites of the text that stream
+// identifies (any comparable identity of it, which Stream returns), over
 // parent (nil for none). onPin, when not nil, is called with the position of a
 // pooled constant each time it is pinned.
-func NewBindings(stream antlr.CharStream, parent *Bindings, onPin func(position int)) *Bindings {
+func NewBindings(stream any, parent *Bindings, onPin func(position int)) *Bindings {
 	return &Bindings{stream: stream, parent: parent, onPin: onPin}
 }
 
-// Stream returns the character stream whose text the offsets are into.
-func (b *Bindings) Stream() antlr.CharStream {
+// Stream returns the identity of the text the offsets are into.
+func (b *Bindings) Stream() any {
 	if b == nil {
 		return nil
 	}
@@ -139,7 +137,7 @@ func (b *Bindings) IsBound(offset int) bool {
 	return ok
 }
 
-// BoundValue is BoundParameter by offset: the value a walk reads at offset.
+// BoundValue returns the value a walk reads at offset.
 func (b *Bindings) BoundValue(offset int) (values.Value, bool) {
 	s, ok := b.Lookup(offset)
 	return s.Value, ok
@@ -179,9 +177,9 @@ func (b *Bindings) shadows(offset int, below *Bindings) bool {
 	return false
 }
 
-// Specialize is specialize for this table: if v is a pool reference of the
-// table (or of its parents), it pins the reference and returns the constant it
-// stands for. Any other value is returned as it is, with false.
+// Specialize returns the constant v stands for, pinning it, when v is a pool
+// reference of the table (or of its parents). Any other value is returned as it
+// is, with false.
 func (b *Bindings) Specialize(v values.Value) (values.Value, bool) {
 	ref, ok := v.(*values.ConstantObjectValue)
 	if !ok {
@@ -209,8 +207,8 @@ func (b *Bindings) indexRefs() {
 	}
 }
 
-// PinConstants is PinConstants for this table: it pins every pool reference
-// under v.
+// PinConstants pins every pool reference under v: a decision made from their
+// values must not reach a cached plan's other bindings.
 func (b *Bindings) PinConstants(v values.Value) {
 	values.WalkValue(v, func(n values.Value) bool {
 		b.Specialize(n)
@@ -231,27 +229,6 @@ func (b *Bindings) Pin(position int) {
 	if b.onPin != nil {
 		b.onPin(position)
 	}
-}
-
-// Fork returns a copy of the table and its parents that shares their sites and
-// nothing else: it has no pin callback, and its own pinned set is pinned, where
-// each parent keeps the set it has. The differential harness walks the AST
-// against a fork, so that the walk pins no constant of the statement itself.
-func (b *Bindings) Fork(pinned []int) *Bindings {
-	if b == nil {
-		return nil
-	}
-	f := &Bindings{stream: b.stream, sites: slices.Clone(b.sites)}
-	if b.parent != nil {
-		f.parent = b.parent.Fork(b.parent.Pinned())
-	}
-	if len(pinned) > 0 {
-		f.pinned = make(map[int]struct{}, len(pinned))
-		for _, p := range pinned {
-			f.pinned[p] = struct{}{}
-		}
-	}
-	return f
 }
 
 // IsPinned reports whether the table's own pooled constant at position was
@@ -275,4 +252,22 @@ func (b *Bindings) Pinned() []int {
 	}
 	sort.Ints(out)
 	return out
+}
+
+// specialize is Bindings.Specialize on the resolver's table; with none, v stays.
+func (r *Resolver) specialize(v values.Value) (values.Value, bool) {
+	return r.bindings.Specialize(v)
+}
+
+// specializeCrossTypeComparands pins numeric cross-type comparands, which the
+// SARG coercions rewrite from their value; STRING-to-ENUM/UUID promotes at run time.
+func (r *Resolver) specializeCrossTypeComparands(left, right values.Value) (values.Value, values.Value) {
+	lt, rt := left.Type(), right.Type()
+	if lt == nil || rt == nil || lt.Code() == rt.Code() || sharesIntegerWireEncoding(lt.Code(), rt.Code()) ||
+		!isNumericTypeCode(lt.Code()) || !isNumericTypeCode(rt.Code()) {
+		return left, right
+	}
+	left, _ = r.specialize(left)
+	right, _ = r.specialize(right)
+	return left, right
 }

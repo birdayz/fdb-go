@@ -8,30 +8,20 @@ go_library(
     # production binary links it" a BUILD-enforced invariant.
     testonly = True,
     srcs = [
-        "bindings.go",
         "bridge.go",
-        "compare.go",
-        "fallback.go",
-        "guard_calls.go",
-        "guard_statements.go",
-        "guards.go",
         "install.go",
         "macro_floor.go",
         "report.go",
-        "shadow.go",
         "streams.go",
+        "walks.go",
     ],
     importpath = "fdb.dev/internal/relational/query/expr/exprshadow",
     visibility = ["//:__subpackages__"],
     deps = [
-        "//internal/recordlayer/query/plan/cascades/predicates",
-        "//internal/recordlayer/query/plan/cascades/values",
         "//internal/relational/ast",
         "//internal/relational/ast/parse",
-        "//internal/relational/parser",
         "//internal/relational/parser/gen",
         "//internal/relational/query/expr",
-        "//internal/relational/relapi",
         "@com_github_antlr4_go_antlr_v4//:antlr",
     ],
 )
@@ -43,10 +33,7 @@ go_test(
     # the 4-vCPU race runner.
     size = "large",
     srcs = [
-        "bindings_test.go",
         "bridge_test.go",
-        "compare_test.go",
-        "fallback_test.go",
         "fuzz_arms_test.go",
         "fuzz_corpus_run_test.go",
         "fuzz_corpus_test.go",
@@ -54,12 +41,8 @@ go_test(
         "fuzz_regression_test.go",
         "fuzz_scope_test.go",
         "fuzz_test.go",
-        "guard_calls_test.go",
         "install_test.go",
-        "inverse_test.go",
         "lane_test.go",
-        "shadow_test.go",
-        "subquery_test.go",
     ],
     data = glob(["testdata/fuzz/**"]) + [
         "//internal/relational/conformance/yamsql:testdata",  # keep

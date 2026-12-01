@@ -3,7 +3,6 @@ package expr_test
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -16,15 +15,15 @@ import (
 )
 
 // plannerCall is one call to a subquery planner: its kind and where the query
-// starts, which both parsers measure the same way in ASCII text.
+// starts.
 type plannerCall struct {
 	scalar bool
 	start  int
 }
 
-// fakeSubqueries is the subquery planner of both walkers: it numbers its calls,
+// fakeSubqueries is the subquery planner of the walks: it numbers its calls,
 // answers the n-th with alias qn, and fails the ones it is told to. It plans
-// nothing, so a walk that makes the same calls gets the same answers.
+// nothing.
 type fakeSubqueries struct {
 	calls []plannerCall
 	fail  map[int]error
@@ -43,16 +42,6 @@ func (f *fakeSubqueries) answer(scalar bool, start int) (values.CorrelationIdent
 	return alias, values.NewRecordType("", true, []values.Field{{Name: "X", FieldType: values.NullableInt}}), nil
 }
 
-type legacyPlanner struct{ f *fakeSubqueries }
-
-func (p legacyPlanner) BuildExists(q antlrgen.IQueryContext) (values.CorrelationIdentifier, values.Type, error) {
-	return p.f.answer(false, q.GetStart().GetStart())
-}
-
-func (p legacyPlanner) BuildScalar(q antlrgen.IQueryContext) (values.CorrelationIdentifier, values.Type, error) {
-	return p.f.answer(true, q.GetStart().GetStart())
-}
-
 type astPlanner struct{ f *fakeSubqueries }
 
 func (p astPlanner) BuildExists(q ast.QueryExpr) (values.CorrelationIdentifier, values.Type, error) {
@@ -63,39 +52,32 @@ func (p astPlanner) BuildScalar(q ast.QueryExpr) (values.CorrelationIdentifier, 
 	return p.f.answer(true, q.Pos().Start.Offset)
 }
 
-// subqueryRun is one entry kind's walk of a snippet by both walkers.
+// subqueryRun is one entry kind's walk of a snippet.
 type subqueryRun struct {
 	kind  expr.WalkKind
 	out   walkOutcome
 	calls []plannerCall
 }
 
-// subqueryBoth walks the expression of a statement, which parse finds, with
-// each entry kind by both walkers, each with a planner that fails the calls of
-// fail, or with none, and requires the same calls in the same order on top of
-// what walkBoth compares.
-func subqueryBoth(t *testing.T, sql string, parse func(*testing.T, string) antlrgen.IExpressionContext, fail map[int]error, planners bool) []subqueryRun {
+// subqueryWalk walks the expression of a statement, which parse finds, with
+// each entry kind, each with a planner that fails the calls of fail, or with
+// none.
+func subqueryWalk(t *testing.T, sql string, parse func(*testing.T, string) antlrgen.IExpressionContext, fail map[int]error, planners bool) []subqueryRun {
 	t.Helper()
 	var runs []subqueryRun
 	for _, kind := range walkKinds {
 		a, s := buildFunctionScope(t)
-		r, rAST := expr.New(a, s), expr.New(a, s)
-		fl, fa := &fakeSubqueries{fail: fail}, &fakeSubqueries{fail: fail}
+		r := expr.New(a, s)
+		f := &fakeSubqueries{fail: fail}
 		if planners {
-			r.SetSubqueryPlanner(legacyPlanner{fl})
-			rAST.SetASTSubqueryPlanner(astPlanner{fa})
+			r.SetASTSubqueryPlanner(astPlanner{f})
 		}
 		ctx := parse(t, sql)
 		e, outcome := exprshadow.Pair(ctx)
 		if outcome != exprshadow.Paired {
 			t.Fatalf("%s: the call does not pair: %v", sql, outcome)
 		}
-		rAST.SetTokens(mustTokens(t, sql))
-		out := walkBoth(t, kind, ctx, e, r, rAST)
-		if !slices.Equal(fl.calls, fa.calls) {
-			t.Errorf("%s (%s): the ANTLR walker called the planner %v, the AST walker %v", sql, kind, fl.calls, fa.calls)
-		}
-		runs = append(runs, subqueryRun{kind, out, fl.calls})
+		runs = append(runs, subqueryRun{kind, walkOne(t, kind, ctx, e, r), f.calls})
 	}
 	return runs
 }
@@ -139,10 +121,10 @@ func (s *subqueryTally) add(runs []subqueryRun, planners bool) {
 	}
 }
 
-// CASE, both forms, walks to what the ANTLR walker's does in every position:
-// the conditions as predicates first and as values second, the arms as function
-// arguments (which flatten a one-field record), the mixed types and the errors.
-func TestASTWalkerMatchesTheANTLRWalkerOnCase(t *testing.T) {
+// CASE, both forms, walks in every position: the conditions as predicates first
+// and as values second, the arms as function arguments (which flatten a
+// one-field record), the mixed types and the errors.
+func TestASTWalkerOnCase(t *testing.T) {
 	t.Parallel()
 	cases := []string{
 		// searched: shapes
@@ -199,13 +181,13 @@ func TestASTWalkerMatchesTheANTLRWalkerOnCase(t *testing.T) {
 		t.Run(c, func(t *testing.T) {
 			t.Parallel()
 			sql, parse := whereOf(temporal(c))
-			tally.add(subqueryBoth(t, sql, parse, nil, false), false)
+			tally.add(subqueryWalk(t, sql, parse, nil, false), false)
 			sql, parse = itemOf(temporal(c))
-			tally.add(subqueryBoth(t, sql, parse, nil, false), false)
+			tally.add(subqueryWalk(t, sql, parse, nil, false), false)
 		})
 	}
 	t.Cleanup(func() {
-		// The comparison is vacuous if the snippets fail alike.
+		// The population is vacuous if the snippets fail alike.
 		t.Logf("%d CASE walks: %d walked, %d failed", tally.walks, tally.ok, tally.walks-tally.ok)
 		if tally.walks != 6*len(cases) || tally.ok < 300 || tally.walks-tally.ok < 300 {
 			t.Errorf("%d walks, %d ok: want 6 per snippet, at least 300 walking and 300 failing", tally.walks, tally.ok)
@@ -214,9 +196,7 @@ func TestASTWalkerMatchesTheANTLRWalkerOnCase(t *testing.T) {
 }
 
 // A mixed-type CASE is typed by the common type of its arms, which a CASE of
-// incompatible ones does not have, and the AST walker types it the same
-// (walkBoth requires it; this pins the types so that the comparison is not of
-// two equally wrong answers).
+// incompatible ones does not have.
 func TestASTWalkerCaseResultTypes(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ item, want string }{
@@ -227,7 +207,7 @@ func TestASTWalkerCaseResultTypes(t *testing.T) {
 		{"CASE id WHEN 1 THEN 'a' ELSE 'b' END", "STRING"},
 	} {
 		sql, parse := itemOf(c.item)
-		got := subqueryBoth(t, sql, parse, nil, false)[1]
+		got := subqueryWalk(t, sql, parse, nil, false)[1]
 		if got.out.err != nil {
 			t.Errorf("%s: %v", c.item, got.out.err)
 			continue
@@ -238,11 +218,10 @@ func TestASTWalkerCaseResultTypes(t *testing.T) {
 	}
 }
 
-// EXISTS and scalar subqueries walk to what the ANTLR walker's do, call the
-// planner as often, in the same order and for the same queries, and fail the
-// same ways, in every position: the foldable shapes of a projection, the nested
-// EXISTS it rejects, and the predicate position that takes them all.
-func TestASTWalkerMatchesTheANTLRWalkerOnSubqueries(t *testing.T) {
+// EXISTS and scalar subqueries walk in every position: the foldable shapes of a
+// projection, the nested EXISTS it rejects, and the predicate position that
+// takes them all.
+func TestASTWalkerOnSubqueries(t *testing.T) {
 	t.Parallel()
 	const sub = existsSQL
 	where := []string{
@@ -259,7 +238,7 @@ func TestASTWalkerMatchesTheANTLRWalkerOnSubqueries(t *testing.T) {
 		"[(SELECT 1)] = [1]", "(SELECT 1, 2) = (1, 2)", "coalesce((SELECT 1), 2) = 1", "CASE WHEN (SELECT 1) THEN 1 END = 1", "CASE WHEN id = (SELECT 1) THEN 1 END = 1",
 		"CASE WHEN id = 1 THEN (SELECT 1) ELSE (SELECT 2) END = 1", "(SELECT 1) IS NULL", "(SELECT 1) BETWEEN 0 AND 2", "(SELECT (SELECT 1)) = 1", "(SELECT 1 FROM users u3 WHERE " + sub + ") = 1",
 		"id = (SELECT 1 FROM users u3 WHERE u3.id IN (SELECT 1)) AND " + sub, "nosuch = (SELECT 1)", "(SELECT 1) = nosuch", "id = ? AND id = (SELECT ?)",
-		// IN over a subquery is not walked here: the planner handles it, as the ANTLR walker declines it
+		// IN over a subquery is not walked here: the planner handles it, and the walker declines it
 		"id IN (SELECT id FROM users)", "id NOT IN (SELECT 1)", "nosuch IN (SELECT 1)", "id IN (SELECT 1) AND " + sub, sub + " AND id IN (SELECT 1)",
 		"(id, name) IN (SELECT id, name FROM users)",
 		// the condition of a CASE is walked twice when the predicate walk declines
@@ -281,16 +260,16 @@ func TestASTWalkerMatchesTheANTLRWalkerOnSubqueries(t *testing.T) {
 		t.Run("WHERE "+c, func(t *testing.T) {
 			t.Parallel()
 			sql, parse := whereOf(c)
-			with.add(subqueryBoth(t, sql, parse, nil, true), true)
-			without.add(subqueryBoth(t, sql, parse, nil, false), false)
+			with.add(subqueryWalk(t, sql, parse, nil, true), true)
+			without.add(subqueryWalk(t, sql, parse, nil, false), false)
 		})
 	}
 	for _, c := range projection {
 		t.Run("SELECT "+c, func(t *testing.T) {
 			t.Parallel()
 			sql, parse := itemOf(c)
-			with.add(subqueryBoth(t, sql, parse, nil, true), true)
-			without.add(subqueryBoth(t, sql, parse, nil, false), false)
+			with.add(subqueryWalk(t, sql, parse, nil, true), true)
+			without.add(subqueryWalk(t, sql, parse, nil, false), false)
 		})
 	}
 	t.Cleanup(func() {
@@ -339,7 +318,7 @@ func TestASTWalkerRejectsANestedExistsInAProjection(t *testing.T) {
 		{"id IN (SELECT 1 FROM users u3 WHERE " + sub + ")", false},
 	} {
 		sql, parse := itemOf(c.item)
-		runs := subqueryBoth(t, sql, parse, nil, true)
+		runs := subqueryWalk(t, sql, parse, nil, true)
 		proj := runs[2]
 		var nested *expr.NestedExistsProjectionError
 		if got := errors.As(proj.out.err, &nested); got != c.nested {
@@ -387,9 +366,8 @@ func TestASTWalkerReplaysSubqueryErrors(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
 			sql, parse := whereOf(c.where)
-			// The expectations are of the predicate walk, which takes every shape here;
-			// the other entry kinds are compared with the ANTLR walker's all the same.
-			run := subqueryBoth(t, sql, parse, c.fail, true)[0]
+			// The expectations are of the predicate walk, which takes every shape here.
+			run := subqueryWalk(t, sql, parse, c.fail, true)[0]
 			if len(run.calls) != c.calls {
 				t.Errorf("%s: %d planner calls %v, want %d", run.kind, len(run.calls), run.calls, c.calls)
 			}
@@ -405,7 +383,7 @@ func TestASTWalkerReplaysSubqueryErrors(t *testing.T) {
 	}
 }
 
-// With no planner a subquery declines as a shape, as the ANTLR walker's does.
+// With no planner a subquery declines as a shape.
 func TestASTWalkerSubqueryWithoutAPlannerDeclines(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct{ where, want string }{
@@ -414,7 +392,7 @@ func TestASTWalkerSubqueryWithoutAPlannerDeclines(t *testing.T) {
 		{"NOT " + existsSQL, "EXISTS (no SubqueryPlanner)"},
 	} {
 		sql, parse := whereOf(c.where)
-		run := subqueryBoth(t, sql, parse, nil, false)[0]
+		run := subqueryWalk(t, sql, parse, nil, false)[0]
 		var shape *expr.UnsupportedExpressionShapeError
 		if !errors.As(run.out.err, &shape) || shape.Shape != c.want {
 			t.Errorf("%s of %q: %v, want the shape %q", run.kind, c.where, run.out.err, c.want)

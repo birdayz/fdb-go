@@ -3,12 +3,11 @@ package planner
 import (
 	"slices"
 	"sync"
-	"sync/atomic"
-	"testing"
 	"unicode/utf8"
 
 	"github.com/antlr4-go/antlr/v4"
 
+	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
 	"fdb.dev/internal/relational/ast"
 	"fdb.dev/internal/relational/ast/parse"
 	"fdb.dev/internal/relational/parser"
@@ -21,7 +20,7 @@ import (
 // context to the AST expression of the same text, and an AST query back to its
 // ANTLR query context for the subquery handoff. It carries no semantics: a
 // context and a node are the same thing when they span the same text, and a
-// context with no node is answered by the ANTLR walker. It dies when the
+// context with no node is an error (errNoAST). It dies when the
 // planner skeleton moves onto the AST (P3F.5-P3F.8), each clause taking its
 // locator uses with it.
 
@@ -210,28 +209,15 @@ type astState struct {
 
 	mu     sync.Mutex
 	tables []*expr.Bindings // in force, innermost last
-}
-
-var legacyWalk atomic.Bool
-
-// SetLegacyWalkForTesting makes the planner answer every walk and guard with the
-// ANTLR walker and take no part in the AST locator, as before the cutover, for a
-// benchmark that compares the two in one binary. It panics outside a test
-// binary.
-func SetLegacyWalkForTesting(on bool) {
-	if !testing.Testing() {
-		panic("planner.SetLegacyWalkForTesting called outside a test binary")
-	}
-	legacyWalk.Store(on)
+	// offsets converts token positions to the byte offsets the tables are keyed
+	// by; it keeps a cursor, so it is used under mu.
+	offsets siteOffsets
 }
 
 // attachStatementAST gives the tree of sql, which parseStatement has just
 // parsed, its state, so that the document is looked up by the text it already
 // has. The AST is built when a walk first needs it.
 func attachStatementAST(root antlrgen.IRootContext, sql string) {
-	if legacyWalk.Load() {
-		return
-	}
 	if tok := root.GetStart(); tok != nil && tok.GetInputStream() != nil {
 		parser.Attach(tok.GetInputStream(), &astState{top: root, doc: docFor(astStatement, sql)})
 	}
@@ -242,9 +228,6 @@ func attachStatementAST(root antlrgen.IRootContext, sql string) {
 // It is nil for a context without tokens or for a tree of no kind the AST
 // parses.
 func astStateOf(ctx antlr.ParserRuleContext) *astState {
-	if legacyWalk.Load() {
-		return nil
-	}
 	start := ctx.GetStart()
 	if start == nil || start.GetInputStream() == nil {
 		return nil
@@ -326,7 +309,7 @@ func (s *astState) nodeOf(tree antlr.Tree) ast.Node {
 		if q, ok := s.doc.queries[k]; ok {
 			return q
 		}
-	case antlrgen.IDmlStatementContext:
+	case antlrgen.IDmlStatementContext, antlrgen.IInsertStatementContext:
 		if st, ok := s.doc.stmts[k]; ok {
 			return st
 		}
@@ -401,4 +384,33 @@ func useTable(tree antlr.Tree, t *expr.Bindings) (release func()) {
 		return s.use(t)
 	}
 	return func() {}
+}
+
+// boundValueOf returns the value bound at tok, a token of the tree the statement
+// binds: the innermost table in force finds it by the token's byte offset.
+func boundValueOf(tree antlr.Tree, tok antlr.Token) (values.Value, bool) {
+	s := astStateOfTree(tree)
+	if s == nil {
+		return nil, false
+	}
+	t := s.table()
+	if t == nil {
+		return nil, false
+	}
+	s.mu.Lock()
+	off := s.offsets.of(tok)
+	s.mu.Unlock()
+	if off < 0 {
+		return nil, false
+	}
+	return t.BoundValue(int(off))
+}
+
+// tableInForce is the innermost bindings table in force for the statement tree
+// is in, nil when there is none.
+func tableInForce(tree antlr.Tree) *expr.Bindings {
+	if s := astStateOfTree(tree); s != nil {
+		return s.table()
+	}
+	return nil
 }

@@ -11,7 +11,6 @@ package expr
 import (
 	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
-	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/relapi"
 )
 
@@ -21,42 +20,6 @@ type InListNullError struct{}
 
 func (*InListNullError) Error() string {
 	return "NULL values are not allowed in the IN list"
-}
-
-// resolveInAgainstColumnList handles Java's fullColumnName branch of inList:
-// the whole list is one column reference, and it must be ARRAY-typed.
-//
-// Java's rule is a TYPE test, not a blanket refusal
-// (ExpressionVisitor.java:641-643): an ARRAY column is the list, and anything
-// else is UNSUPPORTED_QUERY "IN list with column reference must be of array
-// type, but got: %s". Measured on both engines in
-// conformance/in_list_shapes_java_probe_test.go — Java answers `b IN xs` and
-// refuses `b IN a` naming the offending type.
-//
-// Nothing downstream needed adding, and for the same two reasons a
-// non-constant value list needed nothing:
-//
-//   - ComparisonIn's evaluator consumes right.([]any), and an ARRAY value IS
-//     []any at runtime (see comparisons.go's composite handling, which names
-//     the forms as "an ARRAY ([]any) or a record (map[string]any)").
-//   - InComparisonToExplodeRule declines a comparand that is not
-//     IsConstantValue, so a column never folds to a plan-time NULL and the
-//     predicate stays a residual filter. ComparisonIn is not scan-range
-//     compatible either, so no index probe is lost by that.
-func (r *Resolver) resolveInAgainstColumnList(
-	p *antlrgen.InPredicateContext,
-	atom antlrgen.IExpressionAtomContext,
-	fcn antlrgen.IFullColumnNameContext,
-) (predicates.QueryPredicate, error) {
-	lhsVal, err := r.walkOperand(atom)
-	if err != nil {
-		return nil, err
-	}
-	listVal, err := r.walkColumnRef(fcn.FullId())
-	if err != nil {
-		return nil, err
-	}
-	return r.resolveInAgainstColumn(p.NOT() != nil, lhsVal, listVal)
 }
 
 // resolveInAgainstColumn is the type test and the comparison of
@@ -180,20 +143,4 @@ type InColumnRefError struct{}
 
 func (*InColumnRefError) Error() string {
 	return "IN with a column reference is not supported"
-}
-
-// inListIsLiteral is Java's ParseHelpers.isConstant over an IN list: every
-// item is a bare literal token (no operator, cast, parameter or comparison),
-// the list Java parses as an array literal.
-func inListIsLiteral(ec *antlrgen.ExpressionsContext) bool {
-	for _, e := range ec.AllExpression() {
-		pe, ok := e.(*antlrgen.PredicatedExpressionContext)
-		if !ok || pe.Predicate() != nil {
-			return false
-		}
-		if _, ok := pe.ExpressionAtom().(*antlrgen.ConstantExpressionAtomContext); !ok {
-			return false
-		}
-	}
-	return true
 }

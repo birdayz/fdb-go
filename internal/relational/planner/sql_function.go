@@ -84,7 +84,7 @@ func sqlFunctionOf(spec antlrgen.IFunctionSpecificationContext, routine antlrgen
 			seen[p.name] = true
 			if d.GetParameterDefault() != nil {
 				p.def, p.hasDefault = functions.CtxText(d.GetParameterDefault()), true
-				p.defIsNull = expr.IsBareNullLiteral(d.GetParameterDefault())
+				p.defIsNull = parser.IsBareNullLiteral(d.GetParameterDefault())
 			}
 			fn.params = append(fn.params, p)
 		}
@@ -289,7 +289,7 @@ func (fn *sqlFunction) invocation(tf *antlrgen.TableFunctionContext, alias strin
 					return "", notFound
 				}
 				argText[key] = functions.CtxText(na.GetValue())
-				argNull[key] = expr.IsBareNullLiteral(na.GetValue())
+				argNull[key] = parser.IsBareNullLiteral(na.GetValue())
 				order = append(order, key)
 			}
 		} else {
@@ -299,7 +299,7 @@ func (fn *sqlFunction) invocation(tf *antlrgen.TableFunctionContext, alias strin
 			}
 			for i, a := range positional {
 				argText[fn.params[i].name] = functions.CtxText(a)
-				argNull[fn.params[i].name] = expr.IsBareNullLiteral(a)
+				argNull[fn.params[i].name] = parser.IsBareNullLiteral(a)
 				order = append(order, fn.params[i].name)
 			}
 		}

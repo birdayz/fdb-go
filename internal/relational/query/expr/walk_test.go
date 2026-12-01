@@ -40,7 +40,7 @@ func TestWalkExpression_BareColumn(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE name")
 
-	v, err := r.WalkExpression(ctx)
+	v, err := walkExpressionCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -56,7 +56,7 @@ func TestWalkExpression_QualifiedColumn(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users u WHERE u.name")
 
-	v, err := r.WalkExpression(ctx)
+	v, err := walkExpressionCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -75,7 +75,7 @@ func TestWalkExpression_SingleVsMultiSourceFieldQualification(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users u WHERE u.name")
 
-	v, err := r.WalkExpression(ctx)
+	v, err := walkExpressionCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("single-source walk: %v", err)
 	}
@@ -139,7 +139,7 @@ func TestWalkExpression_IntegerLiteral(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE 42")
 
-	v, err := r.WalkExpression(ctx)
+	v, err := walkExpressionCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -163,7 +163,7 @@ func TestWalkExpression_StringLiteral(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE 'hello'")
 
-	v, err := r.WalkExpression(ctx)
+	v, err := walkExpressionCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -183,7 +183,7 @@ func TestWalkExpression_NullLiteral(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE NULL")
 
-	v, err := r.WalkExpression(ctx)
+	v, err := walkExpressionCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -209,7 +209,7 @@ func TestWalkExpression_StringLiteral_EscapedQuote(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE 'it''s'")
 
-	v, err := r.WalkExpression(ctx)
+	v, err := walkExpressionCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -228,7 +228,7 @@ func TestWalkExpression_Unsupported_BinaryComparison(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE id = 1")
 
-	_, err := r.WalkExpression(ctx)
+	_, err := walkExpressionCtx(r, ctx)
 	if err == nil {
 		t.Fatal("expected unsupported-shape error for binary comparison")
 	}
@@ -245,7 +245,7 @@ func TestWalkExpression_MissingColumn(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE nonexistent")
 
-	_, err := r.WalkExpression(ctx)
+	_, err := walkExpressionCtx(r, ctx)
 	if err == nil {
 		t.Fatal("expected error for nonexistent column")
 	}
@@ -263,7 +263,7 @@ func TestWalkPredicate_Comparison(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE id = 1")
 
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -307,7 +307,7 @@ func TestWalkPredicate_ComparisonOperators(t *testing.T) {
 		t.Run(tc.sql, func(t *testing.T) {
 			t.Parallel()
 			ctx := parseFirstWhereExpr(t, tc.sql)
-			pred, err := r.WalkPredicate(ctx)
+			pred, err := walkPredicateCtx(r, ctx)
 			if err != nil {
 				t.Fatalf("walk %q: %v", tc.sql, err)
 			}
@@ -327,7 +327,7 @@ func TestWalkPredicate_BareBooleanColumn(t *testing.T) {
 	// A bare boolean column lifts to `active = TRUE` (RFC-146 / Java
 	// Expression.Utils.toUnderlyingPredicate :399), the SAME
 	// ComparisonPredicate `active = TRUE` produces.
-	bare, err := r.WalkPredicate(parseFirstWhereExpr(t, "SELECT * FROM users WHERE active"))
+	bare, err := walkPredicateCtx(r, parseFirstWhereExpr(t, "SELECT * FROM users WHERE active"))
 	if err != nil {
 		t.Fatalf("walk bare: %v", err)
 	}
@@ -346,7 +346,7 @@ func TestWalkPredicate_BareBooleanColumn(t *testing.T) {
 	// `active` and `active = TRUE` must produce structurally-equal predicates
 	// with the same semantic hash, so they unify for index matching / plan
 	// shape rather than just rendering the same EXPLAIN string.
-	cmp, err := r.WalkPredicate(parseFirstWhereExpr(t, "SELECT * FROM users WHERE active = TRUE"))
+	cmp, err := walkPredicateCtx(r, parseFirstWhereExpr(t, "SELECT * FROM users WHERE active = TRUE"))
 	if err != nil {
 		t.Fatalf("walk cmp: %v", err)
 	}
@@ -377,7 +377,7 @@ func TestWalkPredicate_BareNull(t *testing.T) {
 	t.Parallel()
 	a, s := buildScope(t)
 	r := expr.New(a, s)
-	pred, err := r.WalkPredicate(parseFirstWhereExpr(t, "SELECT * FROM users WHERE NULL"))
+	pred, err := walkPredicateCtx(r, parseFirstWhereExpr(t, "SELECT * FROM users WHERE NULL"))
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -400,7 +400,7 @@ func TestWalkPredicate_LogicalAnd(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE id = 1 AND name = 'bob'")
 
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -419,7 +419,7 @@ func TestWalkPredicate_LogicalOr(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE id = 1 OR id = 2")
 
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -442,7 +442,7 @@ func TestWalkPredicate_LogicalXor(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE active XOR admin")
 
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -501,7 +501,7 @@ func TestWalkPredicate_AndChainFlattens(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE id = 1 AND name = 'bob' AND active")
 
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -525,7 +525,7 @@ func TestWalkPredicate_FeedsSimplifier(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE id = 1 AND 5 = 5")
 
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -544,7 +544,7 @@ func TestWalkPredicate_Not(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE NOT active")
 
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -559,7 +559,7 @@ func TestWalkPredicate_ParenWrappedComparison(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE (id = 1)")
 
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -578,7 +578,7 @@ func TestWalkPredicate_NotParenComparison(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE NOT (id = 1)")
 
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -605,7 +605,7 @@ func TestWalkPredicate_NotAndCombo(t *testing.T) {
 	// as `(NOT cond1) AND cond2`.
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE NOT active AND id = 1")
 
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -634,7 +634,7 @@ func TestWalkPredicate_NotParenAnd(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE NOT (id = 1 AND name = 'bob')")
 
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -674,7 +674,7 @@ func TestWalkPredicate_Between(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE id BETWEEN 1 AND 10")
 
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -711,7 +711,7 @@ func TestWalkPredicate_NotBetween(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE id NOT BETWEEN 1 AND 10")
 
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -738,7 +738,7 @@ func TestWalkPredicate_In(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE id IN (1, 2, 3)")
 
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -775,7 +775,7 @@ func TestWalkPredicate_NotIn(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE id NOT IN (1, 2)")
 
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -790,7 +790,7 @@ func TestWalkPredicate_Like(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE name LIKE 'hel%'")
 
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -816,7 +816,7 @@ func TestWalkPredicate_NotLike(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE name NOT LIKE 'hel%'")
 
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -836,7 +836,7 @@ func TestWalkPredicate_LikeEscape(t *testing.T) {
 	// backslash: ESCAPE='\\' is the literal char `\` after the
 	// SQL string-literal unescape.
 	ctx := parseFirstWhereExpr(t, `SELECT * FROM users WHERE name LIKE 'a\%b' ESCAPE '\'`)
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -883,7 +883,7 @@ func TestWalkPredicate_NotLikeEscape(t *testing.T) {
 	a, s := buildScope(t)
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, `SELECT * FROM users WHERE name NOT LIKE 'a\%b' ESCAPE '\'`)
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -930,7 +930,7 @@ func TestWalkPredicate_LikeEscape_MultiChar_Rejected(t *testing.T) {
 	a, s := buildScope(t)
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, `SELECT * FROM users WHERE name LIKE 'a%' ESCAPE 'XY'`)
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -946,7 +946,7 @@ func TestWalkPredicate_IsNull(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE name IS NULL")
 
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -966,7 +966,7 @@ func TestWalkPredicate_IsTrue(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE admin IS TRUE")
 
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -996,7 +996,7 @@ func TestWalkPredicate_IsFalse(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE admin IS FALSE")
 
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -1026,7 +1026,7 @@ func TestWalkPredicate_IsTrue_NegatedNull(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE NOT (admin IS TRUE)")
 
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -1053,7 +1053,7 @@ func TestWalkPredicate_IsNotNull(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE name IS NOT NULL")
 
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -1074,7 +1074,7 @@ func TestWalkPredicate_XOR_SelfIsFalse(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE active XOR active")
 
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -1099,7 +1099,7 @@ func TestWalkPredicate_NilContext(t *testing.T) {
 	t.Parallel()
 	a, s := buildScope(t)
 	r := expr.New(a, s)
-	if _, err := r.WalkPredicate(nil); err == nil {
+	if _, err := walkPredicateCtx(r, nil); err == nil {
 		t.Fatal("expected error for nil context")
 	}
 }
@@ -1123,7 +1123,7 @@ func TestWalkExpression_Arithmetic(t *testing.T) {
 		t.Run(tc.sql, func(t *testing.T) {
 			t.Parallel()
 			ctx := parseFirstWhereExpr(t, tc.sql)
-			v, err := r.WalkExpression(ctx)
+			v, err := walkExpressionCtx(r, ctx)
 			if err != nil {
 				t.Fatalf("walk: %v", err)
 			}
@@ -1145,7 +1145,7 @@ func TestWalkExpression_Arithmetic_Nested(t *testing.T) {
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE (id + 1) * 2")
 
-	v, err := r.WalkExpression(ctx)
+	v, err := walkExpressionCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -1186,7 +1186,7 @@ func TestWalkExpression_AggregateFunctions(t *testing.T) {
 		t.Run(tc.sql, func(t *testing.T) {
 			t.Parallel()
 			ctx := parseFirstWhereExpr(t, tc.sql)
-			v, err := r.WalkExpression(ctx)
+			v, err := walkExpressionCtx(r, ctx)
 			if err != nil {
 				t.Fatalf("walk: %v", err)
 			}
@@ -1216,7 +1216,7 @@ func TestWalker_E2E_SimplifyRichTree(t *testing.T) {
 	// Final: `(5 = 5 OR name IS NULL) AND id > 0`.
 	ctx := parseFirstWhereExpr(t,
 		"SELECT * FROM users WHERE (5 = 5 OR name IS NULL) AND id > 0 AND TRUE")
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -1239,7 +1239,7 @@ func TestWalker_E2E_Integration(t *testing.T) {
 	// `WHERE id >= 1 AND id <= 10 AND name IS NOT NULL` — range +
 	// NOT NULL. Opaque-field predicates, simplifier leaves shape.
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE id >= 1 AND id <= 10 AND name IS NOT NULL")
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -1277,7 +1277,7 @@ func TestWalkExpression_NilContext(t *testing.T) {
 	t.Parallel()
 	a, s := buildScope(t)
 	r := expr.New(a, s)
-	if _, err := r.WalkExpression(nil); err == nil {
+	if _, err := walkExpressionCtx(r, nil); err == nil {
 		t.Fatal("expected error for nil context")
 	}
 }
@@ -1301,7 +1301,7 @@ func TestWalkExpression_FloatLiteral(t *testing.T) {
 		t.Run(sql, func(t *testing.T) {
 			t.Parallel()
 			ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE "+sql)
-			v, err := r.WalkExpression(ctx)
+			v, err := walkExpressionCtx(r, ctx)
 			if err != nil {
 				t.Fatalf("walk %q: %v", sql, err)
 			}
@@ -1335,7 +1335,7 @@ func TestWalkExpression_IntegerDivOperator(t *testing.T) {
 		t.Run(sql, func(t *testing.T) {
 			t.Parallel()
 			ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE "+sql)
-			v, err := r.WalkExpression(ctx)
+			v, err := walkExpressionCtx(r, ctx)
 			if err != nil {
 				t.Fatalf("walk: %v", err)
 			}
@@ -1390,7 +1390,7 @@ func TestWalkExpression_ModuloOperator(t *testing.T) {
 		t.Run(sql, func(t *testing.T) {
 			t.Parallel()
 			ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE "+sql)
-			v, err := r.WalkExpression(ctx)
+			v, err := walkExpressionCtx(r, ctx)
 			if err != nil {
 				t.Fatalf("walk: %v", err)
 			}
@@ -1418,7 +1418,7 @@ func TestWalkExpression_CastInteger(t *testing.T) {
 	a, s := buildScope(t)
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE CAST(name AS INTEGER)")
-	v, err := r.WalkExpression(ctx)
+	v, err := walkExpressionCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -1449,7 +1449,7 @@ func TestWalkExpression_CastTargets(t *testing.T) {
 		t.Run(sql, func(t *testing.T) {
 			t.Parallel()
 			ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE "+sql)
-			v, err := r.WalkExpression(ctx)
+			v, err := walkExpressionCtx(r, ctx)
 			if err != nil {
 				t.Fatalf("walk: %v", err)
 			}
@@ -1470,7 +1470,7 @@ func TestWalkExpression_CastBytesPairGate(t *testing.T) {
 	a, s := buildScope(t)
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE CAST(name AS BYTES)")
-	_, err := r.WalkExpression(ctx)
+	_, err := walkExpressionCtx(r, ctx)
 	if err == nil {
 		t.Fatal("expected the pair gate to reject STRING→BYTES")
 	}
@@ -1504,7 +1504,7 @@ func TestWalkExpression_CastFloat(t *testing.T) {
 		t.Run(tc.sql, func(t *testing.T) {
 			t.Parallel()
 			ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE "+tc.sql)
-			v, err := r.WalkExpression(ctx)
+			v, err := walkExpressionCtx(r, ctx)
 			if err != nil {
 				t.Fatalf("walk: %v", err)
 			}
@@ -1527,7 +1527,7 @@ func TestWalkExpression_ConvertSyntax(t *testing.T) {
 	a, s := buildScope(t)
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE CONVERT(name, INTEGER)")
-	v, err := r.WalkExpression(ctx)
+	v, err := walkExpressionCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -1547,7 +1547,7 @@ func TestWalkPredicate_CastInComparison(t *testing.T) {
 	a, s := buildScope(t)
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE CAST(name AS INTEGER) = 42")
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -1584,7 +1584,7 @@ func TestWalkExpression_ScalarFunctions(t *testing.T) {
 			a, s := buildScope(t)
 			r := expr.New(a, s)
 			ctx := parseFirstWhereExpr(t, tc.sql)
-			v, err := r.WalkExpression(ctx)
+			v, err := walkExpressionCtx(r, ctx)
 			if err != nil {
 				t.Fatalf("walk: %v", err)
 			}
@@ -1659,7 +1659,7 @@ func TestWalkExpression_ScalarFunctionsExtended(t *testing.T) {
 			a, s := buildScope(t)
 			r := expr.New(a, s)
 			ctx := parseFirstWhereExpr(t, tc.sql)
-			v, err := r.WalkExpression(ctx)
+			v, err := walkExpressionCtx(r, ctx)
 			if err != nil {
 				t.Fatalf("walk: %v", err)
 			}
@@ -1687,7 +1687,7 @@ func TestWalkExpression_UnknownScalarFunctionDeclines(t *testing.T) {
 	a, s := buildScope(t)
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE FROBNICATE(name)")
-	_, err := r.WalkExpression(ctx)
+	_, err := walkExpressionCtx(r, ctx)
 	var ue *expr.UnsupportedExpressionShapeError
 	if !errors.As(err, &ue) {
 		t.Fatalf("expected UnsupportedExpressionShapeError, got %v", err)
@@ -1701,7 +1701,7 @@ func TestWalkExpression_ScalarFunctionLowerCase(t *testing.T) {
 	a, s := buildScope(t)
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE upper(name)")
-	v, err := r.WalkExpression(ctx)
+	v, err := walkExpressionCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -1719,7 +1719,7 @@ func TestWalkPredicate_ScalarFunctionInComparison(t *testing.T) {
 	a, s := buildScope(t)
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE UPPER(name) = 'ALICE'")
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -1743,7 +1743,7 @@ func TestWalkExpression_PositionalParameter(t *testing.T) {
 	a, s := buildScope(t)
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE ?")
-	v, err := r.WalkExpression(ctx)
+	v, err := walkExpressionCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -1764,7 +1764,7 @@ func TestWalkExpression_NamedParameter(t *testing.T) {
 	a, s := buildScope(t)
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE ?foo")
-	v, err := r.WalkExpression(ctx)
+	v, err := walkExpressionCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -1784,7 +1784,7 @@ func TestWalkPredicate_ParameterizedComparison(t *testing.T) {
 	a, s := buildScope(t)
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE name = ?")
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -1819,7 +1819,7 @@ func TestWalkPredicate_MultiplePositionalParameters(t *testing.T) {
 	a, s := buildScope(t)
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE id = ? AND name = ?")
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}
@@ -1851,7 +1851,7 @@ func TestWalkPredicate_NamedParameterizedComparison(t *testing.T) {
 	a, s := buildScope(t)
 	r := expr.New(a, s)
 	ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE name = ?user")
-	pred, err := r.WalkPredicate(ctx)
+	pred, err := walkPredicateCtx(r, ctx)
 	if err != nil {
 		t.Fatalf("walk: %v", err)
 	}

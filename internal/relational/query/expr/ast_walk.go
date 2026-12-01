@@ -9,30 +9,29 @@ import (
 	"fdb.dev/internal/relational/functions"
 )
 
-// The AST walker is the port of the ANTLR walker (walk*.go) to ast.Expr. It
-// runs on the same Resolver and reuses the semantic core (resolve_*.go,
-// predicateValue, liftValueToPredicate), and it reproduces the ANTLR walker's
-// evaluation order, positions and errors, which the differential harness in
-// exprshadow compares call by call.
+// The expression walker walks an ast.Expr. It runs on a Resolver and builds on
+// the semantic core (resolve_*.go, predicateValue, liftValueToPredicate). Its
+// evaluation order, positions and errors are Java's visitor's: they are pinned by
+// the tests of this package and by the planner's corpora, which the harness in
+// exprshadow checks for what every walk reaches.
 
-// WalkPredicateAST is WalkPredicate over an AST expression that is not the
+// WalkPredicateAST walks a predicate: an AST expression that is not the
 // expression of a WHERE clause.
 func (r *Resolver) WalkPredicateAST(e ast.Expr) (predicates.QueryPredicate, error) {
 	return r.walkPredicateAST(e)
 }
 
-// WalkOperandPredicateAST is WalkPredicate over an AST expression that is a
-// direct operand of NOT, AND, OR or XOR. The ANTLR walker knows that from the
-// parent of the context, and then flattens a one-field record in a bare atom
-// as the argument it is; an AST expression has no parent, so the caller says.
+// WalkOperandPredicateAST walks a predicate: an AST expression that is a
+// direct operand of NOT, AND, OR or XOR, which flattens a one-field record in a
+// bare atom as the argument it is; an AST expression has no parent, so the
+// caller says.
 func (r *Resolver) WalkOperandPredicateAST(e ast.Expr) (predicates.QueryPredicate, error) {
 	return r.walkPredicateOperandAST(e, true)
 }
 
-// WalkWherePredicateAST is WalkPredicate over the expression of a WHERE clause.
-// The ANTLR walker knows that position from the parent of the context; an AST
-// expression has no parent, so the caller says. A WHERE expression may not hold
-// a windowed value.
+// WalkWherePredicateAST walks a predicate: the expression of a WHERE clause.
+// An AST expression has no parent, so the caller says that it is the WHERE
+// clause's. A WHERE expression may not hold a windowed value.
 func (r *Resolver) WalkWherePredicateAST(e ast.Expr) (predicates.QueryPredicate, error) {
 	pred, err := r.walkPredicateAST(e)
 	if err != nil || e == nil {
@@ -44,18 +43,18 @@ func (r *Resolver) WalkWherePredicateAST(e ast.Expr) (predicates.QueryPredicate,
 	return pred, nil
 }
 
-// WalkExpressionAST is WalkExpression over an AST expression.
+// WalkExpressionAST walks an expression to a Value.
 func (r *Resolver) WalkExpressionAST(e ast.Expr) (values.Value, error) {
 	return r.walkExpressionInnerAST(e, posPredicate)
 }
 
-// WalkExpressionForProjectionAST is WalkExpressionForProjection over an AST
-// expression.
+// WalkExpressionForProjectionAST walks a SELECT item to a Value, where a
+// comparison folds to a value too.
 func (r *Resolver) WalkExpressionForProjectionAST(e ast.Expr) (values.Value, error) {
 	return r.walkExpressionInnerAST(e, posProjection)
 }
 
-// astFamily groups the AST expression kinds by the PR that ports them.
+// astFamily groups the AST expression kinds a walk tallies together.
 type astFamily string
 
 // The families of the AST expression kinds. Every family is walked.
@@ -131,7 +130,7 @@ func isComparisonOp(op ast.BinaryOp) bool {
 }
 
 // unsupportedShape is the error for a node that has no place at that point of
-// the grammar; the ANTLR walker names the context type, here the AST type.
+// the grammar; it names the AST type.
 func unsupportedShape(n ast.Node) error {
 	return &UnsupportedExpressionShapeError{Shape: fmt.Sprintf("%T", n)}
 }
@@ -187,13 +186,13 @@ func (r *Resolver) walkExpressionInnerAST(e ast.Expr, pos walkPos) (values.Value
 	return r.walkAtomInnerAST(e, walkMode{pos: pos})
 }
 
-// walkAtomAST is walkAtom: an atom in a boolean context, where a comparison is
+// walkAtomAST: an atom in a boolean context, where a comparison is
 // a predicate and not a value.
 func (r *Resolver) walkAtomAST(atom ast.Expr) (values.Value, error) {
 	return r.walkFunctionOperandAST(atom, walkMode{pos: posPredicate})
 }
 
-// walkFunctionOperandAST is walkFunctionOperand.
+// walkFunctionOperandAST walks an atom as a function argument: a one-field record flattens.
 func (r *Resolver) walkFunctionOperandAST(atom ast.Expr, mode walkMode) (values.Value, error) {
 	v, err := r.walkAtomInnerAST(atom, mode)
 	if err != nil {
@@ -202,7 +201,7 @@ func (r *Resolver) walkFunctionOperandAST(atom ast.Expr, mode walkMode) (values.
 	return functions.FlattenRecordWithOneField(v)
 }
 
-// walkAtomInnerAST is walkAtomInner: it dispatches an atom's kind in the
+// walkAtomInnerAST: it dispatches an atom's kind in the
 // caller's mode.
 func (r *Resolver) walkAtomInnerAST(atom ast.Expr, mode walkMode) (values.Value, error) {
 	pos := mode.pos
@@ -231,7 +230,7 @@ func (r *Resolver) walkAtomInnerAST(atom ast.Expr, mode walkMode) (values.Value,
 	case *ast.BinaryExpr:
 		if isLogicOp(a.Op()) || isComparisonOp(a.Op()) {
 			// A comparison where the position takes none, or a logical operator
-			// below the atom level: no atom of the ANTLR grammar.
+			// below the atom level: no atom of the grammar.
 			return nil, unsupportedShape(a)
 		}
 		return r.walkBinaryAtomAST(a, pos)

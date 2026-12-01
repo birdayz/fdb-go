@@ -46,7 +46,11 @@ func (v *PlanVisitor) validateOrderByColumns(sq *selectQuery, resolver *expr.Res
 			// raw text form, and the existential is never evaluated → a silent
 			// WRONG ORDERING (every row ties on a constant). Reject cleanly rather
 			// than mis-order (mirrors the scalar-subquery rejection above).
-			if containsExistsAtom(ob.rawExpr) {
+			hasExists, guardErr := containsExistsAtom(ob.rawExpr)
+			if guardErr != nil {
+				return guardErr
+			}
+			if hasExists {
 				return api.NewError(api.ErrCodeUnsupportedQuery,
 					"EXISTS in an ORDER BY clause is not yet supported")
 			}

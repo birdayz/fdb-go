@@ -8,26 +8,25 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/antlr4-go/antlr/v4"
-
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 
+	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
+	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
+	"fdb.dev/internal/relational/ast"
 	"fdb.dev/internal/relational/ast/parse"
 	"fdb.dev/internal/relational/parser"
 	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/testutil/fuzzfloor"
 )
 
-// FuzzExprWalkers is the differential fuzz of the expression walkers. It takes a
-// yamsql statement (the seeds), mutates its tokens (mutateStatement), parses
-// the result with the ANTLR parser and the AST parser, and walks every
-// expression context of it, in every entry kind, with the ANTLR walker. The
-// harness pairs each call with its AST expression and runs the AST walker on
-// it, so every walk is compared on the value or predicate, its type and explain
-// text, the error (the shape of an unsupported expression by type only), the
-// positional-parameter counter and the pinned constants. Any difference, any
-// paired call that was not compared, any call the AST has no expression for
-// although the ANTLR walker accepted it, and any panic fails the input.
+// FuzzExprWalkers is the fuzz of the expression walker. It takes a yamsql
+// statement (the seeds), mutates its tokens (mutateStatement), parses the result
+// with the ANTLR parser and the AST parser, and walks the AST expression of every
+// expression context of it, in every entry kind, through Resolver.Observe as the
+// planner does. The AST walker must not panic, every walk the harness observes
+// must be of the expression its own pairing finds for the context, and an AST
+// parser that rejects what the ANTLR parser accepts must say that the syntax is
+// unsupported.
 //
 // It needs no FDB: the tables come from the schema template of the statement's
 // own file (fuzz_corpus_test.go), the subqueries are answered by a stub planner.
@@ -70,27 +69,24 @@ const (
 
 var fuzzKinds = []expr.WalkKind{expr.WalkKindPredicate, expr.WalkKindExpression, expr.WalkKindProjection, expr.WalkKindMacroBody}
 
-// fuzzTally counts what the inputs reached, so a floor can tell a differential
-// that compared from one that returned early.
+// fuzzTally counts what the inputs reached, so a floor can tell a fuzz that
+// walked from one that returned early.
 type fuzzTally struct {
 	mu sync.Mutex
 	// inputs seen; parsed by the ANTLR parser; lowered by the AST parser too.
 	inputs, parsed, lowered int
-	// walks is the ANTLR walker calls made, compared those the AST walker was
-	// compared on, walkErrs those the ANTLR walker refused.
-	walks, compared, walkErrs int
-	// unpaired is the walker calls with no AST expression, by outcome and
-	// whether the ANTLR walker accepted them.
-	unpaired map[string]int
-	hits     map[HitCell]int
-	guards   GuardTally
+	// contexts is the expression contexts of the lowered statements, paired the
+	// ones the bridge found an AST expression for; walks the walks made, walkErrs
+	// those the walker refused.
+	contexts, paired, walks, walkErrs int
+	hits                              map[HitCell]int
 	// unlowered keeps the first statements the ANTLR parser accepts and the AST
 	// rejects as unsupported syntax, with the reason.
 	unlowered []string
 }
 
 func newFuzzTally() *fuzzTally {
-	return &fuzzTally{unpaired: map[string]int{}, hits: map[HitCell]int{}}
+	return &fuzzTally{hits: map[HitCell]int{}}
 }
 
 func (ft *fuzzTally) hitsOf(fam string) int {
@@ -107,38 +103,46 @@ func (ft *fuzzTally) String() string {
 	ft.mu.Lock()
 	defer ft.mu.Unlock()
 	var b strings.Builder
-	fmt.Fprintf(&b, "fuzz differential: %d inputs, %d parsed, %d lowered; %d walks (%d refused by the ANTLR walker), %d compared\n",
-		ft.inputs, ft.parsed, ft.lowered, ft.walks, ft.walkErrs, ft.compared)
-	keys := make([]string, 0, len(ft.unpaired))
-	for k := range ft.unpaired {
-		keys = append(keys, k)
+	fmt.Fprintf(&b, "fuzz: %d inputs, %d parsed, %d lowered; %d expression contexts, %d paired; %d walks (%d refused by the walker)\n",
+		ft.inputs, ft.parsed, ft.lowered, ft.contexts, ft.paired, ft.walks, ft.walkErrs)
+	fams := expr.PortedFamilies()
+	sort.Strings(fams)
+	for _, fam := range fams {
+		fmt.Fprintf(&b, "  family %-18s %d\n", fam, ft.hitsOf(fam))
 	}
-	sort.Strings(keys)
-	for _, k := range keys {
-		fmt.Fprintf(&b, "  unpaired %s: %d\n", k, ft.unpaired[k])
-	}
-	for _, fam := range expr.PortedFamilies() {
-		fmt.Fprintf(&b, "  family %-16s %d\n", fam, ft.hitsOf(fam))
-	}
-	fmt.Fprintf(&b, "  exists guards: %+v\n", ft.guards)
 	for _, u := range ft.unlowered {
 		fmt.Fprintf(&b, "  parsed by ANTLR, not lowered: %s\n", u)
 	}
 	return b.String()
 }
 
-// seedFloor is the failure of the floor over the seed corpus: the differential
-// must have parsed and compared a good part of it.
+// seedFloor is the failure of the floor over the seed corpus: the fuzz must have
+// parsed and walked a good part of it.
 func (ft *fuzzTally) seedFloor(inputs int) string {
 	ft.mu.Lock()
 	defer ft.mu.Unlock()
-	if ft.inputs < inputs || ft.parsed < inputs/2 || ft.compared < inputs*2 {
-		return fmt.Sprintf("the fuzz differential ran on nothing: %d inputs (want %d), %d parsed, %d compared walks", ft.inputs, inputs, ft.parsed, ft.compared)
+	if ft.inputs < inputs || ft.parsed < inputs/2 || ft.walks < inputs*2 {
+		return fmt.Sprintf("the fuzz ran on nothing: %d inputs (want %d), %d parsed, %d walks", ft.inputs, inputs, ft.parsed, ft.walks)
 	}
 	return ""
 }
 
-// checkFuzzInput runs the differential on one statement.
+// stubPlanner answers the subqueries of a walk: it plans nothing, it numbers its
+// calls and answers each with a fresh alias.
+type stubPlanner struct{ calls int }
+
+func (p *stubPlanner) BuildExists(ast.QueryExpr) (values.CorrelationIdentifier, values.Type, error) {
+	p.calls++
+	return values.NamedCorrelationIdentifier(fmt.Sprintf("q%d", p.calls)),
+		values.NewRecordType("", true, []values.Field{{Name: "X", FieldType: values.NullableInt}}), nil
+}
+
+func (p *stubPlanner) BuildScalar(ast.QueryExpr) (values.CorrelationIdentifier, values.Type, error) {
+	p.calls++
+	return values.NamedCorrelationIdentifier(fmt.Sprintf("q%d", p.calls)), values.NullableInt, nil
+}
+
+// checkFuzzInput walks one statement.
 func checkFuzzInput(t testing.TB, sc *fuzzSchema, sql string, ft *fuzzTally) {
 	t.Helper()
 	root, perr := parser.Parse(sql)
@@ -169,37 +173,80 @@ func checkFuzzInput(t testing.TB, sc *fuzzSchema, sql string, ft *fuzzTally) {
 		ft.unlowered = append(ft.unlowered, fmt.Sprintf("%v: %s", aerr, clip(sql)))
 	}
 	ft.mu.Unlock()
-
-	var gt GuardTally
-	if diffs := CompareExistsGuards(sql, &gt); len(diffs) > 0 {
-		t.Fatalf("the EXISTS guards differ:\n%s", strings.Join(diffs, "\n"))
+	if !lowered {
+		return
 	}
+
 	Reset()
 	Install()
 	ctxs := exprContexts(root)
 	if len(ctxs) > maxFuzzWalks {
 		ctxs = ctxs[:maxFuzzWalks]
 	}
+	paired, walks, refused := 0, 0, 0
 	for _, ctx := range ctxs {
+		e, outcome := Pair(ctx)
+		if outcome != Paired {
+			continue
+		}
+		paired++
 		scope := sc.scopeOf(ctx)
 		for _, kind := range fuzzKinds {
 			r := expr.New(sc.analyzer, scope)
-			r.SetSubqueryPlanner(&legacyPlanner{})
-			b := fuzzCounters()
-			err := walkLegacyKind(r, kind, ctx)
-			a := fuzzCounters()
-			ft.record(t, sql, ctx, kind, err, a.minus(b))
+			r.SetASTSubqueryPlanner(&stubPlanner{})
+			walks++
+			if err := fuzzWalk(r, kind, ctx, e); err != nil {
+				refused++
+			}
 		}
 	}
 	rep := Snapshot()
+	if n := rep.Walks.TotalMismatches(); n != 0 {
+		t.Fatalf("%d walks failed the harness's checks on %s:\n%s", n, clip(sql), strings.Join(rep.Walks.Examples, "\n"))
+	}
 	ft.mu.Lock()
-	ft.compared += rep.Shadow.Compared[expr.WalkKindPredicate] + rep.Shadow.Compared[expr.WalkKindExpression] +
-		rep.Shadow.Compared[expr.WalkKindProjection] + rep.Shadow.Compared[expr.WalkKindMacroBody]
-	for c, n := range rep.Shadow.Hits {
+	ft.contexts += len(ctxs)
+	ft.paired += paired
+	ft.walks += walks
+	ft.walkErrs += refused
+	for c, n := range rep.Walks.Hits {
 		ft.hits[c] += n
 	}
-	ft.guards.add(gt)
 	ft.mu.Unlock()
+}
+
+// fuzzWalk walks e, the AST expression of ctx, with the entry point kind names,
+// through Observe, in the position the planner walks ctx in.
+func fuzzWalk(r *expr.Resolver, kind expr.WalkKind, ctx antlrgen.IExpressionContext, e ast.Expr) error {
+	res := r.Observe(kind, ctx, e, func() expr.WalkResult {
+		var out expr.WalkResult
+		switch kind {
+		case expr.WalkKindPredicate:
+			out.Predicate, out.Err = walkPredicateIn(r, ctx, e)
+		case expr.WalkKindExpression:
+			out.Value, out.Err = r.WalkExpressionAST(e)
+		case expr.WalkKindMacroBody:
+			out.Value, out.Err = r.WalkMacroBodyAST(e)
+		default:
+			out.Value, out.Err = r.WalkExpressionForProjectionAST(e)
+		}
+		return out
+	})
+	return res.Err
+}
+
+// walkPredicateIn is the predicate walk the planner makes of ctx: the expression
+// of a WHERE clause may not hold a windowed value, and an operand of NOT, AND
+// or OR flattens a one-field record.
+func walkPredicateIn(r *expr.Resolver, ctx antlrgen.IExpressionContext, e ast.Expr) (predicates.QueryPredicate, error) {
+	if _, where := ctx.GetParent().(antlrgen.IWhereExprContext); where {
+		return r.WalkWherePredicateAST(e)
+	}
+	switch ctx.GetParent().(type) {
+	case *antlrgen.NotExpressionContext, *antlrgen.LogicalExpressionContext:
+		return r.WalkOperandPredicateAST(e)
+	}
+	return r.WalkPredicateAST(e)
 }
 
 // clip is sql quoted, cut to a readable length.
@@ -208,94 +255,4 @@ func clip(sql string) string {
 		sql = sql[:400] + "..."
 	}
 	return fmt.Sprintf("%q", sql)
-}
-
-func (g *GuardTally) add(o GuardTally) {
-	g.Statements += o.Statements
-	g.Exprs += o.Exprs
-	g.Unpaired += o.Unpaired
-	g.ExistsTrue += o.ExistsTrue
-	g.ExistsFalse += o.ExistsFalse
-	g.SubqueryTrue += o.SubqueryTrue
-	g.SubqueryFalse += o.SubqueryFalse
-	g.ScalarPositionTrue += o.ScalarPositionTrue
-	g.ScalarPositionFalse += o.ScalarPositionFalse
-	g.AnyWhereTrue += o.AnyWhereTrue
-	g.AnyWhereFalse += o.AnyWhereFalse
-}
-
-func walkLegacyKind(r *expr.Resolver, kind expr.WalkKind, ctx antlrgen.IExpressionContext) (err error) {
-	switch kind {
-	case expr.WalkKindPredicate:
-		_, err = r.WalkPredicate(ctx)
-	case expr.WalkKindExpression:
-		_, err = r.WalkExpression(ctx)
-	case expr.WalkKindMacroBody:
-		_, err = r.WalkMacroBody(ctx)
-	default:
-		_, err = r.WalkExpressionForProjection(ctx)
-	}
-	return err
-}
-
-// counters are the harness tallies a walk moves.
-type counters struct {
-	mismatches, skipped int
-	unpaired            map[Outcome]int
-}
-
-func fuzzCounters() counters {
-	c := counters{unpaired: map[Outcome]int{}}
-	paired := 0
-	mu.Lock()
-	for k, n := range cells {
-		if k.outcome == Paired {
-			paired += n
-		} else {
-			c.unpaired[k.outcome] += n
-		}
-	}
-	mu.Unlock()
-	shMu.Lock()
-	for _, n := range shMismatch {
-		c.mismatches += n
-	}
-	for _, n := range shCompared {
-		paired -= n
-	}
-	shMu.Unlock()
-	c.skipped = paired
-	return c
-}
-
-func (a counters) minus(b counters) counters {
-	out := counters{mismatches: a.mismatches - b.mismatches, skipped: a.skipped - b.skipped, unpaired: map[Outcome]int{}}
-	for o, n := range a.unpaired {
-		if d := n - b.unpaired[o]; d != 0 {
-			out.unpaired[o] = d
-		}
-	}
-	return out
-}
-
-// record tallies one walk and fails t on a divergence.
-func (ft *fuzzTally) record(t testing.TB, sql string, ctx antlr.ParserRuleContext, kind expr.WalkKind, werr error, d counters) {
-	t.Helper()
-	ft.mu.Lock()
-	ft.walks++
-	if werr != nil {
-		ft.walkErrs++
-	}
-	for o, n := range d.unpaired {
-		ft.unpaired[fmt.Sprintf("%s (legacy walk %s)", o, map[bool]string{true: "refused", false: "accepted"}[werr != nil])] += n
-	}
-	ft.mu.Unlock()
-	if d.mismatches != 0 || d.skipped != 0 {
-		t.Fatalf("%s on %q in %s: %d mismatches, %d paired calls not compared:\n%s", kind, ctx.GetText(), clip(sql), d.mismatches, d.skipped, strings.Join(Snapshot().Shadow.Examples, "\n"))
-	}
-	for o, n := range d.unpaired {
-		if werr == nil {
-			t.Fatalf("%s on %q in %s: the ANTLR walker accepted it, %d call(s) %s", kind, ctx.GetText(), clip(sql), n, o)
-		}
-	}
 }

@@ -8,15 +8,15 @@ import (
 	"fdb.dev/internal/relational/ast"
 )
 
-// walkPredicateAST is walkPredicate over an expression that is nobody's operand:
+// walkPredicateAST walks a predicate that is nobody's operand:
 // the whole clause, or the inside of a parenthesis.
 func (r *Resolver) walkPredicateAST(e ast.Expr) (predicates.QueryPredicate, error) {
 	return r.walkPredicateOperandAST(e, false)
 }
 
 // walkPredicateOperandAST is walkPredicate, told whether e is a direct operand
-// of NOT, AND, OR or XOR (the ANTLR walker reads that off the parent of the
-// context). A bare atom that is not an operand is nobody's function argument,
+// of NOT, AND, OR or XOR (an AST expression has no parent, so the caller says).
+// A bare atom that is not an operand is nobody's function argument,
 // so a one-field record in it is not flattened; an operand's and a
 // parenthesised atom's is (walkPredicatedExpression).
 func (r *Resolver) walkPredicateOperandAST(e ast.Expr, operand bool) (predicates.QueryPredicate, error) {
@@ -69,7 +69,7 @@ func (r *Resolver) walkPredicateOperandAST(e ast.Expr, operand bool) (predicates
 	return r.liftValueToPredicate(v)
 }
 
-// walkNotValueAST is the NOT arm of walkExpressionInner.
+// walkNotValueAST walks NOT as a value.
 func (r *Resolver) walkNotValueAST(c *ast.UnaryExpr, pos walkPos) (values.Value, error) {
 	r.hit(famLogic, pos)
 	// NOT EXISTS in a projection is the negation of the projected ExistsValue,
@@ -106,7 +106,7 @@ func (r *Resolver) walkNotValueAST(c *ast.UnaryExpr, pos walkPos) (values.Value,
 	return &predicateValue{pred: r.ResolveNot(child)}, nil
 }
 
-// bareValueAtomAST is bareValueAtom: e when it is an atom that is a bare value,
+// bareValueAtomAST: e when it is an atom that is a bare value,
 // and nil for a comparison, a parenthesised or record expression, and every
 // expression that is not an atom.
 func bareValueAtomAST(e ast.Expr) ast.Expr {
@@ -125,7 +125,7 @@ func bareValueAtomAST(e ast.Expr) ast.Expr {
 	return e
 }
 
-// walkLogicalAST is walkLogicalExpression: a left-associative chain is
+// walkLogicalAST: a left-associative chain is
 // flattened on the fly when the left side is already the same kind.
 func (r *Resolver) walkLogicalAST(b *ast.BinaryExpr, pos walkPos) (predicates.QueryPredicate, error) {
 	r.hit(famLogic, pos)
@@ -149,7 +149,7 @@ func (r *Resolver) walkLogicalAST(b *ast.BinaryExpr, pos walkPos) (predicates.Qu
 	return r.ResolveAnd(or, r.ResolveNot(and)), nil
 }
 
-// walkBinaryComparisonAST is walkBinaryComparison.
+// walkBinaryComparisonAST walks a comparison to a predicate.
 func (r *Resolver) walkBinaryComparisonAST(b *ast.BinaryExpr, pos walkPos) (predicates.QueryPredicate, error) {
 	r.hit(famComparison, pos)
 	op := comparisonTypeOfAST(b.Op())

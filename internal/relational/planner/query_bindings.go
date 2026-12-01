@@ -162,7 +162,7 @@ func compileBindingProgram(tree antlr.ParseTree, runtimeTop bool) (*bindingProgr
 			site(bindingStep{token: n.GetStart(), runtime: runtime, offset: offsets.of(n.GetStart())})
 		case antlrgen.IConstantContext:
 			if runtime {
-				value, err := expr.ResolveLiteral(n)
+				value, err := resolveLiteral(n)
 				if err != nil {
 					if mapped := mapPredicateWalkError(err); mapped != nil {
 						return mapped
@@ -204,7 +204,7 @@ func compileBindingProgram(tree antlr.ParseTree, runtimeTop bool) (*bindingProgr
 // normalizeQueryBindings with the statement's compiled walks: programs, when
 // not nil, keeps tree's program (statementPrograms bounds it). params, when not
 // nil, is the statement's parameter table (bindStatementTable), which the
-// result's table sits over.
+// result's table sits over; with none, the table in force for tree is.
 func normalizeQueryBindingsWith(tree antlr.ParseTree, md *recordlayer.RecordMetaData, programs *statementPrograms, params *expr.Bindings) (queryBindings, func(), error) {
 	runtimeTop := !requiresLiteralIndexProof(md)
 	program := programs.get(tree, runtimeTop)
@@ -220,14 +220,10 @@ func normalizeQueryBindingsWith(tree antlr.ParseTree, md *recordlayer.RecordMeta
 	pins := result.pins
 	var text, equivalence strings.Builder
 	byValue := make(map[string]int)
-	type replacement struct {
-		token antlr.Token
-		value values.Value
+	if params == nil {
+		params = tableInForce(tree)
 	}
-	var replaced []replacement
-	var refs []*values.ConstantObjectValue
-	// table gets this walk's sites: its pool references, and the parameters
-	// that stay plain when no parameter table holds them.
+	// table gets this walk's sites: its pool references.
 	var table *expr.Bindings
 	ownTable := func(token antlr.Token) *expr.Bindings {
 		if table == nil {
@@ -240,27 +236,14 @@ func normalizeQueryBindingsWith(tree antlr.ParseTree, md *recordlayer.RecordMeta
 		return table
 	}
 	unuse := func() {}
-	release := func() {
-		unuse()
-		expr.ObserveReleased(table, tree)
-		for _, ref := range refs {
-			expr.ForgetSpecializable(ref)
-		}
-		for _, old := range replaced {
-			if old.value == nil {
-				expr.UnbindParameter(old.token)
-			} else {
-				expr.BindParameter(old.token, old.value)
-			}
-		}
-	}
+	release := func() { unuse() }
 	appendText := func(s string) {
 		if text.Len() != 0 {
 			text.WriteByte(' ')
 		}
 		text.WriteString(s)
 	}
-	bind := func(token antlr.Token, offset int32, v values.Value, runtime, isParam bool) {
+	bind := func(token antlr.Token, offset int32, v values.Value, runtime bool) {
 		var exact strings.Builder
 		writeLengthPrefixed(&exact, v.Type().String())
 		writeBindingKey(&exact, constantPayload(v))
@@ -277,9 +260,6 @@ func normalizeQueryBindingsWith(tree antlr.ParseTree, md *recordlayer.RecordMeta
 			result.literals = append(result.literals, literal)
 			equivalence.WriteByte('E')
 			writeLengthPrefixed(&equivalence, exact.String())
-			if isParam && params == nil {
-				ownTable(token).Bind(expr.Binding{Offset: int(offset), Value: v})
-			}
 			return
 		}
 		if first, exists := byValue[exact.String()]; exists {
@@ -293,23 +273,18 @@ func normalizeQueryBindingsWith(tree antlr.ParseTree, md *recordlayer.RecordMeta
 		equivalence.WriteByte('R')
 		writeLengthPrefixed(&equivalence, v.Type().String())
 		writeLengthPrefixed(&equivalence, id)
-		old, _ := expr.BoundParameter(token)
-		replaced = append(replaced, replacement{token: token, value: old})
 		ref := values.NewConstantObjectValue(relexec.QueryConstantsAlias, id, v.Type())
-		refs = append(refs, ref)
-		t := ownTable(token)
-		t.Bind(expr.Binding{Offset: int(offset), Value: ref, Literal: v, Position: position})
-		expr.BindSpecializableParameter(token, ref, v, func() { t.Pin(position) })
+		ownTable(token).Bind(expr.Binding{Offset: int(offset), Value: ref, Literal: v, Position: position})
 	}
 	for _, s := range program.steps {
 		switch {
 		case s.token == nil:
 			appendText(s.text)
 		case s.literal != nil:
-			bind(s.token, s.offset, s.literal, true, false)
+			bind(s.token, s.offset, s.literal, true)
 		default:
-			if value, ok := expr.BoundParameter(s.token); ok {
-				bind(s.token, s.offset, value, s.runtime, true)
+			if value, ok := params.BoundValue(int(s.offset)); ok && s.offset >= 0 {
+				bind(s.token, s.offset, value, s.runtime)
 			}
 		}
 	}
@@ -319,7 +294,6 @@ func normalizeQueryBindingsWith(tree antlr.ParseTree, md *recordlayer.RecordMeta
 	}
 	if table != nil {
 		result.table = table
-		expr.ObserveBound(table, tree)
 		unuse = useTable(tree, table)
 	}
 	return result, release, nil

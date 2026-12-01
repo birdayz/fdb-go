@@ -58,7 +58,7 @@ func TestFullStack_Pipeline(t *testing.T) {
 
 	// 5. Walk the WHERE expression via the Resolver.
 	r := expr.New(analyzer, scope)
-	pred, err := r.WalkPredicate(whereExpr)
+	pred, err := walkPredicateCtx(r, whereExpr)
 	if err != nil {
 		t.Fatalf("WalkPredicate: %v", err)
 	}
@@ -250,7 +250,7 @@ func TestFullStack_RichPredicates(t *testing.T) {
 				t.Fatalf("BuildScope: %v", err)
 			}
 			r := expr.New(analyzer, scope)
-			pred, err := r.WalkPredicate(fromCtx.WhereExpr().Expression())
+			pred, err := walkPredicateCtx(r, fromCtx.WhereExpr().Expression())
 			if err != nil {
 				t.Fatalf("WalkPredicate: %v", err)
 			}

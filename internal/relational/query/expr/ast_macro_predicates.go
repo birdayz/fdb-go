@@ -9,7 +9,7 @@ import (
 	"fdb.dev/internal/relational/relapi"
 )
 
-// macroPredicateAST is macroPredicate: the grammar predicate p over its atom's
+// macroPredicateAST: the grammar predicate p over its atom's
 // value.
 func (r *Resolver) macroPredicateAST(operand values.Value, p ast.Expr) (values.Value, error) {
 	operand, err := functions.FlattenRecordWithOneField(operand)

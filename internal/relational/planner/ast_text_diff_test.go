@@ -119,9 +119,9 @@ func checkTextStatement(rep *textDiffReport, sql string) {
 	visit(st.root)
 
 	// Bind every constant as a pool reference, as the plan cache does, so the
-	// operand text carries @id; unbind when done.
+	// operand text carries @id; take the table out of force when done.
 	subs := map[int]string{}
-	bound := map[antlr.Token]bool{}
+	table := expr.NewBindings(nil, nil, nil)
 	for i, k := range constants {
 		start := offs[k.GetStart().GetStart()]
 		if _, ok := literals[start]; !ok {
@@ -130,14 +130,10 @@ func checkTextStatement(rep *textDiffReport, sql string) {
 		}
 		id := strconv.Itoa(i)
 		subs[start] = "@" + id
-		expr.BindParameter(k.GetStart(), values.NewConstantObjectValue(relexec.QueryConstantsAlias, id, values.NotNullInt))
-		bound[k.GetStart()] = true
+		table.Bind(expr.Binding{Offset: start, Value: values.NewConstantObjectValue(relexec.QueryConstantsAlias, id, values.NotNullInt)})
 	}
-	defer func() {
-		for tok := range bound {
-			expr.UnbindParameter(tok)
-		}
-	}()
+	unuse := useTable(st.root, table)
+	defer func() { unuse() }()
 	sub := func(off int) (string, int, bool) {
 		text, ok := subs[off]
 		return text, literals[off], ok
@@ -158,10 +154,8 @@ func checkTextStatement(rep *textDiffReport, sql string) {
 	}
 
 	// Without bindings the operand text is the plain per-token rendering.
-	for tok := range bound {
-		expr.UnbindParameter(tok)
-	}
-	bound = map[antlr.Token]bool{}
+	unuse()
+	unuse = func() {}
 	for _, ctx := range ctxs {
 		span := ctxByteSpan(ctx, offs)
 		if want, got := aggOperandCanonicalText(ctx), toks.TokenText(span, ast.StyleOperand, nil); want != got {

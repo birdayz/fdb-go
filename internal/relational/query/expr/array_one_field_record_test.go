@@ -70,7 +70,7 @@ func TestWalkPredicate_ArrayOfOneFieldRecord_FlattenedArgumentIsIncompatibleType
 			r := expr.New(a, s)
 			ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE "+where)
 
-			pred, err := r.WalkPredicate(ctx)
+			pred, err := walkPredicateCtx(r, ctx)
 			if pred != nil {
 				t.Fatalf("a flattened array of a one-field record cannot yield a predicate, got %v", pred)
 			}
@@ -90,7 +90,7 @@ func TestWalkPredicate_ArrayOfOneFieldRecord_BareIsNotBoolean(t *testing.T) {
 			r := expr.New(a, s)
 			ctx := parseFirstWhereExpr(t, "SELECT * FROM users WHERE "+where)
 
-			pred, err := r.WalkPredicate(ctx)
+			pred, err := walkPredicateCtx(r, ctx)
 			if pred != nil {
 				t.Fatalf("a bare array is not a predicate, got %v", pred)
 			}
@@ -109,7 +109,7 @@ func TestWalkExpression_ArrayOfOneFieldRecord_CaseCondition(t *testing.T) {
 	t.Parallel()
 	a, s := buildScope(t)
 	r := expr.New(a, s)
-	v, err := r.WalkExpression(parseFirstWhereExpr(t, "SELECT * FROM users WHERE CASE WHEN [(id)] THEN 1 END"))
+	v, err := walkExpressionCtx(r, parseFirstWhereExpr(t, "SELECT * FROM users WHERE CASE WHEN [(id)] THEN 1 END"))
 	if v != nil {
 		t.Fatalf("got a value %v", v)
 	}
@@ -127,14 +127,14 @@ func TestWalkExpression_ArrayOfOneFieldRecord(t *testing.T) {
 	r := expr.New(a, s)
 
 	for _, e := range []string{"ABS([(id)])", "[(id)] + 1", "[(id)][1]"} {
-		v, err := r.WalkExpression(parseFirstWhereExpr(t, "SELECT * FROM users WHERE "+e))
+		v, err := walkExpressionCtx(r, parseFirstWhereExpr(t, "SELECT * FROM users WHERE "+e))
 		if v != nil {
 			t.Fatalf("%s: got a value %v", e, v)
 		}
 		assertAPIError(t, err, api.ErrCodeCannotConvertType, incompatibleTypeMessage)
 	}
 
-	v, err := r.WalkExpression(parseFirstWhereExpr(t, "SELECT * FROM users WHERE [(id)]"))
+	v, err := walkExpressionCtx(r, parseFirstWhereExpr(t, "SELECT * FROM users WHERE [(id)]"))
 	if err != nil {
 		t.Fatalf("a projected array of a one-field record has no argument to flatten: %v", err)
 	}
@@ -160,7 +160,7 @@ func TestWalkPredicate_ArrayControls_Succeed(t *testing.T) {
 			t.Parallel()
 			a, s := buildScope(t)
 			r := expr.New(a, s)
-			pred, err := r.WalkPredicate(parseFirstWhereExpr(t, "SELECT * FROM users WHERE "+where))
+			pred, err := walkPredicateCtx(r, parseFirstWhereExpr(t, "SELECT * FROM users WHERE "+where))
 			if err != nil || pred == nil {
 				t.Fatalf("control must walk: pred=%v err=%v", pred, err)
 			}

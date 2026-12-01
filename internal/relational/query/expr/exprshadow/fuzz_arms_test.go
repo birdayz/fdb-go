@@ -1,8 +1,6 @@
 package exprshadow
 
 import (
-	"fmt"
-	"runtime"
 	"testing"
 
 	"fdb.dev/internal/relational/ast/parse"
@@ -11,69 +9,8 @@ import (
 	"fdb.dev/internal/relational/query/semantic"
 )
 
-// fatalRecorder is a testing.TB that records a Fatalf instead of failing.
-type fatalRecorder struct {
-	testing.TB
-	msg string
-}
-
-func (f *fatalRecorder) Fatalf(format string, args ...any) {
-	f.msg = fmt.Sprintf(format, args...)
-	runtime.Goexit()
-}
-
-// fatalOf runs fn on its own goroutine, so that a Fatalf ends only it, and
-// returns what it recorded.
-func fatalOf(t *testing.T, fn func(tb testing.TB)) string {
-	t.Helper()
-	rec := &fatalRecorder{TB: t}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		fn(rec)
-	}()
-	<-done
-	return rec.msg
-}
-
-// Each way a walk can diverge fails the input, and only those do: a walk the
-// ANTLR walker refused may have no AST expression.
-func TestFuzzRecordFailsOnEveryDivergence(t *testing.T) {
-	t.Parallel()
-	root, err := parser.Parse("SELECT 1")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := exprContexts(root)[0]
-	refused := fmt.Errorf("refused")
-	for _, tc := range []struct {
-		name string
-		err  error
-		d    counters
-		fail bool
-	}{
-		{"agreed", nil, counters{}, false},
-		{"mismatch", nil, counters{mismatches: 1}, true},
-		{"paired but not compared", nil, counters{skipped: 1}, true},
-		{"accepted without an AST expression", nil, counters{unpaired: map[Outcome]int{NoSpanMatch: 1}}, true},
-		{"accepted on text the AST rejects", nil, counters{unpaired: map[Outcome]int{NoAST: 1}}, true},
-		{"refused without an AST expression", refused, counters{unpaired: map[Outcome]int{NoAST: 1}}, false},
-		{"refused and mismatched", refused, counters{mismatches: 1}, true},
-	} {
-		ft := newFuzzTally()
-		msg := fatalOf(t, func(tb testing.TB) { ft.record(tb, "SELECT 1", ctx, expr.WalkKindPredicate, tc.err, tc.d) })
-		if (msg != "") != tc.fail {
-			t.Errorf("%s: failure %q, want failure %v", tc.name, msg, tc.fail)
-		}
-		if ft.walks != 1 {
-			t.Errorf("%s: %d walks tallied, want 1", tc.name, ft.walks)
-		}
-	}
-}
-
-// The checker compares real walks (it reaches the families of the statement),
-// and a panic of the AST walk is not swallowed.
-func TestFuzzCheckerComparesAndDoesNotSwallowPanics(t *testing.T) {
+// The checker walks real expressions: it reaches the families of the statement.
+func TestFuzzCheckerWalksTheStatement(t *testing.T) {
 	withHarness(t)
 	const sql = "SELECT id FROM users WHERE id = 1"
 	sc := newFuzzSchema("create table users(id integer, active boolean, primary key(id))")
@@ -81,25 +18,24 @@ func TestFuzzCheckerComparesAndDoesNotSwallowPanics(t *testing.T) {
 		t.Fatalf("schema has %d tables", len(sc.tables))
 	}
 	ft := newFuzzTally()
-	if msg := fatalOf(t, func(tb testing.TB) { checkFuzzInput(tb, sc, sql, ft) }); msg != "" {
-		t.Fatalf("a statement the walkers agree on failed: %s", msg)
-	}
-	if ft.compared == 0 || ft.walks == 0 {
-		t.Errorf("the check compared nothing:\n%s", ft)
+	checkFuzzInput(t, sc, sql, ft)
+	if ft.walks == 0 || ft.paired == 0 {
+		t.Errorf("the check walked nothing:\n%s", ft)
 	}
 	if ft.hitsOf("column") == 0 || ft.hitsOf("comparison") == 0 {
 		t.Errorf("the walk reached no column or comparison:\n%s", ft)
 	}
-	// A hook that makes the AST walk panic is not swallowed.
-	replayHookForTest = func() { panic("injected") }
-	t.Cleanup(func() { replayHookForTest = nil })
-	panicked := false
-	func() {
-		defer func() { panicked = recover() != nil }()
-		checkFuzzInput(t, sc, sql, newFuzzTally())
-	}()
-	if !panicked {
-		t.Error("a panicking AST walk did not reach the fuzz target")
+}
+
+// A statement the AST rejects as unsupported syntax is not walked, and one the
+// ANTLR parser rejects is not either.
+func TestFuzzCheckerSkipsWhatDoesNotLower(t *testing.T) {
+	withHarness(t)
+	sc := newFuzzSchema("create table users(id integer, primary key(id))")
+	ft := newFuzzTally()
+	checkFuzzInput(t, sc, "SELECT FROM WHERE", ft)
+	if ft.inputs != 1 || ft.parsed != 0 || ft.walks != 0 {
+		t.Errorf("a statement ANTLR rejects was walked:\n%s", ft)
 	}
 }
 

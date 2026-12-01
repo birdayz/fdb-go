@@ -22,7 +22,6 @@ import (
 	"fdb.dev/internal/recordlayer/query/plan/plans"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query"
-	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/logical"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/pkg/recordlayer"
@@ -278,9 +277,15 @@ func (g *Generator) buildDMLLogicalPlan(dml antlrgen.IDmlStatementContext, md *r
 		// 1`) is lowered to a constant in the DML WHERE-build path (which differs
 		// from the SELECT PlanVisitor path), so it silently affects the wrong rows.
 		// Detect the buried EXISTS structurally and reject, same as the SELECT path.
-		if w := del.WhereExpr(); w != nil && whereExistsInScalarPosition(w.Expression()) {
-			return nil, nil, api.NewError(api.ErrCodeUnsupportedQuery,
-				"EXISTS nested in a scalar expression is not yet supported")
+		if w := del.WhereExpr(); w != nil {
+			buried, guardErr := whereExistsInScalarPosition(w.Expression())
+			if guardErr != nil {
+				return nil, nil, guardErr
+			}
+			if buried {
+				return nil, nil, api.NewError(api.ErrCodeUnsupportedQuery,
+					"EXISTS nested in a scalar expression is not yet supported")
+			}
 		}
 		var delErr error
 		logicalOp, delErr = buildLogicalPlanForDeleteWithCatalog(del, md, g.sessionTemplate())
@@ -306,9 +311,15 @@ func (g *Generator) buildDMLLogicalPlan(dml antlrgen.IDmlStatementContext, md *r
 			return nil, nil, api.NewError(api.ErrCodeUnsupportedQuery,
 				"subqueries are not supported in UPDATE ... SET")
 		}
-		if w := upd.WhereExpr(); w != nil && whereExistsInScalarPosition(w.Expression()) {
-			return nil, nil, api.NewError(api.ErrCodeUnsupportedQuery,
-				"EXISTS nested in a scalar expression is not yet supported")
+		if w := upd.WhereExpr(); w != nil {
+			buried, guardErr := whereExistsInScalarPosition(w.Expression())
+			if guardErr != nil {
+				return nil, nil, guardErr
+			}
+			if buried {
+				return nil, nil, api.NewError(api.ErrCodeUnsupportedQuery,
+					"EXISTS nested in a scalar expression is not yet supported")
+			}
 		}
 		var updErr error
 		logicalOp, updErr = buildLogicalPlanForUpdateWithCatalog(upd, md, g.sessionTemplate())
@@ -322,7 +333,11 @@ func (g *Generator) buildDMLLogicalPlan(dml antlrgen.IDmlStatementContext, md *r
 		// buried EXISTS folds to a constant and the wrong rows are inserted. Scan the
 		// INSERT subtree for any such WHERE and reject (the SELECT body's other
 		// EXISTS positions are guarded when its body plans through the SELECT path).
-		if expr.AnyWhereExistsInScalarPosition(ins) {
+		buried, guardErr := anyWhereExistsInScalarPosition(ins)
+		if guardErr != nil {
+			return nil, nil, guardErr
+		}
+		if buried {
 			return nil, nil, api.NewError(api.ErrCodeUnsupportedQuery,
 				"EXISTS nested in a scalar expression is not yet supported")
 		}

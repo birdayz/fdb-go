@@ -10,7 +10,7 @@ import (
 	"fdb.dev/internal/unicode15"
 )
 
-// walkUserFunctionAST is walkUserDefinedScalarFunction: the call of a bare or
+// walkUserFunctionAST: the call of a bare or
 // quoted name. The SQL function's argument binding comes first, then a schema
 // macro (CARDINALITY, written bare, is never looked up as one), and then the
 // built-ins that parse as a bare-name call. A quoted name is a deliberate
@@ -50,14 +50,14 @@ func (r *Resolver) walkUserFunctionAST(f *ast.FuncCallExpr) (values.Value, error
 	return nil, &UnsupportedExpressionShapeError{Shape: fmt.Sprintf("user-defined scalar function %q (not a built-in)", upper)}
 }
 
-// walkMacroCallAST is walkMacroCall: ok is false when the name is no macro.
+// walkMacroCallAST: ok is false when the name is no macro.
 func (r *Resolver) walkMacroCallAST(f *ast.FuncCallExpr) (values.Value, bool, error) {
 	lookup, isLookup := r.analyzer.Catalog().(MacroLookup)
 	if !isLookup {
 		return nil, false, nil
 	}
-	// The lookup name is the identifier as the ANTLR walker reads it from the
-	// text of the call: a quoted name verbatim, a bare one in upper case.
+	// The lookup name is the identifier as written in the call: a quoted name
+	// verbatim, a bare one in upper case.
 	name := functions.NormalizeIdentifier(f.Name().String())
 	macro, err := lookup.LookupMacro(name)
 	if err != nil || macro == nil {
@@ -71,7 +71,7 @@ func (r *Resolver) walkMacroCallAST(f *ast.FuncCallExpr) (values.Value, bool, er
 	return v, true, err
 }
 
-// walkNamedOrUnnamedArgsAST is walkNamedOrUnnamedFunctionArgs: the arguments in
+// walkNamedOrUnnamedArgsAST: the arguments in
 // call order, with their normalized names for a named call (nil for a
 // positional one). A name given twice is a syntax error.
 func (r *Resolver) walkNamedOrUnnamedArgsAST(args []ast.FuncArg) ([]values.Value, []string, error) {
@@ -109,7 +109,7 @@ func (r *Resolver) walkNamedOrUnnamedArgsAST(args []ast.FuncArg) ([]values.Value
 	return out, names, nil
 }
 
-// positionalArgsAST is positionalFunctionArgs: a built-in validates arity only,
+// positionalArgsAST: a built-in validates arity only,
 // so a named call's names are dropped.
 func (r *Resolver) positionalArgsAST(args []ast.FuncArg) ([]values.Value, error) {
 	out, _, err := r.walkNamedOrUnnamedArgsAST(args)

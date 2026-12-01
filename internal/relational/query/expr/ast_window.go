@@ -7,7 +7,7 @@ import (
 	"fdb.dev/internal/relational/ast"
 )
 
-// walkWindowAST is walkNonAggregateWindowedFunction: only ROW_NUMBER over an
+// walkWindowAST: only ROW_NUMBER over an
 // inline window is walked. The PARTITION BY columns, then the ORDER BY
 // expressions, then the OPTIONS values are read in that order, and the sort
 // check comes after all of them.

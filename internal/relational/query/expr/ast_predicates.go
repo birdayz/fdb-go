@@ -8,7 +8,7 @@ import (
 	"fdb.dev/internal/relational/relapi"
 )
 
-// walkGrammarPredicateAST is walkGrammarPredicate: IS, IN, LIKE and BETWEEN,
+// walkGrammarPredicateAST: IS, IN, LIKE and BETWEEN,
 // the grammar's predicates, which modify the atom before them. pos is the
 // position of the walk that reached the node, for the hit tally only.
 func (r *Resolver) walkGrammarPredicateAST(e ast.Expr, pos walkPos) (predicates.QueryPredicate, error) {
@@ -26,12 +26,12 @@ func (r *Resolver) walkGrammarPredicateAST(e ast.Expr, pos walkPos) (predicates.
 	return nil, unsupportedShape(e)
 }
 
-// walkOperandAST is walkOperand.
+// walkOperandAST walks the operand of IS, IN, BETWEEN and a comparison: a comparison folds to a value.
 func (r *Resolver) walkOperandAST(atom ast.Expr) (values.Value, error) {
 	return r.walkFunctionOperandAST(atom, walkMode{pos: posOperand})
 }
 
-// walkIsAST is walkIsPredicate.
+// walkIsAST walks an IS predicate.
 func (r *Resolver) walkIsAST(p *ast.IsExpr) (predicates.QueryPredicate, error) {
 	lhs, err := r.walkOperandAST(p.Expr())
 	if err != nil {
@@ -51,7 +51,7 @@ func (r *Resolver) walkIsAST(p *ast.IsExpr) (predicates.QueryPredicate, error) {
 	return nil, &UnsupportedExpressionShapeError{Shape: "IS expression with no recognised literal"}
 }
 
-// walkInAST is walkInPredicate: the four list forms of the grammar.
+// walkInAST: the four list forms of the grammar.
 func (r *Resolver) walkInAST(p *ast.InExpr) (predicates.QueryPredicate, error) {
 	switch {
 	case len(p.List()) > 0:
@@ -68,7 +68,7 @@ func (r *Resolver) walkInAST(p *ast.InExpr) (predicates.QueryPredicate, error) {
 	return nil, &InColumnRefError{}
 }
 
-// walkInAgainstColumnListAST is resolveInAgainstColumnList.
+// walkInAgainstColumnListAST walks IN over a column or an expression that is read as an array.
 func (r *Resolver) walkInAgainstColumnListAST(p *ast.InExpr) (predicates.QueryPredicate, error) {
 	lhsVal, err := r.walkOperandAST(p.Expr())
 	if err != nil {
@@ -81,7 +81,7 @@ func (r *Resolver) walkInAgainstColumnListAST(p *ast.InExpr) (predicates.QueryPr
 	return r.resolveInAgainstColumn(p.Not(), lhsVal, listVal)
 }
 
-// walkInBoundArrayAST is walkInBoundArray; handled is false when the parameter
+// walkInBoundArrayAST walks IN over a bound array parameter; handled is false when the parameter
 // is not bound.
 func (r *Resolver) walkInBoundArrayAST(p *ast.InExpr) (predicates.QueryPredicate, bool, error) {
 	bound, ok := r.boundAt(p.Param())
@@ -122,7 +122,7 @@ func (r *Resolver) walkInBoundArrayAST(p *ast.InExpr) (predicates.QueryPredicate
 	return inPred, true, nil
 }
 
-// walkInExpressionListAST is walkInExpressionList.
+// walkInExpressionListAST walks IN over a list of expressions.
 func (r *Resolver) walkInExpressionListAST(p *ast.InExpr) (predicates.QueryPredicate, error) {
 	lhsVal, err := r.walkOperandAST(p.Expr())
 	if err != nil {
@@ -163,7 +163,7 @@ func (r *Resolver) walkInExpressionListAST(p *ast.InExpr) (predicates.QueryPredi
 	return inPred, nil
 }
 
-// walkLikeAST is walkLikePredicate: the pattern is a constant and the escape
+// walkLikeAST: the pattern is a constant and the escape
 // its one token, decoded, an absent ESCAPE a NULL escape.
 func (r *Resolver) walkLikeAST(p *ast.LikeExpr) (predicates.QueryPredicate, error) {
 	lhsVal, err := r.walkAtomAST(p.Expr())
@@ -196,7 +196,7 @@ func (r *Resolver) walkLikeAST(p *ast.LikeExpr) (predicates.QueryPredicate, erro
 	return like, nil
 }
 
-// walkBetweenAST is walkBetweenPredicate: x >= lo AND x <= hi.
+// walkBetweenAST: x >= lo AND x <= hi.
 func (r *Resolver) walkBetweenAST(p *ast.BetweenExpr) (predicates.QueryPredicate, error) {
 	lhsVal, err := r.walkOperandAST(p.Expr())
 	if err != nil {
@@ -225,17 +225,17 @@ func (r *Resolver) walkBetweenAST(p *ast.BetweenExpr) (predicates.QueryPredicate
 	return between, nil
 }
 
-// isBareNullLiteralAST is IsBareNullLiteral: a NULL token itself, not NOT NULL,
+// isBareNullLiteralAST: a NULL token itself, not NOT NULL,
 // a parenthesised NULL or a cast of one.
 func isBareNullLiteralAST(e ast.Expr) bool {
 	l, ok := e.(*ast.LiteralExpr)
 	return ok && l.Kind() == ast.LitNull && !l.NotNull()
 }
 
-// nullableArrayLiteralComparisonAST is nullableArrayLiteralComparison: both
+// nullableArrayLiteralComparisonAST: both
 // sides are array constructors of literals, one holding a bare NULL. A
-// parenthesised side is not one (the ANTLR walker descends single-child nodes
-// only, and a parenthesis has three).
+// parenthesised side is not one (a parenthesis is a record constructor, not
+// a single-child chain down to the array).
 func nullableArrayLiteralComparisonAST(op predicates.ComparisonType, b *ast.BinaryExpr) bool {
 	switch op {
 	case predicates.ComparisonEquals, predicates.ComparisonNotEquals,

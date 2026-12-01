@@ -2,14 +2,13 @@ package expr
 
 import "fdb.dev/internal/relational/ast"
 
-// The structural EXISTS guards of walk_subquery.go over an AST. Each follows its
-// parse-tree twin node for node, so they agree on every tree. An IN is a
-// boundary in every form, not only with a subquery: the parse tree's InList is
-// one, and holds the value list too. ast.Inspect prunes only a node's children
-// when the callback returns false and still visits its later siblings, so a
-// callback that has its answer returns false at once.
+// The structural EXISTS guards over an AST. An IN is a boundary in every form,
+// not only with a subquery: the list of values is a nested scope too.
+// ast.Inspect prunes only a node's children when the callback returns false and
+// still visits its later siblings, so a callback that has its answer returns
+// false at once.
 
-// existsAtomOfAST is existsAtomOf: e when it is an EXISTS, or one under any
+// existsAtomOfAST: e when it is an EXISTS, or one under any
 // number of parentheses, and nil otherwise.
 func existsAtomOfAST(e ast.Expr) *ast.ExistsExpr {
 	switch c := e.(type) {
@@ -21,7 +20,7 @@ func existsAtomOfAST(e ast.Expr) *ast.ExistsExpr {
 	return nil
 }
 
-// isDirectlyFoldableProjectedExistsAST is isDirectlyFoldableProjectedExists.
+// isDirectlyFoldableProjectedExistsAST reports whether e is a projected EXISTS that folds: the whole SELECT item or its single paren or NOT wrapper.
 func isDirectlyFoldableProjectedExistsAST(e ast.Expr) bool {
 	switch c := e.(type) {
 	case *ast.ExistsExpr:
@@ -34,7 +33,7 @@ func isDirectlyFoldableProjectedExistsAST(e ast.Expr) bool {
 	return false
 }
 
-// ContainsExistsAtomAST is ContainsExistsAtom over an AST: whether n contains
+// ContainsExistsAtomAST reports whether n contains
 // an EXISTS at the current query level, which a scalar subquery and the list or
 // subquery of an IN are not part of.
 func ContainsExistsAtomAST(n ast.Node) bool {
@@ -58,7 +57,7 @@ func ContainsExistsAtomAST(n ast.Node) bool {
 	return found
 }
 
-// ContainsSubqueryAtomAST is ContainsSubqueryAtom over an AST: whether n
+// ContainsSubqueryAtomAST reports whether n
 // contains a scalar subquery or an IN over a subquery. Neither is descended
 // into, and an EXISTS and an IN over a value list are.
 func ContainsSubqueryAtomAST(n ast.Node) bool {
@@ -78,9 +77,9 @@ func ContainsSubqueryAtomAST(n ast.Node) bool {
 	return found
 }
 
-// WhereExistsInScalarPositionAST is WhereExistsInScalarPosition over the
-// expression of a WHERE clause: whether an EXISTS is buried in a scalar
-// expression rather than reached through AND, OR, NOT and parentheses alone.
+// WhereExistsInScalarPositionAST reports whether the expression of a WHERE
+// clause has an EXISTS buried in a scalar expression rather than reached
+// through AND, OR, NOT and parentheses alone.
 func WhereExistsInScalarPositionAST(e ast.Expr) bool {
 	if e == nil {
 		return false
@@ -101,11 +100,11 @@ func WhereExistsInScalarPositionAST(e ast.Expr) bool {
 	return ContainsExistsAtomAST(e)
 }
 
-// AnyWhereExistsInScalarPositionAST is AnyWhereExistsInScalarPosition over an
-// AST: whether any WHERE clause under n has an EXISTS in scalar position. A
-// scalar subquery and the list or subquery of an IN have their own WHERE
-// clauses, which are not n's; the left operand of an IN is. n itself is
-// descended into, except that an IN as n is read as its left operand alone.
+// AnyWhereExistsInScalarPositionAST reports whether any WHERE clause under n
+// has an EXISTS in scalar position. A scalar subquery and the list or subquery
+// of an IN have their own WHERE clauses, which are not n's; the left operand of
+// an IN is. n itself is descended into, except that an IN as n is read as its
+// left operand alone.
 func AnyWhereExistsInScalarPositionAST(n ast.Node) bool {
 	if n == nil {
 		return false

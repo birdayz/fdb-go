@@ -10,12 +10,11 @@ import (
 	"fdb.dev/internal/relational/query/expr"
 )
 
-// TestFuzzDifferentialOverYamsqlCorpus runs the fuzz differential's checker over
-// the whole yamsql corpus, each statement as it is and with token mutations, so
-// the fast lane compares every family the corpus reaches without a fuzzing
-// engine. It is not parallel: the harness's observer and tallies are
-// process-wide.
-func TestFuzzDifferentialOverYamsqlCorpus(t *testing.T) {
+// TestFuzzWalksTheYamsqlCorpus runs the fuzz's checker over the whole yamsql
+// corpus, each statement as it is and with token mutations, so the fast lane
+// walks every family the corpus reaches without a fuzzing engine. It is not
+// parallel: the harness's observer and tallies are process-wide.
+func TestFuzzWalksTheYamsqlCorpus(t *testing.T) {
 	cases, schemas := loadFuzzCorpus(t)
 	t.Cleanup(func() {
 		Uninstall()
@@ -43,9 +42,11 @@ func TestFuzzDifferentialOverYamsqlCorpus(t *testing.T) {
 	if t.Failed() {
 		return
 	}
-	// The population is not vacuous: most statements parse, the mutants too, and
-	// the AST walker was compared on a great many walks.
-	if tally.inputs < (mutants+1)*len(cases) || tally.parsed < len(cases) || tally.lowered < tally.parsed*9/10 || tally.compared < 50000 {
+	// The population is not vacuous: most statements parse, the mutants too, the
+	// bridge pairs nearly every expression context, and the AST walker made a
+	// great many walks.
+	if tally.inputs < (mutants+1)*len(cases) || tally.parsed < len(cases) || tally.lowered < tally.parsed*9/10 ||
+		tally.paired < tally.contexts*9/10 || tally.walks < 50000 {
 		t.Errorf("the corpus run is too small to mean anything:\n%s", tally)
 	}
 	for _, fam := range expr.PortedFamilies() {

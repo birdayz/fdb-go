@@ -12,37 +12,8 @@ import (
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
 	"fdb.dev/internal/relational/ast"
-	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/semantic"
 )
-
-// SubqueryPlanner is the callback interface for building subquery
-// plans from the expr walker. The embedded package provides the
-// implementation that calls buildLogicalPlanForQuery and stores the
-// result. The Resolver itself is agnostic to how the plan is built —
-// it only needs a fresh alias and the plan reference.
-//
-// BuildExists receives the inner Query context from an
-// ExistsExpressionAtomContext and returns:
-//   - alias: a unique CorrelationIdentifier for the existential quantifier
-//   - flowed: the inner plan's exact whole-row type
-//   - err: non-nil when the inner query cannot be planned or typed exactly
-//
-// BuildScalar receives the inner Query context from a
-// SubqueryExpressionAtomContext (scalar subquery) and returns:
-//   - alias: a unique CorrelationIdentifier for the scalar subquery
-//   - typ: the inner plan's single output column type (UnknownType when
-//     the shape is underivable) — flowed into ScalarSubqueryValue so the
-//     plan-time gates see the real type
-//   - err: non-nil when the inner query cannot be planned
-//
-// The planner stores the (alias → plan) mapping externally; the
-// Resolver creates an ExistentialValuePredicate or ScalarSubqueryValue
-// referencing the alias.
-type SubqueryPlanner interface {
-	BuildExists(query antlrgen.IQueryContext) (alias values.CorrelationIdentifier, flowed values.Type, err error)
-	BuildScalar(query antlrgen.IQueryContext) (alias values.CorrelationIdentifier, typ values.Type, err error)
-}
 
 // Resolver converts parsed SQL expressions into cascades Values. It
 // needs a Scope (to resolve identifiers) and an Analyzer (to run
@@ -79,19 +50,14 @@ type Resolver struct {
 	// NamedValue.Ordinal (1-based). Named parameters (`?foo` / `$bar`)
 	// keep their declared name and consume no ordinal slot.
 	nextOrdinal int
-	// subqueryPlanner is the callback for building EXISTS subquery
-	// plans. Set via SetSubqueryPlanner by the catalog-aware builder
-	// before walking WHERE predicates. nil means EXISTS subqueries
-	// decline with UnsupportedExpressionShapeError.
-	subqueryPlanner SubqueryPlanner
-	// astSubqueryPlanner is the AST walker's counterpart, set by
-	// SetASTSubqueryPlanner.
+	// astSubqueryPlanner builds the plans of EXISTS and scalar subqueries; set
+	// by SetASTSubqueryPlanner. nil means they decline with
+	// UnsupportedExpressionShapeError.
 	astSubqueryPlanner ASTSubqueryPlanner
 	// macroParams binds a macro body's parameter names while it is resolved.
 	macroParams []macroParam
 	// bindings and tokens are the statement's offset-keyed bindings and token
-	// table, which only the AST walker reads (SetBindings, SetTokens). With no
-	// table, pins go to the token-keyed globals as they do for the ANTLR walker.
+	// table (SetBindings, SetTokens). With no table, nothing is bound.
 	bindings *Bindings
 	tokens   *ast.Tokens
 	// tokensFn makes tokens when a walk first reads it (SetTokensFunc).
@@ -119,26 +85,17 @@ func (r *Resolver) SetMacroParameters(names []semantic.Identifier, vals []values
 	}
 }
 
-// SetBindings makes the AST walker read the statement's bound parameters and
-// runtime constants from b by byte offset, and pin through b. The ANTLR walker
-// ignores it.
+// SetBindings makes the walker read the statement's bound parameters and
+// runtime constants from b by byte offset, and pin through b.
 func (r *Resolver) SetBindings(b *Bindings) { r.bindings = b }
 
-// SetTokens gives the AST walker the token table of the statement's text, from
+// SetTokens gives the walker the token table of the statement's text, from
 // which it reads the spelling of a literal that an error message quotes.
 func (r *Resolver) SetTokens(t *ast.Tokens) { r.tokens, r.tokensFn = t, nil }
 
 // SetTokensFunc is SetTokens for a table made only if a walk reads it: the
 // planner's statements rarely do, and lexing the text again is not free.
 func (r *Resolver) SetTokensFunc(f func() *ast.Tokens) { r.tokens, r.tokensFn = nil, f }
-
-// SetSubqueryPlanner installs a callback that builds logical plans for
-// EXISTS subqueries. Must be called before WalkPredicate if EXISTS
-// support is desired. Passing nil disables EXISTS handling (the
-// walker declines with UnsupportedExpressionShapeError).
-func (r *Resolver) SetSubqueryPlanner(p SubqueryPlanner) {
-	r.subqueryPlanner = p
-}
 
 // New constructs a Resolver bound to a scope. Nil analyzer or nil
 // scope panics — the resolver has nothing to do without either.

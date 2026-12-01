@@ -216,7 +216,14 @@ func whereFaultFirst(resolver *expr.Resolver, sq *selectQuery, err error) error 
 // clauseFault is the fault a clause reports when resolved alone, or nil when
 // it resolves (or holds a subquery, which needs the clause's planner).
 func clauseFault(resolver *expr.Resolver, where antlrgen.IExpressionContext, err error) error {
-	if where == nil || expr.ContainsSubqueryAtom(where) {
+	if where == nil {
+		return nil
+	}
+	hasSubquery, guardErr := containsSubqueryAtom(where)
+	if guardErr != nil {
+		return guardErr
+	}
+	if hasSubquery {
 		return nil
 	}
 	_, walkErr := walkPredicate(resolver, where)
@@ -238,7 +245,7 @@ func clauseFault(resolver *expr.Resolver, where antlrgen.IExpressionContext, err
 	return whereErr
 }
 
-// mapPredicateWalkError converts a resolver.WalkPredicate failure into the
+// mapPredicateWalkError converts a predicate walk failure into the
 // SQLSTATE-classified *api.Error it should surface as, or nil when the error is
 // not one of the recognized semantic / IN-shape errors (the caller then decides
 // whether to fall back to a text predicate or fail closed). Shared by the

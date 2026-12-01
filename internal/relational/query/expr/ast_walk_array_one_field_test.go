@@ -9,14 +9,14 @@ import (
 	"fdb.dev/internal/relational/relapi"
 )
 
-// An array of a one-field record, `[(c)]`, in every position the flatten reaches:
-// both walkers must give the same answer for it. A bare atom as the whole
+// An array of a one-field record, `[(c)]`, in every position the flatten reaches.
+// A bare atom as the whole
 // condition is nobody's function argument and does not flatten (42804); the
 // operand of NOT, AND, OR and XOR, a parenthesised atom and every operand of a
 // comparison, arithmetic, IS, IN, BETWEEN, LIKE, subscript or function call do
 // (22000). A select item is walked like a HAVING condition, not like a WHERE
 // condition.
-func TestASTWalkerMatchesTheANTLRWalkerOnAnArrayOfAOneFieldRecord(t *testing.T) {
+func TestASTWalkerOnAnArrayOfAOneFieldRecord(t *testing.T) {
 	t.Parallel()
 	snippets := []string{
 		// The whole condition, bare and parenthesised.
@@ -49,28 +49,25 @@ func TestASTWalkerMatchesTheANTLRWalkerOnAnArrayOfAOneFieldRecord(t *testing.T) 
 	for _, sn := range snippets {
 		t.Run(sn, func(t *testing.T) {
 			t.Parallel()
-			whereBoth(t, sn, nil)
-			selectBoth(t, sn, buildScope)
-
 			a, s := buildScope(t)
-			o := walkLegacy(expr.New(a, s), expr.WalkKindPredicate, parseFirstWhereExpr(t, "SELECT * FROM users u WHERE "+sn))
+			_, err := walkPredicateCtx(expr.New(a, s), parseFirstWhereExpr(t, "SELECT * FROM users u WHERE "+sn))
 			var e *api.Error
 			mu.Lock()
 			defer mu.Unlock()
 			switch {
-			case o.err == nil:
+			case err == nil:
 				tally["walks"]++
-			case errors.As(o.err, &e):
+			case errors.As(err, &e):
 				tally[string(e.Code)]++
 			default:
 				tally["other"]++
-				t.Logf("%q: %v", sn, o.err)
+				t.Logf("%q: %v", sn, err)
 			}
 		})
 	}
 	t.Cleanup(func() {
-		// The comparison is vacuous if every snippet failed alike for one reason.
-		t.Logf("legacy WHERE outcomes over %d snippets: %v", len(snippets), tally)
+		// The population is vacuous if every snippet failed alike for one reason.
+		t.Logf("WHERE outcomes over %d snippets: %v", len(snippets), tally)
 		if tally[string(api.ErrCodeCannotConvertType)] < 20 || tally[string(api.ErrCodeDatatypeMismatch)] < 5 || tally["walks"] < 5 {
 			t.Errorf("outcomes %v: want at least 20 incompatible-type (22000), 5 not-boolean (42804) and 5 walking snippets", tally)
 		}

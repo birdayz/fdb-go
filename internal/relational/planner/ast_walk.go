@@ -13,23 +13,27 @@ import (
 
 // The planner walks expressions with the AST walker. Each call locates the AST
 // expression of its context (ast_locator.go) and arms the Resolver with what the
-// AST walk reads: the statement's bindings, its token table and a subquery
-// planner that hands an AST query back to the ANTLR planner. A context with no
-// AST expression, which the corpora never produce, is walked by the ANTLR
-// walker, so that no statement the AST cannot yet render stops planning; the
-// harness counts every such fallback and fails its floors on any.
+// walk reads: the statement's bindings, its token table and a subquery planner
+// that hands an AST query back to the ANTLR planner. A context with no AST
+// expression is an internal error: there is no other walker to ask.
 
-// astLocate returns the state and the AST expression of ctx, nil when ctx has
-// none.
-func astLocate(ctx antlrgen.IExpressionContext) (*astState, ast.Expr) {
-	if ctx == nil {
-		return nil, nil
-	}
+// errNoAST is the error for a parse tree node the locator finds no AST node for.
+func errNoAST(what string) error {
+	return api.NewErrorf(api.ErrCodeInternalError,
+		"the planner has no AST node for %s: its parse tree and the AST disagree on the text", what)
+}
+
+// astLocate returns the state and the AST expression of ctx.
+func astLocate(ctx antlrgen.IExpressionContext) (*astState, ast.Expr, error) {
 	s := astStateOf(ctx)
 	if s == nil {
-		return nil, nil
+		return nil, nil, errNoAST("an expression")
 	}
-	return s, s.exprOf(ctx)
+	e := s.exprOf(ctx)
+	if e == nil {
+		return nil, nil, errNoAST("an expression")
+	}
+	return s, e, nil
 }
 
 // arm gives r what an AST walk of the tree reads. The token table is made only
@@ -37,18 +41,33 @@ func astLocate(ctx antlrgen.IExpressionContext) (*astState, ast.Expr) {
 func (s *astState) arm(r *expr.Resolver) {
 	r.SetBindings(s.table())
 	r.SetTokensFunc(s.doc.tokensOf)
-	if legacy := r.SubqueryPlanner(); legacy != nil {
-		r.SetASTSubqueryPlanner(&astSubqueries{state: s, legacy: legacy})
-	} else {
-		r.SetASTSubqueryPlanner(nil)
+	if a, ok := r.ASTSubqueryPlanner().(*astSubqueries); ok {
+		a.state = s
 	}
 }
 
-// astSubqueries is the AST walker's subquery planner: the ANTLR planner, asked
-// for the query context of the AST query.
+// querySubqueries plans the query of a subquery, which the planner still reads
+// from its parse tree.
+type querySubqueries interface {
+	BuildExists(query antlrgen.IQueryContext) (alias values.CorrelationIdentifier, flowed values.Type, err error)
+	BuildScalar(query antlrgen.IQueryContext) (alias values.CorrelationIdentifier, typ values.Type, err error)
+}
+
+// setSubqueryPlanner makes r plan subqueries with p, none when p is nil.
+func setSubqueryPlanner(r *expr.Resolver, p querySubqueries) {
+	if p == nil {
+		r.SetASTSubqueryPlanner(nil)
+		return
+	}
+	r.SetASTSubqueryPlanner(&astSubqueries{planner: p})
+}
+
+// astSubqueries is the walker's subquery planner: the ANTLR planner, asked for
+// the query context of the AST query. state is the statement the walk in
+// progress reads, which arm sets.
 type astSubqueries struct {
-	state  *astState
-	legacy expr.SubqueryPlanner
+	state   *astState
+	planner querySubqueries
 }
 
 func (a *astSubqueries) BuildExists(q ast.QueryExpr) (values.CorrelationIdentifier, values.Type, error) {
@@ -56,7 +75,7 @@ func (a *astSubqueries) BuildExists(q ast.QueryExpr) (values.CorrelationIdentifi
 	if err != nil {
 		return values.CorrelationIdentifier{}, nil, err
 	}
-	return a.legacy.BuildExists(qc)
+	return a.planner.BuildExists(qc)
 }
 
 func (a *astSubqueries) BuildScalar(q ast.QueryExpr) (values.CorrelationIdentifier, values.Type, error) {
@@ -64,127 +83,176 @@ func (a *astSubqueries) BuildScalar(q ast.QueryExpr) (values.CorrelationIdentifi
 	if err != nil {
 		return values.CorrelationIdentifier{}, values.UnknownType, err
 	}
-	return a.legacy.BuildScalar(qc)
+	return a.planner.BuildScalar(qc)
 }
 
 func (a *astSubqueries) queryCtx(q ast.QueryExpr) (antlrgen.IQueryContext, error) {
-	if qc, ok := a.state.queryCtx(q); ok {
-		return qc, nil
+	if a.state != nil {
+		if qc, ok := a.state.queryCtx(q); ok {
+			return qc, nil
+		}
 	}
 	return nil, api.NewError(api.ErrCodeInternalError, "a subquery of the AST has no parse tree")
 }
 
+// isLogicalOperand reports whether the expression is a direct operand of NOT,
+// AND or OR.
+func isLogicalOperand(e antlrgen.IExpressionContext) bool {
+	switch e.GetParent().(type) {
+	case *antlrgen.NotExpressionContext, *antlrgen.LogicalExpressionContext:
+		return true
+	}
+	return false
+}
+
+// walkPredicateOf walks the AST expression e of ctx. The context says where in
+// the statement the expression is, which an AST expression does not know: the
+// expression of a WHERE clause may not hold a windowed value, and a direct
+// operand of NOT, AND or OR flattens a one-field record in a bare atom.
+func walkPredicateOf(r *expr.Resolver, ctx antlrgen.IExpressionContext, e ast.Expr) (predicates.QueryPredicate, error) {
+	if _, where := ctx.GetParent().(antlrgen.IWhereExprContext); where {
+		return r.WalkWherePredicateAST(e)
+	}
+	if isLogicalOperand(ctx) {
+		return r.WalkOperandPredicateAST(e)
+	}
+	return r.WalkPredicateAST(e)
+}
+
 func walkPredicate(r *expr.Resolver, ctx antlrgen.IExpressionContext) (predicates.QueryPredicate, error) {
-	s, e := astLocate(ctx)
-	if e == nil {
-		expr.ObserveFallback(expr.WalkKindPredicate, ctx)
-		return r.WalkPredicate(ctx)
+	if ctx == nil {
+		return r.WalkPredicateAST(nil)
+	}
+	s, e, err := astLocate(ctx)
+	if err != nil {
+		return nil, err
 	}
 	s.arm(r)
-	return r.WalkPredicateOf(ctx, e)
+	res := r.Observe(expr.WalkKindPredicate, ctx, e, func() expr.WalkResult {
+		p, err := walkPredicateOf(r, ctx, e)
+		return expr.WalkResult{Predicate: p, Err: err}
+	})
+	return res.Predicate, res.Err
+}
+
+// walkValue is the walk of a value over the AST expression of ctx.
+func walkValue(r *expr.Resolver, kind expr.WalkKind, ctx antlrgen.IExpressionContext, walk func(ast.Expr) (values.Value, error)) (values.Value, error) {
+	if ctx == nil {
+		return walk(nil)
+	}
+	s, e, err := astLocate(ctx)
+	if err != nil {
+		return nil, err
+	}
+	s.arm(r)
+	res := r.Observe(kind, ctx, e, func() expr.WalkResult {
+		v, err := walk(e)
+		return expr.WalkResult{Value: v, Err: err}
+	})
+	return res.Value, res.Err
 }
 
 func walkExpression(r *expr.Resolver, ctx antlrgen.IExpressionContext) (values.Value, error) {
-	s, e := astLocate(ctx)
-	if e == nil {
-		expr.ObserveFallback(expr.WalkKindExpression, ctx)
-		return r.WalkExpression(ctx)
-	}
-	s.arm(r)
-	return r.WalkExpressionOf(ctx, e)
+	return walkValue(r, expr.WalkKindExpression, ctx, r.WalkExpressionAST)
 }
 
 func walkProjection(r *expr.Resolver, ctx antlrgen.IExpressionContext) (values.Value, error) {
-	s, e := astLocate(ctx)
-	if e == nil {
-		expr.ObserveFallback(expr.WalkKindProjection, ctx)
-		return r.WalkExpressionForProjection(ctx)
-	}
-	s.arm(r)
-	return r.WalkExpressionForProjectionOf(ctx, e)
+	return walkValue(r, expr.WalkKindProjection, ctx, r.WalkExpressionForProjectionAST)
 }
 
 func walkMacroBody(r *expr.Resolver, ctx antlrgen.IExpressionContext) (values.Value, error) {
-	s, e := astLocate(ctx)
-	if e == nil {
-		expr.ObserveFallback(expr.WalkKindMacroBody, ctx)
-		return r.WalkMacroBody(ctx)
-	}
-	s.arm(r)
-	return r.WalkMacroBodyOf(ctx, e)
+	return walkValue(r, expr.WalkKindMacroBody, ctx, r.WalkMacroBodyAST)
 }
 
-// The structural guards, answered over the AST where the tree has one. Under a
-// test observer the ANTLR guard runs too and the two are compared.
+// The structural guards, answered over the AST. A tree with no AST node is an
+// internal error.
 
-func guardNode(tree antlr.Tree) ast.Node {
-	if tree == nil {
-		return nil
-	}
+func guardNode(tree antlr.Tree) (ast.Node, error) {
 	if s := astStateOfTree(tree); s != nil {
-		return s.nodeOf(tree)
+		if n := s.nodeOf(tree); n != nil {
+			return n, nil
+		}
 	}
-	return nil
+	return nil, errNoAST("a guarded tree")
 }
 
-func containsExistsAtom(tree antlr.Tree) bool {
-	n := guardNode(tree)
-	if n == nil {
-		got := expr.ContainsExistsAtom(tree)
-		expr.ObserveGuard("ContainsExistsAtom", tree, false, got, func() any { return got })
-		return got
+func containsExistsAtom(tree antlr.Tree) (bool, error) {
+	if tree == nil {
+		return false, nil
 	}
-	got := expr.ContainsExistsAtomAST(n)
-	expr.ObserveGuard("ContainsExistsAtom", tree, true, got, func() any { return expr.ContainsExistsAtom(tree) })
-	return got
+	n, err := guardNode(tree)
+	if err != nil {
+		return false, err
+	}
+	return expr.ContainsExistsAtomAST(n), nil
 }
 
-func whereExistsInScalarPosition(ctx antlrgen.IExpressionContext) bool {
-	_, e := astLocate(ctx)
-	if e == nil {
-		got := expr.WhereExistsInScalarPosition(ctx)
-		expr.ObserveGuard("WhereExistsInScalarPosition", ctx, false, got, func() any { return got })
-		return got
+func containsSubqueryAtom(tree antlr.Tree) (bool, error) {
+	if tree == nil {
+		return false, nil
 	}
-	got := expr.WhereExistsInScalarPositionAST(e)
-	expr.ObserveGuard("WhereExistsInScalarPosition", ctx, true, got, func() any { return expr.WhereExistsInScalarPosition(ctx) })
-	return got
+	n, err := guardNode(tree)
+	if err != nil {
+		return false, err
+	}
+	return expr.ContainsSubqueryAtomAST(n), nil
+}
+
+func whereExistsInScalarPosition(ctx antlrgen.IExpressionContext) (bool, error) {
+	if ctx == nil {
+		return false, nil
+	}
+	_, e, err := astLocate(ctx)
+	if err != nil {
+		return false, err
+	}
+	return expr.WhereExistsInScalarPositionAST(e), nil
+}
+
+func anyWhereExistsInScalarPosition(tree antlr.Tree) (bool, error) {
+	if tree == nil {
+		return false, nil
+	}
+	n, err := guardNode(tree)
+	if err != nil {
+		return false, err
+	}
+	return expr.AnyWhereExistsInScalarPositionAST(n), nil
 }
 
 func rejectWindowedAggregate(tree antlr.Tree) error {
-	n := guardNode(tree)
-	if n == nil {
-		got := expr.RejectWindowedAggregate(tree)
-		expr.ObserveGuard("RejectWindowedAggregate", tree, false, got, func() any { return got })
-		return got
+	if tree == nil {
+		return nil
 	}
-	got := expr.RejectWindowedAggregateAST(n)
-	expr.ObserveGuard("RejectWindowedAggregate", tree, true, got, func() any { return expr.RejectWindowedAggregate(tree) })
-	return got
+	n, err := guardNode(tree)
+	if err != nil {
+		return err
+	}
+	return expr.RejectWindowedAggregateAST(n)
 }
 
 func rejectArrayAggOrderBy(tree antlr.Tree) error {
-	n := guardNode(tree)
-	if n == nil {
-		got := expr.RejectArrayAggOrderBy(tree)
-		expr.ObserveGuard("RejectArrayAggOrderBy", tree, false, got, func() any { return got })
-		return got
+	if tree == nil {
+		return nil
 	}
-	got := expr.RejectArrayAggOrderByAST(n)
-	expr.ObserveGuard("RejectArrayAggOrderBy", tree, true, got, func() any { return expr.RejectArrayAggOrderBy(tree) })
-	return got
+	n, err := guardNode(tree)
+	if err != nil {
+		return err
+	}
+	return expr.RejectArrayAggOrderByAST(n)
 }
 
-// arrayAggOptions is expr.ArrayAggOptions of an ARRAY_AGG call.
+// arrayAggOptions reads ARRAY_AGG's null treatment (default RESPECT) and
+// in-call LIMIT, a literal in [0, Integer.MAX_VALUE].
 func arrayAggOptions(awf *antlrgen.AggregateWindowedFunctionContext) (ignoreNulls bool, limit int, err error) {
-	answer := func(ignore bool, limit int, err error) any { return []any{ignore, limit, err} }
-	f, _ := guardNode(awf).(*ast.FuncCallExpr)
-	if f == nil {
-		ignoreNulls, limit, err = expr.ArrayAggOptions(awf)
-		expr.ObserveGuard("ArrayAggOptions", awf, false, answer(ignoreNulls, limit, err), func() any { return answer(ignoreNulls, limit, err) })
-		return ignoreNulls, limit, err
+	limit = values.ArrayAggNoLimit
+	if nt, ok := awf.NullTreatmentClause().(*antlrgen.NullTreatmentClauseContext); ok && nt != nil {
+		ignoreNulls = nt.IGNORE() != nil
 	}
-	ignoreNulls, limit, err = expr.ArrayAggOptionsAST(f)
-	expr.ObserveGuard("ArrayAggOptions", awf, true, answer(ignoreNulls, limit, err), func() any { return answer(expr.ArrayAggOptions(awf)) })
-	return ignoreNulls, limit, err
+	if lc, ok := awf.AggregateLimitClause().(*antlrgen.AggregateLimitClauseContext); ok && lc != nil {
+		if limit, err = expr.ArrayAggLimit(lc.GetLimit().GetText()); err != nil {
+			return false, 0, err
+		}
+	}
+	return ignoreNulls, limit, nil
 }

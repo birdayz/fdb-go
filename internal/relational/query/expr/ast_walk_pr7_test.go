@@ -40,30 +40,25 @@ func macroBodyParams(t *testing.T) ([]semantic.Identifier, []values.Value) {
 	return names, vals
 }
 
-// macroBoth walks body as a macro body with both walkers, on resolvers of the
-// same parameters and no table, through walkBoth, and returns the ANTLR walk's
-// outcome.
-func macroBoth(t *testing.T, body string) walkOutcome {
+// macroWalk walks body as a macro body on a resolver of the parameters and no
+// table, and returns the outcome.
+func macroWalk(t *testing.T, body string) walkOutcome {
 	t.Helper()
 	sql := "SELECT " + body + " FROM users"
 	a, _ := buildFunctionScope(t)
 	names, vals := macroBodyParams(t)
-	r, rAST := expr.New(a, semantic.NewScope(nil)), expr.New(a, semantic.NewScope(nil))
-	for _, x := range []*expr.Resolver{r, rAST} {
-		x.SetMacroParameters(names, vals)
-	}
+	r := expr.New(a, semantic.NewScope(nil))
+	r.SetMacroParameters(names, vals)
 	ctx := parseFirstSelectExpr(t, sql)
 	e, outcome := exprshadow.Pair(ctx)
 	if outcome != exprshadow.Paired {
 		t.Fatalf("%s: the call does not pair: %v", sql, outcome)
 	}
-	rAST.SetTokens(mustTokens(t, sql))
-	return walkBoth(t, expr.WalkKindMacroBody, ctx, e, r, rAST)
+	return walkOne(t, expr.WalkKindMacroBody, ctx, e, r)
 }
 
-// Every macro body shape the legacy walker builds, and every error it raises,
-// walks the same in the AST walker.
-func TestASTMacroBodyMatchesTheANTLRWalker(t *testing.T) {
+// Every macro body shape, and every error the walk raises.
+func TestASTMacroBodyShapes(t *testing.T) {
 	t.Parallel()
 	groups := map[string][]string{
 		"plain": {
@@ -126,7 +121,7 @@ func TestASTMacroBodyMatchesTheANTLRWalker(t *testing.T) {
 	}
 	var mu sync.Mutex
 	outcomes := map[string]int{}
-	// Bodies whose ANTLR walk fails with a message that names the shape reached.
+	// Bodies whose walk fails with a message that names the shape reached.
 	wantErr := map[string]string{
 		"p XOR q": "XOR cannot be persisted", "EXISTS (SELECT 1)": "EXISTS cannot be persisted", "a IN ?": "IN over a parameter",
 		"a IN (SELECT 1)": "does not support nested SELECT", "a IN (NULL)": "NULL", "a IN b": "must be of array type", "CASE WHEN a THEN 1 END": "must be of boolean type",
@@ -136,7 +131,7 @@ func TestASTMacroBodyMatchesTheANTLRWalker(t *testing.T) {
 		for _, body := range bodies {
 			t.Run(group+"/"+body, func(t *testing.T) {
 				t.Parallel()
-				out := macroBoth(t, body)
+				out := macroWalk(t, body)
 				mu.Lock()
 				defer mu.Unlock()
 				if out.err == nil {
@@ -151,8 +146,8 @@ func TestASTMacroBodyMatchesTheANTLRWalker(t *testing.T) {
 		}
 	}
 	t.Cleanup(func() {
-		// The comparison is vacuous if the bodies all failed, or all walked.
-		t.Logf("legacy macro body outcomes: %v", outcomes)
+		// The population is vacuous if the bodies all failed, or all walked.
+		t.Logf("macro body outcomes: %v", outcomes)
 		if outcomes["walks"] < 100 || outcomes["fails"] < 60 {
 			t.Errorf("outcomes %v: want at least 100 walking and 60 failing bodies", outcomes)
 		}
