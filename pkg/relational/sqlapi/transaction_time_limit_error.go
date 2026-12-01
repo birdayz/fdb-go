@@ -58,9 +58,10 @@ const (
 	TimeLimitFDBTooOld TimeLimitSource = "fdb-transaction-too-old"
 )
 
-// TransactionTimeLimitError marks an error as the driver PRE-EMPTING an explicit
-// transaction whose reads have outlived FDB's 5-second MVCC window, as opposed to
-// any other condition that shares its SQLSTATE.
+// TransactionTimeLimitError marks an error as an explicit transaction having
+// outlived FDB's 5-second MVCC window, whether the driver pre-empted it
+// (TimeLimitPreempted) or FDB reported transaction_too_old (TimeLimitFDBTooOld),
+// as opposed to any other condition that shares its SQLSTATE.
 //
 // It is a CAUSE carried under an *Error{Code: ErrCodeSerializationFailure}, never
 // a replacement for it. 40001 is deliberate and stays: no limit the caller can
@@ -118,7 +119,7 @@ const (
 // condition this file is actually about. Java's SQLSTATE discriminates only the
 // RAISABLE-LIMIT family, where 54F01 genuinely says "you hit a limit, raise it".
 // For WINDOW-LOSS Java's code says nothing at all: 1007 is unmapped, so it
-// reaches the caller as ErrorCode.UNKNOWN (see below). Go's 40001 is therefore
+// reaches the caller as ErrorCode.UNKNOWN (see TimeLimitSource). Go's 40001 is therefore
 // MORE informative than Java's on exactly the condition marked here, not less.
 //
 // And the marker is not compensation for the SQLSTATE choice either way — Java

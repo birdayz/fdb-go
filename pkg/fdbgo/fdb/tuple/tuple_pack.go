@@ -430,8 +430,8 @@ func GetPacker() *Packer {
 	return &Packer{p: p}
 }
 
-// PutPacker clears pk and returns it to the shared pool. pk must not be used
-// afterwards.
+// PutPacker clears pk and returns its buffer to the shared pool. pk must not be
+// used afterwards.
 func PutPacker(pk *Packer) { pk.Reset(); packerPool.Put(pk.p) }
 
 // Reset discards everything encoded so far so the Packer can be reused.
@@ -441,8 +441,9 @@ func (pk *Packer) Reset() { pk.p.versionstampPos = -1; pk.p.buf = pk.p.buf[:0] }
 // int64 element in a packed Tuple.
 func (pk *Packer) EncodeInt(val int64) { pk.p.encodeInt(val) }
 
-// EncodeString appends the tuple encoding of val as a string element (type code
-// followed by the UTF-8 bytes, with embedded NULs escaped).
+// EncodeString appends the tuple encoding of val, identical to the encoding of a
+// string element in a packed Tuple: the string type code, the bytes of val with
+// embedded NULs escaped, and a 0x00 terminator.
 func (pk *Packer) EncodeString(val string) { pk.p.encodeString(val) }
 
 // EncodeTuple appends the encoding of every element of t as top-level elements,
@@ -451,16 +452,17 @@ func (pk *Packer) EncodeString(val string) { pk.p.encodeString(val) }
 func (pk *Packer) EncodeTuple(t Tuple) { pk.p.encodeTuple(t, false, false) }
 
 // EncodeElement appends the encoding of a single element. A Tuple element is
-// encoded as a nested tuple. It panics on an unencodable element type or an
-// incomplete Versionstamp: a Packer cannot track a versionstamp offset, so use
-// PackWithVersionstamp for those.
+// encoded as a nested tuple. It panics on any element Pack panics on, including
+// an incomplete Versionstamp: a Packer cannot track a versionstamp offset, so
+// use PackWithVersionstamp for those.
 func (pk *Packer) EncodeElement(e TupleElement) { pk.p.encodeElement(e) }
 
 // AppendInto appends prefix followed by the accumulated encoding to *buf,
-// growing it when its capacity is short, stores the extended slice back into
-// *buf and returns the appended portion (prefix plus encoding) as a sub-slice
-// that aliases *buf. The Packer's contents are left in place, so it can be
-// appended again or Reset.
+// growing it when its capacity is short, and stores the extended slice back
+// into *buf. It returns the appended portion (prefix plus encoding) as a
+// sub-slice of *buf; that sub-slice shares *buf's spare capacity, so appending
+// to it can overwrite a later AppendInto's output. The Packer's contents are
+// left in place, so it can be appended again or Reset.
 func (pk *Packer) AppendInto(buf *[]byte, prefix []byte) []byte {
 	b := *buf
 	start := len(b)

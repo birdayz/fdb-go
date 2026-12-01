@@ -37,7 +37,8 @@ const (
 	// decision was reached.
 	PlanCacheInconclusive PlanCacheEvent = iota
 	// PlanCacheSkip means the plan was produced but deliberately not cached
-	// (for example a LIMIT/OFFSET query) or no plan cache is configured.
+	// (for example an INSERT, or a statement with OPTIONS (NOCACHE)) or no
+	// plan cache is configured.
 	PlanCacheSkip
 	// PlanCacheHit means the plan was served from the plan cache.
 	PlanCacheHit

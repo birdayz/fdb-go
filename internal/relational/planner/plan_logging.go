@@ -24,7 +24,8 @@ const (
 	// cache decision was reached (Java: INCONCLUSIVE).
 	PlanCacheInconclusive PlanCacheEvent = iota
 	// PlanCacheSkip means the plan was produced but deliberately not cached
-	// (LIMIT/OFFSET query) or no cache is configured.
+	// (for example an INSERT, or a statement with OPTIONS (NOCACHE)) or no
+	// cache is configured.
 	PlanCacheSkip
 	// PlanCacheHit means the plan was served from the cache.
 	PlanCacheHit

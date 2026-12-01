@@ -68,7 +68,7 @@ func mustBaseline() map[string]bool {
 func newAnalyzer(public func(string) bool, baseline map[string]bool) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name: "publicdoc",
-		Doc:  "requires doc comments on exported declarations of public packages (existing gaps are baselined)",
+		Doc:  "requires doc comments on exported declarations of public packages",
 		Run: func(pass *analysis.Pass) (any, error) {
 			return nil, run(pass, public, baseline)
 		},
@@ -103,7 +103,7 @@ func run(pass *analysis.Pass, public func(string) bool, baseline map[string]bool
 				Pos: d.Pos,
 				End: d.End,
 				Message: fmt.Sprintf("exported %s %s of public package %s has no doc comment; add one "+
-					"(internal/linters/publicdoc/baseline.txt only tolerates symbols that were undocumented before the gate)",
+					"(the publicdoc baseline is empty and frozen: document the symbol, never baseline it)",
 					d.Kind, d.Name, pkgPath),
 			})
 		}
