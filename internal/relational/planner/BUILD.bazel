@@ -329,6 +329,7 @@ go_test(
         "on_exists_fold_test.go",
         "one_final_member_test.go",
         "order_by_exact_metadata_test.go",
+        "orderby_diagnostic_order_test.go",
         "param_binding_test.go",
         "param_cache_key_test.go",
         "param_nesting_test.go",
@@ -751,6 +752,7 @@ go_test(
         "ast_block_projection.go",
         "projection_binding_test.go",
         "projection_sites_test.go",
+        "orderby_diagnostic_order_test.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [
