@@ -236,3 +236,34 @@ func TestUnknownFunctionInSelectList(t *testing.T) {
 		})
 	}
 }
+
+// A derived table over a missing table: the top-level SELECT answers 42F01 for the
+// table, and a star over the derived table used to end in the derivation's own
+// error ("projection result has 1 labels but 0 resolved values"), with no SQLSTATE.
+var derivedOverMissingTable = []diagnosticOrderCase{
+	{"a missing top-level table", "SELECT f FROM nosuchtable", "42F01", "table \"NOSUCHTABLE\" does not exist"},
+	{"a star over a derived table", "SELECT * FROM (SELECT f FROM nosuchtable) d", "42F01", "table \"NOSUCHTABLE\" does not exist"},
+	{"a qualified star", "SELECT d.* FROM (SELECT f FROM nosuchtable) d", "42F01", "table \"NOSUCHTABLE\" does not exist"},
+	{"a named column", "SELECT d.f FROM (SELECT f FROM nosuchtable) d", "42F01", "table \"NOSUCHTABLE\" does not exist"},
+	{"a star over a derived star", "SELECT * FROM (SELECT * FROM nosuchtable) d", "42F01", "Unknown table NOSUCHTABLE"},
+	{"a derived table nested twice", "SELECT * FROM (SELECT * FROM (SELECT f FROM nosuchtable) e) d", "42F01", "table \"NOSUCHTABLE\" does not exist"},
+	{"a star with a WHERE", "SELECT * FROM (SELECT f FROM nosuchtable WHERE f > 1) d WHERE d.f > 2", "42F01", "table \"NOSUCHTABLE\" does not exist"},
+	{"a derived join leg", "SELECT * FROM w JOIN (SELECT f FROM nosuchtable) d ON w.f = d.f", "42F01", "table \"NOSUCHTABLE\" does not exist"},
+	{"a derived comma leg", "SELECT * FROM w, (SELECT f FROM nosuchtable) d", "42F01", "table \"NOSUCHTABLE\" does not exist"},
+	{"a derived table over a table that exists", "SELECT * FROM (SELECT f FROM w) d", "", ""},
+	{"a derived table over a missing column", "SELECT * FROM (SELECT nope FROM w) d", "42703", "Attempting to query non existing column NOPE"},
+	{"a derived table over a template-qualified table", "SELECT * FROM (SELECT f FROM S.w) d", "", ""},
+}
+
+func TestDerivedOverMissingTable(t *testing.T) {
+	t.Parallel()
+	for _, tc := range derivedOverMissingTable {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			code, message := planOutcome(tc.sql)
+			if code != tc.code || message != tc.message {
+				t.Errorf("%s\n got  %s %q\n want %s %q", tc.sql, code, message, tc.code, tc.message)
+			}
+		})
+	}
+}

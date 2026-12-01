@@ -8,6 +8,7 @@
 package planner
 
 import (
+	"errors"
 	"maps"
 	"strings"
 
@@ -246,7 +247,7 @@ func boundDerivedSource(md *recordlayer.RecordMetaData, alias, binding string, b
 	if err != nil {
 		typ, err = query.LogicalResultTypeAfterUnionPromotionWithCTEs(body, md, rows)
 		if err != nil {
-			return semantic.ScopeSource{}, err
+			return semantic.ScopeSource{}, derivedBodyError(body, md, err)
 		}
 	}
 	source, exact := virtualScopeSourceFromResultType(alias, body, md, typ, nil, cteScopes)
@@ -255,6 +256,40 @@ func boundDerivedSource(md *recordlayer.RecordMetaData, alias, binding string, b
 	}
 	aliasID := semantic.FromNormalized(alias)
 	return cteSourceAs(source, aliasID, bindingOrAlias(binding, aliasID)), nil
+}
+
+// derivedBodyError is the error of a derived body that has no exact row. The
+// derivation's own error carries no SQLSTATE; when the body reads a table the
+// catalog lacks, Java's UNDEFINED_TABLE is what it raised on visiting that FROM
+// item, and it is what the top-level SELECT reports.
+func derivedBodyError(body logical.LogicalOperator, md *recordlayer.RecordMetaData, err error) error {
+	var apiErr *api.Error
+	if errors.As(err, &apiErr) {
+		return err
+	}
+	if table, missing := missingScanTable(body, md); missing {
+		return api.NewErrorf(api.ErrCodeUndefinedTable, "table %q does not exist", table)
+	}
+	return err
+}
+
+// missingScanTable is the first unqualified catalog table that op scans and the
+// catalog lacks. A qualified one is left to resolveQualifiedTableNames, which
+// strips the template; a scan of a CTE reads its producer.
+func missingScanTable(op logical.LogicalOperator, md *recordlayer.RecordMetaData) (string, bool) {
+	if op == nil || md == nil {
+		return "", false
+	}
+	if scan, ok := op.(*logical.LogicalScan); ok && scan.Source.Producer() == nil &&
+		len(scan.TablePath) <= 1 && md.GetRecordType(scan.Table) == nil {
+		return scan.Table, true
+	}
+	for _, child := range op.Children() {
+		if table, missing := missingScanTable(child, md); missing {
+			return table, true
+		}
+	}
+	return "", false
 }
 
 // buildDerivedTableSourceWithCTEsChecked preserves body errors separately from
