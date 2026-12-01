@@ -122,14 +122,41 @@ func shadowCall(kind expr.WalkKind, e ast.Expr, text string, tokens *ast.Tokens,
 		replayHookForTest()
 	}
 	out := res.Replay.Run(kind, e, fork, tokens, offsets)
-	found := compareWalk(kind, text, res, out, st, fork)
+	pins := pinSets{legacy: pinsOf(st), ast: fork.Pinned()}
+	tally(kind, compareWalk(kind, text, res, res.Replay.Ordinal, out, pins), out.Hits)
+}
+
+// shadowCallAST is shadowCall for a walk the planner made with the AST walker,
+// which the ANTLR walker replays: it walks ctx on the same input, against a fork
+// of the table so that it pins none of the statement's own constants.
+func shadowCallAST(kind expr.WalkKind, ctx antlrgen.IExpressionContext, text string, offsets *expr.TokenOffsets, res expr.WalkResult) {
+	if res.Replay == nil {
+		return
+	}
+	st, _ := res.Replay.State.(*shadowState)
+	var fork *expr.Bindings
+	if st != nil && st.table != nil {
+		fork = st.table.Fork(st.pinned)
+	}
+	if replayHookForTest != nil {
+		replayHookForTest()
+	}
+	out := res.Replay.RunLegacy(kind, ctx, fork, offsets)
+	got := expr.ReplayResult{WalkResult: res, Ordinal: res.Replay.Ordinal, SubqueryMismatch: out.SubqueryMismatch}
+	pins := pinSets{legacy: fork.Pinned(), ast: pinsOf(st)}
+	tally(kind, compareWalk(kind, text, out.WalkResult, out.Ordinal, got, pins), res.Replay.Hits)
+}
+
+// tally records one compared walk: the mismatches it found, and the AST nodes
+// the AST walk dispatched.
+func tally(kind expr.WalkKind, found []foundMismatch, hits []expr.Hit) {
 	shMu.Lock()
 	defer shMu.Unlock()
 	shCompared[kind]++
 	if len(found) == 0 {
 		shMatched[kind]++
 	}
-	for _, h := range out.Hits {
+	for _, h := range hits {
 		shHits[hitKey{kind, h.Family, h.Pos}]++
 	}
 	for _, m := range found {
@@ -140,6 +167,17 @@ func shadowCall(kind expr.WalkKind, e ast.Expr, text string, tokens *ast.Tokens,
 	}
 }
 
+// pinSets are the positions each walk pinned in the statement's table, nil
+// when the statement has none.
+type pinSets struct{ legacy, ast []int }
+
+func pinsOf(st *shadowState) []int {
+	if st == nil || st.table == nil {
+		return nil
+	}
+	return st.table.Pinned()
+}
+
 type foundMismatch struct {
 	kind string
 	err  error
@@ -147,7 +185,7 @@ type foundMismatch struct {
 
 // compareWalk compares the legacy walk's result with the AST walk's, and
 // returns each way they differ.
-func compareWalk(kind expr.WalkKind, text string, legacy expr.WalkResult, got expr.ReplayResult, st *shadowState, fork *expr.Bindings) []foundMismatch {
+func compareWalk(kind expr.WalkKind, text string, legacy expr.WalkResult, legacyOrdinal int, got expr.ReplayResult, pins pinSets) []foundMismatch {
 	var found []foundMismatch
 	add := func(k string, err error) {
 		if err != nil {
@@ -168,11 +206,11 @@ func compareWalk(kind expr.WalkKind, text string, legacy expr.WalkResult, got ex
 	if got.SubqueryMismatch != "" {
 		add(shadowSubqueries, &ShadowMismatchError{SQL: text, Clause: clause, Legacy: "the walk's recorded planner calls", AST: got.SubqueryMismatch})
 	}
-	if legacy.Replay.Ordinal != got.Ordinal {
-		add(shadowOrdinal, compareStrings(text, clause, fmt.Sprint(legacy.Replay.Ordinal), fmt.Sprint(got.Ordinal)))
+	if legacyOrdinal != got.Ordinal {
+		add(shadowOrdinal, compareStrings(text, clause, fmt.Sprint(legacyOrdinal), fmt.Sprint(got.Ordinal)))
 	}
-	if st != nil && st.table != nil {
-		add(shadowPins, compareStrings(text, clause, fmt.Sprint(st.table.Pinned()), fmt.Sprint(fork.Pinned())))
+	if pins.legacy != nil || pins.ast != nil {
+		add(shadowPins, compareStrings(text, clause, fmt.Sprint(pins.legacy), fmt.Sprint(pins.ast)))
 	}
 	return found
 }

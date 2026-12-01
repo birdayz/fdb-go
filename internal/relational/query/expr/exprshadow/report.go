@@ -29,13 +29,15 @@ type Report struct {
 	Bindings BindingReport
 	// Shadow is the AST walker's comparison with the ANTLR walker (shadow.go).
 	Shadow ShadowReport
+	// Guards is the planner's structural guard calls, compared (guard_calls.go).
+	Guards GuardReport
 }
 
 // Snapshot returns the tallies so far.
 func Snapshot() Report {
 	mu.Lock()
 	defer mu.Unlock()
-	r := Report{Examples: map[Outcome][]Example{}, Bindings: bindingSnapshot(), Shadow: shadowSnapshot()}
+	r := Report{Examples: map[Outcome][]Example{}, Bindings: bindingSnapshot(), Shadow: shadowSnapshot(), Guards: guardSnapshot()}
 	for k, n := range cells {
 		r.Cells = append(r.Cells, Cell{Kind: k.kind, Outcome: k.outcome, ASTKind: k.astKind, N: n})
 	}
@@ -131,6 +133,7 @@ func (r Report) String() string {
 	b.WriteString(r.Summary())
 	b.WriteString(r.Bindings.String())
 	b.WriteString(r.Shadow.String(r.pairedByKind()))
+	b.WriteString(r.Guards.String())
 	b.WriteString("paired, per entry kind and AST expression kind:\n")
 	for _, c := range r.Cells {
 		if c.Outcome == Paired {
@@ -193,6 +196,9 @@ func (r Report) FloorFailures() string {
 		msgs = append(msgs, msg)
 	}
 	if msg := r.Shadow.floorFailure(); msg != "" {
+		msgs = append(msgs, msg)
+	}
+	if msg := r.Guards.floorFailure(); msg != "" {
 		msgs = append(msgs, msg)
 	}
 	if msg := r.skippedFloorFailure(); msg != "" {

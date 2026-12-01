@@ -188,7 +188,7 @@ func TestShadowComparesEveryArm(t *testing.T) {
 		return out
 	}
 	l, g := eq()
-	if found := compareWalk(expr.WalkKindExpression, "sql", l, g, st, fork); len(found) != 0 {
+	if found := compareWalk(expr.WalkKindExpression, "sql", l, l.Replay.Ordinal, g, pinSets{legacy: pinsOf(st), ast: fork.Pinned()}); len(found) != 0 {
 		t.Fatalf("equal walks differ: %v", kindsOf(found))
 	}
 	cases := []struct {
@@ -209,7 +209,7 @@ func TestShadowComparesEveryArm(t *testing.T) {
 	for _, c := range cases {
 		l, g := eq()
 		c.mutate(&l, &g)
-		if got := kindsOf(compareWalk(expr.WalkKindExpression, "sql", l, g, st, fork)); !slices.Equal(got, c.want) {
+		if got := kindsOf(compareWalk(expr.WalkKindExpression, "sql", l, l.Replay.Ordinal, g, pinSets{legacy: pinsOf(st), ast: fork.Pinned()})); !slices.Equal(got, c.want) {
 			t.Errorf("%s: mismatches %v, want %v", c.name, got, c.want)
 		}
 	}
@@ -218,14 +218,14 @@ func TestShadowComparesEveryArm(t *testing.T) {
 	l, g = eq()
 	l.Err = &expr.UnsupportedExpressionShapeError{Shape: "antlr"}
 	g.Err = &expr.UnsupportedExpressionShapeError{Shape: "ast"}
-	if found := compareWalk(expr.WalkKindExpression, "sql", l, g, st, fork); len(found) != 0 {
+	if found := compareWalk(expr.WalkKindExpression, "sql", l, l.Replay.Ordinal, g, pinSets{legacy: pinsOf(st), ast: fork.Pinned()}); len(found) != 0 {
 		t.Errorf("shape compared: %v", kindsOf(found))
 	}
 	// The pinned sets of the table and of its fork.
 	l, g = eq()
 	st.table.Bind(expr.Binding{Offset: 0, Value: poolConst("p"), Literal: constInt(1), Position: 4})
 	st.table.Pin(4)
-	if got := kindsOf(compareWalk(expr.WalkKindExpression, "sql", l, g, st, fork)); !slices.Equal(got, []string{shadowPins}) {
+	if got := kindsOf(compareWalk(expr.WalkKindExpression, "sql", l, l.Replay.Ordinal, g, pinSets{legacy: pinsOf(st), ast: fork.Pinned()})); !slices.Equal(got, []string{shadowPins}) {
 		t.Errorf("pins: %v", got)
 	}
 }

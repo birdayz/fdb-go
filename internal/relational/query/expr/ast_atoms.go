@@ -99,6 +99,9 @@ func (r *Resolver) walkBytesLiteralAST(l *ast.LiteralExpr) (values.Value, error)
 // literalSpelling is the source text of a bytes literal: from the token table
 // when the resolver has one, else the canonical spelling.
 func (r *Resolver) literalSpelling(l *ast.LiteralExpr) string {
+	if r.tokens == nil && r.tokensFn != nil {
+		r.tokens = r.tokensFn()
+	}
 	if r.tokens != nil {
 		if text := r.tokens.SourceText(l.Pos()); text != "" {
 			return text

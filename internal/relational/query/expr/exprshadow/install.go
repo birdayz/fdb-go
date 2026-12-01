@@ -25,6 +25,7 @@ import (
 
 	"github.com/antlr4-go/antlr/v4"
 
+	"fdb.dev/internal/relational/ast"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/expr"
 )
@@ -57,8 +58,9 @@ func Enabled() bool {
 // _test.go file.
 func Install() {
 	if Enabled() {
-		expr.SetWalkObserverForTesting(&expr.WalkObserver{Before: beforeWalk, Done: observe, Pinned: pinnedOf})
+		expr.SetWalkObserverForTesting(&expr.WalkObserver{Before: beforeWalk, Done: observe, DoneAST: observeAST, Aborted: observeAborted, Pinned: pinnedOf})
 		expr.SetBindingsObserverForTesting(&expr.BindingsObserver{Bound: bindingBound, Released: bindingReleased})
+		expr.SetGuardObserverForTesting(observeGuard)
 	}
 }
 
@@ -162,6 +164,7 @@ func Filtered() bool {
 func Uninstall() {
 	expr.SetWalkObserverForTesting(nil)
 	expr.SetBindingsObserverForTesting(nil)
+	expr.SetGuardObserverForTesting(nil)
 }
 
 // maxExamples bounds the unpaired examples kept per outcome for reports.
@@ -222,6 +225,65 @@ func observe(kind expr.WalkKind, ctx antlrgen.IExpressionContext, res expr.WalkR
 	}
 }
 
+// observeAST is the observer for a walk the planner made with the AST walker,
+// on the AST expression it located for the call's context. The call is paired by
+// construction; the locator is checked against the harness's own pairing, which
+// parses the text independently, and the ANTLR walker replays the call and is
+// compared with it (shadowCallAST).
+func observeAST(kind expr.WalkKind, ctx antlrgen.IExpressionContext, e ast.Expr, res expr.WalkResult) {
+	key := cellKey{kind: kind, outcome: Paired, astKind: kindName(e)}
+	mu.Lock()
+	cells[key]++
+	mu.Unlock()
+	d := streamOf(ctx)
+	if d == nil {
+		return
+	}
+	checkLocator(kind, ctx, e, d.text)
+	checkCall(ctx, e, d.text)
+	shadowCallAST(kind, ctx, d.text, d.offsets(), res)
+}
+
+// shadowAborted is the mismatch kind for an AST walk of the planner that
+// panicked: the planner's guard recovers the panic, so it would otherwise be
+// only a missing call.
+const shadowAborted = "AST walk panicked"
+
+func observeAborted(kind expr.WalkKind, ctx antlrgen.IExpressionContext) {
+	shMu.Lock()
+	defer shMu.Unlock()
+	shMismatch[shadowAborted]++
+	if len(shExamples) < maxShadowExamples {
+		shExamples = append(shExamples, fmt.Sprintf("%s: %s of %q", shadowAborted, kind, ctx.GetText()))
+	}
+}
+
+// shadowLocator is the mismatch kind for a located expression that is not the
+// one the harness's own pairing finds.
+const shadowLocator = "locator differs from the bridge"
+
+func checkLocator(kind expr.WalkKind, ctx antlrgen.IExpressionContext, e ast.Expr, text string) {
+	want, outcome := Pair(ctx)
+	var err error
+	switch {
+	case outcome != Paired:
+		err = &ShadowMismatchError{SQL: text, Clause: kind.String(), Legacy: "no AST expression: " + outcome.String(), AST: kindName(e)}
+	case want.Pos() != e.Pos() || kindName(want) != kindName(e):
+		err = &ShadowMismatchError{
+			SQL: text, Clause: kind.String(),
+			Legacy: fmt.Sprintf("%s at %v", kindName(want), want.Pos()), AST: fmt.Sprintf("%s at %v", kindName(e), e.Pos()),
+		}
+	default:
+		return
+	}
+	shMu.Lock()
+	defer shMu.Unlock()
+	shMismatch[shadowLocator]++
+	if len(shExamples) < maxShadowExamples {
+		shExamples = append(shExamples, fmt.Sprintf("%s: %s", shadowLocator, err))
+	}
+}
+
 // bridgeErr is the AST entry point error behind an unpaired outcome.
 func bridgeErr(sql string, outcome Outcome) string {
 	b := BridgeFor(sql)
@@ -250,5 +312,6 @@ func Reset() {
 	clear(examples)
 	resetBindings()
 	resetShadow()
+	resetGuards()
 	resetStreams()
 }

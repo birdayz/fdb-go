@@ -94,6 +94,8 @@ type Resolver struct {
 	// table, pins go to the token-keyed globals as they do for the ANTLR walker.
 	bindings *Bindings
 	tokens   *ast.Tokens
+	// tokensFn makes tokens when a walk first reads it (SetTokensFunc).
+	tokensFn func() *ast.Tokens
 	// trace, when set, sees each AST node the AST walker dispatches.
 	trace func(Hit)
 }
@@ -124,7 +126,11 @@ func (r *Resolver) SetBindings(b *Bindings) { r.bindings = b }
 
 // SetTokens gives the AST walker the token table of the statement's text, from
 // which it reads the spelling of a literal that an error message quotes.
-func (r *Resolver) SetTokens(t *ast.Tokens) { r.tokens = t }
+func (r *Resolver) SetTokens(t *ast.Tokens) { r.tokens, r.tokensFn = t, nil }
+
+// SetTokensFunc is SetTokens for a table made only if a walk reads it: the
+// planner's statements rarely do, and lexing the text again is not free.
+func (r *Resolver) SetTokensFunc(f func() *ast.Tokens) { r.tokens, r.tokensFn = nil, f }
 
 // SetSubqueryPlanner installs a callback that builds logical plans for
 // EXISTS subqueries. Must be called before WalkPredicate if EXISTS

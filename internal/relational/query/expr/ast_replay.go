@@ -63,6 +63,10 @@ type Replay struct {
 	// recorder holds the subquery planner calls of the observed walk, nil when
 	// it had no planner.
 	recorder *subqueryRecorder
+	// astRecorder is recorder for an observed AST walk.
+	astRecorder *astSubqueryRecorder
+	// Hits is the AST nodes an observed AST walk dispatched.
+	Hits []Hit
 }
 
 // beginReplay snapshots r before a walk.

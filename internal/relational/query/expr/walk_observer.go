@@ -6,6 +6,7 @@ import (
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
+	"fdb.dev/internal/relational/ast"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 )
 
@@ -69,10 +70,19 @@ type WalkResult struct {
 // pinned, for the state Before returned. A planner call pins the constants of the
 // query it plans as it goes, and the AST walk that replays the call plans nothing,
 // so the recorder notes what each call pins and the replay pins it again.
+//
+// The planner walks with the AST walker (Resolver.WalkPredicateOf and its
+// siblings). DoneAST, when set, is told of each such walk, after it, with the
+// AST expression it walked; res.Replay then runs the ANTLR walker on the same
+// input (Replay.RunLegacy) to compare. The walk is the same one Before and
+// Pinned see, with its subquery planner (the AST walker's) recorded the same way.
 type WalkObserver struct {
-	Before func(kind WalkKind, ctx antlrgen.IExpressionContext) any
-	Done   func(kind WalkKind, ctx antlrgen.IExpressionContext, res WalkResult)
-	Pinned func(state any) []int
+	Before  func(kind WalkKind, ctx antlrgen.IExpressionContext) any
+	Done    func(kind WalkKind, ctx antlrgen.IExpressionContext, res WalkResult)
+	DoneAST func(kind WalkKind, ctx antlrgen.IExpressionContext, e ast.Expr, res WalkResult)
+	// Aborted is told of an AST walk that panicked, which DoneAST then never sees.
+	Aborted func(kind WalkKind, ctx antlrgen.IExpressionContext)
+	Pinned  func(state any) []int
 }
 
 func (o *WalkObserver) before(r *Resolver, kind WalkKind, ctx antlrgen.IExpressionContext) *Replay {
