@@ -1,6 +1,7 @@
 package planner
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +11,7 @@ import (
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/expr/exprshadow"
 	"fdb.dev/internal/relational/query/logical"
+	api "fdb.dev/internal/relational/relapi"
 )
 
 // An aggregate's operands are bound by the binding the builder recorded of which
@@ -256,27 +258,30 @@ func TestAggregateBindingTellsArgumentlessColumnsApartByTheirCall(t *testing.T) 
 	}
 }
 
-// A block with no binding was built by a producer that resolves its own operands:
-// there is nothing to check and no operand to bind, and the calls keep none.
-func TestAggregateWithoutABindingResolvesNoOperands(t *testing.T) {
+// An aggregate with no binding was built by a producer that does not say which
+// column each call came from: its operands cannot be bound, and the plan fails with
+// an internal error rather than leave the calls with none.
+func TestAggregateWithoutABindingFailsClosed(t *testing.T) {
 	t.Parallel()
 	sq, agg := builtBlock(t, "SELECT SUM(f + g), COUNT(*) FROM w")
+	if sq.aggBind == nil || len(agg.Calls) != 2 {
+		t.Fatalf("the control block has binding %v and %d calls", sq.aggBind, len(agg.Calls))
+	}
 	sq.aggBind = nil
-	operands, err := resolveAggregateCallOperands(nil, agg, sq)
-	if err != nil || len(operands) != len(agg.Calls) || len(agg.Calls) != 2 {
-		t.Fatalf("operands %v (%v) for %d calls", operands, err, len(agg.Calls))
-	}
-	for i, v := range operands {
-		if v != nil {
-			t.Errorf("call %d has the operand %v", i, v)
+	for name, err := range map[string]error{
+		"resolveAggregateCallOperands": func() error { _, err := resolveAggregateCallOperands(nil, agg, sq); return err }(),
+		"bindAggregate": func() error {
+			tmpl, err := buildSchemaTemplateFromDDL(rewriteDDL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return bindAggregate(agg, sq, tmpl.Underlying(), defaultEmbeddedTemplate, nil)
+		}(),
+	} {
+		var apiErr *api.Error
+		if !errors.As(err, &apiErr) || apiErr.Code != api.ErrCodeInternalError || !strings.Contains(apiErr.Message, "no binding") {
+			t.Errorf("%s: error %v, want the internal no-binding error", name, err)
 		}
-	}
-	tmpl, err := buildSchemaTemplateFromDDL(rewriteDDL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := bindAggregate(agg, sq, tmpl.Underlying(), defaultEmbeddedTemplate, nil); err != nil {
-		t.Errorf("an aggregate with no binding is refused: %v", err)
 	}
 }
 

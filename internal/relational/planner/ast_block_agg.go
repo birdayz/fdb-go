@@ -7,6 +7,7 @@ import (
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/binder"
 	"fdb.dev/internal/relational/query/lower"
+	"fdb.dev/internal/unicode15"
 )
 
 // blockAggregateCalls is the aggregate calls of b's own scope, in the order of the
@@ -46,11 +47,12 @@ func blockAggregateCalls(b *binder.Block) []*ast.FuncCallExpr {
 // its function and DISTINCT-ness, whose in-call ORDER BY items are the nodes of
 // ac's and whose first argument is the node of ac's argument. A column's argument
 // that is a GROUP BY alias was rewritten to the key's expression, so then the
-// call's argument is a column reference and ac's node is one of the keys' (isKey).
+// call's argument is a column reference that names the alias of the key whose node
+// ac's is (aliased).
 // It returns the node of the argument (nil for a column with none) and of each
 // ORDER BY item. A column that pairs with no call, or with a node of another tree,
 // is the planner's own defect.
-func pairAggregate(s *astState, ac aggSelectCol, calls []*ast.FuncCallExpr, isKey func(ast.Expr) bool) (ast.Expr, []ast.Expr, bool) {
+func pairAggregate(s *astState, ac aggSelectCol, calls []*ast.FuncCallExpr, aliased keyAlias) (ast.Expr, []ast.Expr, bool) {
 	if ac.aggCall == nil || astStateOf(ac.aggCall) != s {
 		return nil, nil, false
 	}
@@ -60,7 +62,7 @@ func pairAggregate(s *astState, ac aggSelectCol, calls []*ast.FuncCallExpr, isKe
 	}
 	var arg ast.Expr
 	if ac.aggExpr != nil {
-		if arg = pairedExpr(s, ac.aggExpr); arg == nil || !argumentPairs(c, arg, isKey) {
+		if arg = pairedExpr(s, ac.aggExpr); arg == nil || !argumentPairs(c, arg, aliased) {
 			return nil, nil, false
 		}
 	}
@@ -76,9 +78,13 @@ func pairAggregate(s *astState, ac aggSelectCol, calls []*ast.FuncCallExpr, isKe
 	return arg, orderBy, true
 }
 
+// keyAlias reports whether the column reference names the alias of the GROUP BY key
+// whose node is key.
+type keyAlias func(key ast.Expr, ref *ast.ColumnRefExpr) bool
+
 // argumentPairs reports whether arg is c's first argument, or the node of a GROUP
 // BY key that c's first argument, a column reference, names by its alias.
-func argumentPairs(c *ast.FuncCallExpr, arg ast.Expr, isKey func(ast.Expr) bool) bool {
+func argumentPairs(c *ast.FuncCallExpr, arg ast.Expr, aliased keyAlias) bool {
 	if len(c.Args()) == 0 {
 		return false
 	}
@@ -86,8 +92,33 @@ func argumentPairs(c *ast.FuncCallExpr, arg ast.Expr, isKey func(ast.Expr) bool)
 	if first == arg {
 		return true
 	}
-	_, named := first.(*ast.ColumnRefExpr)
-	return named && isKey(arg)
+	ref, named := first.(*ast.ColumnRefExpr)
+	return named && aliased(arg, ref)
+}
+
+// keyAliases is the keyAlias of b's GROUP BY items, whose nodes are the keys the
+// planner's list pairs with them. The alias is compared as the classifier maps it
+// to its key: one part, case-folded.
+func keyAliases(s *astState, sq *selectQuery, b *binder.Block) keyAlias {
+	var keys []ast.Expr
+	paired := false
+	return func(key ast.Expr, ref *ast.ColumnRefExpr) bool {
+		if !paired {
+			keys, _ = pairGroupBy(s, sq, b)
+			paired = true
+		}
+		parts := ref.Name().NormalizedParts()
+		if key == nil || len(parts) != 1 {
+			return false
+		}
+		for i, k := range keys {
+			if k == key && b.GroupBy[i].HasAlias() &&
+				unicode15.ToUpperString(b.GroupBy[i].Alias().Normalized()) == unicode15.ToUpperString(parts[0]) {
+				return true
+			}
+		}
+		return false
+	}
 }
 
 // orderByPairs reports whether orderBy are the nodes of c's in-call ORDER BY items.
@@ -140,20 +171,12 @@ func (sq *selectQuery) aggColumns() (astWalker, []lower.Column, error) {
 		}
 	}
 	calls := blockAggregateCalls(bb.block)
-	var keys []ast.Expr
-	keysPaired := false
-	isKey := func(e ast.Expr) bool {
-		if !keysPaired {
-			keys, _ = pairGroupBy(bb.state, sq, bb.block)
-			keysPaired = true
-		}
-		return slices.Contains(keys, e)
-	}
+	aliased := keyAliases(bb.state, sq, bb.block)
 	for i, ac := range sq.aggCols {
 		if ac.aggFunc == "" || (ac.aggExpr == nil && len(ac.aggOrderBy) == 0) {
 			continue
 		}
-		arg, orderBy, ok := pairAggregate(bb.state, ac, calls, isKey)
+		arg, orderBy, ok := pairAggregate(bb.state, ac, calls, aliased)
 		if !ok {
 			if ac.aggExpr != nil {
 				return astWalker{}, nil, unpaired(ac.aggExpr)

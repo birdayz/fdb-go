@@ -368,7 +368,7 @@ func (c *groupByProjectionCheck) validateHavingCoverage(sq *selectQuery, keys []
 		if err != nil {
 			return err
 		}
-		having, _, err := sq.groupingHaving()
+		having, _, err := sq.havingNodes()
 		if err != nil {
 			return err
 		}

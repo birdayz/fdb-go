@@ -14,18 +14,27 @@ import (
 // the block's own clauses, or that the AST has no node for, is the planner's own
 // defect and fails the plan.
 
-// groupingHaving is the node of sq's HAVING and of the QUALIFY that is resolved
-// over the grouping's output: an aggregated block with no HAVING keeps its QUALIFY
-// as its havingExpr, so then both are the one node.
-func (sq *selectQuery) groupingHaving() (having, qualify ast.Expr, err error) {
-	_, h, q, err := sq.havingClauses()
+// havingNodes is the node of sq's HAVING and of the QUALIFY that is resolved over
+// the grouping's output: an aggregated block with no HAVING keeps its QUALIFY as its
+// havingExpr, so then both are the one node. The check runs before the build binds
+// the block, so only these two clauses are paired, as groupKeys pairs only the keys:
+// a fault in another clause is the build's to report, in its own order.
+func (sq *selectQuery) havingNodes() (having, qualify ast.Expr, err error) {
+	bb, err := sq.locatedBlock(sq.havingExpr)
 	if err != nil {
 		return nil, nil, err
 	}
-	if sq.havingIsQualify {
-		return h.Expr, h.Expr, nil
+	if err := pairHaving(bb.state, sq, bb.block); err != nil {
+		return nil, nil, err
 	}
-	return h.Expr, q.Expr, nil
+	b := bb.block
+	switch {
+	case sq.havingIsQualify:
+		return b.Qualify, b.Qualify, nil
+	case sq.qualifyAfterAggregate != nil:
+		return b.Having, b.Qualify, nil
+	}
+	return b.Having, nil, nil
 }
 
 // orderByExpr is the node of the ORDER BY item ob, which is one of the items of

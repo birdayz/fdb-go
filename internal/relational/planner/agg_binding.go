@@ -102,6 +102,14 @@ func (b *aggBinding) check(agg *logical.LogicalAggregate, aggCols []aggSelectCol
 	return nil
 }
 
+// errNoAggregateBinding is the planner's own defect: both builders of an aggregate
+// record its binding, so an aggregate that has none was built by a producer that
+// does not say which column each call came from, and its operands cannot be bound.
+func errNoAggregateBinding() error {
+	return api.NewError(api.ErrCodeInternalError,
+		"the aggregate was built with no binding of its calls to the block's columns")
+}
+
 // bindAggregate binds the operands of op's aggregate and the values of its group
 // keys, and checks that the columns the block groups are grouped.
 func bindAggregate(op logical.LogicalOperator, sq *selectQuery, md *recordlayer.RecordMetaData, templateName string, cteScopes map[string]semantic.ScopeSource) error {
@@ -109,12 +117,11 @@ func bindAggregate(op logical.LogicalOperator, sq *selectQuery, md *recordlayer.
 	if agg == nil {
 		return nil
 	}
-	// A block with no binding was built by a producer that resolves its own
-	// operands: there is nothing to check, and no operand to bind.
-	if sq.aggBind != nil {
-		if err := sq.aggBind.check(agg, sq.aggCols); err != nil {
-			return err
-		}
+	if sq.aggBind == nil {
+		return errNoAggregateBinding()
+	}
+	if err := sq.aggBind.check(agg, sq.aggCols); err != nil {
+		return err
 	}
 	resolver := buildProjectionResolverWithCTEScopes(sq, md, templateName, cteScopes)
 	if resolver == nil {
@@ -157,7 +164,7 @@ func bindAggregate(op logical.LogicalOperator, sq *selectQuery, md *recordlayer.
 func resolveAggregateCallOperands(resolver *expr.Resolver, agg *logical.LogicalAggregate, sq *selectQuery) ([]values.Value, error) {
 	operands := make([]values.Value, len(agg.Calls))
 	if sq.aggBind == nil {
-		return operands, nil
+		return nil, errNoAggregateBinding()
 	}
 	walker, cols, err := sq.aggColumns()
 	if err != nil {

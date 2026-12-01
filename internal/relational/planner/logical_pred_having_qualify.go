@@ -176,7 +176,7 @@ func validateQualifyOverAggregate(sq *selectQuery, resolver *expr.Resolver) erro
 	if sq.qualifyAfterAggregate == nil && !sq.havingIsQualify {
 		return nil
 	}
-	_, qualify, err := sq.groupingHaving()
+	_, qualify, err := sq.havingNodes()
 	if err != nil {
 		return err
 	}
