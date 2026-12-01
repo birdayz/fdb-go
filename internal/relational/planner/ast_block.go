@@ -16,7 +16,7 @@ import (
 )
 
 // The planner still builds a SELECT block from its parse tree: its FROM joins,
-// GROUP BY keys, HAVING and QUALIFY are ANTLR contexts. The binder reads the same
+// WHERE, GROUP BY keys, HAVING and QUALIFY are ANTLR contexts. The binder reads the same
 // clauses off the block's AST. A block is located once, through its simple table
 // context, and each legacy clause is paired with the node of the AST at that
 // clause, so that a clause that moves onto the AST walks the very node its
@@ -142,6 +142,9 @@ func pairBlock(s *astState, sq *selectQuery, b *binder.Block) error {
 		return err
 	}
 	if err := pairJoins(s, sq, b); err != nil {
+		return err
+	}
+	if err := pairWhere(s, sq, b); err != nil {
 		return err
 	}
 	if _, err := pairGroupBy(s, sq, b); err != nil {

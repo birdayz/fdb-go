@@ -12,6 +12,7 @@ go_library(
         "ast_block_agg.go",
         "ast_block_grouping.go",
         "ast_block_having.go",
+        "ast_block_where.go",
         "ast_inspect_agg.go",
         "ast_inspect_colref.go",
         "ast_inspect_text.go",
@@ -402,6 +403,7 @@ go_test(
         "vector_plan_test.go",
         "version_index_covering_test.go",
         "where_diagnostic_order_test.go",
+        "where_nodes_test.go",
     ],
     data = glob(["testdata/**"]) + [
         # keep: the identity and inspector corpus tests walk the SQL corpora
@@ -737,6 +739,8 @@ go_test(
         "grouping_observer_guard_test.go",
         "having_nodes_test.go",
         "where_diagnostic_order_test.go",
+        "ast_block_where.go",
+        "where_nodes_test.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [

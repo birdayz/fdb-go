@@ -2536,6 +2536,31 @@ and `h(id, f, g)` unless the entry says otherwise; each statement's result is th
   `fix/primary-vs-index-under-sort` (16423b7ed; one explain golden moves, and its TODO entry holds the
   Java probe to add); it needs the owner's decision (D5) before it lands.
 
+## Planner: pre-existing findings from the P3F.6-1 corpus
+
+Each was measured at the P3F.5-7 tip (`c9a921aaa`), and again unchanged after the WHERE switch: the
+corpus in `planner/where_diagnostic_order_test.go` pins the current outcomes, so any fix moves a pin.
+Tables are `w(id BIGINT, f BIGINT, g BIGINT, s STRING)` and `h(id, f, g)`; each statement's result is the
+planner's (`PlanPhysicalForTestWithArgs`), and each needs a JVM probe before Go changes.
+
+- [ ] **Medium:** a WHERE the walker cannot resolve falls through to the text builders, and the plan ends
+  0AF00 "Cascades translation failed" with no word of the cause. `SELECT id FROM w WHERE nope > 1` is
+  42703 "Attempting to query non existing column NOPE", but `WHERE ((nope > 1))` (a doubly parenthesized
+  predicate), `WHERE nofn(f) > 1` (an unknown function) and `WHERE RANK() OVER (ORDER BY f) = 1` are
+  all the generic 0AF00. Find which walk error is unmapped (`mapPredicateWalkError` has no arm for it)
+  and give each the SQLSTATE Java gives (probe it).
+- [ ] **Medium:** an IN over a subquery in a WHERE is 0AF00 "Cascades translation failed" at the top
+  level: `SELECT id FROM w WHERE f IN (SELECT f FROM h)`, `NOT IN`, with a parameter in the subquery,
+  and a row value `(f, g) IN (SELECT f, g FROM h)`. An error inside the subquery is hidden the same
+  way: a select-list column that does not exist in the subquery is the same 0AF00, not 42703. Decide whether this is a missing
+  feature (then say so in the message) or a bug, and surface the subquery's own faults first.
+- [ ] **Low:** the QUALIFY rank is refused with a message that is the planner's internal one when the
+  distance function is not the index's: `QUALIFY ROW_NUMBER() OVER (PARTITION BY zone ORDER BY
+  cosine_distance(embedding, [1.0, 0.0, 0.0])) <= 3` over an EUCLIDEAN_METRIC index fails with no
+  SQLSTATE, "planning failed: query is not plannable: index-only predicate …". The same happens with an
+  unpartitioned rank over a partitioned index. A user error should carry 0AF00 or 42xxx and name the
+  index's metric.
+
 ## Java-corpus plan comparison (quality review 2026-10-24, RFC-273)
 
 The javacorpus runner books every plan directive as a counted skip

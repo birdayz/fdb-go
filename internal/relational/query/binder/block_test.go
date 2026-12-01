@@ -188,6 +188,30 @@ func TestBindReadsGroupByHavingAndQualify(t *testing.T) {
 	}
 }
 
+func TestBindReadsWhere(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, sql, where string }{
+		{"none", "SELECT a FROM t", ""},
+		{"a comparison", "SELECT a FROM t WHERE a > 1", "a > 1"},
+		{"with a join", "SELECT * FROM t JOIN u ON t.x = u.x WHERE u.y = 2", "u.y = 2"},
+		{"with a subquery", "SELECT a FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.x = t.x)", "EXISTS (SELECT 1 FROM u WHERE u.x = t.x)"},
+		{"of the block, not of a subquery", "SELECT a FROM t WHERE a IN (SELECT x FROM u WHERE x > 1)", "a IN (SELECT x FROM u WHERE x > 1)"},
+		{"with the rest", "SELECT a, COUNT(*) FROM t WHERE a > 1 GROUP BY a HAVING COUNT(*) > 1 QUALIFY a > 2", "a > 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			q := selectOf(t, tc.sql)
+			b := Bind(q)
+			if (b.Where == nil) != (tc.where == "") || (b.Where != nil && ast.Format(b.Where) != tc.where) {
+				t.Errorf("WHERE = %v, want %q", b.Where, tc.where)
+			}
+			if b.Where != q.Where() {
+				t.Error("the WHERE is not the query's")
+			}
+		})
+	}
+}
+
 func TestBindOfNilIsNil(t *testing.T) {
 	t.Parallel()
 	if Bind(nil) != nil {

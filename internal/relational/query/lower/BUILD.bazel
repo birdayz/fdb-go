@@ -10,6 +10,7 @@ go_library(
         "groupkeys.go",
         "having.go",
         "on.go",
+        "where.go",
     ],
     importpath = "fdb.dev/internal/relational/query/lower",
     visibility = ["//:__subpackages__"],
@@ -28,6 +29,7 @@ go_test(
         "groupkeys_test.go",
         "having_test.go",
         "on_test.go",
+        "where_test.go",
     ],
     embed = [":lower"],
     deps = [

@@ -12,8 +12,11 @@ import (
 // and reports the walk to the observer. site is the planner's own handle on the
 // clause, which the observer pairs with its AST.
 type Walker interface {
-	// Predicate walks e as a predicate: a JOIN ON or HAVING condition.
+	// Predicate walks e as a predicate: a JOIN ON, HAVING or QUALIFY condition.
 	Predicate(r *expr.Resolver, site any, e ast.Expr) (predicates.QueryPredicate, error)
+	// WherePredicate walks e as the predicate of a WHERE clause, which may not hold
+	// a windowed value.
+	WherePredicate(r *expr.Resolver, site any, e ast.Expr) (predicates.QueryPredicate, error)
 	// Projection walks e as a value in the select list's position: a GROUP BY key.
 	Projection(r *expr.Resolver, site any, e ast.Expr) (values.Value, error)
 	// Expression walks e as a value: an aggregate's argument.

@@ -172,6 +172,15 @@ func (w astWalker) Predicate(r *expr.Resolver, site any, e ast.Expr) (predicates
 	return res.Predicate, res.Err
 }
 
+func (w astWalker) WherePredicate(r *expr.Resolver, site any, e ast.Expr) (predicates.QueryPredicate, error) {
+	w.state.arm(r)
+	res := r.Observe(expr.WalkKindPredicate, site, e, func() expr.WalkResult {
+		p, err := r.WalkWherePredicateAST(e)
+		return expr.WalkResult{Predicate: p, Err: err}
+	})
+	return res.Predicate, res.Err
+}
+
 func (w astWalker) Projection(r *expr.Resolver, site any, e ast.Expr) (values.Value, error) {
 	w.state.arm(r)
 	res := r.Observe(expr.WalkKindProjection, site, e, func() expr.WalkResult {

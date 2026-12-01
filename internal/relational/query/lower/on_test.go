@@ -48,6 +48,9 @@ type recorder struct {
 	projectionErrAt int
 	projectionErr   error
 
+	// Where walks: recorded, and they return err.
+	wheres []recordedProjection
+
 	// Expression walks: recorded the same way, the one at expressionErrAt
 	// returns expressionErr instead.
 	expressions     []recordedProjection
@@ -80,6 +83,11 @@ func (w *recorder) Projection(r *expr.Resolver, site any, e ast.Expr) (values.Va
 func (w *recorder) Predicate(r *expr.Resolver, site any, e ast.Expr) (predicates.QueryPredicate, error) {
 	w.resolver, w.site = r, site
 	w.walked = append(w.walked, e)
+	return nil, w.err
+}
+
+func (w *recorder) WherePredicate(r *expr.Resolver, site any, e ast.Expr) (predicates.QueryPredicate, error) {
+	w.wheres = append(w.wheres, recordedProjection{r, site, e})
 	return nil, w.err
 }
 

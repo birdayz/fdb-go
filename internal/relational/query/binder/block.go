@@ -10,6 +10,7 @@ type Block struct {
 	// Joins is every further source in the planner's order: the primary's join
 	// parts, then each comma-separated item followed by its own join parts.
 	Joins   []Join
+	Where   ast.Expr          // nil when absent
 	GroupBy []ast.GroupByItem // in order
 	Having  ast.Expr          // nil when absent
 	Qualify ast.Expr          // nil when absent
@@ -35,7 +36,7 @@ func Bind(q *ast.SelectQuery) *Block {
 	if q == nil {
 		return nil
 	}
-	b := &Block{Query: q, GroupBy: q.GroupBy(), Having: q.Having(), Qualify: q.Qualify()}
+	b := &Block{Query: q, Where: q.Where(), GroupBy: q.GroupBy(), Having: q.Having(), Qualify: q.Qualify()}
 	b.Primary, b.Joins = flatten(q.From())
 	return b
 }

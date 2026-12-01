@@ -10,6 +10,7 @@ import (
 	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
 	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/logical"
+	"fdb.dev/internal/relational/query/lower"
 	"fdb.dev/internal/relational/query/semantic"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/internal/unicode15"
@@ -106,16 +107,16 @@ func (v *PlanVisitor) upgradeWherePredicate(op logical.LogicalOperator, sq *sele
 	// constant false → a silent wrong result (every row dropped). Detect such a
 	// buried EXISTS structurally on the parse tree (the WHERE companion to the
 	// projected nested-EXISTS guard) and reject cleanly.
-	buried, guardErr := whereExistsInScalarPosition(sq.whereExpr.Expression())
-	if guardErr != nil {
-		return nil, guardErr
+	walker, key, err := sq.whereKey()
+	if err != nil {
+		return nil, err
 	}
-	if buried {
+	if expr.WhereExistsInScalarPositionAST(key.Expr) {
 		return nil, api.NewError(api.ErrCodeUnsupportedQuery,
 			"EXISTS nested in a scalar expression is not yet supported")
 	}
 
-	preWalkPred, err := walkWherePredicate(sq, resolver, existsPlanner)
+	preWalkPred, err := walkWherePredicate(walker, key, resolver, existsPlanner)
 	if err != nil {
 		return nil, err
 	}
@@ -124,10 +125,10 @@ func (v *PlanVisitor) upgradeWherePredicate(op logical.LogicalOperator, sq *sele
 
 // walkWherePredicate pre-walks the WHERE expression through the scope; a nil
 // predicate means the text-fallback builders must run.
-func walkWherePredicate(sq *selectQuery, resolver *expr.Resolver, existsPlanner *existsSubqueryPlanner) (predicates.QueryPredicate, error) {
+func walkWherePredicate(walker astWalker, key lower.Key, resolver *expr.Resolver, existsPlanner *existsSubqueryPlanner) (predicates.QueryPredicate, error) {
 	var preWalkPred predicates.QueryPredicate
-	if resolver != nil && sq.whereExpr.Expression() != nil {
-		walked, walkErr := walkSubqueryPredicate(resolver, existsPlanner, sq.whereExpr.Expression())
+	if resolver != nil && key.Expr != nil {
+		walked, walkErr := walkSubqueryClause(resolver, existsPlanner, lower.WhereWalk(walker, resolver, key))
 		if walkErr != nil {
 			// Classify the walk failure through the SHARED mapper (the same one the
 			// projected-EXISTS path and every mapPredicateWalkError caller use) so
@@ -203,20 +204,20 @@ func (v *PlanVisitor) installWherePredicate(op logical.LogicalOperator, sq *sele
 			// A TOMBSTONE entry (nil Table: declared CTE, schema underivable)
 			// must not reach scope construction — ResolveColumn nil-derefs.
 			var err error
-			if pred, predOk, err = buildWherePredicateFromCTEScope(src, sq.tableAlias, sq.whereExpr, v.md); err != nil {
+			if pred, predOk, err = buildWherePredicateFromCTEScope(src, sq.tableAlias, sq, v.md); err != nil {
 				return nil, err
 			}
 		}
 	}
 	if !predOk && queryCTEScopes != nil && len(sq.joins) > 0 {
 		var err error
-		if pred, predOk, err = buildWherePredicateForJoinsWithCTEScopes(v.md, v.templateName, sq, sq.whereExpr, queryCTEScopes); err != nil {
+		if pred, predOk, err = buildWherePredicateForJoinsWithCTEScopes(v.md, v.templateName, sq, queryCTEScopes); err != nil {
 			return nil, err
 		}
 	}
 	if !predOk {
 		var err error
-		if pred, predOk, err = buildWherePredicate(v.md, v.templateName, sq, sq.whereExpr); err != nil {
+		if pred, predOk, err = buildWherePredicate(v.md, v.templateName, sq); err != nil {
 			return nil, err
 		}
 	}

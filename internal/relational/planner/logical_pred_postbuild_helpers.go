@@ -15,6 +15,7 @@ import (
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/logical"
+	"fdb.dev/internal/relational/query/lower"
 	"fdb.dev/internal/relational/query/semantic"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/internal/unicode15"
@@ -517,16 +518,16 @@ func attachPostBuildWherePredicate(op logical.LogicalOperator, sq *selectQuery, 
 	// behaves identically whether it runs standalone or embedded in an outer query
 	// (the boundary stop makes the OUTER detector NOT pre-empt this — the
 	// subquery owns its own clause; this guard is where that ownership is enforced).
-	buried, guardErr := whereExistsInScalarPosition(sq.whereExpr.Expression())
-	if guardErr != nil {
-		return nil, guardErr
+	walker, key, err := sq.whereKey()
+	if err != nil {
+		return nil, err
 	}
-	if buried {
+	if expr.WhereExistsInScalarPositionAST(key.Expr) {
 		return nil, api.NewError(api.ErrCodeUnsupportedQuery,
 			"EXISTS nested in a scalar expression is not yet supported")
 	}
 
-	preWalkPred, err := preWalkWherePredicate(resolver, existsPlanner, sq)
+	preWalkPred, err := preWalkWherePredicate(walker, key, resolver, existsPlanner)
 	if err != nil {
 		return nil, err
 	}
@@ -568,7 +569,7 @@ func attachQualifyOnlyFilter(op logical.LogicalOperator, sq *selectQuery, md *re
 }
 
 // preWalkWherePredicate walks the WHERE through the resolver (and the SubqueryPlanner).
-func preWalkWherePredicate(resolver *expr.Resolver, existsPlanner *existsSubqueryPlanner, sq *selectQuery) (predicates.QueryPredicate, error) {
+func preWalkWherePredicate(walker astWalker, key lower.Key, resolver *expr.Resolver, existsPlanner *existsSubqueryPlanner) (predicates.QueryPredicate, error) {
 	// Walk WHERE expression through the resolver to catch ambiguous/
 	// undefined column references before the predicate builder. The
 	// predicate builder swallows errors into text fallback — this
@@ -579,8 +580,8 @@ func preWalkWherePredicate(resolver *expr.Resolver, existsPlanner *existsSubquer
 	// buildWherePredicate functions don't have a SubqueryPlanner and
 	// would decline the EXISTS shape, falling back to text.
 	var preWalkPred predicates.QueryPredicate
-	if resolver != nil && sq.whereExpr.Expression() != nil {
-		walked, walkErr := walkSubqueryPredicate(resolver, existsPlanner, sq.whereExpr.Expression())
+	if resolver != nil && key.Expr != nil {
+		walked, walkErr := walkSubqueryClause(resolver, existsPlanner, lower.WhereWalk(walker, resolver, key))
 		if walkErr != nil {
 			// Classify the failure with its correct SQLSTATE (shared with the
 			// JOIN-ON path). A bare ColumnNotFoundError maps to
@@ -659,20 +660,20 @@ func installFallbackWherePredicate(op logical.LogicalOperator, sq *selectQuery, 
 			// A TOMBSTONE entry (nil Table: declared CTE, schema underivable)
 			// must not reach scope construction — ResolveColumn nil-derefs.
 			var err error
-			if pred, ok, err = buildWherePredicateFromCTEScope(src, sq.tableAlias, sq.whereExpr, md); err != nil {
+			if pred, ok, err = buildWherePredicateFromCTEScope(src, sq.tableAlias, sq, md); err != nil {
 				return nil, err
 			}
 		}
 	}
 	if !ok && queryCTEScopes != nil && len(sq.joins) > 0 {
 		var err error
-		if pred, ok, err = buildWherePredicateForJoinsWithCTEScopes(md, templateName, sq, sq.whereExpr, queryCTEScopes); err != nil {
+		if pred, ok, err = buildWherePredicateForJoinsWithCTEScopes(md, templateName, sq, queryCTEScopes); err != nil {
 			return nil, err
 		}
 	}
 	if !ok {
 		var err error
-		if pred, ok, err = buildWherePredicate(md, templateName, sq, sq.whereExpr); err != nil {
+		if pred, ok, err = buildWherePredicate(md, templateName, sq); err != nil {
 			return nil, err
 		}
 	}

@@ -87,41 +87,41 @@ func TestWhereBuildersReturnAnUnlocatableContext(t *testing.T) {
 	md := buildTestMetaData(t)
 	const joined = "SELECT * FROM Order o JOIN Customer c ON o.order_id = c.customer_id WHERE o.price > 5"
 	plain := parseSelect(t, "SELECT * FROM Order WHERE price > 5")
-	if pred, ok, err := buildWherePredicate(md, defaultEmbeddedTemplate, plain, plain.whereExpr); pred == nil || !ok || err != nil {
+	if pred, ok, err := buildWherePredicate(md, defaultEmbeddedTemplate, plain); pred == nil || !ok || err != nil {
 		t.Fatalf("the control WHERE did not build: %v %v %v", pred, ok, err)
 	}
 
 	sq := selectOf(t, parseWithoutAST(t, "SELECT * FROM Order WHERE price > 5", "SELECT * FROM Order"))
-	_, ok, err := buildWherePredicate(md, defaultEmbeddedTemplate, sq, sq.whereExpr)
+	_, ok, err := buildWherePredicate(md, defaultEmbeddedTemplate, sq)
 	requireNoAST(t, "table", err)
 	if ok {
 		t.Error("table: a predicate was built")
 	}
-	_, _, err = buildWherePredicateForTable(md, sq.tableName, sq.tableAlias, sq.sourceSegments, sq.whereExpr)
+	_, _, err = buildWherePredicateForTable(md, sq)
 	requireNoAST(t, "table, the unmapped entry", err)
 
 	sq = selectOf(t, parseWithoutAST(t, joined, joined[:strings.Index(joined, " WHERE")]))
-	_, _, err = buildWherePredicate(md, defaultEmbeddedTemplate, sq, sq.whereExpr)
+	_, _, err = buildWherePredicate(md, defaultEmbeddedTemplate, sq)
 	requireNoAST(t, "join", err)
-	_, _, err = buildWherePredicateForJoinsWithCTEScopes(md, defaultEmbeddedTemplate, sq, sq.whereExpr, map[string]semantic.ScopeSource{})
+	_, _, err = buildWherePredicateForJoinsWithCTEScopes(md, defaultEmbeddedTemplate, sq, map[string]semantic.ScopeSource{})
 	requireNoAST(t, "join with CTE scopes", err)
 
 	sq = selectOf(t, parseWithoutAST(t, "SELECT V.A FROM VALUES (1), (2) AS V (A) WHERE V.A > 1", "SELECT V.A FROM VALUES (1), (2) AS V (A)"))
 	if !selectHasInlineValuesSource(sq) || sq.whereExpr == nil || buildSelectScope(sq, md, defaultEmbeddedTemplate, nil) == nil {
 		t.Fatalf("the inline VALUES source: %v, WHERE %v, scope %v", selectHasInlineValuesSource(sq), sq.whereExpr, buildSelectScope(sq, md, defaultEmbeddedTemplate, nil))
 	}
-	_, _, err = buildWherePredicate(md, defaultEmbeddedTemplate, sq, sq.whereExpr)
+	_, _, err = buildWherePredicate(md, defaultEmbeddedTemplate, sq)
 	requireNoAST(t, "inline VALUES", err)
 
 	// The rows of the VALUES source are what has no AST node: the scope cannot be
 	// built, and the WHERE builders return that rather than decline.
 	sq = selectOf(t, parseWithoutAST(t, "SELECT V.A FROM VALUES (1), (2) AS V (A) WHERE V.A > 1", "SELECT 1"))
-	_, ok, err = buildWherePredicate(md, defaultEmbeddedTemplate, sq, sq.whereExpr)
+	_, ok, err = buildWherePredicate(md, defaultEmbeddedTemplate, sq)
 	requireNoAST(t, "inline VALUES rows", err)
 	if ok {
 		t.Error("inline VALUES rows: a predicate was built")
 	}
-	_, _, err = buildWherePredicateForJoinsWithCTEScopes(md, defaultEmbeddedTemplate, sq, sq.whereExpr, map[string]semantic.ScopeSource{})
+	_, _, err = buildWherePredicateForJoinsWithCTEScopes(md, defaultEmbeddedTemplate, sq, map[string]semantic.ScopeSource{})
 	requireNoAST(t, "inline VALUES rows with CTE scopes", err)
 
 	tbl, err := semantic.NewAnalyzer(rlcatalog.Wrap(md), false).ResolveTable(semantic.FromSegments([]string{"Order"}, true))
@@ -130,7 +130,7 @@ func TestWhereBuildersReturnAnUnlocatableContext(t *testing.T) {
 	}
 	sq = selectOf(t, parseWithoutAST(t, "SELECT * FROM Order WHERE price > 5", "SELECT * FROM Order"))
 	src := semantic.ScopeSource{Table: tbl, Alias: semantic.FromNormalized("ORDER")}
-	_, _, err = buildWherePredicateFromCTEScope(src, "", sq.whereExpr, md)
+	_, _, err = buildWherePredicateFromCTEScope(src, "", sq, md)
 	requireNoAST(t, "CTE scope", err)
 }
 
@@ -165,8 +165,10 @@ func TestASubqueryWithoutAQueryContextDoesNotPlan(t *testing.T) {
 			}
 			requireNoAST(t, "plan", err)
 			if exprshadow.Enabled() {
+				// The document the tree holds: the shared cache of short texts is bounded,
+				// and a text planned meanwhile by another test may have displaced it.
 				seen := 0
-				for q := range docFor(astStatement, sql).queryKeys {
+				for q := range astStateOfTree(root).doc.queryKeys {
 					seen += exprshadow.UnlocatedSeen(q)
 				}
 				if seen == 0 {
