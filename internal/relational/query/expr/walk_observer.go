@@ -82,7 +82,12 @@ type WalkObserver struct {
 	DoneAST func(kind WalkKind, ctx antlrgen.IExpressionContext, e ast.Expr, res WalkResult)
 	// Aborted is told of an AST walk that panicked, which DoneAST then never sees.
 	Aborted func(kind WalkKind, ctx antlrgen.IExpressionContext)
-	Pinned  func(state any) []int
+	// Fallback is told of a planner walk whose context has no AST expression,
+	// which the planner hands to the ANTLR walker (planner/ast_walk.go). The
+	// ANTLR walk is then reported to Done like any other, so without this the
+	// fallback would count as an ordinary paired call.
+	Fallback func(kind WalkKind, ctx antlrgen.IExpressionContext)
+	Pinned   func(state any) []int
 }
 
 func (o *WalkObserver) before(r *Resolver, kind WalkKind, ctx antlrgen.IExpressionContext) *Replay {
@@ -104,6 +109,15 @@ func SetWalkObserverForTesting(o *WalkObserver) {
 		panic("expr.SetWalkObserverForTesting called outside a test binary")
 	}
 	walkObserver.Store(o)
+}
+
+// ObserveFallback reports that the planner walks ctx with the ANTLR walker
+// because it has no AST expression. It costs one atomic load without an
+// observer.
+func ObserveFallback(kind WalkKind, ctx antlrgen.IExpressionContext) {
+	if o := walkObserver.Load(); o != nil && o.Fallback != nil {
+		o.Fallback(kind, ctx)
+	}
 }
 
 // observeValue runs walk and reports it to o.

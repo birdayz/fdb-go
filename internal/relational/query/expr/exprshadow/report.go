@@ -31,6 +31,10 @@ type Report struct {
 	Shadow ShadowReport
 	// Guards is the planner's structural guard calls, compared (guard_calls.go).
 	Guards GuardReport
+	// Fallbacks is the planner walks that fell back to the ANTLR walker for
+	// want of an AST expression, by entry kind (fallback.go); a floor.
+	Fallbacks        map[expr.WalkKind]int
+	FallbackExamples []string
 }
 
 // Snapshot returns the tallies so far.
@@ -38,6 +42,7 @@ func Snapshot() Report {
 	mu.Lock()
 	defer mu.Unlock()
 	r := Report{Examples: map[Outcome][]Example{}, Bindings: bindingSnapshot(), Shadow: shadowSnapshot(), Guards: guardSnapshot()}
+	r.Fallbacks, r.FallbackExamples = fallbackSnapshot()
 	for k, n := range cells {
 		r.Cells = append(r.Cells, Cell{Kind: k.kind, Outcome: k.outcome, ASTKind: k.astKind, N: n})
 	}
@@ -199,6 +204,9 @@ func (r Report) FloorFailures() string {
 		msgs = append(msgs, msg)
 	}
 	if msg := r.Guards.floorFailure(); msg != "" {
+		msgs = append(msgs, msg)
+	}
+	if msg := r.fallbackFloorFailure(); msg != "" {
 		msgs = append(msgs, msg)
 	}
 	if msg := r.skippedFloorFailure(); msg != "" {

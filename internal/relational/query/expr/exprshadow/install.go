@@ -58,7 +58,7 @@ func Enabled() bool {
 // _test.go file.
 func Install() {
 	if Enabled() {
-		expr.SetWalkObserverForTesting(&expr.WalkObserver{Before: beforeWalk, Done: observe, DoneAST: observeAST, Aborted: observeAborted, Pinned: pinnedOf})
+		expr.SetWalkObserverForTesting(&expr.WalkObserver{Before: beforeWalk, Done: observe, DoneAST: observeAST, Aborted: observeAborted, Fallback: observeFallback, Pinned: pinnedOf})
 		expr.SetBindingsObserverForTesting(&expr.BindingsObserver{Bound: bindingBound, Released: bindingReleased})
 		expr.SetGuardObserverForTesting(observeGuard)
 	}
@@ -313,5 +313,6 @@ func Reset() {
 	resetBindings()
 	resetShadow()
 	resetGuards()
+	resetFallbacks()
 	resetStreams()
 }

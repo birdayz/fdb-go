@@ -16,7 +16,8 @@ import (
 // AST walk reads: the statement's bindings, its token table and a subquery
 // planner that hands an AST query back to the ANTLR planner. A context with no
 // AST expression, which the corpora never produce, is walked by the ANTLR
-// walker, so that no statement the AST cannot yet render stops planning.
+// walker, so that no statement the AST cannot yet render stops planning; the
+// harness counts every such fallback and fails its floors on any.
 
 // astLocate returns the state and the AST expression of ctx, nil when ctx has
 // none.
@@ -76,6 +77,7 @@ func (a *astSubqueries) queryCtx(q ast.QueryExpr) (antlrgen.IQueryContext, error
 func walkPredicate(r *expr.Resolver, ctx antlrgen.IExpressionContext) (predicates.QueryPredicate, error) {
 	s, e := astLocate(ctx)
 	if e == nil {
+		expr.ObserveFallback(expr.WalkKindPredicate, ctx)
 		return r.WalkPredicate(ctx)
 	}
 	s.arm(r)
@@ -85,6 +87,7 @@ func walkPredicate(r *expr.Resolver, ctx antlrgen.IExpressionContext) (predicate
 func walkExpression(r *expr.Resolver, ctx antlrgen.IExpressionContext) (values.Value, error) {
 	s, e := astLocate(ctx)
 	if e == nil {
+		expr.ObserveFallback(expr.WalkKindExpression, ctx)
 		return r.WalkExpression(ctx)
 	}
 	s.arm(r)
@@ -94,6 +97,7 @@ func walkExpression(r *expr.Resolver, ctx antlrgen.IExpressionContext) (values.V
 func walkProjection(r *expr.Resolver, ctx antlrgen.IExpressionContext) (values.Value, error) {
 	s, e := astLocate(ctx)
 	if e == nil {
+		expr.ObserveFallback(expr.WalkKindProjection, ctx)
 		return r.WalkExpressionForProjection(ctx)
 	}
 	s.arm(r)
@@ -103,6 +107,7 @@ func walkProjection(r *expr.Resolver, ctx antlrgen.IExpressionContext) (values.V
 func walkMacroBody(r *expr.Resolver, ctx antlrgen.IExpressionContext) (values.Value, error) {
 	s, e := astLocate(ctx)
 	if e == nil {
+		expr.ObserveFallback(expr.WalkKindMacroBody, ctx)
 		return r.WalkMacroBody(ctx)
 	}
 	s.arm(r)
