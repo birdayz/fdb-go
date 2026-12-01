@@ -48,7 +48,7 @@ func whereCaseOutcome(sql, ddl string) (code, message string) {
 	return outcomeOf(err)
 }
 
-var generatedAlias = regexp.MustCompile(`\$(?:bound)?\d+`)
+var whereShapeAlias = regexp.MustCompile(`\$(?:bound)?\d+`)
 
 // whereShape is a plan's explain and, in order, the predicates of every node that
 // filters, which the explain renders as a count: a WHERE that was dropped or
@@ -71,7 +71,7 @@ func whereShape(plan plans.RecordQueryPlan) string {
 		}
 	}
 	visit(plan)
-	return generatedAlias.ReplaceAllLiteralString(b.String(), "$N")
+	return whereShapeAlias.ReplaceAllLiteralString(b.String(), "$N")
 }
 
 // whereShapeOf plans a statement of the corpus and reports its shape, or the

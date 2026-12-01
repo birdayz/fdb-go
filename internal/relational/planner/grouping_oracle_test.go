@@ -309,7 +309,7 @@ func (c *groupByProjectionCheck) legacyValidateAggColsGrouping(sq *selectQuery, 
 		if col == "" {
 			col = ac.outName
 		}
-		if c.groupByExprSet[unicode15.ToUpperString(col)] {
+		if c.groupByExprSet[exprIdentityText(col)] {
 			continue
 		}
 		// An enclosing query's column from a star (`SELECT a.*, outer.*
