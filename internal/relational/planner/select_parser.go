@@ -179,7 +179,10 @@ type selectQuery struct {
 	// `T.W.col` qualifies its columns and `W.col` does not
 	// (semantic.ScopeSource.NamePath). Nil otherwise.
 	tableNamePath []string
-	whereExpr     antlrgen.IWhereExprContext
+	// qualifiedSources is set when normalizeQualifiedSelectSources stripped the
+	// schema template off a FROM source's table name.
+	qualifiedSources bool
+	whereExpr        antlrgen.IWhereExprContext
 	// resolvesToTable is the catalog's table test (newUnnestTableResolver)
 	// when a catalog-aware planner builds this block through the text builder
 	// (buildLogicalPlanForSelect), so the builder classifies a dotted FROM item

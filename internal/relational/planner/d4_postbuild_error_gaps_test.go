@@ -267,3 +267,68 @@ func TestDerivedOverMissingTable(t *testing.T) {
 		})
 	}
 }
+
+// The grouping fault (42803) of a column read beside a template-qualified source
+// (`FROM S.w`): the top-level SELECT leaves the check of the columns to the Value
+// binding, which says "Invalid reference to non-grouping expression W.G#2"
+// (Java's text), where a plain source gets the planner's own 'column "G" must
+// appear …'. The other two pipelines said the latter for both. The bodies have
+// three columns so one list serves a SELECT, an INSERT … SELECT and a UNION leg.
+var templateQualifiedGroupingFault = []diagnosticOrderCase{
+	{"HAVING a qualified column", "SELECT f, 1, 2 FROM S.w GROUP BY f HAVING S.w.g > 1", "42803", "Invalid reference to non-grouping expression W.G#2"},
+	{"HAVING a bare column", "SELECT f, 1, 2 FROM S.w GROUP BY f HAVING g > 1", "42803", "Invalid reference to non-grouping expression W.G#2"},
+	{"HAVING a source-qualified column", "SELECT f, 1, 2 FROM S.w GROUP BY f HAVING w.g > 1", "42703", "Attempting to query non existing column W.G"},
+	{"HAVING a column of an aliased source", "SELECT x.f, 1, 2 FROM S.w x GROUP BY x.f HAVING x.g > 1", "42803", "Invalid reference to non-grouping expression X.G#2"},
+	{"HAVING a column of the other source of a join", "SELECT a.f, 1, 2 FROM S.w a JOIN S.h b ON a.id = b.id GROUP BY a.f HAVING b.g > 1", "42803", "Invalid reference to non-grouping expression B.G#2"},
+	{"HAVING a column of a join, the first source qualified", "SELECT a.f, 1, 2 FROM S.w a JOIN h b ON a.id = b.id GROUP BY a.f HAVING b.g > 1", "42803", "Invalid reference to non-grouping expression B.G#2"},
+	{"HAVING a column of a join, the second source qualified", "SELECT a.f, 1, 2 FROM w a JOIN S.h b ON a.id = b.id GROUP BY a.f HAVING b.g > 1", "42803", "Invalid reference to non-grouping expression B.G#2"},
+	{"HAVING a column of a join, no source qualified", "SELECT a.f, 1, 2 FROM w a JOIN h b ON a.id = b.id GROUP BY a.f HAVING b.g > 1", "42803", "column \"G\" must appear in the GROUP BY clause or be used in an aggregate function"},
+	{"the select list, a bare column", "SELECT g, 1, 2 FROM S.w GROUP BY f", "42803", "column \"G\" must appear in the GROUP BY clause or be used in an aggregate function"},
+	{"the select list, a qualified column", "SELECT S.w.g, 1, 2 FROM S.w GROUP BY f", "42803", "column \"S.W.G\" must appear in the GROUP BY clause or be used in an aggregate function"},
+	{"an aggregate beside a bare column", "SELECT g, COUNT(*), 1 FROM S.w GROUP BY f", "42803", "column \"G\" must appear in the GROUP BY clause or be used in an aggregate function"},
+	{"a plain source: HAVING a qualified column", "SELECT f, 1, 2 FROM w GROUP BY f HAVING w.g > 1", "42803", "column \"G\" must appear in the GROUP BY clause or be used in an aggregate function"},
+	{"a plain source: HAVING a bare column", "SELECT f, 1, 2 FROM w GROUP BY f HAVING g > 1", "42803", "column \"G\" must appear in the GROUP BY clause or be used in an aggregate function"},
+	{"a plain source: HAVING a template-qualified column", "SELECT f, 1, 2 FROM w GROUP BY f HAVING S.w.g > 1", "42803", "column \"G\" must appear in the GROUP BY clause or be used in an aggregate function"},
+}
+
+// The same, in ORDER BY, which the UNION lifts to the combined result.
+var templateQualifiedGroupingFaultOrderBy = []diagnosticOrderCase{
+	{"ORDER BY a qualified column", "SELECT f, 1, 2 FROM S.w GROUP BY f ORDER BY S.w.g", "42803", "Invalid reference to non-grouping expression W.G#2"},
+	{"ORDER BY a bare column", "SELECT f, 1, 2 FROM S.w GROUP BY f ORDER BY g", "42803", "Invalid reference to non-grouping expression W.G#2"},
+	{"ORDER BY a column of an aliased source", "SELECT x.f, 1, 2 FROM S.w x GROUP BY x.f ORDER BY x.g", "42803", "Invalid reference to non-grouping expression X.G#2"},
+	{"ORDER BY a source-qualified column", "SELECT f, 1, 2 FROM S.w GROUP BY f ORDER BY w.g", "42703", "Attempting to query non existing column W.G"},
+	{"ORDER BY a plain source's column", "SELECT f, 1, 2 FROM w GROUP BY f ORDER BY w.g", "42803", "column \"W.G\" must appear in the GROUP BY clause or be used in an aggregate function"},
+}
+
+func TestTemplateQualifiedGroupingFault(t *testing.T) {
+	t.Parallel()
+	for _, tc := range templateQualifiedGroupingFault {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if code, message := planOutcome(tc.sql); code != tc.code || message != tc.message {
+				t.Fatalf("the top-level SELECT %s\n got  %s %q\n want %s %q", tc.sql, code, message, tc.code, tc.message)
+			}
+			code, message := lowerInsertOutcome(t, "INSERT INTO k "+tc.sql)
+			if code != tc.code || message != tc.message {
+				t.Errorf("INSERT INTO k %s\n got  %s %q\n want %s %q", tc.sql, code, message, tc.code, tc.message)
+			}
+			union := "SELECT id, f, g FROM w UNION ALL " + tc.sql
+			code, message = planOutcome(union)
+			if code != tc.code || message != tc.message {
+				t.Errorf("%s\n got  %s %q\n want %s %q", union, code, message, tc.code, tc.message)
+			}
+		})
+	}
+	for _, tc := range templateQualifiedGroupingFaultOrderBy {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if code, message := planOutcome(tc.sql); code != tc.code || message != tc.message {
+				t.Fatalf("the top-level SELECT %s\n got  %s %q\n want %s %q", tc.sql, code, message, tc.code, tc.message)
+			}
+			code, message := lowerInsertOutcome(t, "INSERT INTO k "+tc.sql)
+			if code != tc.code || message != tc.message {
+				t.Errorf("INSERT INTO k %s\n got  %s %q\n want %s %q", tc.sql, code, message, tc.code, tc.message)
+			}
+		})
+	}
+}

@@ -225,6 +225,7 @@ func normalizeQualifiedSelectSources(sq *selectQuery, templateName string, md *r
 	if sq.derivedQuery == nil {
 		bare := strip(sq.tableName, sq.sourceSegments)
 		if bare != sq.tableName {
+			sq.qualifiedSources = true
 			if sq.tableAlias == sq.tableName {
 				// Unaliased: SQL names the source by the qualified identifier
 				// (tableNamePath); the alias keeps the bare name, which is the
@@ -245,6 +246,7 @@ func normalizeQualifiedSelectSources(sq *selectQuery, templateName string, md *r
 		}
 		bare := strip(j.tableName, j.segments)
 		if bare != j.tableName {
+			sq.qualifiedSources = true
 			if j.alias == j.tableName {
 				j.namePath = selectSourceSegments(j.tableName, j.segments)
 				j.alias = bare

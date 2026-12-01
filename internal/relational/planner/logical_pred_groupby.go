@@ -222,7 +222,12 @@ func groupByTableFields(sq *selectQuery, md *recordlayer.RecordMetaData) map[str
 	// matching the pre-join behaviour for an unresolvable primary source.
 	var tableFields map[string]bool
 	allResolved := true
-	if md != nil {
+	// A source named through the schema template reads no fields here: the
+	// top-level SELECT looks it up by its qualified name (`S.W`), which names no
+	// record type, so its columns' coverage is judged by the Value binding
+	// ("Invalid reference to non-grouping expression"), and the other pipelines
+	// report the same fault in the same words.
+	if md != nil && !sq.qualifiedSources {
 		collect := func(tableName string) {
 			if tableName == "" {
 				allResolved = false
