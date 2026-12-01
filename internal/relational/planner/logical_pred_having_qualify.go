@@ -66,6 +66,9 @@ func upgradeHavingPredicate(op logical.LogicalOperator, sq *selectQuery, md *rec
 			pred = predicates.NewAnd(pred, qualify)
 		}
 	}
+	if ie := internalWalkError(err); ie != nil {
+		return ie
+	}
 	if err != nil {
 		// SEMANTIC errors surface with Java's codes: a bare HAVING re-read
 		// of an ambiguous grouped column is 42702 (Java AMBIGUOUS_COLUMN),

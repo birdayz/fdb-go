@@ -227,6 +227,59 @@ func TestObserveReportsAPanickedWalkAndAForeignSite(t *testing.T) {
 	}
 }
 
+// A planner context with no AST node fails the floors, though no walk follows it
+// and no check of a walk sees it: the planner fails it as an internal error,
+// which a best-effort path may turn into a text fallback.
+func TestUnlocatedContextFailsTheFloors(t *testing.T) {
+	withHarness(t)
+	where := whereExpr(t, "SELECT id FROM users WHERE id = 1")
+	for _, kind := range []expr.WalkKind{expr.WalkKindPredicate, expr.WalkKindGuard} {
+		Reset()
+		if msg := Snapshot().FloorFailures(); msg != "" {
+			t.Fatalf("a clean harness fails the floors: %s", msg)
+		}
+		expr.ReportUnlocated(kind, where)
+		rep := Snapshot()
+		if got := rep.Walks.Mismatches[walkUnlocated]; got != 1 || rep.Total() != 0 {
+			t.Fatalf("%s: %d unlocated reports, %d walks, want 1 and none\n%s", kind, got, rep.Total(), rep)
+		}
+		if msg := rep.FloorFailures(); !strings.Contains(msg, walkUnlocated) || !strings.Contains(msg, "failed the harness's checks") {
+			t.Errorf("%s: the floors do not fail on an unlocated context: %q", kind, msg)
+		}
+		if code := (Lane{Name: "lane_test"}).Finish(0); code != 1 {
+			t.Errorf("%s: a lane with an unlocated context exited %d, want 1", kind, code)
+		}
+	}
+	Reset()
+	if msg := Snapshot().FloorFailures(); msg != "" {
+		t.Errorf("Reset kept the unlocated contexts: %s", msg)
+	}
+}
+
+// A test that has the planner fail a context declares it, and only that site is
+// excused.
+func TestExpectedUnlockedContextIsTalliedApartFromTheFloors(t *testing.T) {
+	withHarness(t)
+	declared := whereExpr(t, "SELECT id FROM users WHERE id = 1")
+	other := whereExpr(t, "SELECT id FROM users WHERE id = 2")
+	ExpectUnlocated(declared)
+	expr.ReportUnlocated(expr.WalkKindPredicate, declared)
+	expr.ReportUnlocated(expr.WalkKindGuard, declared)
+	if got := UnlocatedSeen(declared); got != 2 {
+		t.Errorf("%d reports of the declared site, want 2", got)
+	}
+	if msg := Snapshot().FloorFailures(); msg != "" {
+		t.Errorf("a declared site fails the floors: %s", msg)
+	}
+	expr.ReportUnlocated(expr.WalkKindPredicate, other)
+	if got := Snapshot().Walks.Mismatches[walkUnlocated]; got != 1 {
+		t.Errorf("%d unlocated failures for the undeclared site, want 1", got)
+	}
+	if UnlocatedSeen(other) != 0 {
+		t.Error("an undeclared site was tallied as expected")
+	}
+}
+
 func TestEnabledKnob(t *testing.T) {
 	// The knob's own cases run outside CI (CI forbids "off", pinned below), so
 	// the test reads the same in a CI run and a local one.

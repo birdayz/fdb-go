@@ -21,6 +21,9 @@ const (
 	WalkKindProjection
 	// WalkKindMacroBody is the walk of a macro body.
 	WalkKindMacroBody
+	// WalkKindGuard is a structural guard the planner answers over the AST, which
+	// is no walk but also needs the AST node of its tree.
+	WalkKindGuard
 )
 
 func (k WalkKind) String() string {
@@ -33,6 +36,8 @@ func (k WalkKind) String() string {
 		return "WalkExpressionForProjection"
 	case WalkKindMacroBody:
 		return "WalkMacroBody"
+	case WalkKindGuard:
+		return "Guard"
 	default:
 		return "unknown"
 	}
@@ -82,6 +87,10 @@ type WalkObserver struct {
 	Done func(kind WalkKind, site any, e ast.Expr, res WalkResult)
 	// Aborted is told of a walk that panicked, which Done then never sees.
 	Aborted func(kind WalkKind, site any)
+	// Unlocated is told of a planner context (the walk's or the guard's kind, and
+	// the parse tree as the site) that has no AST node, before the planner fails
+	// it as an internal error: no walk follows, so Done never sees it.
+	Unlocated func(kind WalkKind, site any)
 }
 
 var walkObserver atomic.Pointer[WalkObserver]
@@ -94,6 +103,14 @@ func SetWalkObserverForTesting(o *WalkObserver) {
 		panic("expr.SetWalkObserverForTesting called outside a test binary")
 	}
 	walkObserver.Store(o)
+}
+
+// ReportUnlocated tells the observer, if one is installed, that the planner found
+// no AST node for site. It is the planner's call, made where it fails the context.
+func ReportUnlocated(kind WalkKind, site any) {
+	if o := walkObserver.Load(); o != nil && o.Unlocated != nil {
+		o.Unlocated(kind, site)
+	}
 }
 
 // Observe runs walk, the AST walk of e that the planner makes for site, and

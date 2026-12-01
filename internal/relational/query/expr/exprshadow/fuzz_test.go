@@ -19,14 +19,18 @@ import (
 	"fdb.dev/internal/testutil/fuzzfloor"
 )
 
-// FuzzExprWalkers is the fuzz of the expression walker. It takes a yamsql
-// statement (the seeds), mutates its tokens (mutateStatement), parses the result
-// with the ANTLR parser and the AST parser, and walks the AST expression of every
-// expression context of it, in every entry kind, through Resolver.Observe as the
-// planner does. The AST walker must not panic, every walk the harness observes
-// must be of the expression its own pairing finds for the context, and an AST
-// parser that rejects what the ANTLR parser accepts must say that the syntax is
-// unsupported.
+// FuzzExprWalkers is the fuzz of the expression walker and the planner's locator.
+// It takes a yamsql statement (the seeds), mutates its tokens (mutateStatement),
+// parses the result with the ANTLR parser and the AST parser, and for every
+// expression context of it compares the planner's own locator
+// (planner.LocateForTesting) with the bridge's independent pairing, counting the
+// contexts per outcome and statement kind (fuzz_locator_test.go): a context the
+// bridge cannot pair fails unless its statement is of a kind the planner never
+// plans. It walks the AST expression of every paired context, in every entry
+// kind, through Resolver.Observe as the planner does. The AST walker must not
+// panic, every walk the harness observes must be of the expression its own
+// pairing finds for the context, and an AST parser that rejects what the ANTLR
+// parser accepts must say that the syntax is unsupported.
 //
 // It needs no FDB: the tables come from the schema template of the statement's
 // own file (fuzz_corpus_test.go), the subqueries are answered by a stub planner.
@@ -75,10 +79,12 @@ type fuzzTally struct {
 	mu sync.Mutex
 	// inputs seen; parsed by the ANTLR parser; lowered by the AST parser too.
 	inputs, parsed, lowered int
-	// contexts is the expression contexts of the lowered statements, paired the
-	// ones the bridge found an AST expression for; walks the walks made, walkErrs
-	// those the walker refused.
+	// contexts is the expression contexts of the parsed statements, paired the
+	// ones the bridge found an AST expression for (and the planner's locator
+	// agreed on), outcomes all of them by how the bridge paired them; walks the
+	// walks made, walkErrs those the walker refused.
 	contexts, paired, walks, walkErrs int
+	outcomes                          map[outcomeKey]int
 	hits                              map[HitCell]int
 	// unlowered keeps the first statements the ANTLR parser accepts and the AST
 	// rejects as unsupported syntax, with the reason.
@@ -86,7 +92,7 @@ type fuzzTally struct {
 }
 
 func newFuzzTally() *fuzzTally {
-	return &fuzzTally{hits: map[HitCell]int{}}
+	return &fuzzTally{hits: map[HitCell]int{}, outcomes: map[outcomeKey]int{}}
 }
 
 func (ft *fuzzTally) hitsOf(fam string) int {
@@ -105,6 +111,7 @@ func (ft *fuzzTally) String() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "fuzz: %d inputs, %d parsed, %d lowered; %d expression contexts, %d paired; %d walks (%d refused by the walker)\n",
 		ft.inputs, ft.parsed, ft.lowered, ft.contexts, ft.paired, ft.walks, ft.walkErrs)
+	b.WriteString(ft.outcomeSummary())
 	fams := expr.PortedFamilies()
 	sort.Strings(fams)
 	for _, fam := range fams {
@@ -173,23 +180,41 @@ func checkFuzzInput(t testing.TB, sc *fuzzSchema, sql string, ft *fuzzTally) {
 		ft.unlowered = append(ft.unlowered, fmt.Sprintf("%v: %s", aerr, clip(sql)))
 	}
 	ft.mu.Unlock()
-	if !lowered {
+	ctxs := exprContexts(root)
+	if len(ctxs) > maxFuzzWalks {
+		ctxs = ctxs[:maxFuzzWalks]
+	}
+	kind := statementKind(root)
+	var pairedCtxs []antlrgen.IExpressionContext
+	var pairedExprs []ast.Expr
+	counted := map[outcomeKey]int{}
+	for _, ctx := range ctxs {
+		e, outcome := checkLocatorAgainstBridge(t, ctx, sql)
+		counted[outcomeKey{outcome, kind}]++
+		if msg := unpairedFailure(outcome, kind); msg != "" {
+			t.Errorf("an expression context the planner cannot locate: %s\n  context %q\n%s", msg, ctx.GetText(), clip(sql))
+		}
+		if outcome == Paired {
+			pairedCtxs = append(pairedCtxs, ctx)
+			pairedExprs = append(pairedExprs, e)
+		}
+	}
+	ft.mu.Lock()
+	ft.contexts += len(ctxs)
+	ft.paired += len(pairedCtxs)
+	for k, n := range counted {
+		ft.outcomes[k] += n
+	}
+	ft.mu.Unlock()
+	if t.Failed() || !lowered {
 		return
 	}
 
 	Reset()
 	Install()
-	ctxs := exprContexts(root)
-	if len(ctxs) > maxFuzzWalks {
-		ctxs = ctxs[:maxFuzzWalks]
-	}
-	paired, walks, refused := 0, 0, 0
-	for _, ctx := range ctxs {
-		e, outcome := Pair(ctx)
-		if outcome != Paired {
-			continue
-		}
-		paired++
+	walks, refused := 0, 0
+	for i, ctx := range pairedCtxs {
+		e := pairedExprs[i]
 		scope := sc.scopeOf(ctx)
 		for _, kind := range fuzzKinds {
 			r := expr.New(sc.analyzer, scope)
@@ -205,8 +230,6 @@ func checkFuzzInput(t testing.TB, sc *fuzzSchema, sql string, ft *fuzzTally) {
 		t.Fatalf("%d walks failed the harness's checks on %s:\n%s", n, clip(sql), strings.Join(rep.Walks.Examples, "\n"))
 	}
 	ft.mu.Lock()
-	ft.contexts += len(ctxs)
-	ft.paired += paired
 	ft.walks += walks
 	ft.walkErrs += refused
 	for c, n := range rep.Walks.Hits {

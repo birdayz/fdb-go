@@ -202,14 +202,23 @@ func (v *PlanVisitor) installWherePredicate(op logical.LogicalOperator, sq *sele
 		if src, found := queryCTEScopes[unicode15.ToUpperString(sq.tableName)]; found && src.Table != nil {
 			// A TOMBSTONE entry (nil Table: declared CTE, schema underivable)
 			// must not reach scope construction — ResolveColumn nil-derefs.
-			pred, predOk = buildWherePredicateFromCTEScope(src, sq.tableAlias, sq.whereExpr, v.md)
+			var err error
+			if pred, predOk, err = buildWherePredicateFromCTEScope(src, sq.tableAlias, sq.whereExpr, v.md); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if !predOk && queryCTEScopes != nil && len(sq.joins) > 0 {
-		pred, predOk = buildWherePredicateForJoinsWithCTEScopes(v.md, v.templateName, sq, sq.whereExpr, queryCTEScopes)
+		var err error
+		if pred, predOk, err = buildWherePredicateForJoinsWithCTEScopes(v.md, v.templateName, sq, sq.whereExpr, queryCTEScopes); err != nil {
+			return nil, err
+		}
 	}
 	if !predOk {
-		pred, predOk = buildWherePredicate(v.md, v.templateName, sq, sq.whereExpr)
+		var err error
+		if pred, predOk, err = buildWherePredicate(v.md, v.templateName, sq, sq.whereExpr); err != nil {
+			return nil, err
+		}
 	}
 	if !predOk {
 		// Keep the canonical text filter created by visitWhere. The Cascades

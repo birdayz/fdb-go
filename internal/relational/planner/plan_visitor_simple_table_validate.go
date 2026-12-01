@@ -69,6 +69,9 @@ func (v *PlanVisitor) validateOrderByColumns(sq *selectQuery, resolver *expr.Res
 			}
 			if ob.rawExpr != nil {
 				if _, walkErr := walkExpression(resolver, ob.rawExpr); walkErr != nil {
+					if ie := internalWalkError(walkErr); ie != nil {
+						return ie
+					}
 					var ambigErr *semantic.AmbiguousColumnError
 					if errors.As(walkErr, &ambigErr) {
 						// Java's exact SemanticAnalyzer text — the reference as
@@ -182,6 +185,9 @@ func (v *PlanVisitor) validateGroupingAndProjectionExprs(sq *selectQuery, resolv
 				continue
 			}
 			if _, walkErr := walkProjection(resolver, e); walkErr != nil {
+				if ie := internalWalkError(walkErr); ie != nil {
+					return ie
+				}
 				var nfe *recordlayer.NumberFormatError
 				if errors.As(walkErr, &nfe) {
 					return walkErr

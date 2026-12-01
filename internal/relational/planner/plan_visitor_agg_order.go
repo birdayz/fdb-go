@@ -127,7 +127,11 @@ func (v *PlanVisitor) rejectDuplicateGroupKeys(cls *selectClassification, fs *fr
 				if k.bare != "" || k.expr == nil {
 					continue
 				}
-				if val, walkErr := walkProjection(resolver, k.expr); walkErr == nil {
+				val, walkErr := walkProjection(resolver, k.expr)
+				if ie := internalWalkError(walkErr); ie != nil {
+					return ie
+				}
+				if walkErr == nil {
 					// The comparison below reads the keys' literals and
 					// parameters, so the plan holds only for these values.
 					tableInForce(k.expr).PinConstants(val)

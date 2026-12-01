@@ -1,7 +1,12 @@
 package exprshadow
 
 import (
+	"errors"
+	"fmt"
 	"testing"
+
+	"fdb.dev/internal/relational/ast"
+	antlrgen "fdb.dev/internal/relational/parser/gen"
 
 	"fdb.dev/internal/relational/ast/parse"
 	"fdb.dev/internal/relational/parser"
@@ -36,6 +41,117 @@ func TestFuzzCheckerSkipsWhatDoesNotLower(t *testing.T) {
 	checkFuzzInput(t, sc, "SELECT FROM WHERE", ft)
 	if ft.inputs != 1 || ft.parsed != 0 || ft.walks != 0 {
 		t.Errorf("a statement ANTLR rejects was walked:\n%s", ft)
+	}
+}
+
+// recordingTB records what a check reports with Errorf instead of failing.
+type recordingTB struct {
+	testing.TB
+	errs []string
+}
+
+func (r *recordingTB) Helper() {}
+
+func (r *recordingTB) Errorf(format string, args ...any) {
+	r.errs = append(r.errs, fmt.Sprintf(format, args...))
+}
+
+// The check compares the planner's locator with the bridge: they agree on a
+// paired context, a context of a tree the AST has no node for is unpaired in both,
+// and a locator that finds another expression or none is reported.
+func TestFuzzLocatorCheckComparesThePlannerWithTheBridge(t *testing.T) {
+	const sql = "SELECT id + 1, active FROM users WHERE id = 1 AND active"
+	root := parseRoot(t, sql)
+	ctxs := exprContexts(root)
+	if len(ctxs) < 3 {
+		t.Fatalf("%d expression contexts", len(ctxs))
+	}
+	for _, ctx := range ctxs {
+		rec := &recordingTB{TB: t}
+		if _, outcome := checkLocatorAgainstBridge(rec, ctx, sql); outcome != Paired || len(rec.errs) != 0 {
+			t.Errorf("%q: outcome %s, reports %v", ctx.GetText(), outcome, rec.errs)
+		}
+	}
+	fn, err := parser.ParseFunction("CREATE FUNCTION f(a BIGINT) RETURNS BIGINT AS a + 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fnCtxs := exprContexts(fn)
+	if len(fnCtxs) == 0 {
+		t.Fatal("no expression in the function")
+	}
+	for _, ctx := range fnCtxs {
+		rec := &recordingTB{TB: t}
+		if _, outcome := checkLocatorAgainstBridge(rec, ctx, sql); outcome == Paired || len(rec.errs) != 0 {
+			t.Errorf("the function body %q: outcome %s, reports %v", ctx.GetText(), outcome, rec.errs)
+		}
+	}
+	defer func(saved func(antlrgen.IExpressionContext) (ast.Expr, error)) { locate = saved }(locate)
+	for name, broken := range map[string]func(antlrgen.IExpressionContext) (ast.Expr, error){
+		"another expression": func(antlrgen.IExpressionContext) (ast.Expr, error) { return pairedExpr(t, ctxs[len(ctxs)-1]), nil },
+		"no expression":      func(antlrgen.IExpressionContext) (ast.Expr, error) { return nil, errors.New("no AST") },
+	} {
+		locate = broken
+		rec := &recordingTB{TB: t}
+		checkLocatorAgainstBridge(rec, ctxs[0], sql)
+		if len(rec.errs) != 1 {
+			t.Errorf("a locator that finds %s: %d reports, want 1: %v", name, len(rec.errs), rec.errs)
+		}
+	}
+	locate = func(antlrgen.IExpressionContext) (ast.Expr, error) { return pairedExpr(t, ctxs[0]), nil }
+	rec := &recordingTB{TB: t}
+	checkLocatorAgainstBridge(rec, fnCtxs[0], sql)
+	if len(rec.errs) != 1 {
+		t.Errorf("a locator that finds an expression the bridge has none for: %d reports, want 1: %v", len(rec.errs), rec.errs)
+	}
+}
+
+// Every outcome but a pairing fails the fuzz, in any statement kind that is
+// planned; NoAST and Fragment are excused only for the kinds named never planned.
+func TestFuzzUnpairedOutcomesFailUnlessTheKindIsNeverPlanned(t *testing.T) {
+	saved := neverPlanned
+	defer func() { neverPlanned = saved }()
+	if len(saved) != 0 {
+		t.Logf("the allowlist of never planned kinds: %v", saved)
+	}
+	neverPlanned = map[string]bool{"UtilityStatement": true}
+	for _, c := range []struct {
+		outcome Outcome
+		stmt    string
+		fails   bool
+	}{
+		{Paired, "SelectStatement", false},
+		{NoAST, "SelectStatement", true},
+		{Fragment, "SelectStatement", true},
+		{NoSpanMatch, "SelectStatement", true},
+		{LowerFailed, "SelectStatement", true},
+		{NoAST, "UtilityStatement", false},
+		{Fragment, "UtilityStatement", false},
+		{NoSpanMatch, "UtilityStatement", true},
+		{LowerFailed, "UtilityStatement", true},
+	} {
+		if got := unpairedFailure(c.outcome, c.stmt) != ""; got != c.fails {
+			t.Errorf("%s in a %s: fails = %v, want %v", c.outcome, c.stmt, got, c.fails)
+		}
+	}
+}
+
+func TestFuzzStatementKinds(t *testing.T) {
+	t.Parallel()
+	for sql, want := range map[string]string{
+		"SELECT 1":                  "SelectStatement",
+		"INSERT INTO t VALUES (1)":  "DmlStatement/InsertStatement",
+		"DELETE FROM t WHERE a = 1": "DmlStatement/DeleteStatement",
+		"CREATE SCHEMA TEMPLATE x CREATE TABLE t(a bigint, primary key(a))": "DdlStatement/CreateSchemaTemplateStatement",
+		"START TRANSACTION": "TransactionStatement",
+	} {
+		root, err := parser.Parse(sql)
+		if err != nil {
+			t.Fatalf("%q: %v", sql, err)
+		}
+		if got := statementKind(root); got != want {
+			t.Errorf("%q: kind %q, want %q", sql, got, want)
+		}
 	}
 }
 

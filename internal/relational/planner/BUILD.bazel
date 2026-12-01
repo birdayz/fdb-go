@@ -40,6 +40,7 @@ go_library(
         "key_component_types.go",
         "lateral_collection_binding.go",
         "literal_resolve.go",
+        "locate_testing.go",
         "logical_builder.go",
         "logical_builder_aggregate.go",
         "logical_builder_dml.go",
@@ -116,6 +117,12 @@ go_library(
         "token_offsets.go",
     ],
     importpath = "fdb.dev/internal/relational/planner",
+    # The fuzz of the expression walker drives the planner's own locator
+    # (LocateForTesting).
+    visibility = [
+        "//internal/relational/embedded:__pkg__",
+        "//internal/relational/query/expr/exprshadow:__pkg__",
+    ],
     deps = [
         "//internal/recordlayer/indexfetch",
         "//internal/recordlayer/protoname",
@@ -353,6 +360,7 @@ go_test(
         "token_offsets_test.go",
         "union_exact_output_contract_test.go",
         "union_limit_covering_test.go",
+        "unlocated_test.go",
         "unnamed_positions_test.go",
         "unnest_element_later_from_item_test.go",
         "unnest_element_stays_untyped_test.go",
@@ -667,6 +675,8 @@ go_test(
         "literal_resolve.go",
         "token_offsets.go",
         "token_offsets_test.go",
+        "locate_testing.go",
+        "unlocated_test.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [
@@ -694,6 +704,7 @@ go_test(
         "//internal/relational/query/expr/exprshadow",
         "//internal/relational/query/logical",
         "//internal/relational/query/semantic",
+        "//internal/relational/query/semantic/rlcatalog",
         "//internal/relational/queryfixtures",
         "//internal/relational/relapi",
         "//internal/relational/resultset",

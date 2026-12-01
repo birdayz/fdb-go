@@ -3,9 +3,12 @@ package exprshadow
 import (
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/antlr4-go/antlr/v4"
 
 	"fdb.dev/internal/relational/ast"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
@@ -14,8 +17,9 @@ import (
 
 // What the harness checks of each walk the planner makes with the AST walker:
 // that the planner's locator found the same AST expression as the harness's own
-// pairing (the bridge, which parses the text independently), that the walk did
-// not panic, and which AST nodes it dispatched, so that a lane can floor the
+// pairing (the bridge, which parses the text independently), that the planner
+// found an AST expression at all, that the walk did not panic, and which AST
+// nodes it dispatched, so that a lane can floor the
 // families its corpus reaches.
 
 // Mismatch kinds. Each is a floor: none may occur.
@@ -26,6 +30,10 @@ const (
 	// walkLocator is a located expression that is not the one the harness's own
 	// pairing finds, or a walk whose expression the harness cannot pair at all.
 	walkLocator = "locator differs from the bridge"
+	// walkUnlocated is a planner context (of a walk or a guard) that has no AST
+	// node: the planner fails it as an internal error, which a best-effort path
+	// may swallow, so it is tallied before it is failed.
+	walkUnlocated = "planner context with no AST node"
 )
 
 type hitKey struct {
@@ -40,6 +48,10 @@ var (
 	wHits     = map[hitKey]int{}
 	wMismatch = map[string]int{}
 	wExamples []string
+	// wExpected are the sites a test declared it would leave unlocated, and
+	// wSeen how often each was reported.
+	wExpected = map[any]bool{}
+	wSeen     = map[any]int{}
 )
 
 const maxWalkExamples = 20
@@ -50,6 +62,8 @@ func resetWalks() {
 	clear(wWalked)
 	clear(wHits)
 	clear(wMismatch)
+	clear(wExpected)
+	clear(wSeen)
 	wExamples = nil
 }
 
@@ -81,6 +95,42 @@ func observe(kind expr.WalkKind, site any, e ast.Expr, res expr.WalkResult) {
 		return
 	}
 	checkLocator(kind, ctx, e)
+}
+
+// observeUnlocated is the walk observer's Unlocated: any unlocated context is a
+// floor, except the site a test declared with ExpectUnlocated.
+func observeUnlocated(kind expr.WalkKind, site any) {
+	if site != nil && reflect.TypeOf(site).Comparable() {
+		wMu.Lock()
+		if wExpected[site] {
+			wSeen[site]++
+			wMu.Unlock()
+			return
+		}
+		wMu.Unlock()
+	}
+	text := fmt.Sprintf("%T", site)
+	if ctx, ok := site.(antlr.ParserRuleContext); ok {
+		text = ctx.GetText()
+	}
+	mismatch(walkUnlocated, "%s of %q", kind, text)
+}
+
+// ExpectUnlocated declares that a test will have the planner fail site, an ANTLR
+// context with no AST node, so that the unlocated report of that very site is no
+// floor failure. Any other unlocated context still is.
+func ExpectUnlocated(site any) {
+	wMu.Lock()
+	defer wMu.Unlock()
+	wExpected[site] = true
+}
+
+// UnlocatedSeen is how often the planner reported site, declared with
+// ExpectUnlocated, as having no AST node.
+func UnlocatedSeen(site any) int {
+	wMu.Lock()
+	defer wMu.Unlock()
+	return wSeen[site]
 }
 
 func observeAborted(kind expr.WalkKind, site any) {

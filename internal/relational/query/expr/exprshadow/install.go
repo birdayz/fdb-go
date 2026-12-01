@@ -2,11 +2,13 @@
 // and the planner's locator. Linked into a test binary and Install-ed, it
 // observes every walk the planner makes with the AST walker, checks that the
 // AST expression the planner located is the one its own pairing of the walk's
-// ANTLR context finds, and tallies the walks and the AST nodes they reach. A
-// test binary links it through a Lane, which fails the binary when a walk was
-// located wrongly or panicked, and when a corpus stopped reaching the walker or
-// stopped reaching its families. FuzzExprWalkers drives the same walks from
-// mutated yamsql statements.
+// ANTLR context finds, tallies the walks and the AST nodes they reach, and
+// tallies each planner context that has no AST node. A test binary links it
+// through a Lane, which fails the binary when a walk was located wrongly or
+// panicked, when a context could not be located, and when a corpus stopped
+// reaching the walker or stopped reaching its families. FuzzExprWalkers
+// compares the planner's own locator with the pairing on every expression
+// context of mutated yamsql statements, and drives the AST walker over them.
 //
 // Pairing is keyed by the exact SQL text the context was parsed from (read from
 // its input stream), not by a statement root, so contexts of rewritten or
@@ -54,15 +56,15 @@ func Enabled() bool {
 // _test.go file.
 func Install() {
 	if Enabled() {
-		expr.SetWalkObserverForTesting(&expr.WalkObserver{Done: observe, Aborted: observeAborted})
+		expr.SetWalkObserverForTesting(&expr.WalkObserver{Done: observe, Aborted: observeAborted, Unlocated: observeUnlocated})
 	}
 }
 
 // Lane is what a test binary linked to the harness must reach, enforced after
 // its tests ran. Every lane fails on a walk that was located wrongly or
-// panicked (FloorFailures), whatever else it sets. The population floors below
-// describe the lane's whole corpus, so a -test.run or -test.skip subset does not
-// enforce them.
+// panicked, and on any planner context with no AST node (FloorFailures),
+// whatever else it sets. The population floors below describe the lane's whole
+// corpus, so a -test.run or -test.skip subset does not enforce them.
 type Lane struct {
 	// Name names the report artifact: Name+".txt".
 	Name string

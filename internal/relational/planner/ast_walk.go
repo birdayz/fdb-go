@@ -1,6 +1,8 @@
 package planner
 
 import (
+	"errors"
+
 	"github.com/antlr4-go/antlr/v4"
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
@@ -17,14 +19,33 @@ import (
 // that hands an AST query back to the ANTLR planner. A context with no AST
 // expression is an internal error: there is no other walker to ask.
 
-// errNoAST is the error for a parse tree node the locator finds no AST node for.
+// noASTError is the cause of errNoAST: a parse tree node the locator finds no
+// AST node for.
+type noASTError struct{ what string }
+
+func (e *noASTError) Error() string { return "no AST node for " + e.what }
+
+// errNoAST is the internal error for a parse tree node the locator finds no AST
+// node for.
 func errNoAST(what string) error {
-	return api.NewErrorf(api.ErrCodeInternalError,
-		"the planner has no AST node for %s: its parse tree and the AST disagree on the text", what)
+	return api.WrapErrorf(&noASTError{what}, api.ErrCodeInternalError,
+		"the planner has no AST node: its parse tree and the AST disagree on the text")
 }
 
-// astLocate returns the state and the AST expression of ctx.
-func astLocate(ctx antlrgen.IExpressionContext) (*astState, ast.Expr, error) {
+// internalWalkError is err when it is errNoAST's, and nil otherwise. A best-effort
+// path that turns a failed walk into a text fallback returns it: an unlocatable
+// context is the planner's own defect, never a shape to decline.
+func internalWalkError(err error) error {
+	var n *noASTError
+	if errors.As(err, &n) {
+		return err
+	}
+	return nil
+}
+
+// locate returns the state and the AST expression of ctx, without telling the
+// observer when there is none.
+func locate(ctx antlrgen.IExpressionContext) (*astState, ast.Expr, error) {
 	s := astStateOf(ctx)
 	if s == nil {
 		return nil, nil, errNoAST("an expression")
@@ -34,6 +55,16 @@ func astLocate(ctx antlrgen.IExpressionContext) (*astState, ast.Expr, error) {
 		return nil, nil, errNoAST("an expression")
 	}
 	return s, e, nil
+}
+
+// astLocate is locate for the walk or guard of kind, which reports a context
+// with no AST expression to the observer before it fails it.
+func astLocate(kind expr.WalkKind, ctx antlrgen.IExpressionContext) (*astState, ast.Expr, error) {
+	s, e, err := locate(ctx)
+	if err != nil {
+		expr.ReportUnlocated(kind, ctx)
+	}
+	return s, e, err
 }
 
 // arm gives r what an AST walk of the tree reads. The token table is made only
@@ -123,7 +154,7 @@ func walkPredicate(r *expr.Resolver, ctx antlrgen.IExpressionContext) (predicate
 	if ctx == nil {
 		return r.WalkPredicateAST(nil)
 	}
-	s, e, err := astLocate(ctx)
+	s, e, err := astLocate(expr.WalkKindPredicate, ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -140,7 +171,7 @@ func walkValue(r *expr.Resolver, kind expr.WalkKind, ctx antlrgen.IExpressionCon
 	if ctx == nil {
 		return walk(nil)
 	}
-	s, e, err := astLocate(ctx)
+	s, e, err := astLocate(kind, ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -173,6 +204,7 @@ func guardNode(tree antlr.Tree) (ast.Node, error) {
 			return n, nil
 		}
 	}
+	expr.ReportUnlocated(expr.WalkKindGuard, tree)
 	return nil, errNoAST("a guarded tree")
 }
 
@@ -202,7 +234,7 @@ func whereExistsInScalarPosition(ctx antlrgen.IExpressionContext) (bool, error) 
 	if ctx == nil {
 		return false, nil
 	}
-	_, e, err := astLocate(ctx)
+	_, e, err := astLocate(expr.WalkKindGuard, ctx)
 	if err != nil {
 		return false, err
 	}

@@ -14,6 +14,7 @@ import (
 	"fdb.dev/internal/relational/parser"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/expr"
+	"fdb.dev/internal/relational/query/expr/exprshadow"
 	api "fdb.dev/internal/relational/relapi"
 )
 
@@ -173,7 +174,7 @@ func TestLocatorHasNoStateForAFunctionTree(t *testing.T) {
 		if astStateOf(ctx) != nil {
 			t.Errorf("the function body expression %q has a state", ctx.GetText())
 		}
-		s, e, err := astLocate(ctx)
+		s, e, err := locate(ctx)
 		var apiErr *api.Error
 		if s != nil || e != nil || !errors.As(err, &apiErr) || apiErr.Code != api.ErrCodeInternalError {
 			t.Errorf("the function body expression %q was located (%v) or its error is not internal: %v", ctx.GetText(), e, err)
@@ -421,6 +422,7 @@ func TestGuardsOverATreeWithoutAnASTNodeFail(t *testing.T) {
 		t.Fatal("no expression in the function")
 	}
 	ctx := ctxs[0]
+	exprshadow.ExpectUnlocated(ctx)
 	var apiErr *api.Error
 	if _, err := containsExistsAtom(ctx); !errors.As(err, &apiErr) || apiErr.Code != api.ErrCodeInternalError {
 		t.Errorf("containsExistsAtom: %v, want the internal error", err)
@@ -439,6 +441,12 @@ func TestGuardsOverATreeWithoutAnASTNodeFail(t *testing.T) {
 	}
 	if err := rejectArrayAggOrderBy(ctx); err == nil {
 		t.Error("rejectArrayAggOrderBy: no error")
+	}
+	// Every one of the six guards told the harness of the context.
+	if exprshadow.Enabled() {
+		if got := exprshadow.UnlocatedSeen(ctx); got != 6 {
+			t.Errorf("the harness was told of the unlocated context %d times, want 6", got)
+		}
 	}
 	// A nil tree has nothing to guard.
 	if got, err := containsExistsAtom(nil); got || err != nil {

@@ -43,11 +43,27 @@ func TestFuzzWalksTheYamsqlCorpus(t *testing.T) {
 		return
 	}
 	// The population is not vacuous: most statements parse, the mutants too, the
-	// bridge pairs nearly every expression context, and the AST walker made a
-	// great many walks.
+	// planner's locator and the bridge agree on a great many expression contexts of
+	// every kind of statement the corpus carries, and the AST walker made a great
+	// many walks. Every context pairs: the unpaired ones the check excuses are only
+	// the never planned kinds', and there are none.
 	if tally.inputs < (mutants+1)*len(cases) || tally.parsed < len(cases) || tally.lowered < tally.parsed*9/10 ||
-		tally.paired < tally.contexts*9/10 || tally.walks < 50000 {
+		tally.walks < 50000 {
 		t.Errorf("the corpus run is too small to mean anything:\n%s", tally)
+	}
+	if want := tally.contexts - tally.outcomeCount(Paired); want != 0 && len(neverPlanned) == 0 {
+		t.Errorf("%d expression contexts are unpaired, and no statement kind is never planned:\n%s", want, tally)
+	}
+	for stmt, floor := range map[string]int{
+		"SelectStatement":                            20000,
+		"DmlStatement/InsertStatement":               10000,
+		"DmlStatement/UpdateStatement":               400,
+		"DmlStatement/DeleteStatement":               150,
+		"DdlStatement/CreateSchemaTemplateStatement": 1000,
+	} {
+		if n := tally.outcomes[outcomeKey{Paired, stmt}]; n < floor {
+			t.Errorf("only %d paired contexts of %s, want at least %d:\n%s", n, stmt, floor, tally)
+		}
 	}
 	for _, fam := range expr.PortedFamilies() {
 		if n := tally.hitsOf(fam); n < 20 {
