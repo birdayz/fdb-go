@@ -2418,7 +2418,13 @@ fast and full lanes plus Java/FDB acceptance pass. Then move to WS-F.
   should sort by the 'pq' key, the silent wrong order the literal fix removed. Reproduce it end to
   end, then replace the text identity with the structural comparison Java uses
   (`OrderByExpression.pullUp`: the group key's `gk.Value` against the resolved sort Value, as
-  `groupKeysPullUpEqual` does), which also matches `1.0` with `1.00`.
+  `groupKeysPullUpEqual` does).
+- [ ] **Low:** a numeric literal with an exponent and no decimal point (`2e0`) fails wherever it
+  appears with `XXXXX` `For input string: "2e0"`: `SELECT id FROM t WHERE id > 2e0`, `SELECT id >
+  2e0 FROM t`, and as part of a GROUP BY key; `2.0` works. The message is Java's
+  NumberFormatException text (`internal/recordlayer/javanum`), so check whether Java fails the same
+  way (`REAL_LITERAL: DEC_DIGIT+ EXPONENT_NUM_PART` read as an integer): pin it in DIVERGENCES.md
+  as reproduced upstream if so, otherwise parse it as a DOUBLE and add an end-to-end test.
 - [ ] **Low:** the name-based aggregate fallback binders compare names with every space removed
   (`normalizeAggregateBindingName`, `internal/relational/planner/logical_pred_postagg.go:292`;
   `normalizeAggOutputName`, `internal/relational/query/translate_aggregate_binding.go:128`, used
