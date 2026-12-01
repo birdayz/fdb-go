@@ -644,6 +644,7 @@ go_test(
         "nlj_orientation_java_probe_test.go",
         "or_union_dedup_java_probe_test.go",
         "or_union_merge_java_probe_test.go",
+        "orderby_groupkey_text_java_probe_test.go",
         "otel_sql_shapes_java_probe_test.go",
         "otel_template_overlay_java_probe_test.go",
         "outer_join_canonical_java_probe_test.go",

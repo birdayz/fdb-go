@@ -1860,6 +1860,20 @@ remain, all on shapes Java mishandles or does not plan:
 - Grouped forms (`GROUP BY g` with `COUNT(a IS NULL)`, HAVING, ORDER BY over it) fall under "GROUP BY
   over unordered input": Java 0AF00 without an aggregate index, Go answers.
 
+## An ORDER BY expression that is not a GROUP BY key: 42803, where Java cannot plan (live-probed)
+
+Java pulls each sub-value of an ORDER BY expression up through the GROUP BY result value by
+structural value equality (`OrderByExpression.pullUp`) and raises no grouping error for one that
+does not match: the value stays correlated to the pre-grouping quantifier and the planner fails,
+0AF00 `Cascades planner could not plan query`. Go raises the 42803 grouping error it uses for every
+ORDER BY expression outside the GROUP BY (`GROUP BY s ORDER BY id`). The two agree on which
+expressions match: keywords, unquoted identifiers and whitespace are spelling, a string literal or a
+delimited identifier is data, so `CASE WHEN s = 'PQ' …` is not the key `CASE WHEN s = 'pq' …`
+(`tests/sql/agg/orderby_groupkey_literal_case_fdb_test.go`). Java cannot plan a computed group key at
+all here (no index on a CASE expression; see "GROUP BY over unordered input"), so every computed-key
+row of `conformance/orderby_groupkey_text_java_probe_test.go` is 0AF00 in Java and the Go column is
+the pinned contract; only plain-column shapes compare rows.
+
 ## Record-key continuation upgrade — Unreleased (post-v0.2.0)
 
 `ScanRecordKeys` now follows Java 4.14.2.0's physical-map → adjacent-dedup →

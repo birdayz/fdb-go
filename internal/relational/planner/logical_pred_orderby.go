@@ -143,7 +143,7 @@ func upgradeSortKeyValues(op logical.LogicalOperator, sq *selectQuery, md *recor
 	return validatePositionalSortColumns(sort, sq, positionalKey)
 }
 
-// groupKeyOrdinalsByDisplay maps each group key's upper-cased display to its
+// groupKeyOrdinalsByDisplay maps each group key's identity text (exprIdentityText) to its
 // output ordinal; nil when the select has no keyed aggregate.
 func groupKeyOrdinalsByDisplay(agg *logical.LogicalAggregate) map[string]int {
 	// groupKeyOrdinalByDisplay carries the group key's OUTPUT ORDINAL — its index
@@ -175,13 +175,13 @@ func groupKeyOrdinalsByDisplay(agg *logical.LogicalAggregate) map[string]int {
 			// output column IS its explain). RFC-142. That naming rule still
 			// applies; it is applied at the READ below, to the key this
 			// ordinal names.
-			groupKeyOrdinalByDisplay[unicode15.ToUpperString(gk.Display)] = gkOrdinal
+			groupKeyOrdinalByDisplay[exprIdentityText(gk.Display)] = gkOrdinal
 		}
 	}
 	return groupKeyOrdinalByDisplay
 }
 
-// sortKeyOutputIndex maps each select item's upper-cased canonical text to its
+// sortKeyOutputIndex maps each select item's identity text (exprIdentityText) to its
 // select-list position.
 func sortKeyOutputIndex(sq *selectQuery, proj *logical.LogicalProject) map[string]int {
 	// colToIdx maps a NON-aliased select item's canonical text to its select-list
@@ -196,7 +196,7 @@ func sortKeyOutputIndex(sq *selectQuery, proj *logical.LogicalProject) map[strin
 	// same expression, so the sort order is identical either way.
 	colToIdx := make(map[string]int, len(sq.projItems))
 	for i, item := range sq.projItems {
-		key := unicode15.ToUpperString(item.col.name)
+		key := exprIdentityText(item.col.name)
 		if _, dup := colToIdx[key]; !dup {
 			colToIdx[key] = i
 		}
@@ -215,7 +215,7 @@ func sortKeyOutputIndex(sq *selectQuery, proj *logical.LogicalProject) map[strin
 	// First-match semantics mirror colToIdx; existing entries win.
 	if proj != nil {
 		for i, ptext := range proj.Projections {
-			key := unicode15.ToUpperString(ptext)
+			key := exprIdentityText(ptext)
 			if _, dup := colToIdx[key]; !dup {
 				colToIdx[key] = i
 			}
@@ -289,8 +289,7 @@ func bindSortKeyOutputText(sort *logical.LogicalSort, proj *logical.LogicalProje
 		if outputBound[i] || sort.Keys[i].Pos > 0 {
 			continue
 		}
-		upper := unicode15.ToUpperString(sort.Keys[i].Expr)
-		if idx, ok := colToIdx[upper]; ok && proj != nil {
+		if idx, ok := colToIdx[exprIdentityText(sort.Keys[i].Expr)]; ok && proj != nil {
 			if idx < len(proj.ProjectedValues) && proj.ProjectedValues[idx] != nil {
 				// ORDER BY resolves in the SELECT output namespace before the
 				// input namespace. Keep the projection's exact Value INSTANCE as
@@ -306,7 +305,7 @@ func bindSortKeyOutputText(sort *logical.LogicalSort, proj *logical.LogicalProje
 			}
 		}
 		if groupKeyOrdinalByDisplay != nil && !sort.Keys[i].AggregateOutputValueExact {
-			if gkOrdinal, ok := groupKeyOrdinalByDisplay[unicode15.ToUpperString(sort.Keys[i].Expr)]; ok {
+			if gkOrdinal, ok := groupKeyOrdinalByDisplay[exprIdentityText(sort.Keys[i].Expr)]; ok {
 				// The name is spelled FROM the ordinal — the same authority
 				// (aggregateGroupKeyOutputName over that slot's own key Value)
 				// the map used to transport, now read off the key the ordinal
@@ -330,7 +329,7 @@ func bindSortKeyOutputText(sort *logical.LogicalSort, proj *logical.LogicalProje
 				// projection.
 				if proj != nil && !operatorContains(proj, sort) {
 					for pi, ptext := range proj.Projections {
-						if !unicode15.EqualFold(ptext, sort.Keys[i].Expr) {
+						if !sameExprText(ptext, sort.Keys[i].Expr) {
 							continue
 						}
 						if pi < len(proj.Aliases) && proj.Aliases[pi] != "" {
@@ -524,7 +523,7 @@ func findOrderByForKey(sq *selectQuery, keyExpr string) *orderByClause {
 		if name == "" && ob.rawExpr != nil {
 			name = canonicalTextOf(ob.rawExpr)
 		}
-		if unicode15.EqualFold(name, keyExpr) {
+		if sameExprText(name, keyExpr) {
 			return ob
 		}
 	}
@@ -548,7 +547,7 @@ func findOrderByForKey(sq *selectQuery, keyExpr string) *orderByClause {
 		if ob.colName == "" || ob.rawExpr == nil {
 			continue
 		}
-		if unicode15.EqualFold(canonicalTextOf(ob.rawExpr), keyExpr) {
+		if sameExprText(canonicalTextOf(ob.rawExpr), keyExpr) {
 			return ob
 		}
 	}

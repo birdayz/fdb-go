@@ -81,6 +81,7 @@ go_test(
         "negative_zero_distinct_dedup_probe_test.go",
         "nullable_group_by_index_fdb_test.go",
         "offset_empty_agg_probe_test.go",
+        "orderby_groupkey_literal_case_fdb_test.go",
         "predicated_aggregate_arg_fdb_test.go",
         "quoted_dotted_group_by_fdb_test.go",
         "scalar_aggregate_alias_fdb_test.go",
