@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
+	"fdb.dev/internal/relational/ast"
 	"fdb.dev/internal/relational/functions"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/logical"
@@ -290,11 +291,22 @@ func buildAggregateOutputSlots(keys []logical.GroupKey, aggCols []aggSelectCol, 
 //
 // Both properties matter and only together: upper-casing alone would keep the
 // quotes, and stripping the quotes alone would still fold `"qty"` to `QTY`.
+//
+// Adjacent tokens that would read as one token once joined get a space between
+// them (ast.OperandPiecesFuse): `a IS NULL` is `A IS NULL`, not the text of a
+// column named `aisnull`, and the name is how a HAVING/ORDER BY aggregate finds
+// the SELECT aggregate it repeats.
 func aggOperandCanonicalText(ctx antlr.Tree) string {
 	if ctx == nil {
 		return ""
 	}
 	var b strings.Builder
+	write := func(s string) {
+		if ast.OperandPiecesFuse(b.String(), s) {
+			b.WriteByte(' ')
+		}
+		b.WriteString(s)
+	}
 	var walk func(t antlr.Tree)
 	walk = func(t antlr.Tree) {
 		// A literal planned as a pool reference names it, so a reused plan's
@@ -303,7 +315,7 @@ func aggOperandCanonicalText(ctx antlr.Tree) string {
 		case antlrgen.IConstantContext, *antlrgen.PreparedStatementParameterContext:
 			if bound, ok := boundValueOf(n, n.(antlr.ParserRuleContext).GetStart()); ok {
 				if ref, isRef := bound.(*values.ConstantObjectValue); isRef {
-					b.WriteString("@" + ref.ConstantID)
+					write("@" + ref.ConstantID)
 					return
 				}
 			}
@@ -317,7 +329,7 @@ func aggOperandCanonicalText(ctx antlr.Tree) string {
 			case antlrgen.RelationalParserDOUBLE_QUOTE_ID:
 				// NormalizeIdentifier on a delimited token is the strip; it
 				// cannot fold, because the token still carries its quotes.
-				b.WriteString(functions.NormalizeIdentifier(sym.GetText()))
+				write(functions.NormalizeIdentifier(sym.GetText()))
 				return
 			}
 			// Only a keyword, punctuation or unquoted identifier folds — the
@@ -325,9 +337,9 @@ func aggOperandCanonicalText(ctx antlr.Tree) string {
 			// DATA: the executor keys aggregate slots by this name, so
 			// `COUNT(CASE WHEN s='x' …)` and `… s='X' …` must stay distinct.
 			if foldsInCacheText(sym.GetTokenType()) {
-				b.WriteString(unicode15.ToUpperString(sym.GetText()))
+				write(unicode15.ToUpperString(sym.GetText()))
 			} else {
-				b.WriteString(sym.GetText())
+				write(sym.GetText())
 			}
 			return
 		}

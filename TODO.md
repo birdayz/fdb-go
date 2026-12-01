@@ -2592,6 +2592,14 @@ tracked only.
 - [x] **Low:** dead exported helpers (`functions.ApplyMathOp`, `IsTruthy`,
   `LiteralMatchesPKKind`, `ToIntegerArg`); `pkg/relational/sqldriver/txctl_statements_probe_test.go:10-12`
   contradicts the code. Fixed in #999 (RFC-272).
+- [ ] **Medium:** an ORDER BY expression is matched to a GROUP BY key by case-insensitive
+  source text (`unicode15.EqualFold(canonicalTextOf(ob.rawExpr), keyExpr)`,
+  `internal/relational/planner/logical_pred_orderby.go`), so a string literal that differs
+  only in case matches: `SELECT CASE WHEN s='pq' THEN 1 ELSE 0 END, COUNT(*) FROM t GROUP BY
+  CASE WHEN s='pq' THEN 1 ELSE 0 END ORDER BY CASE WHEN s='PQ' THEN 1 ELSE 0 END` plans and
+  sorts by the `'pq'` key although the two are different expressions. The same fold was
+  removed from aggregate operands in RFC-241. Check Java's behaviour with the conformance
+  harness, then compare structurally and add an end-to-end test in `tests/sql/agg`.
 ### Planner
 
 - [x] **Medium:** `joinOptimizationProbesScenario` is excluded from the cross-engine gate

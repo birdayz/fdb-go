@@ -4,6 +4,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"fdb.dev/internal/unicode15"
 )
@@ -110,8 +112,9 @@ type TokenStyle uint8
 
 const (
 	// StyleOperand is aggOperandCanonicalText: tokens are concatenated without
-	// whitespace, a TokenFold token is upper-cased, a TokenQuotedIdent is
-	// replaced by its inner text, and every other token is kept verbatim.
+	// whitespace (but for the one space OperandPiecesFuse asks for), a
+	// TokenFold token is upper-cased, a TokenQuotedIdent is replaced by its
+	// inner text, and every other token is kept verbatim.
 	StyleOperand TokenStyle = iota + 1
 	// StyleCache is the plan-cache text (planCacheText and the binding program):
 	// tokens are joined by one space, a TokenFold token is upper-cased and every
@@ -136,7 +139,7 @@ func (t *Tokens) TokenText(span Span, style TokenStyle, sub Substitute) string {
 	toks := t.within(span)
 	first := true
 	write := func(s string) {
-		if style == StyleCache && !first {
+		if (style == StyleCache && !first) || (style == StyleOperand && OperandPiecesFuse(b.String(), s)) {
 			b.WriteByte(' ')
 		}
 		first = false
@@ -156,6 +159,26 @@ func (t *Tokens) TokenText(span Span, style TokenStyle, sub Substitute) string {
 		write(t.render(tok, style))
 	}
 	return b.String()
+}
+
+// OperandPiecesFuse reports whether the operand rendering of the next token
+// needs a space after the text so far. StyleOperand writes tokens without
+// separators, so two words (A IS NULL) or two adjacent string literals would
+// read as one different token (AISNULL, or one literal with a doubled quote)
+// and an operand would name the same text as another. It separates only where
+// the join could re-lex as a single token, so a word beside an operator (A+B)
+// is unchanged.
+func OperandPiecesFuse(prev, next string) bool {
+	if prev == "" || next == "" {
+		return false
+	}
+	p, _ := utf8.DecodeLastRuneInString(prev)
+	n, _ := utf8.DecodeRuneInString(next)
+	return (isOperandWordRune(p) && isOperandWordRune(n)) || (p == '\'' && n == '\'')
+}
+
+func isOperandWordRune(r rune) bool {
+	return r == '_' || unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
 func (t *Tokens) render(tok Token, style TokenStyle) string {

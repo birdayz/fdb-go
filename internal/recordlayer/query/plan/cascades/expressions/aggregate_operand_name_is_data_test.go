@@ -112,7 +112,7 @@ func TestAggregateResultColumnName_OperandNameDataWinsOverTheValue(t *testing.T)
 	// The expected value INVERTED when the space-strip moved. It used to be
 	// `SUM(PRICE*QTY)`, because this authority repaired the text it was handed.
 	// The repair is gone — the operand is canonicalised once, at the mint
-	// (embedded.aggOperandCanonicalText), and arrives here space-free — so the
+	// (embedded.aggOperandCanonicalText), and arrives here without inter-token spaces — so the
 	// spaced input above now exercises the STRONGER form of the same claim: the
 	// text is not consulted, not repaired, and not re-derived. It is carried.
 	if got, want := expressions.AggregateResultColumnName(spec), "SUM(PRICE * QTY)"; got != want {

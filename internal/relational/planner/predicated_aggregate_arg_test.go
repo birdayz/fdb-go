@@ -41,9 +41,9 @@ func TestPredicatedAggregateArgumentIsNotItsAtom(t *testing.T) {
 		bare    bool // the argument is a bare column
 	}{
 		{"SUM(A)", true},
-		{"SUM(AISNULL)", false},
-		{"COUNT(AIN(1,2))", false},
-		{"COUNT(ABETWEEN1AND2)", false},
+		{"SUM(A IS NULL)", false},
+		{"COUNT(A IN(1,2))", false},
+		{"COUNT(A BETWEEN 1 AND 2)", false},
 		{"COUNT(A)", true},
 		{"COUNT(*)", false},
 	}
@@ -157,8 +157,8 @@ func TestPredicatedAggregatePlans(t *testing.T) {
 		sql      string
 		contains []string
 	}{
-		{"SELECT COUNT(a), COUNT(a IS NULL) FROM t", []string{"COUNT(A)#0", "COUNT(AISNULL)#1"}},
-		{"SELECT COUNT(a IS NULL), COUNT(a) FROM t", []string{"COUNT(AISNULL)#0", "COUNT(A)#1"}},
+		{"SELECT COUNT(a), COUNT(a IS NULL) FROM t", []string{"COUNT(A)#0", "COUNT(A IS NULL)#1"}},
+		{"SELECT COUNT(a IS NULL), COUNT(a) FROM t", []string{"COUNT(A IS NULL)#0", "COUNT(A)#1"}},
 		{"SELECT g, COUNT(a) FROM t GROUP BY g HAVING COUNT(a IS NULL) > 2", []string{"COUNT(A)#1", "PredicatesFilter("}},
 		{"SELECT SUM(a) IS NULL FROM t", []string{"StreamingAgg(", "{_0: predicate}"}},
 		{"SELECT COUNT(*) IN (0) FROM t", []string{"StreamingAgg(", "{_0: predicate}"}},
