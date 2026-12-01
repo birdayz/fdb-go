@@ -1,0 +1,133 @@
+// Portions derived from FoundationDB Record Layer (QueryVisitor.java,
+// SemanticAnalyzer.java, LogicalOperator.java, and others),
+// Copyright 2021-2025 Apple Inc. and the FoundationDB project authors
+// Copyright 2021-2026 Apple Inc. and the FoundationDB project authors
+// Licensed under the Apache License, Version 2.0; translated to Go and modified.
+
+package planner
+
+import (
+	"sync/atomic"
+
+	"fdb.dev/internal/relational/query/logical"
+	"fdb.dev/internal/relational/query/semantic"
+	recordlayer "fdb.dev/pkg/recordlayer"
+)
+
+// A block's stars are expanded to the columns of its FROM scope before the block is
+// built, so that the build reads the explicit select list and runs once (Java expands
+// them against the select-where operator, QueryVisitor.java:275-286). A star that
+// cannot be expanded does not stop the build: the block is built over the star as it
+// was, and the fault is reported where the expansion has always reported it, after
+// the block's WHERE and ON faults and the unknown-function check, so no diagnostic
+// moves.
+
+// blockHasStar reports whether the block's select list holds a star the expansion
+// may replace: a sole qualified star, a bare star, or a star beside other items.
+func blockHasStar(cls *selectClassification) bool {
+	if cls.projItems == nil && !cls.countStar && len(cls.aggCols) == 0 {
+		return true // SELECT * or SELECT <qualifier>.*
+	}
+	return hasStarItem(cls.projItems)
+}
+
+// expandBlockStars replaces the stars of the block's select list with the columns
+// they name, in place. changed is false when the list is already explicit, or is a bare
+// star over sources whose visible attributes are the physical row.
+func expandBlockStars(sq *selectQuery, md *recordlayer.RecordMetaData, templateName string, cteScopes map[string]semantic.ScopeSource) (changed bool, err error) {
+	// `SELECT a.*` alone leaves projItems nil, which a build reads as SELECT *, so
+	// it is expanded as a star beside other items is.
+	if sq.projQualifier != "" && sq.projItems == nil {
+		normalizeSoleQualifiedStar(sq)
+		changed = true
+	}
+	// A bare `SELECT *` over version-storing base tables expands into an explicit
+	// non-ephemeral projection (the __ROW_VERSION pseudo-field must not surface
+	// through the star — Java's nonEphemeralVisible star over the ephemeral
+	// table-access attribute).
+	expanded, err := expandBareStarFromScope(sq, md, templateName, cteScopes)
+	if err != nil {
+		return changed, err
+	}
+	changed = changed || expanded
+	if hasProjectionStar(sq) {
+		if err := expandProjectionStars(sq, md, templateName, cteScopes); err != nil {
+			return changed, err
+		}
+		changed = true
+	}
+	return changed, nil
+}
+
+// starPass is how one block's expansion ended. before is the block as the expansion
+// was given it, kept only while a test observes the expansion.
+type starPass struct {
+	changed bool
+	err     error
+	before  *selectQuery
+}
+
+// expandStars is expandBlockStars that leaves sq as it was when the expansion fails.
+func expandStars(sq *selectQuery, md *recordlayer.RecordMetaData, templateName string, cteScopes map[string]semantic.ScopeSource) (pass starPass) {
+	if md == nil || !blockHasStar(&sq.selectClassification) {
+		return pass
+	}
+	if starObserver.Load() != nil {
+		before := *sq
+		pass.before = &before
+	}
+	work := *sq
+	if pass.changed, pass.err = expandBlockStars(&work, md, templateName, cteScopes); pass.err != nil || !pass.changed {
+		pass.changed = false
+		return pass
+	}
+	sq.projItems, sq.selectSlots, sq.projQualifier = work.projItems, work.selectSlots, work.projQualifier
+	return pass
+}
+
+// expandClassifiedStars expands the stars of a classification over the scope of
+// the block's FROM, which the FROM build has finished with.
+func (v *PlanVisitor) expandClassifiedStars(cls *selectClassification, fs *fromSource) starPass {
+	if v.md == nil || !blockHasStar(cls) {
+		return starPass{}
+	}
+	sq := selectQueryFromClassification(cls, fs)
+	sq.enclosingScope = v.enclosingScope
+	rememberTemplateAliasTableQualifiers(sq, newUnnestTableResolver(v.md, v.templateName))
+	pass := expandStars(sq, v.md, v.templateName, singleSourceQueryBlockCTEScopes(sq, v.cteScopes, v.cteOnScopes))
+	if pass.changed {
+		cls.projItems, cls.selectSlots, cls.projQualifier = sq.projItems, sq.selectSlots, sq.projQualifier
+	}
+	return pass
+}
+
+// starExpansion is what a test that observes the expansion is told of a block: the
+// block with its stars, how the expansion ended, and the operator the build made over
+// the result, before any upgrade of it.
+type starExpansion struct {
+	before       *selectQuery
+	after        *selectClassification
+	changed      bool
+	err          error
+	op           logical.LogicalOperator
+	md           *recordlayer.RecordMetaData
+	templateName string
+	cteScopes    map[string]semantic.ScopeSource
+}
+
+// starObserver, when set, is told of every block whose stars were expanded or
+// refused. Tests set it to hold the expansion to an oracle; it is nil in production.
+var starObserver atomic.Pointer[func(starExpansion)]
+
+// observe tells the observer of the pass; after is the block's classification as the
+// build read it, and limit and offset are the block's, which the block's clauses carry
+// when the visitor built it.
+func (p starPass) observe(op logical.LogicalOperator, after *selectClassification, md *recordlayer.RecordMetaData, templateName string, cteScopes map[string]semantic.ScopeSource, limit, offset int64) {
+	if p.before == nil || (!p.changed && p.err == nil) {
+		return
+	}
+	if obs := starObserver.Load(); obs != nil {
+		p.before.limit, p.before.offset = limit, offset
+		(*obs)(starExpansion{before: p.before, after: after, changed: p.changed, err: p.err, op: op, md: md, templateName: templateName, cteScopes: cteScopes})
+	}
+}

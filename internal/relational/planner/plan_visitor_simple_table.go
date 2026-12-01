@@ -9,7 +9,6 @@ package planner
 import (
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/logical"
-	"fdb.dev/internal/relational/query/semantic"
 	"fdb.dev/internal/relational/relapi"
 )
 
@@ -30,6 +29,10 @@ func (v *PlanVisitor) visitSimpleTableBodyUnfolded(simpleTable *antlrgen.SimpleT
 		return nil, nil
 	}
 
+	// The stars are expanded over the FROM scope before the block is built, so it is
+	// built once. A star that cannot be expanded is reported below, where the
+	// expansion has always reported it.
+	stars := v.expandClassifiedStars(cls, fs)
 	op, err = v.visitSimpleTableClauses(op, simpleTable, cls, fs)
 	if err != nil {
 		return nil, err
@@ -49,6 +52,10 @@ func (v *PlanVisitor) visitSimpleTableBodyUnfolded(simpleTable *antlrgen.SimpleT
 	sq.enclosingScope = v.enclosingScope
 	rememberTemplateAliasTableQualifiers(sq, resolvesToTable)
 	queryCTEScopes := singleSourceQueryBlockCTEScopes(sq, v.cteScopes, v.cteOnScopes)
+	if stars.before != nil {
+		limit, offset, _ := parseLimitClause(simpleTable)
+		stars.observe(op, cls, v.md, v.templateName, queryCTEScopes, limit, offset)
+	}
 
 	// Build the semantic scope once. All identifier resolution goes
 	// through this scope — same architecture as Java's QueryVisitor
@@ -61,12 +68,11 @@ func (v *PlanVisitor) visitSimpleTableBodyUnfolded(simpleTable *antlrgen.SimpleT
 		return nil, api.NewError(api.ErrCodeUnsupportedQuery, "Unsupported operator "+unknownFn)
 	}
 
-	op, done, err := v.expandStarsAndRebuild(op, sq, simpleTable, queryCTEScopes)
-	if err != nil {
-		return nil, err
+	if stars.err != nil {
+		return nil, stars.err
 	}
-	if done {
-		return op, nil
+	if err := bindLateralCollections(op, sq, v.md, v.templateName, queryCTEScopes); err != nil {
+		return nil, err
 	}
 
 	if err := v.resolveProjectionColumns(op, sq, resolver); err != nil {
@@ -258,55 +264,4 @@ func (v *PlanVisitor) visitSimpleTableClauses(op logical.LogicalOperator, simple
 		return nil, limitErr
 	}
 	return op, nil
-}
-
-// expandStarsAndRebuild expands qualified and bare stars in sq and rebuilds op
-// when needed. done reports that op is final (a nil rebuild result).
-func (v *PlanVisitor) expandStarsAndRebuild(op logical.LogicalOperator, sq *selectQuery, simpleTable *antlrgen.SimpleTableContext, queryCTEScopes map[string]semantic.ScopeSource) (logical.LogicalOperator, bool, error) {
-	// (1) Expand qualified stars (a.*) in the projection list.
-	needRebuild := false
-	if sq.projQualifier != "" && sq.projItems == nil {
-		normalizeSoleQualifiedStar(sq)
-		needRebuild = true
-	}
-	// A bare `SELECT *` over version-storing base tables expands into an
-	// explicit non-ephemeral projection (the __ROW_VERSION pseudo-field must
-	// not surface through the star — Java's nonEphemeralVisible star over the
-	// ephemeral table-access attribute).
-	if expanded, err := expandBareStarFromScope(sq, v.md, v.templateName, queryCTEScopes); err != nil {
-		return nil, false, err
-	} else if expanded {
-		needRebuild = true
-	}
-	if hasProjectionStar(sq) {
-		if starErr := expandProjectionStars(sq, v.md, v.templateName, queryCTEScopes); starErr != nil {
-			return nil, false, starErr
-		}
-		needRebuild = true
-	}
-	if needRebuild {
-		// The rebuild REPLACES op, discarding the LIMIT wrapper visitLimit
-		// applied above — and sq (from selectQueryFromClassification) carries
-		// limit:-1. Carry the clause's LIMIT/OFFSET into sq so buildSelectShell
-		// re-applies it (RFC-128: with the post-execution hoist removed, the
-		// in-tree operator is the only carrier; without this `SELECT a.* … LIMIT
-		// 5` returned all rows). Only the rebuild path needs it — the non-rebuild
-		// path keeps the visitLimit wrapper.
-		// visitLimit above already validated the clause (a bad literal would
-		// have returned early), so this re-read cannot error — but propagate
-		// it rather than discard, keeping the reject total.
-		var limitErr error
-		if sq.limit, sq.offset, limitErr = parseLimitClause(simpleTable); limitErr != nil {
-			return nil, false, limitErr
-		}
-		sq.resolvesToTable = newUnnestTableResolver(v.md, v.templateName)
-		op = buildLogicalPlanForSelect(sq)
-		if op == nil {
-			return op, true, nil
-		}
-	}
-	if err := bindLateralCollections(op, sq, v.md, v.templateName, queryCTEScopes); err != nil {
-		return nil, false, err
-	}
-	return op, false, nil
 }

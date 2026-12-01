@@ -265,16 +265,12 @@ func (v *PlanVisitor) visitFrom(simpleTable *antlrgen.SimpleTableContext, fs *fr
 		// EXISTS(… = e.id)`) binds the outer row under the WRONG name, and
 		// the correlation reads NULL (silently wrong on a column-name
 		// collision, loud OrdinalResolutionError without one). The
-		// qualified-star rebuild (needRebuild → buildLogicalPlanForSelect)
-		// DOES fire for derived-no-joins and re-enters the plain builder —
-		// every derived arm (this one, the plain builder, the catalog
-		// rebuild's buildOuterPlanOnDerived) must carry the same wrapper.
-		// Recorded for the same reason the join legs below are: a rebuild
-		// (qualified or USING-hidden star expansion) re-enters
-		// buildLogicalPlanForSelect, and without this the PRIMARY source alone
-		// would be rebuilt by the text-only builder — its body's projections
-		// then carry no resolved Values and the translator refuses the whole
-		// query with "projection slot 0 has no resolved Value".
+		// Every derived arm (this one, the plain builder, the catalog
+		// sub-build's buildOuterPlanOnDerived) must carry the same wrapper.
+		// The inner plan is the one the catalog-aware path built, as the join
+		// legs' are: the text-only builder would give the body's projections
+		// no resolved Values, and the translator would refuse the whole query
+		// with "projection slot 0 has no resolved Value".
 		op = derivedSourceCarrier(fs.tableName, fs.bindingID, innerOp)
 	} else if clause := primaryUnnestClause(fs.tableName, fs.tableAlias, fs.tableAliasExplicit, fs.tableAtAlias, fs.sourceSegments, fs.bindingID); v.md != nil &&
 		primaryIsCorrelatedUnnest(fs.enclosingScope, clause, newUnnestTableResolver(v.md, v.templateName)) {

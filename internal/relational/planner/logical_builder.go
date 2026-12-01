@@ -274,9 +274,9 @@ func buildSelectFromSource(sq *selectQuery) (op logical.LogicalOperator, ok bool
 		// carrier for derived tables, and a bare innerOp loses it
 		// (sourceAlias walks to the BASE table; a correlated EXISTS on
 		// the derived alias then binds the outer row under the wrong
-		// name). The qualified-star rebuild re-enters THIS builder, so
-		// dropping the wrapper here silently undid the visitor path's
-		// alias fidelity.
+		// name). The sub-build's star-expanded blocks are built by THIS
+		// builder, so dropping the wrapper here would undo the visitor
+		// path's alias fidelity.
 		op = derivedSourceCarrier(sq.tableName, sq.bindingID, innerOp)
 	} else if clause := primaryUnnestClause(sq.tableName, sq.tableAlias, sq.tableAliasExplicit, sq.tableAtAlias, sq.sourceSegments, sq.bindingID); primaryIsCorrelatedUnnest(sq.enclosingScope, clause, sq.resolvesToTable) {
 		op = lateralUnnestCandidate(clause, sq.resolvesToTable)

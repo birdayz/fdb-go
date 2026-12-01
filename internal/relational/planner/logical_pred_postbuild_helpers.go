@@ -22,47 +22,6 @@ import (
 	recordlayer "fdb.dev/pkg/recordlayer"
 )
 
-// expandStarsAndRebuild expands the projection's stars and, when any expanded,
-// rebuilds the logical plan. stop is true when the rebuild produced no plan.
-func expandStarsAndRebuild(op logical.LogicalOperator, sq *selectQuery, md *recordlayer.RecordMetaData, templateName string, queryCTEScopes map[string]semantic.ScopeSource) (_ logical.LogicalOperator, stop bool, _ error) {
-	// Expand qualified stars (a.*) in the projection list. Replaces each
-	// qualified-star slot with explicit column names from the source.
-	// Matches Java's SemanticAnalyzer.expandStar.
-	//
-	// Two shapes:
-	//  1. projQualifier != "" && projItems == nil — `SELECT a.*` alone.
-	//     The parser sets projQualifier but leaves projItems nil (which
-	//     buildLogicalPlanForSelect treats as SELECT *, emitting no
-	//     LogicalProject). For JOINs this is wrong — it must project
-	//     only the qualifier's columns. Expand into explicit projItems.
-	//  2. star items with a qualifier — `SELECT a.*, b.label` mixed.
-	//     Handled by expandProjectionStars (rewrites star slots in-place).
-	needRebuild := false
-	if sq.projQualifier != "" && sq.projItems == nil {
-		normalizeSoleQualifiedStar(sq)
-		needRebuild = true
-	}
-	if expanded, err := expandBareStarFromScope(sq, md, templateName, queryCTEScopes); err != nil {
-		return nil, false, err
-	} else if expanded {
-		needRebuild = true
-	}
-	if hasProjectionStar(sq) {
-		if starErr := expandProjectionStars(sq, md, templateName, queryCTEScopes); starErr != nil {
-			return nil, false, starErr
-		}
-		needRebuild = true
-	}
-	if needRebuild {
-		sq.resolvesToTable = newUnnestTableResolver(md, templateName)
-		op = buildLogicalPlanForSelect(sq)
-		if op == nil {
-			return op, true, nil
-		}
-	}
-	return op, false, nil
-}
-
 // resolveProjectionColumns resolves the plain projection columns through the scope.
 func resolveProjectionColumns(resolver *expr.Resolver, op logical.LogicalOperator, sq *selectQuery) error {
 	proj := findProjection(op)

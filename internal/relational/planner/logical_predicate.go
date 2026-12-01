@@ -115,11 +115,14 @@ func (visitor *PlanVisitor) buildLogicalPlanForSelect(sq *selectQuery) (logical.
 	}
 	rememberTemplateAliasTableQualifiers(sq, resolvesToTable)
 	if sq.derivedQuery != nil && md != nil && len(sq.joins) == 0 {
+		queryCTEScopes := singleSourceQueryBlockCTEScopes(sq, cteScopes, cteOnScopes)
+		stars := expandStars(sq, md, templateName, queryCTEScopes)
 		op := buildOuterPlanOnDerived(sq, sq.catalogAwareInnerPlan)
 		if op == nil {
 			return nil, nil
 		}
-		return buildLogicalPlanForSelectWithCTECatalog_postBuild(op, sq, md, templateName, cteScopes, cteOnScopes, visitor.cteProducers)
+		stars.observe(op, &sq.selectClassification, md, templateName, queryCTEScopes, sq.limit, sq.offset)
+		return buildLogicalPlanForSelectWithCTECatalog_postBuild(op, sq, stars.err, md, templateName, cteScopes, cteOnScopes, visitor.cteProducers)
 	}
 
 	// Strip the qualifier (the schema template's name) off the parser's qualified
@@ -149,6 +152,10 @@ func (visitor *PlanVisitor) buildLogicalPlanForSelect(sq *selectQuery) (logical.
 			return nil, err
 		}
 	}
+	// The stars are expanded before the block is built, so it is built once; a star
+	// that cannot be expanded is reported by the post-build, where it always was.
+	queryCTEScopes := singleSourceQueryBlockCTEScopes(sq, cteScopes, cteOnScopes)
+	stars := expandStars(sq, md, templateName, queryCTEScopes)
 	op := buildLogicalPlanForSelect(sq)
 	if op == nil || md == nil {
 		// Returned WITHOUT the ON-EXISTS fold (_postBuild) — sound only because
@@ -191,7 +198,8 @@ func (visitor *PlanVisitor) buildLogicalPlanForSelect(sq *selectQuery) (logical.
 	if err := rejectAtOrdinalityOnTableWithCTEs(op, md, visitor.cteProducers, sq.enclosingScope); err != nil {
 		return nil, err
 	}
-	return buildLogicalPlanForSelectWithCTECatalog_postBuild(op, sq, md, templateName, cteScopes, cteOnScopes, visitor.cteProducers)
+	stars.observe(op, &sq.selectClassification, md, templateName, queryCTEScopes, sq.limit, sq.offset)
+	return buildLogicalPlanForSelectWithCTECatalog_postBuild(op, sq, stars.err, md, templateName, cteScopes, cteOnScopes, visitor.cteProducers)
 }
 
 // normalizeQualifiedSelectSources strips the qualifier (the schema template's
@@ -292,8 +300,7 @@ func buildOuterPlanOnDerived(sq *selectQuery, innerOp logical.LogicalOperator) l
 	// wrapper the visitor path uses (the tree's one alias carrier for
 	// derived tables). A bare innerOp loses the alias: sourceAlias() walks
 	// to the BASE table and a correlated EXISTS on the derived alias binds
-	// the outer row under the wrong name (`SELECT e.*` routes here via the
-	// qualified-star rebuild — the visitor-path fix's rebuild-path twin).
+	// the outer row under the wrong name.
 	var op logical.LogicalOperator = derivedSourceCarrier(sq.tableName, sq.bindingID, innerOp)
 	if sq.whereExpr != nil {
 		op = logical.NewFilter(op, canonicalTextOf(sq.whereExpr))
