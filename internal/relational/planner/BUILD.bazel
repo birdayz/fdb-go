@@ -265,6 +265,7 @@ go_test(
         "group_by_diagnostic_order_test.go",
         "group_key_pull_up_guard_test.go",
         "grouping_check_diagnostic_order_test.go",
+        "grouping_early_site_diagnostic_order_test.go",
         "grouping_oracle_corpus_test.go",
         "grouping_oracle_test.go",
         "harness_template_builders_test.go",
@@ -727,6 +728,7 @@ go_test(
         "ast_block_grouping.go",
         "grouping_oracle_corpus_test.go",
         "grouping_oracle_test.go",
+        "grouping_early_site_diagnostic_order_test.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [
