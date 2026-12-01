@@ -14,7 +14,6 @@ import (
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
 	"fdb.dev/internal/relational/functions"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
-	"fdb.dev/internal/relational/query/expr"
 	"github.com/antlr4-go/antlr/v4"
 )
 
@@ -132,7 +131,7 @@ func selectElementArrayAggOptions(e *antlrgen.SelectExpressionElementContext) (b
 }
 
 func arrayAggCallParts(awf *antlrgen.AggregateWindowedFunctionContext) (bool, int, []antlrgen.IExpressionContext) {
-	ignore, limit, _ := expr.ArrayAggOptions(awf)
+	ignore, limit, _ := arrayAggOptions(awf)
 	var orderBy []antlrgen.IExpressionContext
 	if ob, ok := awf.OrderByClause().(*antlrgen.OrderByClauseContext); ok && ob != nil {
 		for _, item := range ob.AllOrderByExpression() {
@@ -271,7 +270,7 @@ func extractAwfFields(awf *antlrgen.AggregateWindowedFunctionContext) (funcName,
 	}
 	if funcName == "ARRAY_AGG" {
 		// Distinct options are distinct aggregates, so they name apart.
-		if ignore, limit, err := expr.ArrayAggOptions(awf); err == nil {
+		if ignore, limit, err := arrayAggOptions(awf); err == nil {
 			if ignore {
 				display += " IGNORE NULLS"
 			}

@@ -198,10 +198,10 @@ func rejectUnsupportedDMLShapes(dml antlrgen.IDmlStatementContext) error {
 	// unsupported construct while its parse-tree distinction is still present.
 	// This runs before the explain-only split so every DML planning surface has
 	// identical correct-or-loud semantics.
-	if err := expr.RejectWindowedAggregate(dml); err != nil {
+	if err := rejectWindowedAggregate(dml); err != nil {
 		return err
 	}
-	return expr.RejectArrayAggOrderBy(dml)
+	return rejectArrayAggOrderBy(dml)
 }
 
 // dmlQueryBindings normalizes a DML statement's literals; an INSERT keeps its
@@ -278,7 +278,7 @@ func (g *Generator) buildDMLLogicalPlan(dml antlrgen.IDmlStatementContext, md *r
 		// 1`) is lowered to a constant in the DML WHERE-build path (which differs
 		// from the SELECT PlanVisitor path), so it silently affects the wrong rows.
 		// Detect the buried EXISTS structurally and reject, same as the SELECT path.
-		if w := del.WhereExpr(); w != nil && expr.WhereExistsInScalarPosition(w.Expression()) {
+		if w := del.WhereExpr(); w != nil && whereExistsInScalarPosition(w.Expression()) {
 			return nil, nil, api.NewError(api.ErrCodeUnsupportedQuery,
 				"EXISTS nested in a scalar expression is not yet supported")
 		}
@@ -306,7 +306,7 @@ func (g *Generator) buildDMLLogicalPlan(dml antlrgen.IDmlStatementContext, md *r
 			return nil, nil, api.NewError(api.ErrCodeUnsupportedQuery,
 				"subqueries are not supported in UPDATE ... SET")
 		}
-		if w := upd.WhereExpr(); w != nil && expr.WhereExistsInScalarPosition(w.Expression()) {
+		if w := upd.WhereExpr(); w != nil && whereExistsInScalarPosition(w.Expression()) {
 			return nil, nil, api.NewError(api.ErrCodeUnsupportedQuery,
 				"EXISTS nested in a scalar expression is not yet supported")
 		}

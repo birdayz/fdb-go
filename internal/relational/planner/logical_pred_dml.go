@@ -188,7 +188,7 @@ func upgradeDMLWhereWithCatalog(
 		// authoritative. For a plain comparison WHERE the text fallback may still
 		// succeed, and swallowing a generic api error here preserves that.
 		var apiErr *api.Error
-		hasSubqueryAtom := expr.ContainsExistsAtom(whereExpr.Expression()) ||
+		hasSubqueryAtom := containsExistsAtom(whereExpr.Expression()) ||
 			expr.ContainsSubqueryAtom(whereExpr.Expression())
 		if errors.As(err, &apiErr) && hasSubqueryAtom {
 			return false, apiErr
@@ -410,7 +410,7 @@ func resolveUpdateSetElement(set *logical.Assignment, el antlrgen.IUpdatedElemen
 			return err
 		}
 	} else {
-		v, err = resolver.WalkExpression(el.Expression())
+		v, err = walkExpression(resolver, el.Expression())
 	}
 	if err != nil {
 		if mapped := mapPredicateWalkError(err); mapped != nil {

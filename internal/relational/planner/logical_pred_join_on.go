@@ -341,7 +341,7 @@ func upgradeJoinOnPredicate(j *logical.LogicalJoin, sqIdx int, sources []semanti
 		// shape cannot express (the existential peel would drop preserved
 		// rows whose EXISTS is false instead of null-extending). Reject
 		// fail-closed so OUTER EXISTS-in-ON never returns wrong rows.
-		if expr.ContainsExistsAtom(sq.joins[sqIdx].onExpr) {
+		if containsExistsAtom(sq.joins[sqIdx].onExpr) {
 			if j.Kind != logical.JoinInner {
 				return api.NewError(api.ErrCodeUnsupportedQuery,
 					"EXISTS in an OUTER JOIN ON clause is not yet supported")
@@ -386,7 +386,7 @@ func upgradeJoinOnPredicate(j *logical.LogicalJoin, sqIdx int, sources []semanti
 			return api.NewError(api.ErrCodeUnsupportedQuery,
 				"subquery in a JOIN ON clause is not supported")
 		}
-		pred, walkErr := resolver.WalkPredicate(sq.joins[sqIdx].onExpr)
+		pred, walkErr := walkPredicate(resolver, sq.joins[sqIdx].onExpr)
 		if walkErr != nil {
 			// A recognized semantic / shape error (undefined or ambiguous column,
 			// unknown source, bad IN list, a structured api.Error from a non-boolean

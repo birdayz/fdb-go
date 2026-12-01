@@ -155,7 +155,7 @@ func buildWherePredicateForJoinsWithCTEScopes(
 		if resolver == nil {
 			return nil, false
 		}
-		pred, err := resolver.WalkPredicate(whereExpr.Expression())
+		pred, err := walkPredicate(resolver, whereExpr.Expression())
 		if err != nil {
 			return nil, false
 		}
@@ -216,7 +216,7 @@ func buildWherePredicateForJoinsWithCTEScopes(
 		return nil, false
 	}
 	resolver := expr.New(analyzer, marked)
-	pred, err := resolver.WalkPredicate(whereExpr.Expression())
+	pred, err := walkPredicate(resolver, whereExpr.Expression())
 	if err != nil {
 		return nil, false
 	}
@@ -284,7 +284,7 @@ func buildWherePredicateForJoins(
 		return nil, false
 	}
 	resolver := expr.New(analyzer, marked)
-	pred, err := resolver.WalkPredicate(whereExpr.Expression())
+	pred, err := walkPredicate(resolver, whereExpr.Expression())
 	if err != nil {
 		return nil, false
 	}

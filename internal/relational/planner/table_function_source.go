@@ -49,7 +49,7 @@ func buildTableFunctionLogical(
 	}
 	bounds := make([]values.Value, 0, 3)
 	for _, arg := range args.AllFunctionArg() {
-		v, err := resolver.WalkExpressionForProjection(arg.(*antlrgen.FunctionArgContext).Expression())
+		v, err := walkProjection(resolver, arg.(*antlrgen.FunctionArgContext).Expression())
 		if err != nil {
 			if mapped := mapPredicateWalkError(err); mapped != nil {
 				return nil, mapped

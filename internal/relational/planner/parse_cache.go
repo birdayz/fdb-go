@@ -73,6 +73,7 @@ func (c *ParseCache) parseStatement(sql string) (*parsedStatement, error) {
 	if err != nil {
 		return nil, err
 	}
+	attachStatementAST(root, sql)
 	st := &parsedStatement{root: root}
 	if len(sql) > parseCacheMaxText {
 		return st, nil

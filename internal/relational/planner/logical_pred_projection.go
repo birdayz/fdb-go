@@ -268,7 +268,7 @@ func resolvePostAggregateProjection(op logical.LogicalOperator, proj *logical.Lo
 		if i >= len(vals) || e == nil {
 			continue
 		}
-		v, err := resolver.WalkExpression(e)
+		v, err := walkExpression(resolver, e)
 		if err != nil {
 			// Propagate real semantic errors (e.g. 42703 undefined
 			// column from a correlated scalar subquery). Only
@@ -341,7 +341,7 @@ func resolveRegularProjection(proj *logical.LogicalProject, sq *selectQuery, md 
 			bindProjectionSourceRow(resolver, proj, sq, vals, i)
 			continue
 		}
-		v, err := resolver.WalkExpressionForProjection(e)
+		v, err := walkProjection(resolver, e)
 		if err != nil {
 			if err := classifyProjectionWalkError(err); err != nil {
 				return err

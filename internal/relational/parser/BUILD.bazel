@@ -5,6 +5,7 @@ package(default_visibility = ["//:__subpackages__"])
 go_library(
     name = "parser",
     srcs = [
+        "attachment.go",
         "case_insensitive.go",
         "doc.go",
         "lex.go",
@@ -23,6 +24,7 @@ go_library(
 go_test(
     name = "parser_test",
     srcs = [
+        "attachment_test.go",
         "benchmark_test.go",
         "decimal_type_rejected_test.go",
         "fuzz_test.go",

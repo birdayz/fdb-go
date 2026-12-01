@@ -12,7 +12,6 @@ import (
 	"fdb.dev/internal/recordlayer/query/plan/plans"
 	"fdb.dev/internal/relational/parser"
 	"fdb.dev/internal/relational/query"
-	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/logical"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/pkg/recordlayer"
@@ -308,14 +307,14 @@ func planPhysicalForMetaData(
 	}
 	// Match the production SELECT pre-pass before lowering discards OVER.
 	// Otherwise this harness certifies a bare aggregate production rejects.
-	if err := expr.RejectWindowedAggregate(q); err != nil {
+	if err := rejectWindowedAggregate(q); err != nil {
 		return nil, nil, err
 	}
 
 	visitor := NewPlanVisitor(md)
 	logicalOp, buildErr := visitor.VisitQuery(q)
 	if buildErr == nil {
-		buildErr = expr.RejectArrayAggOrderBy(q)
+		buildErr = rejectArrayAggOrderBy(q)
 	}
 	if buildErr != nil {
 		return nil, nil, buildErr

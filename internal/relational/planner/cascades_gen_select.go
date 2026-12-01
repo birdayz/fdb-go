@@ -19,7 +19,6 @@ import (
 	"fdb.dev/internal/recordlayer/query/plan/plans"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query"
-	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/logical"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/pkg/recordlayer"
@@ -311,14 +310,14 @@ func (g *Generator) buildSelectLogicalPlan(q antlrgen.IQueryContext, md *recordl
 	// front-end pre-pass (before building a soon-discarded logical plan). Detected
 	// on the parse tree because the OVER clause is dropped during lowering, so the
 	// logical plan provably cannot carry it (mirrors findAggregateInTree).
-	if err := expr.RejectWindowedAggregate(q); err != nil {
+	if err := rejectWindowedAggregate(q); err != nil {
 		return nil, nil, err
 	}
 
 	visitor := NewPlanVisitorWithTemplate(md, g.sessionTemplate())
 	logicalOp, buildErr := visitor.VisitQuery(q)
 	if buildErr == nil {
-		buildErr = expr.RejectArrayAggOrderBy(q)
+		buildErr = rejectArrayAggOrderBy(q)
 	}
 	if buildErr != nil {
 		return nil, nil, buildErr

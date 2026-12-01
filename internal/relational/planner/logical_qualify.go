@@ -42,7 +42,7 @@ func buildQualifyPredicate(
 		return nil, api.NewError(api.ErrCodeUnsupportedQuery,
 			"QUALIFY clause could not be resolved against the query scope")
 	}
-	pred, err := resolver.WalkPredicate(sq.qualifyExpr)
+	pred, err := walkPredicate(resolver, sq.qualifyExpr)
 	if err != nil {
 		if mapped := mapPredicateWalkError(err); mapped != nil {
 			return nil, mapped

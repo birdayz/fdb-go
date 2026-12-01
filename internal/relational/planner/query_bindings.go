@@ -239,7 +239,9 @@ func normalizeQueryBindingsWith(tree antlr.ParseTree, md *recordlayer.RecordMeta
 		}
 		return table
 	}
+	unuse := func() {}
 	release := func() {
+		unuse()
 		expr.ObserveReleased(table, tree)
 		for _, ref := range refs {
 			expr.ForgetSpecializable(ref)
@@ -318,6 +320,7 @@ func normalizeQueryBindingsWith(tree antlr.ParseTree, md *recordlayer.RecordMeta
 	if table != nil {
 		result.table = table
 		expr.ObserveBound(table, tree)
+		unuse = useTable(tree, table)
 	}
 	return result, release, nil
 }

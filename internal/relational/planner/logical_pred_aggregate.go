@@ -324,7 +324,7 @@ func resolveAggregateCallOperands(resolver *expr.Resolver, agg *logical.LogicalA
 // the column is left to the translator's text path.
 func aggColOperandValue(resolver *expr.Resolver, ac aggSelectCol) (v values.Value, ok bool, _ error) {
 	if ac.aggExpr != nil {
-		walked, err := resolver.WalkExpression(ac.aggExpr)
+		walked, err := walkExpression(resolver, ac.aggExpr)
 		if err != nil {
 			if mapped := mapPredicateWalkError(err); mapped != nil {
 				return nil, false, mapped
@@ -361,7 +361,7 @@ func aggColOperandValue(resolver *expr.Resolver, ac aggSelectCol) (v values.Valu
 // diagnostic for the clause (ARRAY_AGG ORDER BY is unsupported).
 func aggOrderByError(resolver *expr.Resolver, ac aggSelectCol) error {
 	for _, ob := range ac.aggOrderBy {
-		if _, err := resolver.WalkExpression(ob); err != nil {
+		if _, err := walkExpression(resolver, ob); err != nil {
 			if mapped := mapPredicateWalkError(err); mapped != nil {
 				return mapped
 			}
@@ -404,7 +404,7 @@ func resolveAggregateGroupKeyValues(resolver *expr.Resolver, agg *logical.Logica
 // nil leaves the key to the translator's bare FieldValue fallback.
 func resolveAggregateGroupKey(resolver *expr.Resolver, sq *selectQuery, gk logical.GroupKey, i int) (values.Value, error) {
 	if i < len(sq.groupBy) && sq.groupBy[i].expr != nil {
-		v, err := resolver.WalkExpressionForProjection(sq.groupBy[i].expr)
+		v, err := walkProjection(resolver, sq.groupBy[i].expr)
 		if err != nil {
 			if mapped := mapPredicateWalkError(err); mapped != nil {
 				return nil, mapped

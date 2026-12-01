@@ -6,6 +6,8 @@
 package parser
 
 import (
+	"sync/atomic"
+
 	"github.com/antlr4-go/antlr/v4"
 
 	"fdb.dev/internal/unicode15"
@@ -20,6 +22,7 @@ import (
 // case-sensitive and expects an upstream layer to normalise keyword casing.
 type caseInsensitiveCharStream struct {
 	antlr.CharStream
+	attached atomic.Pointer[any]
 }
 
 // newCaseInsensitiveCharStream builds a case-folding CharStream over sql.

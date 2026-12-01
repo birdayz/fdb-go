@@ -68,6 +68,9 @@ func PlanPhysicalForTestTraced(sql, schemaDDL string, stats properties.Statistic
 	return planner.PlanPhysicalForTestTraced(sql, schemaDDL, stats, trace)
 }
 
+// SetLegacyWalkForTesting forwards to planner.SetLegacyWalkForTesting.
+func SetLegacyWalkForTesting(on bool) { planner.SetLegacyWalkForTesting(on) }
+
 // PlanPhysicalForTestWithArgs forwards to planner.PlanPhysicalForTestWithArgs.
 func PlanPhysicalForTestWithArgs(
 	sql, schemaDDL string,

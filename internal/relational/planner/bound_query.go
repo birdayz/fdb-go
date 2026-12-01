@@ -6,7 +6,6 @@ import (
 	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
-	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/logical"
 	"fdb.dev/internal/relational/query/semantic"
 	"fdb.dev/internal/relational/relapi"
@@ -28,7 +27,7 @@ type boundQuery struct {
 func (p *existsSubqueryPlanner) bindQuery(q antlrgen.IQueryContext) (*boundQuery, error) {
 	// OVER is erased by aggregate construction. Bound classification must not
 	// depend on a caller having already run the public SQL validation pre-pass.
-	if err := expr.RejectWindowedAggregate(q); err != nil {
+	if err := rejectWindowedAggregate(q); err != nil {
 		return nil, err
 	}
 	visitor, err := p.newSubqueryVisitor()
@@ -37,7 +36,7 @@ func (p *existsSubqueryPlanner) bindQuery(q antlrgen.IQueryContext) (*boundQuery
 	}
 	plan, err := visitor.VisitQuery(q)
 	if err == nil {
-		err = expr.RejectArrayAggOrderBy(q)
+		err = rejectArrayAggOrderBy(q)
 	}
 	if err != nil {
 		return nil, err

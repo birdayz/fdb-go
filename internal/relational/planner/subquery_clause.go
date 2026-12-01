@@ -28,12 +28,12 @@ func (p *existsSubqueryPlanner) newClause() *subqueryClause {
 // A later resolution error cannot leak earlier callbacks' provisional edges.
 func walkSubqueryPredicate(resolver *expr.Resolver, owner *existsSubqueryPlanner, syntax antlrgen.IExpressionContext) (predicates.QueryPredicate, error) {
 	if owner == nil {
-		return resolver.WalkPredicate(syntax)
+		return walkPredicate(resolver, syntax)
 	}
 	clause := owner.newClause()
 	resolver.SetSubqueryPlanner(clause)
 	defer resolver.SetSubqueryPlanner(nil)
-	pred, err := resolver.WalkPredicate(syntax)
+	pred, err := walkPredicate(resolver, syntax)
 	if err != nil {
 		return nil, err
 	}

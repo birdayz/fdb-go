@@ -336,7 +336,7 @@ func parseRecordField(
 			return parseStructArrayLiteral(list, a.ArrayConstructor(), resolver, assertNames)
 		}
 	}
-	v, walkErr := resolver.WalkExpressionForProjection(cell.Expression())
+	v, walkErr := walkProjection(resolver, cell.Expression())
 	if walkErr != nil {
 		if mapped := mapPredicateWalkError(walkErr); mapped != nil {
 			return nil, mapped
@@ -480,7 +480,7 @@ func parseStructArrayLiteral(
 		// surfaces as the verbatim CANNOT_CONVERT_TYPE. Keeping the element
 		// in the array (rather than declining the whole literal here) is what
 		// makes a MIXED literal fail on its bad element rather than on shape.
-		v, err := resolver.WalkExpressionForProjection(e)
+		v, err := walkProjection(resolver, e)
 		if err != nil {
 			if mapped := mapPredicateWalkError(err); mapped != nil {
 				return nil, mapped
@@ -760,7 +760,7 @@ func parseUpdateSetValue(
 			}
 		}
 	}
-	v, err := resolver.WalkExpression(e)
+	v, err := walkExpression(resolver, e)
 	if err != nil {
 		return nil, err
 	}

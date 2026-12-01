@@ -45,18 +45,18 @@ func upgradeHavingPredicate(op logical.LogicalOperator, sq *selectQuery, md *rec
 		clause = havingOwner.newClause()
 		resolver.SetSubqueryPlanner(clause)
 	}
-	pred, err := resolver.WalkPredicate(sq.havingExpr)
+	pred, err := walkPredicate(resolver, sq.havingExpr)
 	// An EXISTS in HAVING is no expression over the grouping keys and
 	// aggregates: once HAVING resolves, Java's generateGroupBy finds it not
 	// composable from them and raises 42803 (LogicalOperator.java:437-440),
 	// correlated or not. QUALIFY is conjoined after that check.
-	if err == nil && !sq.havingIsQualify && expr.ContainsExistsAtom(sq.havingExpr) {
+	if err == nil && !sq.havingIsQualify && containsExistsAtom(sq.havingExpr) {
 		return api.NewErrorf(api.ErrCodeGroupingError,
 			"Invalid reference to non-grouping expression %s", sq.havingExpr.GetText())
 	}
 	if err == nil && sq.qualifyAfterAggregate != nil {
 		var qualify predicates.QueryPredicate
-		if qualify, err = resolver.WalkPredicate(sq.qualifyAfterAggregate); err == nil {
+		if qualify, err = walkPredicate(resolver, sq.qualifyAfterAggregate); err == nil {
 			pred = predicates.NewAnd(pred, qualify)
 		}
 	}

@@ -381,7 +381,7 @@ func resolveSortKeyExprValues(sort *logical.LogicalSort, sq *selectQuery, proj *
 		)
 		switch {
 		case ob != nil && ob.rawExpr != nil:
-			v, err = resolver.WalkExpression(ob.rawExpr)
+			v, err = walkExpression(resolver, ob.rawExpr)
 		case sort.Keys[i].Bare != "":
 			// A lifted/rebuilt key can legitimately outlive the raw ORDER BY
 			// parse node. Its structured segments are still resolution-grade:

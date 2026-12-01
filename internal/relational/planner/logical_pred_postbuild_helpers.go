@@ -120,7 +120,7 @@ func resolveProjectionColumns(resolver *expr.Resolver, op logical.LogicalOperato
 
 // bindProjectionExprValue resolves one computed projection expression into its slot.
 func bindProjectionExprValue(resolver *expr.Resolver, proj *logical.LogicalProject, sq *selectQuery, i int) error {
-	v, walkErr := resolver.WalkExpression(sq.projItems[i].expr)
+	v, walkErr := walkExpression(resolver, sq.projItems[i].expr)
 	if walkErr != nil {
 		var corrErr *CorrelatedExistsError
 		if errors.As(walkErr, &corrErr) {
@@ -261,7 +261,7 @@ func rejectUnsupportedOrderByKeys(sq *selectQuery) error {
 			// evaluated → a silent WRONG ORDERING (all rows tie on a constant).
 			// Reject cleanly rather than mis-order (mirrors the scalar-subquery
 			// rejection above).
-			if expr.ContainsExistsAtom(ob.rawExpr) {
+			if containsExistsAtom(ob.rawExpr) {
 				return api.NewError(api.ErrCodeUnsupportedQuery,
 					"EXISTS in an ORDER BY clause is not yet supported")
 			}
@@ -300,7 +300,7 @@ func validateOrderByReferences(resolver *expr.Resolver, sq *selectQuery, md *rec
 				continue
 			}
 			if ob.rawExpr != nil {
-				if _, walkErr := resolver.WalkExpression(ob.rawExpr); walkErr != nil {
+				if _, walkErr := walkExpression(resolver, ob.rawExpr); walkErr != nil {
 					var ambigErr *semantic.AmbiguousColumnError
 					if errors.As(walkErr, &ambigErr) {
 						// Java's exact text, from the reference as written (M5).
@@ -403,7 +403,7 @@ func validateProjectionExprWalks(resolver *expr.Resolver, sq *selectQuery, md *r
 			if e == nil {
 				continue
 			}
-			if _, walkErr := resolver.WalkExpressionForProjection(e); walkErr != nil {
+			if _, walkErr := walkProjection(resolver, e); walkErr != nil {
 				var nfe *recordlayer.NumberFormatError
 				if errors.As(walkErr, &nfe) {
 					return walkErr
@@ -504,7 +504,7 @@ func attachPostBuildWherePredicate(op logical.LogicalOperator, sq *selectQuery, 
 	// behaves identically whether it runs standalone or embedded in an outer query
 	// (the boundary stop makes the OUTER detector NOT pre-empt this — the
 	// subquery owns its own clause; this guard is where that ownership is enforced).
-	if sq.whereExpr.Expression() != nil && expr.WhereExistsInScalarPosition(sq.whereExpr.Expression()) {
+	if sq.whereExpr.Expression() != nil && whereExistsInScalarPosition(sq.whereExpr.Expression()) {
 		return nil, api.NewError(api.ErrCodeUnsupportedQuery,
 			"EXISTS nested in a scalar expression is not yet supported")
 	}

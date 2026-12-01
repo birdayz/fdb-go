@@ -57,7 +57,9 @@ func bindStatementTable(tree antlr.Tree, args []driver.NamedValue) (func(), *exp
 	var table *expr.Bindings
 	var offsets siteOffsets
 	observed := false
+	unuse := func() {}
 	release := func() {
+		unuse()
 		if observed {
 			expr.ObserveReleased(table, tree)
 		}
@@ -135,6 +137,7 @@ func bindStatementTable(tree antlr.Tree, args []driver.NamedValue) (func(), *exp
 	}
 	observed = true
 	expr.ObserveBound(table, tree)
+	unuse = useTable(tree, table)
 	return release, table, nil
 }
 
