@@ -2388,14 +2388,58 @@ fast and full lanes plus Java/FDB acceptance pass. Then move to WS-F.
 
 ## Planner identity by text: follow-ups from the aggregate operand separator fix
 
-- [ ] **Medium:** an ORDER BY expression is matched to a GROUP BY key by case-insensitive
-  source text (`unicode15.EqualFold` at `internal/relational/planner/logical_pred_orderby.go:333`,
-  `:527` and `:551`), so a string literal that differs only in case matches: `SELECT CASE
-  WHEN s='pq' THEN 1 ELSE 0 END, COUNT(*) FROM t GROUP BY CASE WHEN s='pq' THEN 1 ELSE 0 END
-  ORDER BY CASE WHEN s='PQ' THEN 1 ELSE 0 END` plans and sorts by the `'pq'` key although the
-  two are different expressions. The same fold was removed from aggregate operands in RFC-241.
-  Check Java's behaviour with the conformance harness, then compare structurally and add an
-  end-to-end test in `tests/sql/agg`.
+- [x] **Medium:** an ORDER BY expression was matched to a GROUP BY key by case-insensitive
+  source text, so a string literal that differs only in case matched: `SELECT CASE WHEN s='pq'
+  THEN 1 ELSE 0 END, COUNT(*) FROM t GROUP BY CASE WHEN s='pq' THEN 1 ELSE 0 END ORDER BY CASE
+  WHEN s='PQ' THEN 1 ELSE 0 END` planned and sorted by the `'pq'` key. Fixed: the sort key's
+  maps (`groupKeyOrdinalsByDisplay`, `sortKeyOutputIndex`) and the three `EqualFold` compares
+  now use `exprIdentityText` (`logical_expr_identity.go`), the operand rendering that folds
+  keywords and unquoted identifiers and keeps literals. The fold was reachable through the two maps
+  (the headline query and four variants) and through `findOrderByForKey`'s first pass (`:527`,
+  two ORDER BY keys differing only in literal case collapsed to the first); the `:333` and `:551`
+  compares are not reachable on their own, so they are made exact without a separate case. A
+  non-matching expression is now 42803 (Java: 0AF00, `DIVERGENCES.md`; Java cannot plan any
+  computed group key, so the live probe pins Java's 0AF00 and Go's contract). Tests:
+  `tests/sql/agg/orderby_groupkey_literal_case_fdb_test.go`,
+  `conformance/orderby_groupkey_text_java_probe_test.go`.
+- [x] **Medium:** two GROUP BY keys that differ only in the case of a string literal collapse to
+  one: `SELECT CASE WHEN s='pq' THEN 1 ELSE 0 END, CASE WHEN s='PQ' THEN 1 ELSE 0 END, COUNT(*) FROM
+  t GROUP BY CASE WHEN s='pq' THEN 1 ELSE 0 END, CASE WHEN s='PQ' THEN 1 ELSE 0 END` over rows
+  (1,'pq'), (2,'pq'), (3,'PQ'), (4,'xx') answers `[0 0 1] [0 0 1] [1 1 2]` (want `[0 0 1] [0 1 1] [1 0 2]`):
+  the second select item reads the first key's slot. Fixed: the select item to key binding
+  (`buildAggregateOutputSlots`: the expression arm, and the qualifier-stripped arm for a key that
+  starts with the source alias, `x.s = 'pq'`, and the bare arm, which a key reaches when the
+  strip removed a prefix from it but not from its twin, `x.s = 'pq'` beside `s = 'PQ'`) and the
+  duplicate-key fallback
+  (`groupKeysEquivalent`, which only chose 42702 over the key's own error) now use
+  `sameExprText`; `groupByExprSet` (`logical_pred_groupby.go`) uses `exprIdentityText` too, but no
+  query reaches it with a wrong answer (a redirected item carries its key's exact display), so it
+  is consistency only. HAVING already bound by value; the select-item slot was the wrong answer.
+  Each reachable site fails the tests alone when reverted. Java agrees (`DIVERGENCES.md`).
+  Tests: `tests/sql/agg/orderby_groupkey_literal_case_fdb_test.go`
+  (`TestFDB_GroupByKeysDistinguishLiteralCase`),
+  `conformance/groupby_key_literal_case_java_probe_test.go`.
+- [ ] **Medium (found by that probe, not literal-case):** a SELECT item that spells a computed
+  GROUP BY key through another qualifier, or contains it in a larger expression, is 42803:
+  `SELECT CASE WHEN s = 'pq' THEN 1 ELSE 0 END + 10, COUNT(*) FROM t GROUP BY CASE WHEN s = 'pq'
+  THEN 1 ELSE 0 END` and `SELECT CASE WHEN x.s = 'pq' … FROM t x GROUP BY CASE WHEN s = 'pq' …`.
+  Java pulls the item up by value (`QueryVisitor.java:311`), which replaces each matching
+  sub-value; it cannot plan a computed key here, so the live answer is 0AF00 and the target
+  behavior needs a plain-column or indexed shape to compare. Bind by resolved value, not text.
+- [ ] **Medium (from reading the code, not yet reproduced):** an ORDER BY expression is matched to
+  a GROUP BY key by token text (`exprIdentityText`, `internal/relational/planner/logical_expr_identity.go`),
+  so two unnamed `?` markers are one identity whatever is bound: `SELECT COUNT(*) FROM t GROUP BY
+  CASE WHEN s = ? THEN 1 ELSE 0 END ORDER BY CASE WHEN s = ? THEN 1 ELSE 0 END` with ('pq', 'PQ')
+  should sort by the 'pq' key, the silent wrong order the literal fix removed. Reproduce it end to
+  end, then replace the text identity with the structural comparison Java uses
+  (`OrderByExpression.pullUp`: the group key's `gk.Value` against the resolved sort Value, as
+  `groupKeysPullUpEqual` does).
+- [ ] **Low:** a numeric literal with an exponent and no decimal point (`2e0`) fails wherever it
+  appears with `XXXXX` `For input string: "2e0"`: `SELECT id FROM t WHERE id > 2e0`, `SELECT id >
+  2e0 FROM t`, and as part of a GROUP BY key; `2.0` works. The message is Java's
+  NumberFormatException text (`internal/recordlayer/javanum`), so check whether Java fails the same
+  way (`REAL_LITERAL: DEC_DIGIT+ EXPONENT_NUM_PART` read as an integer): pin it in DIVERGENCES.md
+  as reproduced upstream if so, otherwise parse it as a DOUBLE and add an end-to-end test.
 - [ ] **Low:** the name-based aggregate fallback binders compare names with every space removed
   (`normalizeAggregateBindingName`, `internal/relational/planner/logical_pred_postagg.go:292`;
   `normalizeAggOutputName`, `internal/relational/query/translate_aggregate_binding.go:128`, used

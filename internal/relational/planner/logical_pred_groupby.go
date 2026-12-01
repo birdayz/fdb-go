@@ -171,7 +171,7 @@ func newGroupByProjectionCheck(sq *selectQuery, md *recordlayer.RecordMetaData) 
 	groupByExprSet := make(map[string]bool)
 	for _, gb := range sq.groupBy {
 		if gb.expr != nil {
-			groupByExprSet[unicode15.ToUpperString(gb.display)] = true
+			groupByExprSet[exprIdentityText(gb.display)] = true
 		}
 	}
 
@@ -413,7 +413,7 @@ func (c *groupByProjectionCheck) validateAggColsGrouping(sq *selectQuery, isOute
 		if col == "" {
 			col = ac.outName
 		}
-		if c.groupByExprSet[unicode15.ToUpperString(col)] {
+		if c.groupByExprSet[exprIdentityText(col)] {
 			continue
 		}
 		// An enclosing query's column from a star (`SELECT a.*, outer.*
