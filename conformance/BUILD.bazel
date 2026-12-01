@@ -608,6 +608,7 @@ go_test(
     name = "conformance_probes_test",
     size = "large",
     srcs = [
+        "aggregate_in_where_java_probe_test.go",
         "array_comparison_java_probe_test.go",
         "array_one_field_record_java_probe_test.go",
         "boolean_expression_position_java_probe_test.go",

@@ -25,7 +25,8 @@ var rfc082KnownRed = map[string]bool{
 	// Go-too-lenient (withheld from annotation — fix-or-accept):
 	// type_mismatch_boolean_eq_int removed: the plan-time promotion gate
 	// rejects bool = int with Java's 42804 — cross-engine equivalent.
-	"agg_in_where_rejected":        true, // WHERE COUNT(*)>0 accepted; should reject
+	// agg_in_where_rejected removed: an aggregate in WHERE is refused at plan time
+	// with Java's XXXXX "unable to eval an aggregation function with eval()".
 	"cast_bigint_to_boolean_probe": true, // Go allows a cast Java disallows
 	// The six CAST edge cases (overflow and malformed strings) REMOVED (the
 	// lock shrinks): Go's INVALID_CAST now carries Java's SemanticException

@@ -178,6 +178,9 @@ func (g *Generator) planDML(ctx context.Context, dml antlrgen.IDmlStatementConte
 	if physErr != nil {
 		return nil, physErr
 	}
+	if err := rejectAggregateInRowClause(dml); err != nil {
+		return nil, err
+	}
 
 	if cache != nil {
 		ls.setCache(PlanCacheMiss)

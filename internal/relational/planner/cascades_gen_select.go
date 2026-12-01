@@ -189,6 +189,9 @@ func (g *Generator) planSelectCascades(ctx context.Context, q antlrgen.IQueryCon
 	if physErr != nil {
 		return nil, physErr
 	}
+	if err := rejectAggregateInRowClause(q); err != nil {
+		return nil, err
+	}
 
 	ls.setPlan(physPlan)
 	// LIMIT/OFFSET queries are cacheable: the limit is now carried by the

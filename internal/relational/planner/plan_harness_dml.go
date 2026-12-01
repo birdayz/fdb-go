@@ -148,7 +148,14 @@ func planPhysicalDMLWithMetadata(
 	if err != nil {
 		return nil, err
 	}
-	return planHarnessDMLLogicalPlan(logicalOp, md, stats, reach, popts)
+	plan, err := planHarnessDMLLogicalPlan(logicalOp, md, stats, reach, popts)
+	if err == nil {
+		err = rejectAggregateInRowClause(dml)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return plan, nil
 }
 
 // buildHarnessDMLLogicalPlan builds the DELETE or UPDATE logical plan against

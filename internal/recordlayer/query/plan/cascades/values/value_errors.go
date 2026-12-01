@@ -113,13 +113,12 @@ func (e *InvalidArgumentError) Error() string {
 
 // AggregateEvalError is returned by AggregateValue.Evaluate when an
 // aggregate node is reached on the per-row scalar evaluation path —
-// e.g. an aggregate used in WHERE (`WHERE COUNT(*) > 0`). Java rejects
-// this shape at plan time ("unable to eval an aggregation function with
-// eval()"); Go's planner does not yet (TODO: plan-time rejection of
-// aggregate-in-scalar-context), so the misuse reaches row eval. It is
-// genuinely reachable from user query data, so it must return an error
-// rather than panic (RFC-087 residual-panic audit, gate #1). The
-// executor maps this to SQLSTATE 42803 (grouping error).
+// e.g. an aggregate used in WHERE (`WHERE COUNT(*) > 0`). The planner
+// refuses that statement before it runs, with Java's message and SQLSTATE
+// ("unable to eval an aggregation function with eval()", XXXXX); this is
+// the backstop for any path that reaches row eval anyway. It must return an
+// error rather than panic (RFC-087 residual-panic audit, gate #1). The
+// executor maps it to the same XXXXX.
 type AggregateEvalError struct {
 	Message string
 }

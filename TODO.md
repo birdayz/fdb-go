@@ -2560,6 +2560,10 @@ planner's (`PlanPhysicalForTestWithArgs`), and each needs a JVM probe before Go 
   SQLSTATE, "planning failed: query is not plannable: index-only predicate …". The same happens with an
   unpartitioned rank over a partitioned index. A user error should carry 0AF00 or 42xxx and name the
   index's metric.
+- [ ] **Low:** `SELECT id FROM w WHERE SUM(s) > 1` (an aggregate over a STRING in a per-row clause) is
+  42804 "The operands of a comparison operator are not compatible." here and XX000 "unable to encapsulate
+  aggregate operation due to type mismatch(es)" in Java (`AggregateInWhereJavaProbe`,
+  `first_aggregate_type_error`): Java refuses the aggregate while it builds it, before the comparison is typed.
 
 ## Planner: error-order gaps between the visitor and the postbuild pipelines (D4)
 
