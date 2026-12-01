@@ -2,7 +2,10 @@ package planner
 
 import (
 	"slices"
+	"strconv"
 	"sync"
+
+	"github.com/antlr4-go/antlr/v4"
 
 	"fdb.dev/internal/relational/ast"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
@@ -103,6 +106,9 @@ func bindBlock(sq *selectQuery) error {
 // pairBlock checks that each clause of sq pairs with the node of b at that
 // clause.
 func pairBlock(s *astState, sq *selectQuery, b *binder.Block) error {
+	if err := pairPrimary(s, sq, b); err != nil {
+		return err
+	}
 	if err := pairJoins(s, sq, b); err != nil {
 		return err
 	}
@@ -129,7 +135,11 @@ func pairJoins(s *astState, sq *selectQuery, b *binder.Block) error {
 		if j.onExpr != nil {
 			site = j.onExpr
 		}
-		if !joinTypesAgree(j.joinType, bj.Type) || j.fromComma != bj.Comma || !joinConditionPairs(s, j, bj) {
+		if !joinTypesAgree(j.joinType, bj.Type) || j.fromComma != bj.Comma || !joinConditionPairs(s, j, bj) ||
+			!sourcePairs(s, legacySource{
+				segments: j.segments, alias: j.alias, aliasExplicit: j.aliasExplicit, atAlias: j.atAlias,
+				derived: j.derivedQuery, inline: j.inlineValues,
+			}, bj.Right) {
 			return unpaired(site)
 		}
 	}
@@ -158,7 +168,7 @@ func joinConditionPairs(s *astState, j joinClause, bj binder.Join) bool {
 	case len(j.usingColTexts) > 0:
 		return bj.On == nil && len(bj.Using) == len(j.usingColTexts)
 	case j.onExpr != nil:
-		return bj.On != nil && s.exprOf(j.onExpr) == bj.On
+		return bj.On != nil && pairedExpr(s, j.onExpr) == bj.On
 	}
 	return bj.On == nil && len(bj.Using) == 0
 }
@@ -171,7 +181,7 @@ func pairGroupBy(s *astState, sq *selectQuery, b *binder.Block) error {
 		item := b.GroupBy[i].Expr()
 		switch {
 		case k.expr == nil:
-			if !bareKeyPairs(k, item) {
+			if !bareKeyPairs(k, item, b.Query) {
 				return unpaired(sq.block.ctx)
 			}
 		case !exprKeyPairs(s, k.expr, item, b.Query):
@@ -181,41 +191,150 @@ func pairGroupBy(s *astState, sq *selectQuery, b *binder.Block) error {
 	return nil
 }
 
-// bareKeyPairs checks a key with no expression: a column reference that spells
-// the key's segments, or a position, whose key is the SELECT item's.
-func bareKeyPairs(k groupKeyRef, item ast.Expr) bool {
-	if isPosition(item) {
-		return true
+// positionOf is the position a GROUP BY item names, 0 when it names none: a
+// positive integer literal, as the classifier reads it.
+func positionOf(e ast.Expr) int {
+	l, ok := e.(*ast.LiteralExpr)
+	if !ok || l.Kind() != ast.LitInt {
+		return 0
 	}
-	c, ok := item.(*ast.ColumnRefExpr)
-	return ok && (len(k.segs) == 0 || slices.Equal(c.Name().NormalizedParts(), k.segs))
+	n, err := strconv.Atoi(l.NumText())
+	if err != nil || n < 1 {
+		return 0
+	}
+	return n
 }
 
-func isPosition(e ast.Expr) bool {
-	l, ok := e.(*ast.LiteralExpr)
-	return ok && l.Kind() == ast.LitInt
+// positionPairs reports whether the nth output position of q is an item that
+// match accepts. With no star before an item, its position is exactly its place
+// in the list. A star expands to any number of columns, none included (SELECT *
+// with no FROM), so an item after one is at least as far as the expressions
+// before it and no further. A star stands for the columns it expands to, which
+// only a key with no expression of its own (starOK) can name.
+func positionPairs(q *ast.SelectQuery, n int, match func(*ast.SelectExpr) bool, starOK bool) bool {
+	expressions, stars := 0, 0
+	for _, item := range q.Items() {
+		_, star := item.(*ast.SelectStar)
+		switch it := item.(type) {
+		case *ast.SelectStar:
+			if starOK && expressions+1 <= n {
+				return true
+			}
+		case *ast.SelectExpr:
+			if (stars == 0 && expressions+1 == n || stars > 0 && expressions+1 <= n) && match(it) {
+				return true
+			}
+		}
+		if star {
+			stars++
+		} else {
+			expressions++
+		}
+	}
+	return false
+}
+
+// bareKeyPairs checks a key with no expression. A position's key is the column
+// of the SELECT item it names, or none when that item is no column; any other
+// key is a column reference that spells the key's segments.
+func bareKeyPairs(k groupKeyRef, item ast.Expr, q *ast.SelectQuery) bool {
+	if n := positionOf(item); n > 0 {
+		return positionPairs(q, n, func(se *ast.SelectExpr) bool {
+			if c, ok := se.Expr().(*ast.ColumnRefExpr); ok {
+				return slices.Equal(c.Name().NormalizedParts(), k.segs)
+			}
+			return len(k.segs) == 0
+		}, true)
+	}
+	c, ok := item.(*ast.ColumnRefExpr)
+	return ok && slices.Equal(c.Name().NormalizedParts(), k.segs)
 }
 
 // exprKeyPairs checks a key with an expression: the expression of the GROUP BY
-// item, or, for a position or a reference to a SELECT alias, the expression of
-// the SELECT item it names.
+// item; for a position, the expression of the SELECT item at that position; for
+// a name, the expression of the first SELECT item that carries it as its alias
+// (the classifier redirects a name to the first alias it matches).
 func exprKeyPairs(s *astState, ctx antlrgen.IExpressionContext, item ast.Expr, q *ast.SelectQuery) bool {
-	node := s.exprOf(ctx)
+	node := pairedExpr(s, ctx)
 	if node == nil {
 		return false
 	}
 	if node == item {
 		return true
 	}
-	if _, column := item.(*ast.ColumnRefExpr); !column && !isPosition(item) {
+	if n := positionOf(item); n > 0 {
+		return positionPairs(q, n, func(se *ast.SelectExpr) bool { return se.Expr() == node }, false)
+	}
+	c, ok := item.(*ast.ColumnRefExpr)
+	if !ok {
+		return false
+	}
+	parts := c.Name().NormalizedParts()
+	if len(parts) != 1 {
 		return false
 	}
 	for _, it := range q.Items() {
-		if se, ok := it.(*ast.SelectExpr); ok && se.Expr() == node {
-			return true
+		if se, ok := it.(*ast.SelectExpr); ok && se.HasAlias() && se.Alias().Normalized() == parts[0] {
+			return se.Expr() == node
 		}
 	}
 	return false
+}
+
+// pairedExpr is the AST expression ctx spans, nil when ctx is not in the tree s
+// belongs to: the same span in another tree of the same text is not its node.
+func pairedExpr(s *astState, ctx antlr.ParserRuleContext) ast.Expr {
+	if astStateOf(ctx) != s {
+		return nil
+	}
+	return s.exprOf(ctx)
+}
+
+// legacySource is a FROM source as the planner's lists hold it: a table by its
+// segments, a derived query, or an inline source by its context.
+type legacySource struct {
+	segments      []string
+	alias         string
+	aliasExplicit bool
+	atAlias       string
+	derived       antlrgen.IQueryContext
+	inline        antlrgen.ITableSourceItemContext
+}
+
+// pairPrimary pairs the primary source. A block with no FROM has none.
+func pairPrimary(s *astState, sq *selectQuery, b *binder.Block) error {
+	src := legacySource{
+		segments: sq.sourceSegments, alias: sq.tableAlias, aliasExplicit: sq.tableAliasExplicit, atAlias: sq.tableAtAlias,
+		derived: sq.derivedQuery, inline: sq.inlineValues,
+	}
+	if b.Primary == nil {
+		if len(src.segments) > 0 || src.derived != nil || src.inline != nil {
+			return unpaired(sq.block.ctx)
+		}
+		return nil
+	}
+	if !sourcePairs(s, src, b.Primary) {
+		return unpaired(sq.block.ctx)
+	}
+	return nil
+}
+
+// sourcePairs checks a FROM source against the node of the AST at that position:
+// a derived query is the node's query, an inline source the node it spans, and a
+// table the node that names the same segments with the same aliases.
+func sourcePairs(s *astState, src legacySource, t ast.TableExpr) bool {
+	switch {
+	case src.derived != nil:
+		sub, ok := t.(*ast.SubqueryTable)
+		return ok && astStateOf(src.derived) == s && s.nodeOf(src.derived) == ast.Node(sub.Query()) &&
+			sub.HasAlias() && sub.Alias().Normalized() == src.alias
+	case src.inline != nil:
+		return astStateOf(src.inline) == s && s.tableOf(src.inline) == t
+	}
+	ref, ok := t.(*ast.TableRef)
+	return ok && slices.Equal(ref.Name().NormalizedParts(), src.segments) &&
+		ref.HasAlias() == src.aliasExplicit && (!ref.HasAlias() || ref.Alias().Normalized() == src.alias) &&
+		ref.HasAtAlias() == (src.atAlias != "") && (!ref.HasAtAlias() || ref.AtAlias().Normalized() == src.atAlias)
 }
 
 // pairHaving pairs HAVING and QUALIFY. An aggregated block without a HAVING keeps
@@ -232,7 +351,7 @@ func pairHaving(s *astState, sq *selectQuery, b *binder.Block) error {
 		legacy antlrgen.IExpressionContext
 		node   ast.Expr
 	}{{having, b.Having}, {qualify, b.Qualify}} {
-		if (c.legacy == nil) != (c.node == nil) || (c.legacy != nil && s.exprOf(c.legacy) != c.node) {
+		if (c.legacy == nil) != (c.node == nil) || (c.legacy != nil && pairedExpr(s, c.legacy) != c.node) {
 			if c.legacy == nil {
 				return unpaired(sq.block.ctx)
 			}

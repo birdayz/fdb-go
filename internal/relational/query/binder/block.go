@@ -23,7 +23,8 @@ type Join struct {
 	Outer bool
 	// Comma is a comma-separated FROM item rather than an explicit join part.
 	Comma bool
-	// On is nil for a comma item, a CROSS or conditionless join, and USING.
+	// On is nil for a comma item, a join written with no condition (a bare CROSS
+	// JOIN included), and USING. A CROSS JOIN written with an ON keeps it.
 	On ast.Expr
 	// Using is the USING column list, empty for every other join.
 	Using []ast.Ident

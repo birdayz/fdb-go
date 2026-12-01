@@ -202,6 +202,7 @@ go_test(
         "aggregate_output_slot_domain_test.go",
         "aggregate_output_slot_recorded_test.go",
         "aggregate_ungrouped_candidate_test.go",
+        "ast_block_sites_test.go",
         "ast_block_test.go",
         "ast_inspect_diff_corpus_test.go",
         "ast_inspect_diff_fragments_test.go",
@@ -692,6 +693,7 @@ go_test(
         "logical_expr_identity_test.go",
         "plan_choice_history_test.go",
         "group_by_unindexed_key_index_scan_test.go",
+        "ast_block_sites_test.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [

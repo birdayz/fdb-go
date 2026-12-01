@@ -82,6 +82,7 @@ func TestBindFlattensFROMInThePlannersOrder(t *testing.T) {
 			[]string{", b", "INNER c ON b.k = c.k", ", d", "INNER e ON d.k = e.k"},
 		},
 		{"CROSS", "SELECT * FROM a CROSS JOIN b", "a", []string{"CROSS b"}},
+		{"CROSS with an ON keeps it", "SELECT * FROM a CROSS JOIN b ON a.x = b.x", "a", []string{"CROSS b ON a.x = b.x"}},
 		{"conditionless", "SELECT * FROM a JOIN b", "a", []string{"INNER b"}},
 		{"USING", "SELECT * FROM a JOIN b USING (id, k)", "a", []string{"INNER b USING id,k"}},
 		{"LEFT", "SELECT * FROM a LEFT JOIN b ON a.x = b.x", "a", []string{"LEFT b ON a.x = b.x"}},

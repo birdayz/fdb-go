@@ -359,8 +359,8 @@ func TestBinderRuleSeesItsFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	pkgPath := "fdb.dev/" + filepath.ToSlash(rel)
-	if isBinderFile(pkgPath+"/sub", false) {
-		t.Fatalf("a subpackage of the binder is seen as a file of it")
+	if !isBinderFile(pkgPath+"/sub", false) || isBinderFile(pkgPath+"/sub", true) || isBinderFile(pkgPath+"sub", false) {
+		t.Fatalf("a subpackage of the binder is not seen as it should be: a production file of it, not a test file, and not a sibling that shares its prefix")
 	}
 	files := 0
 	for _, e := range entries {

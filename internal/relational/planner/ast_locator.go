@@ -55,6 +55,7 @@ type astDoc struct {
 	exprs     map[cpSpan]ast.Expr
 	queries   map[cpSpan]ast.QueryExpr
 	stmts     map[cpSpan]ast.Statement
+	tables    map[cpSpan]ast.TableExpr
 	queryKeys map[ast.QueryExpr]cpSpan
 }
 
@@ -133,6 +134,7 @@ func (d *astDoc) index() {
 		root := d.load()
 		d.exprs, d.queries = map[cpSpan]ast.Expr{}, map[cpSpan]ast.QueryExpr{}
 		d.stmts, d.queryKeys = map[cpSpan]ast.Statement{}, map[ast.QueryExpr]cpSpan{}
+		d.tables = map[cpSpan]ast.TableExpr{}
 		if root == nil {
 			return
 		}
@@ -141,7 +143,7 @@ func (d *astDoc) index() {
 		ast.Inspect(root, func(n ast.Node) bool {
 			if sp := n.Pos(); !sp.IsZero() {
 				switch n.(type) {
-				case ast.Expr, ast.QueryExpr, ast.Statement:
+				case ast.Expr, ast.QueryExpr, ast.Statement, ast.TableExpr:
 					nodes = append(nodes, n)
 					offsets = append(offsets, sp.Start.Offset, sp.End.Offset)
 				}
@@ -165,6 +167,10 @@ func (d *astDoc) index() {
 			case ast.Statement:
 				if _, dup := d.stmts[k]; !dup {
 					d.stmts[k] = x
+				}
+			case ast.TableExpr:
+				if _, dup := d.tables[k]; !dup {
+					d.tables[k] = x
 				}
 			}
 		}
@@ -284,6 +290,15 @@ func (s *astState) exprOf(ctx antlr.ParserRuleContext) ast.Expr {
 	s.doc.index()
 	if k, ok := spanOfCtx(ctx); ok {
 		return s.doc.exprs[k]
+	}
+	return nil
+}
+
+// tableOf is the outermost AST FROM source spanning ctx, nil when there is none.
+func (s *astState) tableOf(ctx antlr.ParserRuleContext) ast.TableExpr {
+	s.doc.index()
+	if k, ok := spanOfCtx(ctx); ok {
+		return s.doc.tables[k]
 	}
 	return nil
 }

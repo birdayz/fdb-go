@@ -23,6 +23,9 @@ var locatorHelpers = []string{
 	"containsExistsAtom", "containsSubqueryAtom", "whereExistsInScalarPosition", "anyWhereExistsInScalarPosition",
 	"rejectWindowedAggregate", "rejectArrayAggOrderBy", "arrayAggOptions",
 	"boundValueOf", "tableInForce", "useTable",
+	// The pairing of a block's clauses with its AST's: it is deleted when the
+	// binder builds the planner's lists itself.
+	"bindBlock",
 }
 
 // locatorFiles define the helpers and the pairing, so their own calls are not the
@@ -45,6 +48,7 @@ var locatorCensus = map[string]map[string]int{
 	"logical_pred_join_on.go":               {"containsExistsAtom": 1, "containsSubqueryAtom": 1, "walkPredicate": 1, "walkSubqueryPredicate": 1},
 	"logical_pred_join_where.go":            {"walkPredicate": 3},
 	"logical_pred_orderby.go":               {"walkExpression": 1},
+	"logical_pred_postbuild.go":             {"bindBlock": 1},
 	"logical_pred_postbuild_helpers.go":     {"containsExistsAtom": 1, "walkExpression": 2, "walkProjection": 1, "walkSubqueryPredicate": 1, "whereExistsInScalarPosition": 1},
 	"logical_pred_projection.go":            {"walkExpression": 1, "walkProjection": 1},
 	"logical_pred_where.go":                 {"containsSubqueryAtom": 1, "walkPredicate": 5},
@@ -54,6 +58,7 @@ var locatorCensus = map[string]map[string]int{
 	"plan_harness.go":                       {"rejectArrayAggOrderBy": 1, "rejectWindowedAggregate": 1},
 	"plan_harness_dml.go":                   {"rejectArrayAggOrderBy": 1, "rejectWindowedAggregate": 1},
 	"plan_visitor_agg_order.go":             {"boundValueOf": 1, "tableInForce": 1, "walkProjection": 1},
+	"plan_visitor_simple_table.go":          {"bindBlock": 1},
 	"plan_visitor_simple_table_project.go":  {"walkExpression": 1},
 	"plan_visitor_simple_table_validate.go": {"containsExistsAtom": 1, "walkExpression": 1, "walkProjection": 1},
 	"plan_visitor_simple_table_where.go":    {"walkSubqueryPredicate": 1, "whereExistsInScalarPosition": 1},
