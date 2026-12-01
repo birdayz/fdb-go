@@ -401,6 +401,7 @@ go_test(
         "vector_option_pins_test.go",
         "vector_plan_test.go",
         "version_index_covering_test.go",
+        "where_diagnostic_order_test.go",
     ],
     data = glob(["testdata/**"]) + [
         # keep: the identity and inspector corpus tests walk the SQL corpora
@@ -735,6 +736,7 @@ go_test(
         "aggregate_alias_pairing_test.go",
         "grouping_observer_guard_test.go",
         "having_nodes_test.go",
+        "where_diagnostic_order_test.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [

@@ -73,10 +73,8 @@ var plannerShadowLane = exprshadow.Lane{
 	Exempt: []exprshadow.FloorExemption{
 		{Kind: expr.WalkKindPredicate, Family: "subscript"},
 		{Kind: expr.WalkKindExpression, Family: "subscript"},
-		{Kind: expr.WalkKindExpression, Family: "vector-distance"},
 		{Kind: expr.WalkKindProjection, Family: "subscript"},
 		{Kind: expr.WalkKindProjection, Family: "window"},
-		{Kind: expr.WalkKindProjection, Family: "vector-distance"},
 	},
 	Macros: exprshadow.MacroFloor{
 		MinCalls: 200,
