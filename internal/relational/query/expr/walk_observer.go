@@ -30,6 +30,9 @@ const (
 	// WalkKindBinding is the read of a bound value of a literal or a parameter,
 	// which needs the statement's state.
 	WalkKindBinding
+	// WalkKindBlock is the location of a SELECT block's AST query, and the
+	// pairing of its clauses, which need the block's AST.
+	WalkKindBlock
 )
 
 func (k WalkKind) String() string {
@@ -48,6 +51,8 @@ func (k WalkKind) String() string {
 		return "SubqueryHandoff"
 	case WalkKindBinding:
 		return "BoundValue"
+	case WalkKindBlock:
+		return "Block"
 	default:
 		return "unknown"
 	}
@@ -109,6 +114,9 @@ type WalkObserver struct {
 	// the parse tree as the site) that has no AST node, before the planner fails
 	// it as an internal error: no walk follows, so Done never sees it.
 	Unlocated func(kind WalkKind, site any)
+	// Block is told of each SELECT block the planner located: the block's parse
+	// tree node as the site, and the AST query it found for it.
+	Block func(site any, q ast.Node)
 }
 
 var walkObserver atomic.Pointer[WalkObserver]
@@ -128,6 +136,14 @@ func SetWalkObserverForTesting(o *WalkObserver) {
 func ReportUnlocated(kind WalkKind, site any) {
 	if o := walkObserver.Load(); o != nil && o.Unlocated != nil {
 		o.Unlocated(kind, site)
+	}
+}
+
+// ReportBlock tells the observer, if one is installed, that the planner located q
+// as the AST query of the SELECT block site.
+func ReportBlock(site any, q ast.Node) {
+	if o := walkObserver.Load(); o != nil && o.Block != nil {
+		o.Block(site, q)
 	}
 }
 

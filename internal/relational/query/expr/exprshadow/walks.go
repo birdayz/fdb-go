@@ -35,6 +35,9 @@ const (
 	// subquery handoff): the planner fails it as an internal error, which a
 	// best-effort path may swallow, so it is tallied before it is failed.
 	walkUnlocated = "planner context with no AST node"
+	// walkBlock is a located SELECT block that is not the one the bridge finds
+	// for its simple table, or one the bridge cannot find at all.
+	walkBlock = "block locator differs from the bridge"
 )
 
 type hitKey struct {
@@ -52,6 +55,8 @@ var (
 	// wBound is the walks that had bindings in force, and the bound sites and
 	// statement-pool references they had, summed over those walks.
 	wBound, wBoundSites, wPooledSites int
+	// wBlocks is the SELECT blocks the planner located.
+	wBlocks int
 	// wExpected are the sites a test declared it would leave unlocated, and
 	// wSeen how often each was reported.
 	wExpected = map[any]bool{}
@@ -69,6 +74,7 @@ func resetWalks() {
 	clear(wExpected)
 	clear(wSeen)
 	wBound, wBoundSites, wPooledSites = 0, 0, 0
+	wBlocks = 0
 	wExamples = nil
 }
 
@@ -105,6 +111,30 @@ func observe(kind expr.WalkKind, site any, e ast.Expr, res expr.WalkResult) {
 		return
 	}
 	checkLocator(kind, ctx, e)
+}
+
+// observeBlock is the walk observer's Block: it tallies the located block and
+// checks it against the SELECT block the bridge finds for the same simple table.
+func observeBlock(site any, q ast.Node) {
+	wMu.Lock()
+	wBlocks++
+	wMu.Unlock()
+	ctx, ok := site.(*antlrgen.SimpleTableContext)
+	if !ok {
+		mismatch(walkBlock, "a block was located for a site that is not a simple table (%T)", site)
+		return
+	}
+	d := streamOf(ctx)
+	if d == nil {
+		mismatch(walkBlock, "the simple table %q has no input stream", ctx.GetText())
+		return
+	}
+	switch want, ok := d.bridgeOf().SelectQuery(ctx); {
+	case !ok:
+		mismatch(walkBlock, "located the SELECT block at %v, but the bridge has none for the simple table\n  sql: %s", q.Pos(), d.text)
+	case want.Pos() != q.Pos():
+		mismatch(walkBlock, "located the SELECT block at %v, the bridge at %v\n  sql: %s", q.Pos(), want.Pos(), d.text)
+	}
 }
 
 // observeUnlocated is the walk observer's Unlocated: any unlocated context is a
@@ -179,6 +209,8 @@ type WalkReport struct {
 	// sites (PooledSites of them statement-pool references) summed over them: the
 	// population of a corpus planned with its literals and parameters bound.
 	BoundWalks, BoundSites, PooledSites int
+	// Blocks is the SELECT blocks the planner located.
+	Blocks int
 }
 
 // HitCell is a hit tally: an entry kind, a family and the walk position.
@@ -195,6 +227,7 @@ func walkSnapshot() WalkReport {
 		Walked: maps.Clone(wWalked), Hits: map[HitCell]int{},
 		Mismatches: maps.Clone(wMismatch), Examples: slices.Clone(wExamples),
 		BoundWalks: wBound, BoundSites: wBoundSites, PooledSites: wPooledSites,
+		Blocks: wBlocks,
 	}
 	for k, n := range wHits {
 		r.Hits[HitCell{k.kind, k.family, k.pos}] = n
@@ -289,6 +322,7 @@ func (r WalkReport) floorFailure() string {
 func (r WalkReport) String() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "walks with bindings in force: %d (%d bound sites, %d pooled)\n", r.BoundWalks, r.BoundSites, r.PooledSites)
+	fmt.Fprintf(&b, "SELECT blocks located: %d\n", r.Blocks)
 	b.WriteString(r.macroShapeString())
 	b.WriteString("families reached by walks, per entry kind (and walk position):\n")
 	for _, k := range allKinds {

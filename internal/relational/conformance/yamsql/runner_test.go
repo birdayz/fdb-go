@@ -48,7 +48,7 @@ var unreachedFamilies = []exprshadow.FloorExemption{
 // harness's own pairing finds.
 func TestMain(m *testing.M) {
 	os.Exit(exprshadow.Lane{
-		Name: "exprshadow_yamsql", MinCalls: 10000, FamilyHits: 1, Exempt: unreachedFamilies,
+		Name: "exprshadow_yamsql", MinCalls: 10000, MinBlocks: 530, FamilyHits: 1, Exempt: unreachedFamilies,
 		Ran: func() bool { return clusterFilePath != "" },
 	}.Run(func() int { return runTests(m) }))
 }

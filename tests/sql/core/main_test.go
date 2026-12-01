@@ -15,7 +15,7 @@ import (
 // or IN over a column, a parameter or a subquery).
 func TestMain(m *testing.M) {
 	testkit.MainLane(m, exprshadow.Lane{
-		MinCalls: 20000, FamilyHits: 1,
+		MinCalls: 20000, MinBlocks: 50, FamilyHits: 1,
 		Exempt: []exprshadow.FloorExemption{
 			{Kind: expr.WalkKindPredicate, Family: "subscript"},
 			{Kind: expr.WalkKindPredicate, Family: "record"},

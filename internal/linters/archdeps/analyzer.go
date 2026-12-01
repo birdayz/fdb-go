@@ -74,6 +74,12 @@
 //     itself, its parse subpackage, the ANTLR parser wrapper and relapi (never
 //     query, embedded, catalog, ...); the ast package proper must not import
 //     the parser, the generated parser or ANTLR at all (empty baseline).
+//   - R11 (binder and lowerer free of ANTLR): production files of
+//     internal/relational/query/binder and internal/relational/query/lower must
+//     not import the parser (or its generated package), ANTLR, the relational
+//     planner or the embedded engine (empty baseline r11Allow). They read the
+//     AST and are driven by the planner, never the reverse. Test files are
+//     exempt.
 //   - R12 (expression walker free of ANTLR): production files of
 //     internal/relational/query/expr must not import the generated parser or
 //     ANTLR (empty baseline r12Allow). The planner's parse-tree skeleton and the
@@ -206,6 +212,19 @@ var (
 	r12ForbiddenRoots = []string{
 		"fdb.dev/internal/relational/parser/gen",
 		"github.com/antlr4-go/antlr",
+	}
+	// binderRoots are the packages of the AST binder and lowerer (R11), and
+	// r11ForbiddenRoots what their production files must not import: the parser
+	// (its generated package included), ANTLR, and the layers that call them.
+	binderRoots = []string{
+		"fdb.dev/internal/relational/query/binder",
+		"fdb.dev/internal/relational/query/lower",
+	}
+	r11ForbiddenRoots = []string{
+		"fdb.dev/internal/relational/parser",
+		"github.com/antlr4-go/antlr",
+		"fdb.dev/internal/relational/planner",
+		"fdb.dev/internal/relational/embedded",
 	}
 	// relationalHarnessRoots are test/conformance harness subtrees under
 	// internal/relational/ that are NOT L6 core runtime packages.
@@ -356,6 +375,7 @@ var (
 	r7Allow  = map[string]map[string]bool{}
 	r8Allow  = map[string]map[string]bool{}
 	r9Allow  = map[string]map[string]bool{}
+	r11Allow = map[string]map[string]bool{}
 	r12Allow = map[string]map[string]bool{}
 )
 
@@ -415,6 +435,7 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 			checkEmbeddedBoundaries(pass, spec, pkgPath, filename, imp)
 			checkSQLASTIsolation(pass, spec, pkgPath, imp, isTest)
+			checkBinderIsolation(pass, spec, pkgPath, filename, imp, isTest)
 			checkExprASTWalker(pass, spec, pkgPath, filename, imp, isTest)
 			if inL6 && !isTest && withinAny(imp, sqlDriverRoots) && !isFileImportAllowed(l6Allow, filename, imp) {
 				report(pass, spec, "archdeps (L6): relational core/api production package "+pkgPath+" must not import sqldriver package "+imp)
@@ -470,6 +491,20 @@ func checkSQLASTIsolation(pass *analysis.Pass, spec *ast.ImportSpec, pkgPath, im
 	}
 	if pkgPath == sqlASTPackage && withinAny(imp, sqlASTForbiddenInASTPackage) {
 		report(pass, spec, "archdeps (R10): the ast package must stay free of parser and ANTLR imports, found "+imp)
+	}
+}
+
+// isBinderFile reports whether a file is a production file of the binder or the
+// lowerer: any non-test file of those packages (not a subpackage).
+func isBinderFile(pkgPath string, isTest bool) bool {
+	return !isTest && slices.Contains(binderRoots, pkgPath)
+}
+
+// checkBinderIsolation enforces R11: a file of the binder or the lowerer imports
+// neither the parser, ANTLR, the planner nor the embedded engine.
+func checkBinderIsolation(pass *analysis.Pass, spec *ast.ImportSpec, pkgPath, filename, imp string, isTest bool) {
+	if isBinderFile(pkgPath, isTest) && withinAny(imp, r11ForbiddenRoots) && !isFileImportAllowed(r11Allow, filename, imp) {
+		report(pass, spec, "archdeps (R11): binder/lowerer file "+filename+" must not import parser, ANTLR, planner or embedded package "+imp)
 	}
 }
 

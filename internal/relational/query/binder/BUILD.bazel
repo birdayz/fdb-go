@@ -1,0 +1,25 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+package(default_visibility = ["//:__subpackages__"])
+
+go_library(
+    name = "binder",
+    srcs = [
+        "block.go",
+        "doc.go",
+        "from.go",
+    ],
+    importpath = "fdb.dev/internal/relational/query/binder",
+    visibility = ["//:__subpackages__"],
+    deps = ["//internal/relational/ast"],
+)
+
+go_test(
+    name = "binder_test",
+    srcs = ["block_test.go"],
+    embed = [":binder"],
+    deps = [
+        "//internal/relational/ast",
+        "//internal/relational/ast/parse",
+    ],
+)

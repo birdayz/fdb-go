@@ -369,6 +369,10 @@ func projColRef(col projCol, rendered string) logical.ColumnRef {
 // PlanVisitor constructs a selectQuery directly from a
 // selectClassification + fromSource without any bridge method.
 type selectClassification struct {
+	// block locates the block's AST when a build needs it, and bound is the
+	// located block once its clauses are paired (ast_block.go).
+	block       *blockRef
+	bound       *boundBlock
 	selectSlots []selectOutputSlot // identity and typed syntax of every expanded visible position, retained across aggregate reclassification
 	// projItems is the explicit SELECT list, one item per output position.
 	// nil = SELECT * or SELECT <qualifier>.* (and a list reclassified into

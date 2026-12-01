@@ -7,6 +7,7 @@ package(default_visibility = ["//internal/relational/embedded:__pkg__"])
 go_library(
     name = "planner",
     srcs = [
+        "ast_block.go",
         "ast_inspect_agg.go",
         "ast_inspect_colref.go",
         "ast_inspect_text.go",
@@ -146,6 +147,7 @@ go_library(
         "//internal/relational/parser",
         "//internal/relational/parser/gen",
         "//internal/relational/query",
+        "//internal/relational/query/binder",
         "//internal/relational/query/expr",
         "//internal/relational/query/logical",
         "//internal/relational/query/semantic",
@@ -199,6 +201,7 @@ go_test(
         "aggregate_output_slot_domain_test.go",
         "aggregate_output_slot_recorded_test.go",
         "aggregate_ungrouped_candidate_test.go",
+        "ast_block_test.go",
         "ast_inspect_diff_corpus_test.go",
         "ast_inspect_diff_fragments_test.go",
         "ast_inspect_diff_test.go",
@@ -286,6 +289,7 @@ go_test(
         "left_join_in_partition_plan_test.go",
         "like_prefix_not_sargable_test.go",
         "limit_over_projection_covering_test.go",
+        "locator_census_test.go",
         "logical_builder_test.go",
         "logical_predicate_test.go",
         "logical_qualify_test.go",
@@ -677,6 +681,9 @@ go_test(
         "token_offsets_test.go",
         "locate_testing.go",
         "unlocated_test.go",
+        "ast_block.go",
+        "ast_block_test.go",
+        "locator_census_test.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [

@@ -1,0 +1,263 @@
+package planner
+
+import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"io/fs"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// The planner reaches the AST through the locator: each of these helpers finds
+// the AST node of a parse tree node, or reads the statement's state, and so ties
+// a call site to the ANTLR tree. The locator ends when the skeleton moves onto the
+// AST, which is measured here as the number of calls per file. The table may only
+// go down: a new call fails the test, and so does a call that is gone but still in
+// the table, so that each change lowers the bound it is held to.
+var locatorHelpers = []string{
+	"walkPredicate", "walkExpression", "walkProjection", "walkSubqueryPredicate", "walkMacroBody",
+	"containsExistsAtom", "containsSubqueryAtom", "whereExistsInScalarPosition", "anyWhereExistsInScalarPosition",
+	"rejectWindowedAggregate", "rejectArrayAggOrderBy", "arrayAggOptions",
+	"boundValueOf", "tableInForce", "useTable",
+}
+
+// locatorFiles define the helpers and the pairing, so their own calls are not the
+// planner's reliance on the locator.
+var locatorFiles = []string{"ast_walk.go", "ast_locator.go", "ast_block.go"}
+
+// locatorCensus is the calls of each helper in each production file of the
+// planner outside locatorFiles.
+var locatorCensus = map[string]map[string]int{
+	"bound_query.go":                        {"rejectArrayAggOrderBy": 1, "rejectWindowedAggregate": 1},
+	"cascades_gen_dml.go":                   {"anyWhereExistsInScalarPosition": 1, "rejectArrayAggOrderBy": 1, "rejectWindowedAggregate": 1, "whereExistsInScalarPosition": 2},
+	"cascades_gen_select.go":                {"rejectArrayAggOrderBy": 1, "rejectWindowedAggregate": 1},
+	"inline_values.go":                      {"walkProjection": 1},
+	"insert_cascades.go":                    {"walkExpression": 1, "walkProjection": 2},
+	"logical_builder_aggregate.go":          {"boundValueOf": 1},
+	"logical_pred_aggregate.go":             {"walkExpression": 2, "walkProjection": 1},
+	"logical_pred_dml.go":                   {"containsExistsAtom": 1, "containsSubqueryAtom": 1, "walkExpression": 1, "walkSubqueryPredicate": 1},
+	"logical_pred_groupby.go":               {"containsExistsAtom": 1},
+	"logical_pred_having_qualify.go":        {"containsExistsAtom": 1, "walkPredicate": 2},
+	"logical_pred_join_on.go":               {"containsExistsAtom": 1, "containsSubqueryAtom": 1, "walkPredicate": 1, "walkSubqueryPredicate": 1},
+	"logical_pred_join_where.go":            {"walkPredicate": 3},
+	"logical_pred_orderby.go":               {"walkExpression": 1},
+	"logical_pred_postbuild_helpers.go":     {"containsExistsAtom": 1, "walkExpression": 2, "walkProjection": 1, "walkSubqueryPredicate": 1, "whereExistsInScalarPosition": 1},
+	"logical_pred_projection.go":            {"walkExpression": 1, "walkProjection": 1},
+	"logical_pred_where.go":                 {"containsSubqueryAtom": 1, "walkPredicate": 5},
+	"logical_qualify.go":                    {"walkPredicate": 1},
+	"macro_function.go":                     {"walkMacroBody": 1, "walkProjection": 1},
+	"param_binding.go":                      {"useTable": 1},
+	"plan_harness.go":                       {"rejectArrayAggOrderBy": 1, "rejectWindowedAggregate": 1},
+	"plan_harness_dml.go":                   {"rejectArrayAggOrderBy": 1, "rejectWindowedAggregate": 1},
+	"plan_visitor_agg_order.go":             {"boundValueOf": 1, "tableInForce": 1, "walkProjection": 1},
+	"plan_visitor_simple_table_project.go":  {"walkExpression": 1},
+	"plan_visitor_simple_table_validate.go": {"containsExistsAtom": 1, "walkExpression": 1, "walkProjection": 1},
+	"plan_visitor_simple_table_where.go":    {"walkSubqueryPredicate": 1, "whereExistsInScalarPosition": 1},
+	"query_bindings.go":                     {"tableInForce": 1, "useTable": 1},
+	"select_agg_extract.go":                 {"arrayAggOptions": 2},
+	"subquery_clause.go":                    {"walkPredicate": 2},
+	"system_tables.go":                      {"walkPredicate": 1},
+	"table_function_source.go":              {"walkProjection": 1},
+}
+
+// locatorCalls counts, per helper, the calls of the helpers in the Go source src:
+// a call of a function of that name, not a method, a definition or a mention.
+func locatorCalls(name, src string, helpers []string) (map[string]int, error) {
+	file, err := parser.ParseFile(token.NewFileSet(), name, src, 0)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]int{}
+	ast.Inspect(file, func(n ast.Node) bool {
+		if call, ok := n.(*ast.CallExpr); ok {
+			if id, ok := call.Fun.(*ast.Ident); ok && slices.Contains(helpers, id.Name) {
+				out[id.Name]++
+			}
+		}
+		return true
+	})
+	return out, nil
+}
+
+// measureLocatorCensus counts the helpers' calls in every production file of
+// the planner.
+func measureLocatorCensus(t *testing.T, skip []string) map[string]map[string]int {
+	t.Helper()
+	entries, err := fs.ReadDir(plannerSources, ".")
+	if err != nil {
+		t.Fatalf("read planner sources: %v", err)
+	}
+	got := map[string]map[string]int{}
+	files := 0
+	for _, e := range entries {
+		name := e.Name()
+		if strings.HasSuffix(name, "_test.go") || slices.Contains(skip, name) {
+			continue
+		}
+		src, err := fs.ReadFile(plannerSources, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files++
+		counts, err := locatorCalls(name, string(src), locatorHelpers)
+		if err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		if len(counts) > 0 {
+			got[name] = counts
+		}
+	}
+	if files < 100 {
+		t.Fatalf("scanned %d production files, want the whole planner package", files)
+	}
+	return got
+}
+
+// censusDiff lists the files whose counts differ from the table, saying which way.
+func censusDiff(got, want map[string]map[string]int) []string {
+	var msgs []string
+	files := map[string]bool{}
+	for f := range got {
+		files[f] = true
+	}
+	for f := range want {
+		files[f] = true
+	}
+	for _, f := range slices.Sorted(maps.Keys(files)) {
+		for _, h := range locatorHelpers {
+			g, w := got[f][h], want[f][h]
+			switch {
+			case g > w:
+				msgs = append(msgs, fmt.Sprintf("%s: %s is called %d times, the table allows %d: the locator must not grow", f, h, g, w))
+			case g < w:
+				msgs = append(msgs, fmt.Sprintf("%s: %s is called %d times, the table says %d: lower the table", f, h, g, w))
+			}
+		}
+	}
+	return msgs
+}
+
+func TestLocatorCallSitesOnlyGoDown(t *testing.T) {
+	t.Parallel()
+	got := measureLocatorCensus(t, locatorFiles)
+	if msgs := censusDiff(got, locatorCensus); len(msgs) > 0 {
+		t.Errorf("the locator call-site census changed:\n%s", strings.Join(msgs, "\n"))
+	}
+	// A census that counts nothing proves nothing: every helper is called somewhere.
+	total := map[string]int{}
+	for _, counts := range locatorCensus {
+		for h, n := range counts {
+			total[h] += n
+		}
+	}
+	for _, h := range locatorHelpers {
+		if total[h] == 0 {
+			t.Errorf("the table has no call of %s", h)
+		}
+	}
+	t.Logf("locator call sites: %d files, %v", len(locatorCensus), total)
+}
+
+// Every helper the census names is a function of the planner's locator, so a
+// rename cannot leave the census counting nothing.
+func TestLocatorHelpersAreDefined(t *testing.T) {
+	t.Parallel()
+	defined := map[string]bool{}
+	entries, err := fs.ReadDir(plannerSources, ".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasSuffix(e.Name(), "_test.go") {
+			continue
+		}
+		src, err := fs.ReadFile(plannerSources, e.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), e.Name(), src, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range file.Decls {
+			if fn, ok := d.(*ast.FuncDecl); ok && fn.Recv == nil && slices.Contains(locatorHelpers, fn.Name.Name) {
+				defined[fn.Name.Name] = true
+			}
+		}
+	}
+	for _, h := range locatorHelpers {
+		if !defined[h] {
+			t.Errorf("%s is not a function of the planner", h)
+		}
+	}
+}
+
+// The census counts calls of the named functions and nothing else, and its
+// comparison fails in both directions.
+func TestLocatorCensusCountsOnlyCalls(t *testing.T) {
+	t.Parallel()
+	src := `package p
+
+func walkPredicate() {}
+
+func f() {
+	walkPredicate()
+	walkPredicate()
+	_ = walkExpression(walkProjection())
+	x.walkPredicate()
+	g := walkPredicate
+	_ = g
+	go useTable()
+	defer tableInForce()
+	notAHelper()
+}
+`
+	got, err := locatorCalls("p.go", src, locatorHelpers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]int{"walkPredicate": 2, "walkExpression": 1, "walkProjection": 1, "useTable": 1, "tableInForce": 1}
+	if !maps.Equal(got, want) {
+		t.Errorf("counted %v, want %v", got, want)
+	}
+	if _, err := locatorCalls("bad.go", "package", locatorHelpers); err == nil {
+		t.Error("a source that does not parse was counted")
+	}
+
+	table := map[string]map[string]int{"a.go": {"walkPredicate": 2}}
+	for _, tc := range []struct {
+		name string
+		got  map[string]map[string]int
+		want string
+	}{
+		{"equal", map[string]map[string]int{"a.go": {"walkPredicate": 2}}, ""},
+		{"grown", map[string]map[string]int{"a.go": {"walkPredicate": 3}}, "must not grow"},
+		{"a new call in a new file", map[string]map[string]int{"a.go": {"walkPredicate": 2}, "b.go": {"useTable": 1}}, "b.go: useTable is called 1 times, the table allows 0"},
+		{"lowered", map[string]map[string]int{"a.go": {"walkPredicate": 1}}, "lower the table"},
+		{"gone", map[string]map[string]int{}, "lower the table"},
+	} {
+		msgs := strings.Join(censusDiff(tc.got, table), "\n")
+		if (tc.want == "") != (msgs == "") || !strings.Contains(msgs, tc.want) {
+			t.Errorf("%s: %q, want %q", tc.name, msgs, tc.want)
+		}
+	}
+}
+
+// The files the census skips are the locator's own, and exist.
+func TestLocatorCensusSkipsOnlyTheLocator(t *testing.T) {
+	t.Parallel()
+	for _, f := range locatorFiles {
+		if _, err := fs.Stat(plannerSources, f); err != nil {
+			t.Errorf("%s: %v", f, err)
+		}
+	}
+	// The locator's own files call none of the helpers, so skipping them hides
+	// no call.
+	if all := measureLocatorCensus(t, nil); len(censusDiff(all, locatorCensus)) != 0 {
+		t.Errorf("the locator's own files call the helpers: %v", censusDiff(all, locatorCensus))
+	}
+}

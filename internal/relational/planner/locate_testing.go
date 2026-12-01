@@ -7,6 +7,7 @@ import (
 
 	"fdb.dev/internal/relational/ast"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
+	"fdb.dev/internal/relational/query/binder"
 )
 
 // LocateForTesting is the AST expression the planner's own locator finds for ctx,
@@ -19,6 +20,22 @@ func LocateForTesting(ctx antlrgen.IExpressionContext) (ast.Expr, error) {
 	}
 	_, e, err := locate(ctx)
 	return e, err
+}
+
+// BlockForTesting is the block the planner's own locator finds for st, the
+// lookup every build of a block with an ON, GROUP BY, aggregate or HAVING makes,
+// or the error it fails the build with. It does not tell the walk observer of a
+// block with none. It panics outside a test binary.
+func BlockForTesting(st *antlrgen.SimpleTableContext) (*binder.Block, error) {
+	if !testing.Testing() {
+		panic("planner.BlockForTesting called outside a test binary")
+	}
+	if s := astStateOf(st); s != nil {
+		if q := s.selectOf(st); q != nil {
+			return binder.Bind(q), nil
+		}
+	}
+	return nil, errNoAST("a block")
 }
 
 // HandedOffQueriesForTesting is the AST queries of the planner's AST of the tree

@@ -3,7 +3,9 @@
 // observes every walk the planner makes with the AST walker, checks that the
 // AST expression the planner located is the one its own pairing of the walk's
 // ANTLR context finds, tallies the walks and the AST nodes they reach, and
-// tallies each planner context that has no AST node. A test binary links it
+// tallies each planner context that has no AST node, and checks that each
+// SELECT block the planner locates is the one the bridge finds for the same simple
+// table. A test binary links it
 // through a Lane, which fails the binary when a walk was located wrongly or
 // panicked, when a context could not be located, and when a corpus stopped
 // reaching the walker or stopped reaching its families. FuzzExprWalkers
@@ -56,7 +58,7 @@ func Enabled() bool {
 // _test.go file.
 func Install() {
 	if Enabled() {
-		expr.SetWalkObserverForTesting(&expr.WalkObserver{Done: observe, Aborted: observeAborted, Unlocated: observeUnlocated})
+		expr.SetWalkObserverForTesting(&expr.WalkObserver{Done: observe, Aborted: observeAborted, Unlocated: observeUnlocated, Block: observeBlock})
 	}
 }
 
@@ -71,6 +73,10 @@ type Lane struct {
 	// MinCalls is the fewest walks the lane's corpus makes: the floor is vacuous
 	// on a lane that stopped reaching the walker. Zero requires none.
 	MinCalls int
+	// MinBlocks is the fewest SELECT blocks the planner locates over the lane's
+	// corpus (blocks with an ON, GROUP BY, aggregate or HAVING): the floor is
+	// vacuous on a lane that stopped reaching them. Zero requires none.
+	MinBlocks int
 	// FamilyHits is how often every family must be reached by each entry kind
 	// that has walks, except the cells in Exempt. Zero requires none.
 	FamilyHits int
@@ -124,6 +130,9 @@ func (l Lane) populationFailures(rep Report) string {
 	var msgs []string
 	if n := rep.Total(); n < l.MinCalls {
 		msgs = append(msgs, fmt.Sprintf("%s: %d walks, want at least %d", l.Name, n, l.MinCalls))
+	}
+	if n := rep.Walks.Blocks; n < l.MinBlocks {
+		msgs = append(msgs, fmt.Sprintf("%s: %d SELECT blocks located, want at least %d", l.Name, n, l.MinBlocks))
 	}
 	if l.FamilyHits > 0 {
 		fam := rep.Walks.FamilyFloorFailuresExcept(l.FamilyHits, l.Exempt)
