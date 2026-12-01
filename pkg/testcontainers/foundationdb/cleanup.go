@@ -21,10 +21,13 @@ type TerminationError struct {
 	Err         error
 }
 
+// Error names the container and the failure, as "terminate container <id>: <err>".
 func (e *TerminationError) Error() string {
 	return fmt.Sprintf("terminate container %s: %v", e.ContainerID, e.Err)
 }
 
+// Unwrap returns Err, so errors.Is and errors.As reach the underlying
+// termination failure (a context deadline, for example).
 func (e *TerminationError) Unwrap() error { return e.Err }
 
 // Terminate stops c with the caller's cleanup context and includes its ID on failure.

@@ -305,10 +305,13 @@ type DecodeError struct {
 	Cause  error
 }
 
+// Error reports the byte offset and the underlying cause.
 func (e *DecodeError) Error() string {
 	return fmt.Sprintf("unable to unpack strict tuple at byte %d: %v", e.Offset, e.Cause)
 }
 
+// Unwrap returns the underlying decode failure so errors.Is and errors.As see
+// through the DecodeError.
 func (e *DecodeError) Unwrap() error { return e.Cause }
 
 // UnpackStrict requires nested terminators and valid UTF-8, returning *DecodeError

@@ -1,7 +1,6 @@
 package publicdoc
 
 import (
-	"flag"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -15,40 +14,13 @@ import (
 	"fdb.dev/internal/pkgmanifest"
 )
 
-var update = flag.Bool("update", false, "rewrite baseline.txt from the current tree. Only for pruning (or the initial seeding): run via `just publicdoc-prune` and check that the diff is deletions only")
-
-// frozenBaseline is the exact set of entries baseline.txt may contain: the
-// exported symbols that were undocumented when the gate was introduced, minus
-// those pruned since. TestBaselineMatchesTree requires baseline.txt to equal
-// it, so adding, swapping or re-filling an entry is a reviewed edit to both
-// files, and every prune (`just publicdoc-prune`) must delete the same lines
-// here. Never add a line: document the symbol instead. P5.1 drains this to
-// empty and deletes baseline.txt.
-var frozenBaseline = []string{
-	"fdb.dev/pkg/fdbgo/fdb/tuple\tfunc\tGetPacker",
-	"fdb.dev/pkg/fdbgo/fdb/tuple\tfunc\tPutPacker",
-	"fdb.dev/pkg/fdbgo/fdb/tuple\tmethod\tDecodeError.Error",
-	"fdb.dev/pkg/fdbgo/fdb/tuple\tmethod\tDecodeError.Unwrap",
-	"fdb.dev/pkg/fdbgo/fdb/tuple\tmethod\tPacker.AppendInto",
-	"fdb.dev/pkg/fdbgo/fdb/tuple\tmethod\tPacker.EncodeElement",
-	"fdb.dev/pkg/fdbgo/fdb/tuple\tmethod\tPacker.EncodeInt",
-	"fdb.dev/pkg/fdbgo/fdb/tuple\tmethod\tPacker.EncodeString",
-	"fdb.dev/pkg/fdbgo/fdb/tuple\tmethod\tPacker.EncodeTuple",
-	"fdb.dev/pkg/fdbgo/fdb/tuple\tmethod\tPacker.Reset",
-	"fdb.dev/pkg/fdbgo/fdb/tuple\tmethod\tUUID.String",
-	"fdb.dev/pkg/relational/sqlapi\tmethod\tCrossDatabaseDDLError.Error",
-	"fdb.dev/pkg/relational/sqlapi\tmethod\tSchemaTemplateDDLRestrictedError.Error",
-	"fdb.dev/pkg/relational/sqlapi\tmethod\tTransactionTimeLimitError.Error",
-	"fdb.dev/pkg/relational/sqlapi\ttype\tTransactionTimeLimitError",
-	"fdb.dev/pkg/relational/sqldriver\tconst\tPlanCacheHit",
-	"fdb.dev/pkg/relational/sqldriver\tconst\tPlanCacheInconclusive",
-	"fdb.dev/pkg/relational/sqldriver\tconst\tPlanCacheMiss",
-	"fdb.dev/pkg/relational/sqldriver\tconst\tPlanCacheSkip",
-	"fdb.dev/pkg/testcontainers/foundationdb\tmethod\tDockerUnavailableError.Error",
-	"fdb.dev/pkg/testcontainers/foundationdb\tmethod\tDockerUnavailableError.Unwrap",
-	"fdb.dev/pkg/testcontainers/foundationdb\tmethod\tTerminationError.Error",
-	"fdb.dev/pkg/testcontainers/foundationdb\tmethod\tTerminationError.Unwrap",
-}
+// frozenBaseline is the exact set of entries baseline.txt may contain. It is
+// empty: the symbols that were undocumented when the gate was introduced are all
+// documented now. TestBaselineMatchesTree requires baseline.txt to equal it, so
+// re-adding an entry is a reviewed edit to both files. Never add a line:
+// document the symbol instead. baseline.txt itself stays, header only, because
+// the analyzer embeds it.
+var frozenBaseline = []string{}
 
 // undocumentedInTree parses the non-test, non-generated files of the public
 // package in dir and returns their undocumented exported declarations.
@@ -113,23 +85,6 @@ func TestBaselineMatchesTree(t *testing.T) {
 	if len(publicPkgs) < 10 {
 		t.Fatalf("manifest lists %d public packages; expected the full public surface", len(publicPkgs))
 	}
-	if *update {
-		target := filepath.Join(root, "internal", "linters", "publicdoc", "baseline.txt")
-		// Prune only: keep entries that are still undocumented (plus everything
-		// when seeding an empty baseline).
-		var keep []string
-		for _, k := range current {
-			if len(baseline) == 0 || baseline[k] {
-				keep = append(keep, k)
-			}
-		}
-		if err := os.WriteFile(target, []byte(FormatBaseline(keep)), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		t.Logf("wrote %d baseline entries to %s", len(keep), target)
-		return
-	}
-
 	// Every undocumented export must be baselined (nogo reports the same set at
 	// build time; this makes the failure readable and covers files nogo skips).
 	for _, k := range current {
@@ -160,7 +115,7 @@ func TestBaselineMatchesTree(t *testing.T) {
 	}
 	for _, k := range frozenBaseline {
 		if !baseline[k] {
-			t.Errorf("frozenBaseline entry missing from baseline.txt: %s (after a prune, delete it from frozenBaseline too)", strings.ReplaceAll(k, "\t", " "))
+			t.Errorf("frozenBaseline entry missing from baseline.txt: %s (remove it from frozenBaseline too)", strings.ReplaceAll(k, "\t", " "))
 		}
 	}
 	var report []string

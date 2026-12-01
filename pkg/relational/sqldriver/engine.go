@@ -33,9 +33,16 @@ import (
 type PlanCacheEvent int
 
 const (
+	// PlanCacheInconclusive is the zero value: planning failed before a cache
+	// decision was reached.
 	PlanCacheInconclusive PlanCacheEvent = iota
+	// PlanCacheSkip means the plan was produced but deliberately not cached
+	// (for example an INSERT, or a statement with OPTIONS (NOCACHE)) or no
+	// plan cache is configured.
 	PlanCacheSkip
+	// PlanCacheHit means the plan was served from the plan cache.
 	PlanCacheHit
+	// PlanCacheMiss means the plan was built afresh and stored in the plan cache.
 	PlanCacheMiss
 )
 

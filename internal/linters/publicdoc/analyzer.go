@@ -15,13 +15,11 @@
 // Baseline semantics: baseline.txt lists the exported symbols that were
 // undocumented when the gate was introduced. A symbol in the baseline may
 // stay undocumented; any other undocumented exported symbol fails the build.
-// An entry whose symbol has since been documented (or removed) is tolerated:
-// stale entries are never an error, so documenting a symbol cannot break the
-// build. The baseline is frozen: sync_test.go holds the exact allowed set
-// (frozenBaseline) and requires baseline.txt to equal it, so adding, swapping
-// or re-filling an entry needs a reviewed edit to both files, and every prune
-// (`just publicdoc-prune`) must also shrink frozenBaseline. The drain-to-zero
-// step deletes baseline.txt.
+// The baseline has been drained to empty (every public symbol is documented),
+// so in practice every undocumented exported symbol fails the build. The empty
+// file stays because it is embedded. It remains a ratchet: sync_test.go holds
+// the exact allowed set (frozenBaseline, now empty) and requires baseline.txt
+// to equal it, so re-adding an entry needs a reviewed edit to both files.
 package publicdoc
 
 import (
@@ -70,7 +68,7 @@ func mustBaseline() map[string]bool {
 func newAnalyzer(public func(string) bool, baseline map[string]bool) *analysis.Analyzer {
 	return &analysis.Analyzer{
 		Name: "publicdoc",
-		Doc:  "requires doc comments on exported declarations of public packages (existing gaps are baselined)",
+		Doc:  "requires doc comments on exported declarations of public packages",
 		Run: func(pass *analysis.Pass) (any, error) {
 			return nil, run(pass, public, baseline)
 		},
@@ -105,7 +103,7 @@ func run(pass *analysis.Pass, public func(string) bool, baseline map[string]bool
 				Pos: d.Pos,
 				End: d.End,
 				Message: fmt.Sprintf("exported %s %s of public package %s has no doc comment; add one "+
-					"(internal/linters/publicdoc/baseline.txt only tolerates symbols that were undocumented before the gate)",
+					"(the publicdoc baseline is empty and frozen: document the symbol, never baseline it)",
 					d.Kind, d.Name, pkgPath),
 			})
 		}
@@ -225,7 +223,7 @@ func FormatBaseline(keys []string) string {
 
 const baselineHeader = `# Exported symbols of public packages that had no doc comment when the publicdoc
 # gate was introduced. "importpath<TAB>kind<TAB>name" (methods are Recv.Name).
-# A listed symbol may stay undocumented; stale entries (now documented or
-# removed) are tolerated. Never add a line: document the symbol instead.
-# Prune with: just publicdoc-prune
+# The baseline is drained: every such symbol is now documented, so this file
+# holds no entries and must stay that way. Never add a line: document the
+# symbol instead. (The file is kept because the analyzer embeds it.)
 `

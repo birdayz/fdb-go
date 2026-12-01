@@ -212,12 +212,6 @@ api-update:
     bazelisk run //internal/apisnapshot:apisnapshot_test -- -update -test.run '^TestPublicAPISnapshot$'
     @echo "review:  git diff internal/apisnapshot/testdata/"
 
-# Prune internal/linters/publicdoc/baseline.txt after documenting baselined symbols
-# (the diff must be deletions only), then lower the ceilings in sync_test.go.
-publicdoc-prune:
-    bazelisk run //internal/linters/publicdoc:publicdoc_test -- -update -test.run '^TestBaselineMatchesTree$'
-    @echo "review (deletions only):  git diff internal/linters/publicdoc/baseline.txt"
-
 # Re-resolve the Java oracle's Maven dependencies into maven_install.json after changing
 # maven.install in MODULE.bazel; commit both. A stale lock file fails the build.
 maven-repin:

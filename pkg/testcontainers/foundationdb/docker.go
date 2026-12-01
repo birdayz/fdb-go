@@ -25,8 +25,12 @@ type DockerUnavailableError struct {
 	Err error
 }
 
+// Error returns "docker unavailable: " followed by the underlying error. Err
+// must be non-nil.
 func (e *DockerUnavailableError) Error() string { return "docker unavailable: " + e.Err.Error() }
 
+// Unwrap returns Err, so errors.Is and errors.As reach the daemon-discovery or
+// ping failure underneath.
 func (e *DockerUnavailableError) Unwrap() error { return e.Err }
 
 // dockerProbeTimeout bounds the probe; a daemon slower than this is hung, not absent.

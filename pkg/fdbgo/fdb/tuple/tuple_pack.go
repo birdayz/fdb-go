@@ -412,8 +412,17 @@ func Pack1ConcatWithPrefix(prefix []byte, elem TupleElement, suffix Tuple) []byt
 
 // Packer exposes the internal packer for advanced callers that need to
 // encode multiple elements and then append to a shared buffer.
+//
+// A Packer accumulates the encoding of the elements passed to its Encode
+// methods, back to back and without any enclosing tuple framing, so the result
+// is the same as packing those elements as one flat Tuple. Obtain one with
+// GetPacker and release it with PutPacker; the zero value is not usable. A
+// Packer is not safe for concurrent use.
 type Packer struct{ p *packer }
 
+// GetPacker returns an empty Packer drawn from a shared pool, which avoids
+// allocating an encode buffer per call. Hand it back with PutPacker when done;
+// not doing so is safe but forgoes the reuse.
 func GetPacker() *Packer {
 	p := packerPool.Get().(*packer)
 	p.versionstampPos = -1
@@ -421,14 +430,39 @@ func GetPacker() *Packer {
 	return &Packer{p: p}
 }
 
+// PutPacker clears pk and returns its buffer to the shared pool. pk must not be
+// used afterwards.
 func PutPacker(pk *Packer) { pk.Reset(); packerPool.Put(pk.p) }
 
-func (pk *Packer) Reset()                       { pk.p.versionstampPos = -1; pk.p.buf = pk.p.buf[:0] }
-func (pk *Packer) EncodeInt(val int64)          { pk.p.encodeInt(val) }
-func (pk *Packer) EncodeString(val string)      { pk.p.encodeString(val) }
-func (pk *Packer) EncodeTuple(t Tuple)          { pk.p.encodeTuple(t, false, false) }
+// Reset discards everything encoded so far so the Packer can be reused.
+func (pk *Packer) Reset() { pk.p.versionstampPos = -1; pk.p.buf = pk.p.buf[:0] }
+
+// EncodeInt appends the tuple encoding of val, identical to the encoding of an
+// int64 element in a packed Tuple.
+func (pk *Packer) EncodeInt(val int64) { pk.p.encodeInt(val) }
+
+// EncodeString appends the tuple encoding of val, identical to the encoding of a
+// string element in a packed Tuple: the string type code, the bytes of val with
+// embedded NULs escaped, and a 0x00 terminator.
+func (pk *Packer) EncodeString(val string) { pk.p.encodeString(val) }
+
+// EncodeTuple appends the encoding of every element of t as top-level elements,
+// without the nested-tuple type code and terminator. It panics if t holds an
+// unencodable element type or an incomplete Versionstamp, as Pack does.
+func (pk *Packer) EncodeTuple(t Tuple) { pk.p.encodeTuple(t, false, false) }
+
+// EncodeElement appends the encoding of a single element. A Tuple element is
+// encoded as a nested tuple. It panics on any element Pack panics on, including
+// an incomplete Versionstamp: a Packer cannot track a versionstamp offset, so
+// use PackWithVersionstamp for those.
 func (pk *Packer) EncodeElement(e TupleElement) { pk.p.encodeElement(e) }
 
+// AppendInto appends prefix followed by the accumulated encoding to *buf,
+// growing it when its capacity is short, and stores the extended slice back
+// into *buf. It returns the appended portion (prefix plus encoding) as a
+// sub-slice of *buf; that sub-slice shares *buf's spare capacity, so appending
+// to it can overwrite a later AppendInto's output. The Packer's contents are
+// left in place, so it can be appended again or Reset.
 func (pk *Packer) AppendInto(buf *[]byte, prefix []byte) []byte {
 	b := *buf
 	start := len(b)
