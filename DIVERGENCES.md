@@ -1866,10 +1866,14 @@ Java pulls each sub-value of an ORDER BY expression up through the GROUP BY resu
 structural value equality (`OrderByExpression.pullUp`) and raises no grouping error for one that
 does not match: the value stays correlated to the pre-grouping quantifier and the planner fails,
 0AF00 `Cascades planner could not plan query`. Go raises the 42803 grouping error it uses for every
-ORDER BY expression outside the GROUP BY (`GROUP BY s ORDER BY id`). The two agree on which
-expressions match: keywords, unquoted identifiers and whitespace are spelling, a string literal or a
-delimited identifier is data, so `CASE WHEN s = 'PQ' …` is not the key `CASE WHEN s = 'pq' …`
-(`tests/sql/agg/orderby_groupkey_literal_case_fdb_test.go`). Java cannot plan a computed group key at
+ORDER BY expression outside the GROUP BY (`GROUP BY s ORDER BY id`). Which expressions match
+differs in kind: Java compares values, Go compares token text in which keywords, unquoted
+identifiers, parameter names and the case-insensitive parts of literals are spelling and a string
+literal or a delimited identifier is data, so `CASE WHEN s = 'PQ' …` is not the key
+`CASE WHEN s = 'pq' …` (`tests/sql/agg/orderby_groupkey_literal_case_fdb_test.go`). That they agree
+on string literals and identifiers is read from the Java source, not probed: Java cannot plan these
+shapes. They differ where text and value disagree: `1.0` against `1.00`, and two unnamed `?`
+markers bound to different values (TODO.md). Java cannot plan a computed group key at
 all here (no index on a CASE expression; see "GROUP BY over unordered input"), so every computed-key
 row of `conformance/orderby_groupkey_text_java_probe_test.go` is 0AF00 in Java and the Go column is
 the pinned contract; only plain-column shapes compare rows.

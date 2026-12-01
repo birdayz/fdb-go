@@ -2411,6 +2411,14 @@ fast and full lanes plus Java/FDB acceptance pass. Then move to WS-F.
   `logical_pred_groupby.go:149-174`, the `EqualFold` key compares in
   `logical_builder_aggregate.go:194-220`) are the places to compare. Add the case to
   `tests/sql/agg/orderby_groupkey_literal_case_fdb_test.go` with the fix.
+- [ ] **Medium (from reading the code, not yet reproduced):** an ORDER BY expression is matched to
+  a GROUP BY key by token text (`exprIdentityText`, `internal/relational/planner/logical_expr_identity.go`),
+  so two unnamed `?` markers are one identity whatever is bound: `SELECT COUNT(*) FROM t GROUP BY
+  CASE WHEN s = ? THEN 1 ELSE 0 END ORDER BY CASE WHEN s = ? THEN 1 ELSE 0 END` with ('pq', 'PQ')
+  should sort by the 'pq' key, the silent wrong order the literal fix removed. Reproduce it end to
+  end, then replace the text identity with the structural comparison Java uses
+  (`OrderByExpression.pullUp`: the group key's `gk.Value` against the resolved sort Value, as
+  `groupKeysPullUpEqual` does), which also matches `1.0` with `1.00`.
 - [ ] **Low:** the name-based aggregate fallback binders compare names with every space removed
   (`normalizeAggregateBindingName`, `internal/relational/planner/logical_pred_postagg.go:292`;
   `normalizeAggOutputName`, `internal/relational/query/translate_aggregate_binding.go:128`, used

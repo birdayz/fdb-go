@@ -517,13 +517,15 @@ func findOrderByForKey(sq *selectQuery, keyExpr string) *orderByClause {
 	if sq == nil {
 		return nil
 	}
+	keyIdentity := exprIdentityText(keyExpr)
+	same := func(text string) bool { return text == keyExpr || exprIdentityText(text) == keyIdentity }
 	for i := range sq.orderBy {
 		ob := &sq.orderBy[i]
 		name := ob.colName
 		if name == "" && ob.rawExpr != nil {
 			name = canonicalTextOf(ob.rawExpr)
 		}
-		if sameExprText(name, keyExpr) {
+		if same(name) {
 			return ob
 		}
 	}
@@ -547,7 +549,7 @@ func findOrderByForKey(sq *selectQuery, keyExpr string) *orderByClause {
 		if ob.colName == "" || ob.rawExpr == nil {
 			continue
 		}
-		if sameExprText(canonicalTextOf(ob.rawExpr), keyExpr) {
+		if same(canonicalTextOf(ob.rawExpr)) {
 			return ob
 		}
 	}

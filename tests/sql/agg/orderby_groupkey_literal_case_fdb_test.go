@@ -13,8 +13,9 @@ package sqltest
 // value is left unresolved, so Java cannot plan the query); Go reports it as the
 // 42803 grouping error it uses for every ORDER BY expression outside the GROUP BY.
 //
-// Each rejected arm has an accepted twin that differs only in the literal's case
-// being the same, and keyword/identifier-case twins that must STILL match.
+// Each rejected arm has an accepted twin whose two literals are spelled alike,
+// and twins that differ only in keyword, identifier, parameter-name or
+// type-suffix case must STILL match.
 
 import (
 	"context"
@@ -55,8 +56,8 @@ func TestFDB_OrderByGroupKeyDistinguishesLiteralCase(t *testing.T) {
 	// holds the two 'pq' rows) and CASE WHEN s='PQ' splits them 1/3.
 	exec(db, "INSERT INTO t VALUES (1, 'pq', 'a'), (2, 'pq', 'b'), (3, 'PQ', 'c'), (4, 'xx', 'd')")
 
-	run := func(q string) (string, error) {
-		rows, err := db.QueryContext(ctx, q)
+	run := func(q string, args ...any) (string, error) {
+		rows, err := db.QueryContext(ctx, q, args...)
 		if err != nil {
 			return "", err
 		}
@@ -88,6 +89,7 @@ func TestFDB_OrderByGroupKeyDistinguishesLiteralCase(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		q    string
+		args []any
 		want string // rows, or "ERR <sqlstate>"
 		why  string
 	}{
@@ -124,7 +126,7 @@ func TestFDB_OrderByGroupKeyDistinguishesLiteralCase(t *testing.T) {
 		},
 		{
 			name: "two_order_keys_differing_in_literal_case_ungrouped",
-			q:    "SELECT id FROM t ORDER BY CASE WHEN s = 'pq' THEN 1 ELSE 0 END, CASE WHEN s = 'PQ' THEN 1 ELSE 0 END",
+			q:    "SELECT id FROM t ORDER BY CASE WHEN s = 'pq' THEN 1 ELSE 0 END, CASE WHEN s = 'PQ' THEN 1 ELSE 0 END, id",
 			want: "[4] [3] [1] [2]",
 			why:  "the second ORDER BY key is a different expression, not a repeat of the first",
 		},
@@ -174,6 +176,21 @@ func TestFDB_OrderByGroupKeyDistinguishesLiteralCase(t *testing.T) {
 			why:  "control: ORDER BY a vs GROUP BY A still matches",
 		},
 		{
+			name: "named_parameter_name_case_differs",
+			q: "SELECT CASE WHEN s = ?p THEN 1 ELSE 0 END, COUNT(*) FROM t GROUP BY CASE WHEN s = ?p THEN 1 ELSE 0 END " +
+				"ORDER BY CASE WHEN s = ?P THEN 1 ELSE 0 END DESC",
+			args: []any{sql.Named("p", "pq")},
+			want: "[1 2] [0 2]",
+			why:  "control: ?p and ?P are one parameter, bound by upper-cased name",
+		},
+		{
+			name: "type_suffix_case_differs",
+			q: "SELECT CASE WHEN id > 2l THEN 1 ELSE 0 END, COUNT(*) FROM t GROUP BY CASE WHEN id > 2l THEN 1 ELSE 0 END " +
+				"ORDER BY CASE WHEN id > 2L THEN 1 ELSE 0 END DESC",
+			want: "[1 2] [0 2]",
+			why:  "control: 2l and 2L are one number",
+		},
+		{
 			name: "quoted_identifier_case_differs",
 			q:    `SELECT "Mixed", COUNT(*) FROM t GROUP BY "Mixed" ORDER BY "Mixed" DESC`,
 			want: "[d 1] [c 1] [b 1] [a 1]",
@@ -181,7 +198,7 @@ func TestFDB_OrderByGroupKeyDistinguishesLiteralCase(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := run(tc.q)
+			got, err := run(tc.q, tc.args...)
 			if err != nil {
 				var ae *api.Error
 				if errors.As(err, &ae) {
