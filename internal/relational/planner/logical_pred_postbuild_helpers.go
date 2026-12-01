@@ -271,14 +271,19 @@ func rejectUnsupportedOrderByKeys(sq *selectQuery) error {
 }
 
 // orderByWalkFailure is the error to return for a failed ORDER BY validation
-// walk. Only a declined expression shape is left to the sort-key stage, which
-// resolves the key itself or rejects it; any other failure is the key's error.
+// walk: the walk error mapped to its SQLSTATE (mapPredicateWalkError), as the
+// sort-key stage maps the same walk. A declined expression shape, or an error
+// with no mapping, is left to the sort-key stage, which resolves the key itself
+// or rejects it with its own code, as before; a raw Go error is never returned.
 func orderByWalkFailure(walkErr error) error {
 	var shapeErr *expr.UnsupportedExpressionShapeError
 	if errors.As(walkErr, &shapeErr) {
 		return nil
 	}
-	return walkErr
+	if mapped := mapPredicateWalkError(walkErr); mapped != nil {
+		return mapped
+	}
+	return nil
 }
 
 // validateOrderByReferences resolves each ORDER BY key through the clause resolver.

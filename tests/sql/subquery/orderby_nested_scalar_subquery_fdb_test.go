@@ -77,6 +77,26 @@ func TestFDB_OrderByNestedScalarSubqueryRejected(t *testing.T) {
 		testkit.RequireSQLSTATE(t, err, api.ErrCodeUnsupportedOperation)
 	})
 
+	// Other walk failures of a key keep their SQLSTATE, with and without GROUP
+	// BY: the validation walk maps them as the sort-key stage does, and never
+	// returns a raw error.
+	for _, c := range []struct {
+		key  string
+		code api.ErrorCode
+	}{
+		{"a IN (1, NULL)", api.ErrCodeWrongObjectType},
+		{"q.a", api.ErrCodeUndefinedColumn},
+	} {
+		for _, query := range []string{
+			"SELECT a FROM t ORDER BY " + c.key,
+			"SELECT a FROM t GROUP BY a ORDER BY " + c.key,
+		} {
+			t.Run(strings.ReplaceAll(query, " ", "_"), func(t *testing.T) {
+				testkit.RequireSQLSTATE(t, testkit.ExpectError(t, db, query), c.code)
+			})
+		}
+	}
+
 	// A key with no subquery still sorts: false (a = 10) before true.
 	t.Run("key_without_subquery_sorts", func(t *testing.T) {
 		rows, err := db.QueryContext(ctx, "SELECT id FROM t ORDER BY a IN (1, 20, 30), id")
