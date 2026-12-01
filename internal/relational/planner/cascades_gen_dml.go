@@ -10,6 +10,7 @@ package planner
 
 import (
 	"context"
+	"errors"
 
 	"fdb.dev/internal/relational/exceptionutil"
 
@@ -246,11 +247,18 @@ type loweredDML struct {
 // RETURNING, and translates it to a Cascades reference.
 func (g *Generator) lowerDML(dml antlrgen.IDmlStatementContext, md *recordlayer.RecordMetaData) (loweredDML, error) {
 	logicalOp, insStmt, err := g.buildDMLLogicalPlan(dml, md)
+	var bodyErr *insertBodyError
+	if errors.As(err, &bodyErr) {
+		err = nil
+	}
 	if err != nil {
 		return loweredDML{}, err
 	}
 	if err := g.resolveDMLTargets(logicalOp, md); err != nil {
 		return loweredDML{}, err
+	}
+	if bodyErr != nil {
+		return loweredDML{}, insertBodyFault(insStmt, bodyErr)
 	}
 	if err := g.checkDMLBody(dml, logicalOp, insStmt, md); err != nil {
 		return loweredDML{}, err
@@ -344,6 +352,12 @@ func (g *Generator) buildDMLLogicalPlan(dml antlrgen.IDmlStatementContext, md *r
 		insStmt = ins
 		var insErr error
 		logicalOp, insErr = buildLogicalPlanForInsertWithCatalog(ins, md, g.sessionTemplate())
+		var bodyErr *insertBodyError
+		if errors.As(insErr, &bodyErr) {
+			// The body's own fault comes back beside the INSERT, for lowerDML to
+			// report after the target and the column list.
+			return logicalOp, insStmt, insErr
+		}
 		if insErr != nil {
 			// A carried SQLSTATE from the INSERT … SELECT body build (RFC-142:
 			// AT-on-a-table comma source → WRONG_OBJECT_TYPE) — surface it.
@@ -419,10 +433,24 @@ func (g *Generator) resolveDMLTargets(logicalOp logical.LogicalOperator, md *rec
 	// INSERT … SELECT with an explicit column list is rejected (Java:
 	// "setting column ordering for insert with select is not supported").
 	if insOp, ok := logicalOp.(*logical.LogicalInsert); ok && insOp.Source != nil && len(insOp.Columns) > 0 {
-		return api.NewError(api.ErrCodeUnsupportedQuery,
-			"setting column ordering for insert with select is not supported")
+		return insertSelectColumnListError()
 	}
 	return nil
+}
+
+func insertSelectColumnListError() error {
+	return api.NewError(api.ErrCodeUnsupportedQuery,
+		"setting column ordering for insert with select is not supported")
+}
+
+// insertBodyFault is what an INSERT … SELECT whose body fails to classify ends
+// in once its target exists: the column-list rejection if it has one, else the
+// body's own error.
+func insertBodyFault(ins antlrgen.IInsertStatementContext, bodyErr *insertBodyError) error {
+	if ins != nil && ins.UidListWithNestingsInParens() != nil {
+		return insertSelectColumnListError()
+	}
+	return bodyErr.err
 }
 
 // checkDMLBody builds an INSERT's VALUES array and rejects unsupported functions

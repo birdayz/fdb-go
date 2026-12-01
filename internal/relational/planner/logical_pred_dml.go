@@ -443,6 +443,14 @@ func rejectDuplicateUpdateSets(updOp *logical.LogicalUpdate) error {
 	return nil
 }
 
+// insertBodyError is the error an INSERT … SELECT's own SELECT body ends in. The
+// INSERT comes back beside it: Java resolves the target table, then the column
+// list, and only then visits the body, so the caller reports it in that order.
+type insertBodyError struct{ err error }
+
+func (e *insertBodyError) Error() string { return e.err.Error() }
+func (e *insertBodyError) Unwrap() error { return e.err }
+
 // buildLogicalPlanForInsertWithCatalog is the catalog-aware variant
 // of buildLogicalPlanForInsert. INSERT VALUES has no nested query so
 // it short-circuits to the text builder; INSERT … SELECT routes the
@@ -467,32 +475,22 @@ func buildLogicalPlanForInsertWithCatalog(
 		return op, nil
 	}
 	insertOp, ok := op.(*logical.LogicalInsert)
-	if !ok || insertOp.Source == nil {
-		// VALUES form (no Source) — nothing to upgrade.
+	if !ok {
 		return op, nil
 	}
 	// Re-run the inner SELECT through the catalog-aware path. We
 	// can't directly mutate the existing Source's filter without
 	// re-walking the SELECT, so just rebuild Source.
-	selCtx, ok := ins.InsertStatementValue().(*antlrgen.InsertStatementValueSelectContext)
-	if !ok {
-		return op, nil
-	}
-	body := selCtx.QueryExpressionBody()
-	if body == nil {
-		return op, nil
-	}
-	termDefault, ok := body.(*antlrgen.QueryTermDefaultContext)
-	if !ok {
-		return op, nil
-	}
-	simpleTable, ok := termDefault.QueryTerm().(*antlrgen.SimpleTableContext)
-	if !ok {
+	simpleTable := insertSelectSimpleTable(ins)
+	if simpleTable == nil {
+		// VALUES form, or a body that is not one SELECT block — nothing to upgrade.
 		return op, nil
 	}
 	sq, err := extractFromSimpleTable(simpleTable)
 	if err != nil {
-		return op, nil
+		// The text builder left Source nil for this body. The op comes back with
+		// the body's own error so the caller can check the target first.
+		return op, &insertBodyError{err: err}
 	}
 	// Defensive: only swap Source when the catalog-aware build
 	// produced a non-nil tree. Today buildLogicalPlanForSelectWithCatalog
@@ -516,7 +514,15 @@ func buildLogicalPlanForInsertWithCatalog(
 	// "DML Cascades translation failed" instead of the faithful 42809.
 	upgraded, selErr := buildLogicalPlanForSelectWithCatalog(sq, md, templateName)
 	if selErr != nil {
+		if insertOp.Source == nil {
+			// The text builder found no source (a derived body that does not
+			// build); the catalog build says why.
+			return op, &insertBodyError{err: selErr}
+		}
 		return nil, selErr
+	}
+	if insertOp.Source == nil {
+		return op, nil
 	}
 	if upgraded != nil {
 		insertOp.Source = upgraded

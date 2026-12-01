@@ -238,6 +238,7 @@ go_test(
         "covering_cost_ladder_test.go",
         "cte_producer_test.go",
         "custom_index_candidacy_test.go",
+        "d4_postbuild_error_gaps_test.go",
         "ddl_fail_closed_test.go",
         "ddl_name_collision_test.go",
         "ddl_normalizer_test.go",
@@ -741,6 +742,7 @@ go_test(
         "where_diagnostic_order_test.go",
         "ast_block_where.go",
         "where_nodes_test.go",
+        "d4_postbuild_error_gaps_test.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [

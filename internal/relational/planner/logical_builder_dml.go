@@ -67,21 +67,31 @@ func buildLogicalPlanForInsert(ins antlrgen.IInsertStatementContext) logical.Log
 	// plan is nil and the Insert renders without a Source subtree
 	// (same behaviour as VALUES).
 	var source logical.LogicalOperator
-	if selCtx, ok := ins.InsertStatementValue().(*antlrgen.InsertStatementValueSelectContext); ok {
-		if body := selCtx.QueryExpressionBody(); body != nil {
-			if termDefault, ok := body.(*antlrgen.QueryTermDefaultContext); ok {
-				if simpleTable, ok := termDefault.QueryTerm().(*antlrgen.SimpleTableContext); ok {
-					if sq, err := extractFromSimpleTable(simpleTable); err == nil {
-						source = buildLogicalPlanForSelect(sq)
-					}
-				}
-			}
+	if simpleTable := insertSelectSimpleTable(ins); simpleTable != nil {
+		if sq, err := extractFromSimpleTable(simpleTable); err == nil {
+			source = buildLogicalPlanForSelect(sq)
 		}
 	}
 
 	op := logical.NewInsert(tableName, cols, source)
 	op.TablePath = path
 	return op
+}
+
+// insertSelectSimpleTable is the single SELECT block that is the body of an
+// INSERT … SELECT, nil for VALUES and for a body that is a set operation or a
+// parenthesized query.
+func insertSelectSimpleTable(ins antlrgen.IInsertStatementContext) *antlrgen.SimpleTableContext {
+	selCtx, ok := ins.InsertStatementValue().(*antlrgen.InsertStatementValueSelectContext)
+	if !ok || selCtx.QueryExpressionBody() == nil {
+		return nil
+	}
+	termDefault, ok := selCtx.QueryExpressionBody().(*antlrgen.QueryTermDefaultContext)
+	if !ok {
+		return nil
+	}
+	simpleTable, _ := termDefault.QueryTerm().(*antlrgen.SimpleTableContext)
+	return simpleTable
 }
 
 // buildLogicalPlanForUpdate returns a LogicalUpdate-rooted tree for
