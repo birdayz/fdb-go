@@ -2386,6 +2386,24 @@ fast and full lanes plus Java/FDB acceptance pass. Then move to WS-F.
   steps (`runPreparedExtended` / `runPreparedSequence`), then pin the result (DIVERGENCES.md;
   #999 final review F6, Low/unverified).
 
+## Planner identity by text: follow-ups from the aggregate operand separator fix
+
+- [ ] **Medium:** an ORDER BY expression is matched to a GROUP BY key by case-insensitive
+  source text (`unicode15.EqualFold` at `internal/relational/planner/logical_pred_orderby.go:333`,
+  `:527` and `:551`), so a string literal that differs only in case matches: `SELECT CASE
+  WHEN s='pq' THEN 1 ELSE 0 END, COUNT(*) FROM t GROUP BY CASE WHEN s='pq' THEN 1 ELSE 0 END
+  ORDER BY CASE WHEN s='PQ' THEN 1 ELSE 0 END` plans and sorts by the `'pq'` key although the
+  two are different expressions. The same fold was removed from aggregate operands in RFC-241.
+  Check Java's behaviour with the conformance harness, then compare structurally and add an
+  end-to-end test in `tests/sql/agg`.
+- [ ] **Low:** the name-based aggregate fallback binders compare names with every space removed
+  (`normalizeAggregateBindingName`, `internal/relational/planner/logical_pred_postagg.go:292`;
+  `normalizeAggOutputName`, `internal/relational/query/translate_aggregate_binding.go:128`, used
+  at `:287-289`), which undoes the separator that keeps `COUNT(a IS NULL)` apart from
+  `COUNT(aisnull)`. The end-to-end pairs in `tests/sql/agg/aggregate_operand_token_join_fdb_test.go`
+  bind correctly today, so these binders are not reached for them; make the comparison exact (or
+  structural) and add a case that reaches each binder.
+
 ## Java-corpus plan comparison (quality review 2026-10-24, RFC-273)
 
 The javacorpus runner books every plan directive as a counted skip

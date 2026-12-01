@@ -84,11 +84,13 @@ type AggregateSpec struct {
 	// PRODUCER CONTRACT — it must arrive ALREADY CANONICAL, because
 	// AggregateResultColumnName carries it verbatim and repairs nothing.
 	// Canonical means the operand's TOKENS, concatenated with no whitespace
-	// BETWEEN them, each token upper-cased EXCEPT:
+	// BETWEEN them (but for one space where two tokens would join into a
+	// different token, ast.OperandPiecesFuse), each token upper-cased EXCEPT:
 	//
-	//   - a delimited identifier, which contributes its declared spelling
-	//     unquoted — INCLUDING any space inside it, so `"two words"` stays
-	//     `two words` and the name legitimately contains a space;
+	//   - a delimited identifier, which contributes its declared spelling,
+	//     unquoted when that reads the same bare (`"qty"` is `qty`) and with
+	//     its quotes otherwise (`"A.B"` stays `"A.B"`, apart from the
+	//     qualified `A.B`; ast.OperandDelimitedIdent);
 	//   - a STRING LITERAL, which is data rather than a name, and folding it
 	//     collides two aggregates that count different things.
 	//
@@ -408,13 +410,14 @@ func AggregateKeyColumnName(k values.Value) string {
 // output-ordinal map (groupByOutputOrdinals). ColumnNameValue is the one
 // rendering every output-naming site must use, and it keeps them apart.
 // OperandName arrives ALREADY canonical — upper-cased except for delimited
-// identifiers, whitespace already dropped (embedded.aggOperandCanonicalText, the
-// sole mint). It is therefore used VERBATIM here. The two repairs that used to
-// sit at this site, a space-strip and an upper-fold over the whole composed
-// name, were the reason `SUM("qty")` on a column genuinely named `qty` reported
-// itself as `SUM(QTY)` while the same row's GROUP BY key reported `qty`. A
-// repair applied to a name is a second normalization, and a second
-// normalization is what this whole family of defects is.
+// identifiers, whitespace between tokens already dropped bar the separator that
+// keeps joined words apart (embedded.aggOperandCanonicalText, the sole mint).
+// It is therefore used VERBATIM here. The two repairs that used to sit at this
+// site, a space-strip and an upper-fold over the whole composed name, were the
+// reason `SUM("qty")` on a column genuinely named `qty` reported itself as
+// `SUM(QTY)` while the same row's GROUP BY key reported `qty`. A repair applied
+// to a name is a second normalization, and a second normalization is what this
+// whole family of defects is.
 func AggregateResultColumnName(agg AggregateSpec) string {
 	opName := "?"
 	if agg.OperandName != "" {

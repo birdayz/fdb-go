@@ -155,11 +155,58 @@ func TestTokenTextStyles(t *testing.T) {
 		want  string
 	}{
 		{ast.StyleRaw, `selectSum("qty"*Price),'x y',B64'YQ==',?,"A".bfrom"T"`},
-		{ast.StyleOperand, `SELECTSUM(qty*PRICE),'x y',B64'YQ==',?,A.BFROMT`},
+		{ast.StyleOperand, `SELECT SUM(qty*PRICE),'x y',B64'YQ==',?,A.B FROM T`},
 		{ast.StyleCache, `SELECT SUM ( "qty" * PRICE ) , 'x y' , B64'YQ==' , ? , "A" . B FROM "T"`},
 	} {
 		if got := toks.TokenText(all, c.style, nil); got != c.want {
 			t.Errorf("style %d:\n got %s\nwant %s", c.style, got, c.want)
+		}
+	}
+}
+
+// A word beside a word, or a literal beside a literal, would read as one
+// different token once joined; a word beside an operator stays joined.
+func TestTokenTextOperandSeparatesTokensThatWouldFuse(t *testing.T) {
+	t.Parallel()
+	text := func(sql string) string {
+		t.Helper()
+		e, err := parse.ParseExpression(sql)
+		if err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+		toks, _ := parse.Tokenize(sql)
+		return toks.TokenText(e.Pos(), ast.StyleOperand, nil)
+	}
+	for sql, want := range map[string]string{
+		"a IS NULL":                  "A IS NULL",
+		"aisnull":                    "AISNULL",
+		"a  or\tb":                   "A OR B",
+		"aorb":                       "AORB",
+		"NOT a":                      "NOT A",
+		"x IN (1, 2)":                "X IN(1,2)",
+		"a + b * 2":                  "A+B*2",
+		"a - -1":                     "A--1",
+		"CASE WHEN x = 1 THEN 2 END": "CASE WHEN X=1 THEN 2 END",
+		"'a' 'b'":                    "'a' 'b'",
+		"'a''b'":                     "'a''b'",
+		"\"a\" IS NULL":              "a IS NULL",
+		"\"Q\"+\"r\"":                "Q+r",
+		"t.x":                        "T.X",
+		"a / b":                      "A / B",
+		"a/b":                        "A/B",
+		"\"A.B\"":                    "\"A.B\"",
+		"a.b":                        "A.B",
+		"\"A.B\" IS NULL":            "\"A.B\"IS NULL",
+		"\"A IS NULL\"":              "\"A IS NULL\"",
+		"\"A$B\"":                    "\"A$B\"",
+		"\"1a\"":                     "\"1a\"",
+		"\"NULL\"":                   "\"NULL\"",
+		"\"null\"":                   "null",
+		"\"TRUE\" OR TRUE":           "\"TRUE\"OR TRUE",
+		"\"QTY\"":                    "QTY",
+	} {
+		if got := text(sql); got != want {
+			t.Errorf("%q: operand text %q, want %q", sql, got, want)
 		}
 	}
 }
@@ -189,7 +236,7 @@ func TestTokenTextSubstitute(t *testing.T) {
 		}
 		return "@" + sql[off:off+1], end, ok
 	}
-	if got, want := toks.TokenText(e.Pos(), ast.StyleOperand, sub), "A=@'ANDB<@-ANDC=@?"; got != want {
+	if got, want := toks.TokenText(e.Pos(), ast.StyleOperand, sub), "A=@'AND B<@-AND C=@?"; got != want {
 		t.Errorf("operand = %q, want %q", got, want)
 	}
 	if got, want := toks.TokenText(e.Pos(), ast.StyleCache, sub), "A = @' AND B < @- AND C = @?"; got != want {

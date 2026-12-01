@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
+	"fdb.dev/internal/relational/ast"
 	"fdb.dev/internal/relational/functions"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"github.com/antlr4-go/antlr/v4"
@@ -187,6 +188,7 @@ func extractAggFunc(e *antlrgen.SelectExpressionElementContext) (funcName, argCo
 // callers, which then reject.
 func extractAwfFields(awf *antlrgen.AggregateWindowedFunctionContext) (funcName, argCol string, argExpr antlrgen.IExpressionContext, outName string, distinct, argQualified bool, argBare, argQualifier string, argSegs []string, ok bool) {
 	distinct = awf.DISTINCT() != nil
+	var argDisplay string
 	resolveArg := func(fa antlrgen.IFunctionArgContext) {
 		if fa == nil {
 			return
@@ -197,6 +199,7 @@ func extractAwfFields(awf *antlrgen.AggregateWindowedFunctionContext) (funcName,
 		if col, ok := unpredicatedAtom(expr).(*antlrgen.FullColumnNameExpressionAtomContext); ok {
 			fid := col.FullColumnName().FullId()
 			argCol = functions.FullIdToName(fid)
+			argDisplay = aggOperandColumnText(fid.AllUid())
 			// Qualification and segments are PARSE-TREE truth, never a
 			// dot scan of the rendered name — a delimited identifier
 			// containing a literal dot ("a.b") is ONE unqualified
@@ -264,7 +267,7 @@ func extractAwfFields(awf *antlrgen.AggregateWindowedFunctionContext) (funcName,
 	default:
 		return "", "", nil, "", false, false, "", "", nil, false
 	}
-	display := argCol
+	display := argDisplay
 	if display == "" && argExpr != nil {
 		display = aggOperandCanonicalText(argExpr)
 	}
@@ -375,4 +378,20 @@ func containsNestedAggregate(tree antlr.Tree) bool {
 		}
 	}
 	return false
+}
+
+// aggOperandColumnText is a bare column operand's name in the aggregate's
+// display name: its segments rendered as aggOperandCanonicalText renders them,
+// so a delimited segment that does not read the same bare keeps its quotes and
+// COUNT("A.B") is not COUNT(a.b).
+func aggOperandColumnText(uids []antlrgen.IUidContext) string {
+	parts := make([]string, len(uids))
+	for i, u := range uids {
+		if text := u.GetText(); strings.HasPrefix(text, `"`) {
+			parts[i] = ast.OperandDelimitedIdent(text)
+		} else {
+			parts[i] = functions.NormalizeIdentifier(text)
+		}
+	}
+	return strings.Join(parts, ".")
 }

@@ -117,8 +117,10 @@ func (t *cascadesTranslator) aggregateOutputColumns(tc translateCtx, a *logical.
 // WHITESPACE-insensitive key the SELECT-list-over-GROUP-BY ordinal match
 // compares on: a projection references an aggregate by its canonical text
 // (`SUM(UNITS * PRICE)`, spaces intact from the parse tree) while the naming
-// authority renders the operand space-stripped (`SUM(UNITS*PRICE)`) — the two
-// must match on the same normalized key or the ordinal bake silently misses.
+// authority renders the operand without spaces between tokens (`SUM(UNITS*PRICE)`)
+// but for the separator that keeps two words apart (`COUNT(A IS NULL)`) — the
+// two must match on the same normalized key or the ordinal bake silently
+// misses. Removing every space also removes that separator; TODO.md records it.
 //
 // It is no longer CASE-insensitive, and the old doc said it was. The fold went
 // with RFC-237: both sides now carry the operand's declared spelling, so a

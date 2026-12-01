@@ -8,21 +8,21 @@
 #
 === aggregate_case_expression.yaml#0
 sql:   SELECT region, SUM(CASE WHEN product = 'A' THEN amount ELSE 0 END), SUM(CASE WHEN product = 'B' THEN amount ELSE 0 END) FROM sales GROUP BY region ORDER BY region
-plan:  Map(StreamingAgg(keys=[_current.REGION#1], InMemorySort([_current.REGION#1 ASC], Scan(SALES))), {REGION: _current.REGION#0, _1: _current.SUM(CASEWHENPRODUCT='A'THENAMOUNTELSE0END)#1, _2: _current.SUM(CASEWHENPRODUCT='B'THENAMOUNTELSE0END)#2})
+plan:  Map(StreamingAgg(keys=[_current.REGION#1], InMemorySort([_current.REGION#1 ASC], Scan(SALES))), {REGION: _current.REGION#0, _1: _current.SUM(CASE WHEN PRODUCT='A'THEN AMOUNT ELSE 0 END)#1, _2: _current.SUM(CASE WHEN PRODUCT='B'THEN AMOUNT ELSE 0 END)#2})
 shape: RecordQueryMapPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryInMemorySortPlan
 shape:       RecordQueryScanPlan
 === aggregate_case_expression.yaml#1
 sql:   SELECT region, SUM(CASE WHEN amount > 100 THEN 1 ELSE 0 END) FROM sales GROUP BY region ORDER BY region
-plan:  Map(StreamingAgg(keys=[_current.REGION#1], InMemorySort([_current.REGION#1 ASC], Scan(SALES))), {REGION: _current.REGION#0, _1: _current.SUM(CASEWHENAMOUNT>100THEN1ELSE0END)#1})
+plan:  Map(StreamingAgg(keys=[_current.REGION#1], InMemorySort([_current.REGION#1 ASC], Scan(SALES))), {REGION: _current.REGION#0, _1: _current.SUM(CASE WHEN AMOUNT>100 THEN 1 ELSE 0 END)#1})
 shape: RecordQueryMapPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryInMemorySortPlan
 shape:       RecordQueryScanPlan
 === aggregate_case_expression.yaml#2
 sql:   SELECT AVG(CASE WHEN amount >= 100 THEN amount ELSE null END) FROM sales
-plan:  Map(StreamingAgg(keys=[], Scan(SALES)), {_0: _current.AVG(CASEWHENAMOUNT>=100THENAMOUNTELSENULLEND)#0})
+plan:  Map(StreamingAgg(keys=[], Scan(SALES)), {_0: _current.AVG(CASE WHEN AMOUNT>=100 THEN AMOUNT ELSE NULL END)#0})
 shape: RecordQueryMapPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryScanPlan
@@ -257,7 +257,7 @@ shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryScanPlan
 === aggregate_expr.yaml#4
 sql:   SELECT AVG(price / 2) FROM t
-plan:  Map(StreamingAgg(keys=[], Scan(T)), {_0: _current.AVG(PRICE/2)#0})
+plan:  Map(StreamingAgg(keys=[], Scan(T)), {_0: _current.AVG(PRICE / 2)#0})
 shape: RecordQueryMapPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryScanPlan
@@ -306,31 +306,31 @@ sql:   SELECT SUM(CASE WHEN id = 1 THEN 'hello' ELSE 'world' END) FROM t
 plan:  <PLAN-ERROR: 0A000: unable to encapsulate aggregate operation due to type mismatch(es)>
 === aggregate_expr.yaml#13
 sql:   SELECT SUM(CASE WHEN id < 3 THEN price ELSE 0 END) FROM t
-plan:  Map(StreamingAgg(keys=[], Scan(T)), {_0: _current.SUM(CASEWHENID<3THENPRICEELSE0END)#0})
+plan:  Map(StreamingAgg(keys=[], Scan(T)), {_0: _current.SUM(CASE WHEN ID<3 THEN PRICE ELSE 0 END)#0})
 shape: RecordQueryMapPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryScanPlan
 === aggregate_expr.yaml#14
 sql:   SELECT COUNT(CASE WHEN id < 3 THEN 1 END) FROM t
-plan:  Map(StreamingAgg(keys=[], Scan(T)), {_0: COALESCE(_current.COUNT(CASEWHENID<3THEN1END)#0, 0)})
+plan:  Map(StreamingAgg(keys=[], Scan(T)), {_0: COALESCE(_current.COUNT(CASE WHEN ID<3 THEN 1 END)#0, 0)})
 shape: RecordQueryMapPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryScanPlan
 === aggregate_expr.yaml#15
 sql:   SELECT MAX(CASE WHEN id < 3 THEN price ELSE 0 END) FROM t
-plan:  Map(StreamingAgg(keys=[], Scan(T)), {_0: _current.MAX(CASEWHENID<3THENPRICEELSE0END)#0})
+plan:  Map(StreamingAgg(keys=[], Scan(T)), {_0: _current.MAX(CASE WHEN ID<3 THEN PRICE ELSE 0 END)#0})
 shape: RecordQueryMapPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryScanPlan
 === aggregate_expr.yaml#16
 sql:   SELECT AVG(CASE WHEN id < 3 THEN price END) FROM t
-plan:  Map(StreamingAgg(keys=[], Scan(T)), {_0: _current.AVG(CASEWHENID<3THENPRICEEND)#0})
+plan:  Map(StreamingAgg(keys=[], Scan(T)), {_0: _current.AVG(CASE WHEN ID<3 THEN PRICE END)#0})
 shape: RecordQueryMapPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryScanPlan
 === aggregate_expr.yaml#17
 sql:   SELECT qty, SUM(CASE WHEN id < 3 THEN price ELSE 0 END) FROM t GROUP BY qty ORDER BY qty
-plan:  Map(StreamingAgg(keys=[_current.QTY#1], InMemorySort([_current.QTY#1 ASC], Scan(T))), {QTY: _current.QTY#0, _1: _current.SUM(CASEWHENID<3THENPRICEELSE0END)#1})
+plan:  Map(StreamingAgg(keys=[_current.QTY#1], InMemorySort([_current.QTY#1 ASC], Scan(T))), {QTY: _current.QTY#0, _1: _current.SUM(CASE WHEN ID<3 THEN PRICE ELSE 0 END)#1})
 shape: RecordQueryMapPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryInMemorySortPlan
@@ -503,13 +503,13 @@ shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryScanPlan
 === aggregate_float_precision.yaml#0
 sql:   SELECT SUM(f), AVG(f), SUM(d), SUM(CAST(f AS DOUBLE)) FROM t
-plan:  Map(StreamingAgg(keys=[], Scan(T)), {_0: _current.SUM(F)#0, _1: _current.AVG(F)#1, _2: _current.SUM(D)#2, _3: _current.SUM(CAST(FASDOUBLE))#3})
+plan:  Map(StreamingAgg(keys=[], Scan(T)), {_0: _current.SUM(F)#0, _1: _current.AVG(F)#1, _2: _current.SUM(D)#2, _3: _current.SUM(CAST(F AS DOUBLE))#3})
 shape: RecordQueryMapPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryScanPlan
 === aggregate_float_precision.yaml#1
 sql:   SELECT g, SUM(f), AVG(f), SUM(d), SUM(CAST(f AS DOUBLE)) FROM t GROUP BY g ORDER BY g
-plan:  Map(StreamingAgg(keys=[_current.G#1], Scan(T)), {G: _current.G#0, _1: _current.SUM(F)#1, _2: _current.AVG(F)#2, _3: _current.SUM(D)#3, _4: _current.SUM(CAST(FASDOUBLE))#4})
+plan:  Map(StreamingAgg(keys=[_current.G#1], Scan(T)), {G: _current.G#0, _1: _current.SUM(F)#1, _2: _current.AVG(F)#2, _3: _current.SUM(D)#3, _4: _current.SUM(CAST(F AS DOUBLE))#4})
 shape: RecordQueryMapPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryScanPlan
@@ -1548,13 +1548,13 @@ sql:   SELECT NULL / 0 FROM t WHERE id = 1
 plan:  <PLAN-ERROR: XX000: unable to encapsulate arithmetic operation due to type mismatch(es)>
 === arithmetic.yaml#21 expect-error=22012
 sql:   SELECT SUM(a / 0) FROM t
-plan:  Map(StreamingAgg(keys=[], Scan(T)), {_0: _current.SUM(A/0)#0})
+plan:  Map(StreamingAgg(keys=[], Scan(T)), {_0: _current.SUM(A / 0)#0})
 shape: RecordQueryMapPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryScanPlan
 === arithmetic.yaml#22 expect-error=22012
 sql:   SELECT b, SUM(a / 0) FROM t GROUP BY b
-plan:  Map(StreamingAgg(keys=[_current.B#2], InMemorySort([_current.B#2 ASC], Scan(T))), {B: _current.B#0, _1: _current.SUM(A/0)#1})
+plan:  Map(StreamingAgg(keys=[_current.B#2], InMemorySort([_current.B#2 ASC], Scan(T))), {B: _current.B#0, _1: _current.SUM(A / 0)#1})
 shape: RecordQueryMapPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryInMemorySortPlan
@@ -2720,7 +2720,7 @@ shape:   RecordQueryPredicatesFilterPlan
 shape:     RecordQueryScanPlan
 === cast.yaml#14
 sql:   SELECT SUM(CAST(num_col AS DOUBLE)) FROM test_cast
-plan:  Map(StreamingAgg(keys=[], Scan(TEST_CAST)), {_0: _current.SUM(CAST(NUM_COLASDOUBLE))#0})
+plan:  Map(StreamingAgg(keys=[], Scan(TEST_CAST)), {_0: _current.SUM(CAST(NUM_COL AS DOUBLE))#0})
 shape: RecordQueryMapPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryScanPlan
@@ -2802,7 +2802,7 @@ shape:   RecordQueryPredicatesFilterPlan
 shape:     RecordQueryScanPlan
 === cast_scalar_java.yaml#8
 sql:   SELECT SUM(CAST(num_col AS DOUBLE)) FROM test_cast
-plan:  Map(StreamingAgg(keys=[], Scan(TEST_CAST)), {_0: _current.SUM(CAST(NUM_COLASDOUBLE))#0})
+plan:  Map(StreamingAgg(keys=[], Scan(TEST_CAST)), {_0: _current.SUM(CAST(NUM_COL AS DOUBLE))#0})
 shape: RecordQueryMapPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryScanPlan
@@ -16239,19 +16239,19 @@ shape: RecordQueryMapPlan
 shape:   RecordQueryAggregateIndexPlan
 === quoted_identifier_aggregate_labels.yaml#9
 sql:   SELECT COUNT(CASE WHEN "Region" = 'us' THEN 1 END) FROM sales
-plan:  Map(StreamingAgg(keys=[], Scan(SALES)), {_0: COALESCE(_current.COUNT(CASEWHENRegion='us'THEN1END)#0, 0)})
+plan:  Map(StreamingAgg(keys=[], Scan(SALES)), {_0: COALESCE(_current.COUNT(CASE WHEN Region='us'THEN 1 END)#0, 0)})
 shape: RecordQueryMapPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryScanPlan
 === quoted_identifier_aggregate_labels.yaml#10
 sql:   SELECT COUNT(CASE WHEN "Region" = 'US' THEN 1 END) FROM sales
-plan:  Map(StreamingAgg(keys=[], Scan(SALES)), {_0: COALESCE(_current.COUNT(CASEWHENRegion='US'THEN1END)#0, 0)})
+plan:  Map(StreamingAgg(keys=[], Scan(SALES)), {_0: COALESCE(_current.COUNT(CASE WHEN Region='US'THEN 1 END)#0, 0)})
 shape: RecordQueryMapPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryScanPlan
 === quoted_identifier_aggregate_labels.yaml#11
 sql:   SELECT COUNT(CASE WHEN "Region" = 'EU' THEN 1 END), COUNT(CASE WHEN "Region" = 'US' THEN 1 END) FROM sales
-plan:  Map(StreamingAgg(keys=[], Scan(SALES)), {_0: COALESCE(_current.COUNT(CASEWHENRegion='EU'THEN1END)#0, 0), _1: COALESCE(_current.COUNT(CASEWHENRegion='US'THEN1END)#1, 0)})
+plan:  Map(StreamingAgg(keys=[], Scan(SALES)), {_0: COALESCE(_current.COUNT(CASE WHEN Region='EU'THEN 1 END)#0, 0), _1: COALESCE(_current.COUNT(CASE WHEN Region='US'THEN 1 END)#1, 0)})
 shape: RecordQueryMapPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryScanPlan
@@ -16265,7 +16265,7 @@ sql:   SELECT "Q'"."Z'", "R'"."Z'" FROM (SELECT "Amount" AS "Z'" FROM sales WHER
 plan:  <PLAN-ERROR: 42602: Z' it not a valid protobuf identifier>
 === quoted_identifier_aggregate_labels.yaml#14
 sql:   SELECT * FROM (SELECT COUNT(CASE WHEN "Region" = ')' THEN "Amount" END) FROM sales) d
-plan:  Map(StreamingAgg(keys=[], Scan(SALES)), {_0: COALESCE(_current.COUNT(CASEWHENRegion=')'THENAmountEND)#0, 0)})
+plan:  Map(StreamingAgg(keys=[], Scan(SALES)), {_0: COALESCE(_current.COUNT(CASE WHEN Region=')'THEN Amount END)#0, 0)})
 shape: RecordQueryMapPlan
 shape:   RecordQueryStreamingAggregationPlan
 shape:     RecordQueryScanPlan

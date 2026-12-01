@@ -2,6 +2,7 @@ package planner
 
 import (
 	"strconv"
+	"strings"
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
 	"fdb.dev/internal/relational/ast"
@@ -12,6 +13,7 @@ import (
 type awfFields struct {
 	funcName     string
 	argCol       string
+	argDisplay   string // argCol as the display name writes it
 	argExpr      ast.Expr
 	outName      string
 	distinct     bool
@@ -45,7 +47,7 @@ func (s astSource) extractAwfFieldsAST(f *ast.FuncCallExpr) (awfFields, bool) {
 	default:
 		return awfFields{}, false
 	}
-	display := out.argCol
+	display := out.argDisplay
 	if display == "" && out.argExpr != nil {
 		display = s.operandText(out.argExpr)
 	}
@@ -80,6 +82,7 @@ func (o *awfFields) resolveArg(args []ast.FuncArg) {
 	arg := args[0].Value()
 	if c, ok := astUnpredicatedAtom(arg).(*ast.ColumnRefExpr); ok {
 		o.argCol = astFullIDName(c.Name())
+		o.argDisplay = astOperandColumnText(c.Name())
 		o.argBare, o.argQualifier, o.argQualified, o.argSegs = splitQualifiedName(c.Name())
 		return
 	}
@@ -209,4 +212,20 @@ func selectItemHasNestedAggregateAST(item *ast.SelectExpr, argExpr ast.Expr) boo
 		}
 	}
 	return false
+}
+
+// astOperandColumnText is aggOperandColumnText: a bare column operand's name in
+// the aggregate's display name, a delimited segment rendered by
+// ast.OperandDelimitedIdent.
+func astOperandColumnText(q ast.QualifiedName) string {
+	parts := q.Parts()
+	out := make([]string, len(parts))
+	for i, p := range parts {
+		if p.Quoted {
+			out[i] = ast.OperandDelimitedIdent(`"` + p.Name + `"`)
+		} else {
+			out[i] = p.Normalized()
+		}
+	}
+	return strings.Join(out, ".")
 }
