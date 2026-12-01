@@ -87,7 +87,7 @@ func (v *PlanVisitor) visitSimpleTableBodyUnfolded(simpleTable *antlrgen.SimpleT
 
 	// (9) Upgrade JOIN ON predicates.
 	if len(sq.joins) > 0 {
-		if err := upgradeJoinOnPredicates(op, sq, v.md, v.templateName, queryCTEScopes, v.cteOnScopes, v.cteProducers); err != nil {
+		if err := bindJoinOns(op, sq, v.md, v.templateName, queryCTEScopes, v.cteOnScopes, v.cteProducers); err != nil {
 			return nil, err
 		}
 	}

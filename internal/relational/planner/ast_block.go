@@ -12,6 +12,7 @@ import (
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/binder"
 	"fdb.dev/internal/relational/query/expr"
+	"fdb.dev/internal/relational/query/lower"
 )
 
 // The planner still builds a SELECT block from its parse tree: its FROM joins,
@@ -89,8 +90,13 @@ func needsBinding(sq *selectQuery) bool {
 
 // bindBlock locates sq's block and pairs its clauses with the AST's. A selectQuery
 // that no classification made has no block to locate and is left as it is.
-func bindBlock(sq *selectQuery) error {
-	if sq.block == nil {
+func bindBlock(sq *selectQuery) error { return sq.pairClauses() }
+
+// pairClauses is bindBlock, which does nothing for a block already bound: the
+// build binds the block at its ON step, and a fault check of the ONs before it
+// binds it where it stands.
+func (sq *selectQuery) pairClauses() error {
+	if sq.block == nil || sq.bound != nil {
 		return nil
 	}
 	bb, err := sq.block.get()
@@ -102,6 +108,31 @@ func bindBlock(sq *selectQuery) error {
 	}
 	sq.bound = bb
 	return nil
+}
+
+// joinOn is the ON condition of sq.joins[i], which has one: the walker of the
+// statement it is in, the legacy context that is its site, and its AST. A USING
+// join's condition is text the planner synthesized and parsed on its own, so it
+// is located as a fragment of its own; any other is the node of the block that
+// the pairing checked against the context. A block that cannot be paired (or a
+// selectQuery with no block) is the planner's own defect, and fails the plan: an
+// ON that is dropped is a cross product.
+func (sq *selectQuery) joinOn(i int) (lower.Walker, antlrgen.IExpressionContext, ast.Expr, error) {
+	j := sq.joins[i]
+	if len(j.usingColTexts) > 0 {
+		s, e, err := astLocate(expr.WalkKindPredicate, j.onExpr)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		return astWalker{s}, j.onExpr, e, nil
+	}
+	if err := sq.pairClauses(); err != nil {
+		return nil, nil, nil, err
+	}
+	if sq.bound == nil {
+		return nil, nil, nil, unpaired(j.onExpr)
+	}
+	return astWalker{sq.bound.state}, j.onExpr, sq.bound.block.Joins[i].On, nil
 }
 
 // pairBlock checks that each clause of sq pairs with the node of b at that

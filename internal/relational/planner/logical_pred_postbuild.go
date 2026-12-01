@@ -81,7 +81,7 @@ func buildLogicalPlanForSelectWithCTECatalog_postBuildUnfolded(op logical.Logica
 	}
 
 	if len(sq.joins) > 0 {
-		if err := upgradeJoinOnPredicates(op, sq, md, templateName, queryCTEScopes, cteOnScopes); err != nil {
+		if err := bindJoinOns(op, sq, md, templateName, queryCTEScopes, cteOnScopes); err != nil {
 			return nil, err
 		}
 	}

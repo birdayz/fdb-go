@@ -328,7 +328,7 @@ type LogicalJoin struct {
 	OnText      string
 	OnPredicate any // predicates.QueryPredicate when set
 	// OnExistsSubqueries carries EXISTS subqueries lifted from the ON clause
-	// (RFC-154 §5) BETWEEN two builder steps only: upgradeJoinOnPredicates
+	// (RFC-154 §5) BETWEEN two builder steps only: bindJoinOns
 	// parks them here and the block's last step, foldInnerOnExistsIntoWhere,
 	// moves them into the block's WHERE filter (an inner join's ON is a WHERE
 	// conjunct — Java's QueryVisitor folds it there). A join reaching the

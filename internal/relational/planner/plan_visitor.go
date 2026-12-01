@@ -66,7 +66,7 @@ type PlanVisitor struct {
 	cteProducers        logical.CTERegistry
 	// cteOnScopes carries the ON-resolution-only sources for declared CTEs
 	// whose schema derivation declined the global cteScopes (join/unnest
-	// bodies) — consumed ONLY by upgradeJoinOnPredicates so an enclosing
+	// bodies) — consumed ONLY by bindJoinOns so an enclosing
 	// explicit join's ON resolves (or fails LOUD via the nil-Table marker)
 	// instead of being silently dropped. Prepared bodies publish exact schemas;
 	// an unrepresentable row retains a nil-Table marker.

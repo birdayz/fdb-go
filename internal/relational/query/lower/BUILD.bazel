@@ -1,0 +1,31 @@
+load("@rules_go//go:def.bzl", "go_library", "go_test")
+
+package(default_visibility = ["//:__subpackages__"])
+
+go_library(
+    name = "lower",
+    srcs = [
+        "doc.go",
+        "on.go",
+    ],
+    importpath = "fdb.dev/internal/relational/query/lower",
+    visibility = ["//:__subpackages__"],
+    deps = [
+        "//internal/recordlayer/query/plan/cascades/predicates",
+        "//internal/relational/ast",
+        "//internal/relational/query/expr",
+    ],
+)
+
+go_test(
+    name = "lower_test",
+    srcs = ["on_test.go"],
+    embed = [":lower"],
+    deps = [
+        "//internal/recordlayer/query/plan/cascades/predicates",
+        "//internal/relational/ast",
+        "//internal/relational/ast/parse",
+        "//internal/relational/query/binder",
+        "//internal/relational/query/expr",
+    ],
+)

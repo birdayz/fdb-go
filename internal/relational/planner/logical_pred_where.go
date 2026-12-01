@@ -16,6 +16,7 @@ import (
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/logical"
+	"fdb.dev/internal/relational/query/lower"
 	"fdb.dev/internal/relational/query/semantic"
 	"fdb.dev/internal/relational/query/semantic/rlcatalog"
 	"fdb.dev/internal/relational/relapi"
@@ -200,11 +201,11 @@ func whereFaultFirst(resolver *expr.Resolver, sq *selectQuery, err error) error 
 	}
 	// The FROM, its ONs included, resolves first, in join order. A USING
 	// join's synthesized ON is checked by its own pre-pass.
-	for _, j := range sq.joins {
+	for i, j := range sq.joins {
 		if j.onExpr == nil || len(j.usingColTexts) != 0 {
 			continue
 		}
-		if onErr := clauseFault(resolver, j.onExpr, err); onErr != nil {
+		if onErr := onClauseFault(resolver, sq, i, err); onErr != nil {
 			return onErr
 		}
 	}
@@ -231,6 +232,34 @@ func clauseFault(resolver *expr.Resolver, where antlrgen.IExpressionContext, err
 		return nil
 	}
 	_, walkErr := walkPredicate(resolver, where)
+	return faultOf(walkErr, err)
+}
+
+// onClauseFault is clauseFault for the ON of sq.joins[i], walked over its AST. A
+// condition with an EXISTS is walked too, as its own walk with no subquery
+// planner fails, unless it holds a subquery as well.
+func onClauseFault(resolver *expr.Resolver, sq *selectQuery, i int, err error) error {
+	walker, site, on, lookupErr := sq.joinOn(i)
+	if lookupErr != nil {
+		return lookupErr
+	}
+	skip := func(lower.Walk) (predicates.QueryPredicate, error) { return nil, nil }
+	_, walkErr := lower.JoinOn(walker, resolver, site, on, lower.OnPaths{
+		Plain:    func(walk lower.Walk) (predicates.QueryPredicate, error) { return walk() },
+		Subquery: skip,
+		Exists: func(walk lower.Walk) (predicates.QueryPredicate, error) {
+			if expr.ContainsSubqueryAtomAST(on) {
+				return nil, nil
+			}
+			return walk()
+		},
+	})
+	return faultOf(walkErr, err)
+}
+
+// faultOf is the fault a clause's failed walk reports, or nil when the walk did
+// not fail with a fault of the clause. err is the build's own failure.
+func faultOf(walkErr, err error) error {
 	if walkErr == nil {
 		return nil
 	}

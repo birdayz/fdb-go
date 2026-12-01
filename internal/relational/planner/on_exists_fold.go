@@ -24,7 +24,7 @@ import (
 // is a shape the translator has to special-case everywhere — the cluster
 // gate poisoned it N-way, the projection fold only saw it with no WHERE, the
 // gathered branch dropped the root's ON predicates with it. So the builder
-// folds it: upgradeJoinOnPredicates parks an ON's existential markers and
+// folds it: bindJoinOns parks an ON's existential markers and
 // subqueries on the join (LogicalJoin.OnExistsSubqueries), and
 // foldInnerOnExistsIntoWhere — the last step of every query-block build —
 // moves them into the block's WHERE filter, synthesizing the filter when the

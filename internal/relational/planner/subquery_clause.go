@@ -6,6 +6,7 @@ import (
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/logical"
+	"fdb.dev/internal/relational/query/lower"
 	"fdb.dev/internal/relational/relapi"
 )
 
@@ -27,13 +28,22 @@ func (p *existsSubqueryPlanner) newClause() *subqueryClause {
 // walkSubqueryPredicate completes normalization and admission before publication.
 // A later resolution error cannot leak earlier callbacks' provisional edges.
 func walkSubqueryPredicate(resolver *expr.Resolver, owner *existsSubqueryPlanner, syntax antlrgen.IExpressionContext) (predicates.QueryPredicate, error) {
-	if owner == nil {
+	return walkSubqueryClause(resolver, owner, func() (predicates.QueryPredicate, error) {
 		return walkPredicate(resolver, syntax)
+	})
+}
+
+// walkSubqueryClause is walkSubqueryPredicate for a clause the walk makes: the
+// subqueries it plans belong to one clause of owner, which publishes them only
+// when the whole clause admits.
+func walkSubqueryClause(resolver *expr.Resolver, owner *existsSubqueryPlanner, walk lower.Walk) (predicates.QueryPredicate, error) {
+	if owner == nil {
+		return walk()
 	}
 	clause := owner.newClause()
 	setSubqueryPlanner(resolver, clause)
 	defer setSubqueryPlanner(resolver, nil)
-	pred, err := walkPredicate(resolver, syntax)
+	pred, err := walk()
 	if err != nil {
 		return nil, err
 	}

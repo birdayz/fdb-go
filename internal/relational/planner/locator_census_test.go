@@ -45,7 +45,6 @@ var locatorCensus = map[string]map[string]int{
 	"logical_pred_dml.go":                   {"containsExistsAtom": 1, "containsSubqueryAtom": 1, "walkExpression": 1, "walkSubqueryPredicate": 1},
 	"logical_pred_groupby.go":               {"containsExistsAtom": 1},
 	"logical_pred_having_qualify.go":        {"containsExistsAtom": 1, "walkPredicate": 2},
-	"logical_pred_join_on.go":               {"containsExistsAtom": 1, "containsSubqueryAtom": 1, "walkPredicate": 1, "walkSubqueryPredicate": 1},
 	"logical_pred_join_where.go":            {"walkPredicate": 3},
 	"logical_pred_orderby.go":               {"walkExpression": 1},
 	"logical_pred_postbuild.go":             {"bindBlock": 1},
@@ -64,7 +63,7 @@ var locatorCensus = map[string]map[string]int{
 	"plan_visitor_simple_table_where.go":    {"walkSubqueryPredicate": 1, "whereExistsInScalarPosition": 1},
 	"query_bindings.go":                     {"tableInForce": 1, "useTable": 1},
 	"select_agg_extract.go":                 {"arrayAggOptions": 2},
-	"subquery_clause.go":                    {"walkPredicate": 2},
+	"subquery_clause.go":                    {"walkPredicate": 1},
 	"system_tables.go":                      {"walkPredicate": 1},
 	"table_function_source.go":              {"walkProjection": 1},
 }

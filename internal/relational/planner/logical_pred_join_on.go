@@ -13,6 +13,7 @@ import (
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/logical"
+	"fdb.dev/internal/relational/query/lower"
 	"fdb.dev/internal/relational/query/semantic"
 	"fdb.dev/internal/relational/query/semantic/rlcatalog"
 	"fdb.dev/internal/relational/relapi"
@@ -33,12 +34,12 @@ func bindingOrAlias(bindingID string, aliasID semantic.Identifier) string {
 	return aliasID.Name()
 }
 
-// upgradeJoinOnPredicates walks the logical plan tree to find LogicalJoin
-// nodes and upgrades their OnText to OnPredicate using the full join scope.
-// The join nodes are created in order matching sq.joins, so we match
-// them sequentially by walking the left-child spine (the builder chains
-// joins left-to-right with op = NewJoin(op, right, ...)).
-func upgradeJoinOnPredicates(op logical.LogicalOperator, sq *selectQuery, md *recordlayer.RecordMetaData, templateName string, cteScopes map[string]semantic.ScopeSource, cteOnScopes map[string]semantic.ScopeSource, cteProducers ...logical.CTERegistry) error {
+// bindJoinOns walks the logical plan tree to find LogicalJoin nodes and gives
+// each its OnPredicate, the ON condition of its AST resolved in the full join
+// scope. The join nodes are created in order matching sq.joins, so we match them
+// sequentially by walking the left-child spine (the builder chains joins
+// left-to-right with op = NewJoin(op, right, ...)).
+func bindJoinOns(op logical.LogicalOperator, sq *selectQuery, md *recordlayer.RecordMetaData, templateName string, cteScopes map[string]semantic.ScopeSource, cteOnScopes map[string]semantic.ScopeSource, cteProducers ...logical.CTERegistry) error {
 	cat := rlcatalog.Wrap(md)
 	analyzer := semantic.NewAnalyzer(cat, false)
 
@@ -62,7 +63,7 @@ func upgradeJoinOnPredicates(op logical.LogicalOperator, sq *selectQuery, md *re
 		if sqIdx < 0 || sqIdx >= len(sq.joins) {
 			break
 		}
-		if err := upgradeJoinOnPredicate(j, sqIdx, sources, analyzer, sq, md, templateName, cteScopes, cteOnScopes, cteProducers); err != nil {
+		if err := bindJoinOn(j, sqIdx, sources, analyzer, sq, md, templateName, cteScopes, cteOnScopes, cteProducers); err != nil {
 			return err
 		}
 	}
@@ -318,8 +319,8 @@ func buildJoinOnScopeSources(sq *selectQuery, md *recordlayer.RecordMetaData, te
 	return b.scope.Sources(), true, nil
 }
 
-// upgradeJoinOnPredicate resolves one join's ON clause into its OnPredicate.
-func upgradeJoinOnPredicate(j *logical.LogicalJoin, sqIdx int, sources []semantic.ScopeSource, analyzer *semantic.Analyzer, sq *selectQuery, md *recordlayer.RecordMetaData, templateName string, cteScopes map[string]semantic.ScopeSource, cteOnScopes map[string]semantic.ScopeSource, cteProducers []logical.CTERegistry) error {
+// bindJoinOn resolves one join's ON clause into its OnPredicate.
+func bindJoinOn(j *logical.LogicalJoin, sqIdx int, sources []semantic.ScopeSource, analyzer *semantic.Analyzer, sq *selectQuery, md *recordlayer.RecordMetaData, templateName string, cteScopes map[string]semantic.ScopeSource, cteOnScopes map[string]semantic.ScopeSource, cteProducers []logical.CTERegistry) error {
 	onScope := semantic.NewScope(sq.enclosingScope)
 	unnamed := unnamedBeforeOn(sq.joins, sqIdx)
 	for position, source := range sources[:min(len(sources), sqIdx+2)] {
@@ -329,7 +330,14 @@ func upgradeJoinOnPredicate(j *logical.LogicalJoin, sqIdx int, sources []semanti
 		}
 	}
 	resolver := expr.New(analyzer, onScope)
-	if sq.joins[sqIdx].onExpr != nil && j.OnPredicate == nil {
+	if sq.joins[sqIdx].onExpr == nil || j.OnPredicate != nil {
+		return nil
+	}
+	walker, site, on, err := sq.joinOn(sqIdx)
+	if err != nil {
+		return err
+	}
+	pred, err := lower.JoinOn(walker, resolver, site, on, lower.OnPaths{
 		// EXISTS in a JOIN ON clause (RFC-154 §5, Java parity). For an INNER
 		// join this IS EXISTS in WHERE (no null-extension): install a
 		// subquery planner so the predicate walk builds the ON predicate's
@@ -341,13 +349,9 @@ func upgradeJoinOnPredicate(j *logical.LogicalJoin, sqIdx int, sources []semanti
 		// shape cannot express (the existential peel would drop preserved
 		// rows whose EXISTS is false instead of null-extending). Reject
 		// fail-closed so OUTER EXISTS-in-ON never returns wrong rows.
-		hasExists, guardErr := containsExistsAtom(sq.joins[sqIdx].onExpr)
-		if guardErr != nil {
-			return guardErr
-		}
-		if hasExists {
+		Exists: func(walk lower.Walk) (predicates.QueryPredicate, error) {
 			if j.Kind != logical.JoinInner {
-				return api.NewError(api.ErrCodeUnsupportedQuery,
+				return nil, api.NewError(api.ErrCodeUnsupportedQuery,
 					"EXISTS in an OUTER JOIN ON clause is not yet supported")
 			}
 			onPlanner := &existsSubqueryPlanner{
@@ -362,22 +366,21 @@ func upgradeJoinOnPredicate(j *logical.LogicalJoin, sqIdx int, sources []semanti
 			if len(cteProducers) > 0 {
 				onPlanner.cteProducers = cteProducers[0]
 			}
-			pred, walkErr := walkSubqueryPredicate(resolver, onPlanner, sq.joins[sqIdx].onExpr)
+			pred, walkErr := walkSubqueryClause(resolver, onPlanner, walk)
 			if walkErr != nil {
 				if apiErr := mapPredicateWalkError(walkErr); apiErr != nil {
-					return apiErr
+					return nil, apiErr
 				}
-				return api.NewErrorf(api.ErrCodeUnsupportedQuery,
+				return nil, api.NewErrorf(api.ErrCodeUnsupportedQuery,
 					"unsupported EXISTS in JOIN ON clause: %v", walkErr)
 			}
 			// Parked on the join for the block's last step,
 			// foldInnerOnExistsIntoWhere, which moves the markers and the
 			// subqueries into the WHERE (on_exists_fold.go): several EXISTS in
 			// one ON are several WHERE-EXISTS, exactly as Java has them.
-			j.OnPredicate = pred
 			j.OnExistsSubqueries = onPlanner.subqueries
-			return nil
-		}
+			return pred, nil
+		},
 		// A scalar `(SELECT ...)` or `x IN (SELECT ...)` subquery in the ON
 		// clause: Go (like Java) does not support correlated scalar subqueries
 		// or IN-subqueries anywhere. The ON resolver installs no subquery planner,
@@ -386,36 +389,38 @@ func upgradeJoinOnPredicate(j *logical.LogicalJoin, sqIdx int, sources []semanti
 		// structurally first to emit a clear, position-specific message (mirroring
 		// the EXISTS-in-ON rejection above) rather than leaking the resolver's
 		// internal shape string.
-		hasSubquery, guardErr := containsSubqueryAtom(sq.joins[sqIdx].onExpr)
-		if guardErr != nil {
-			return guardErr
-		}
-		if hasSubquery {
-			return api.NewError(api.ErrCodeUnsupportedQuery,
+		Subquery: func(lower.Walk) (predicates.QueryPredicate, error) {
+			return nil, api.NewError(api.ErrCodeUnsupportedQuery,
 				"subquery in a JOIN ON clause is not supported")
-		}
-		pred, walkErr := walkPredicate(resolver, sq.joins[sqIdx].onExpr)
-		if walkErr != nil {
-			// A recognized semantic / shape error (undefined or ambiguous column,
-			// unknown source, bad IN list, a structured api.Error from a non-boolean
-			// bare ON predicate like `ON a.amount`, RFC-146) is a real user error —
-			// surface it with its correct SQLSTATE rather than dropping the ON
-			// condition, which the translator silently degrades to a cross join (it
-			// ignores OnText once OnPredicate is nil).
-			if apiErr := mapPredicateWalkError(walkErr); apiErr != nil {
-				return apiErr
+		},
+		Plain: func(walk lower.Walk) (predicates.QueryPredicate, error) {
+			pred, walkErr := walk()
+			if walkErr != nil {
+				// A recognized semantic / shape error (undefined or ambiguous column,
+				// unknown source, bad IN list, a structured api.Error from a non-boolean
+				// bare ON predicate like `ON a.amount`, RFC-146) is a real user error —
+				// surface it with its correct SQLSTATE rather than dropping the ON
+				// condition, which the translator silently degrades to a cross join (it
+				// ignores OnText once OnPredicate is nil).
+				if apiErr := mapPredicateWalkError(walkErr); apiErr != nil {
+					return nil, apiErr
+				}
+				// FAIL-CLOSED: any other resolver failure means we could not build this
+				// ON predicate (e.g. an UnsupportedExpressionShapeError from a shape this
+				// resolver has no planner for). Dropping it is NEVER safe — it degrades
+				// the join to a CROSS PRODUCT (silent wrong rows, the pre-existing bug in
+				// TODO.md "Known gaps"). Surface a clean error instead of the historical
+				// silent `continue`.
+				return nil, api.NewErrorf(api.ErrCodeUnsupportedQuery,
+					"unsupported expression in JOIN ON clause: %v", walkErr)
 			}
-			// FAIL-CLOSED: any other resolver failure means we could not build this
-			// ON predicate (e.g. an UnsupportedExpressionShapeError from a shape this
-			// resolver has no planner for). Dropping it is NEVER safe — it degrades
-			// the join to a CROSS PRODUCT (silent wrong rows, the pre-existing bug in
-			// TODO.md "Known gaps"). Surface a clean error instead of the historical
-			// silent `continue`.
-			return api.NewErrorf(api.ErrCodeUnsupportedQuery,
-				"unsupported expression in JOIN ON clause: %v", walkErr)
-		}
-		j.OnPredicate = pred
+			return pred, nil
+		},
+	})
+	if err != nil {
+		return err
 	}
+	j.OnPredicate = pred
 	return nil
 }
 
