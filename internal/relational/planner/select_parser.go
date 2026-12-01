@@ -509,6 +509,21 @@ func selectQueryFromClassification(cls *selectClassification, fs *fromSource) *s
 // and collapse onto the same value otherwise.
 type starExpander func(qualifier string) ([]projCol, bool)
 
+// selectListHasStar asks the typed SELECT list whether any element is a star,
+// `*` or `qualifier.*`.
+func selectListHasStar(simpleTable *antlrgen.SimpleTableContext) bool {
+	if simpleTable.SelectElements() == nil {
+		return false
+	}
+	for _, element := range simpleTable.SelectElements().AllSelectElement() {
+		switch element.(type) {
+		case *antlrgen.SelectStarElementContext, *antlrgen.SelectQualifierStarElementContext:
+			return true
+		}
+	}
+	return false
+}
+
 // hasMixedSelectStar asks the typed SELECT list whether classification may need
 // visible star attributes alongside aggregate expressions.
 func hasMixedSelectStar(simpleTable *antlrgen.SimpleTableContext) bool {

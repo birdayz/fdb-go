@@ -2578,10 +2578,18 @@ template-qualified source. The owner kept the visitor's diagnostic order; what f
 - [ ] **Medium:** both pipelines validate ORDER BY before the select list's aggregate arguments and the
   grouping check; Java resolves it after them (`QueryVisitor.java:315-324`). `SELECT g, COUNT(*) FROM w
   GROUP BY f ORDER BY nope` is 42703 NOPE here and 42803 in Java (source reading, no probe).
-- [ ] **Low:** `INSERT INTO k SELECT * FROM w GROUP BY id, f, g, s` (a valid statement: every column is a
-  key) ends in 42803 "SELECT * cannot be used with GROUP BY …" from the text pass's classification,
-  while the same SELECT at the top level plans. It used to end in 0AF00 "INSERT has no exact source
-  row"; the text-pass rule is the Go limitation, not Java's.
+- [ ] **Medium:** an INSERT … SELECT whose body has a star under GROUP BY classifies as the top-level
+  SELECT does (its faults are the SELECT's: `WHERE nope = 1`, an ungrouped column, a position out of
+  range), but a body that plans declines 0AF00 "INSERT has no exact source row": the SELECT builder
+  its path uses (`buildLogicalPlanForSelectWithCatalog`) lowers the columns the star expands to as an
+  invalid output ordinal, or as a false 42703 under ORDER BY, where the columns written out lower
+  (`TestInsertSelectStarWithGroupByDeclines`). The UNION right leg shares the builder.
+- [ ] **Medium:** `INSERT INTO k SELECT S.w.f FROM S.w GROUP BY S.w.f HAVING S.w.f > 1` ends in 42803
+  "Invalid reference to non-grouping expression W.F#1" where the SELECT plans (a template-qualified
+  key read in HAVING), and an aggregate body whose keys are spelled other than its select list's
+  (`INSERT INTO k SELECT w.f FROM w GROUP BY f`) ends in 0AF00 "post-aggregate projection contains an
+  invalid native output ordinal". Both are the INSERT's SELECT builder, and predate the body's
+  classification (`TestInsertSelectReplaysPinnedBodies` names them).
 - [ ] **Low:** a CTE over a missing table, `WITH c AS (SELECT f FROM nosuchtable) SELECT * FROM c`, is
   0AF00 'CTE "C" has no exact semantic schema' (`logical_pred_scope.go`); Java and the derived-table
   case say 42F01 (the same `missingScanTable` probe applies).

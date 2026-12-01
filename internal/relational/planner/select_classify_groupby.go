@@ -336,8 +336,10 @@ func (st *selectClassifier) expandMixedStarsForGroupBy() error {
 			expanded, ok = st.expandStar(item.starQualifier)
 		}
 		if !ok {
-			return api.NewErrorf(api.ErrCodeGroupingError,
-				"DBG expand %q nil=%v SELECT qualifier.* expands to columns not in GROUP BY", item.starQualifier, st.expandStar == nil)
+			// Like the whole-list star above: with the columns unknown there is no
+			// expansion to validate, and the GROUP BY must not be dropped silently.
+			return api.NewError(api.ErrCodeGroupingError,
+				"SELECT qualifier.* beside other items cannot be used with GROUP BY (its columns cannot be expanded)")
 		}
 		for _, e := range expanded {
 			items = append(items, columnItem(e, ""))

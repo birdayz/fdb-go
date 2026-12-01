@@ -13,8 +13,12 @@ import (
 // the statements whose outcome differed, as whole statements, in the SQLSTATE
 // and message each ends in.
 
-// gapsDDL is the rewrite schema and a target table k for INSERT … SELECT.
-const gapsDDL = rewriteDDL + " CREATE TABLE k(id BIGINT, f BIGINT, g BIGINT, PRIMARY KEY(id))"
+// gapsDDL is the rewrite schema and target tables for INSERT … SELECT: k, and
+// k4, k5 and k7, the widths of the star bodies.
+const gapsDDL = rewriteDDL + " CREATE TABLE k(id BIGINT, f BIGINT, g BIGINT, PRIMARY KEY(id))" +
+	" CREATE TABLE k4(id BIGINT, f BIGINT, g BIGINT, s STRING, PRIMARY KEY(id))" +
+	" CREATE TABLE k5(id BIGINT, f BIGINT, g BIGINT, s STRING, n BIGINT, PRIMARY KEY(id))" +
+	" CREATE TABLE k7(id BIGINT, f BIGINT, g BIGINT, s STRING, hid BIGINT, hf BIGINT, hg BIGINT, PRIMARY KEY(id))"
 
 // lowerInsertOutcome lowers an INSERT as the statement planner does, up to the
 // translation to a Cascades reference, and reports how it ended.
@@ -36,23 +40,6 @@ func lowerInsertOutcome(t *testing.T, sql string) (code, message string) {
 	return outcomeOf(err)
 }
 
-// insertBodyExtractError is the error the INSERT's SELECT body ends the
-// classification of its block in, nil when the body classifies.
-func insertBodyExtractError(t *testing.T, sql string) error {
-	t.Helper()
-	root, err := parser.Parse(sql)
-	if err != nil {
-		t.Fatalf("parse %q: %v", sql, err)
-	}
-	ins := root.Statements().AllStatement()[0].DmlStatement().InsertStatement()
-	block := insertSelectSimpleTable(ins)
-	if block == nil {
-		t.Fatalf("%q has no simple SELECT body", sql)
-	}
-	_, err = extractFromSimpleTable(block)
-	return err
-}
-
 // insertSelectBodyErrors are INSERT … SELECT statements whose body is faulty, with
 // the error the same SELECT ends in on its own.
 var insertSelectBodyErrors = []diagnosticOrderCase{
@@ -64,7 +51,7 @@ var insertSelectBodyErrors = []diagnosticOrderCase{
 	{"a LIMIT that is not an integer", "INSERT INTO k SELECT id, f, g FROM w LIMIT 1.5", "42601", "LIMIT/OFFSET value must be an integer literal, got \"1.5\""},
 	{"a derived table with a GROUP BY position out of range", "INSERT INTO k SELECT id, f, g FROM (SELECT id, f, g FROM w GROUP BY 9) q", "22023", "GROUP BY position 9 is out of range: SELECT list has 3 entries"},
 	{"a derived table with a nested aggregate", "INSERT INTO k SELECT q.id, q.f, q.g FROM (SELECT SUM(COUNT(f)) FROM w) q", "0A000", "unsupported nested aggregate(s)"},
-	{"a star with a GROUP BY", "INSERT INTO k SELECT * FROM w GROUP BY id, f, g", "42803", "SELECT * cannot be used with GROUP BY (every column must be in GROUP BY or aggregated)"},
+	{"a star with a GROUP BY", "INSERT INTO k SELECT * FROM w GROUP BY id, f, g", "42803", "column \"W.S\" must appear in the GROUP BY clause or be used in an aggregate function"},
 	{"the body fails behind a missing target", "INSERT INTO nosuch SELECT SUM(COUNT(f)) FROM w", "42F01", "Unknown table NOSUCH"},
 	{"the body fails behind a column list", "INSERT INTO k(id, f) SELECT SUM(COUNT(f)) FROM w", "0AF00", "setting column ordering for insert with select is not supported"},
 }
@@ -82,12 +69,48 @@ func TestInsertSelectSurfacesBodyError(t *testing.T) {
 	}
 }
 
+// insertReplayGap says why an INSERT … SELECT is allowed to end otherwise than
+// its body does as a SELECT on its own: each is a gap of the DML pipeline that is
+// not the body's classification, or a limit of this replay, and "" is no gap. A
+// body that plans never ends in a user fault (42xxx, 22xxx) through a gap.
+func insertReplayGap(topCode, topMessage, code, message string) string {
+	switch {
+	case strings.HasPrefix(topMessage, "Ambiguous columns for"):
+		return "a duplicate GROUP BY key: the visitor raises 42702 first, the postbuild pipeline last (D4-A, TODO.md)"
+	case message == "an ORDER BY clause is not supported for ARRAY_AGG()":
+		return "ARRAY_AGG's ORDER BY is refused by the DML shape check before the body is built"
+	case code == "0AF00" && message == "INSERT has no exact source row" && topCode == "":
+		return "a star under GROUP BY: the INSERT declines (TestInsertSelectStarWithGroupByDeclines)"
+	case code == "0AF00" && strings.HasPrefix(message, "post-aggregate projection contains an invalid native output ordinal") && topCode == "":
+		return "an aggregate body whose keys are spelled other than its select list's, which the INSERT's SELECT builder cannot rename to the target's columns"
+	case code == "0AF00" && topCode == "0AF00":
+		return "both decline: the DML path has no DISTINCT or projected-EXISTS guard and words its generic decline apart"
+	case code == "0AF00" && strings.HasPrefix(topCode, "42"):
+		return "the INSERT declines (a nested EXISTS, a width mismatch) before the fault the SELECT reaches"
+	case code == "" && topCode != "":
+		return "the SELECT fails in translation or physical planning, which this replay does not run for the INSERT"
+	}
+	return ""
+}
+
+// insertReplayKnownFault is the one pinned SELECT that plans on its own and ends in a
+// user fault as an INSERT body, with the code it ends in: the INSERT's SELECT builder
+// reads the HAVING reference to a template-qualified key as ungrouped. It is no gap of
+// the body's classification (the body classifies as before) and is open in TODO.md.
+var insertReplayKnownFault = map[string]string{
+	"SELECT S.w.f FROM S.w GROUP BY S.w.f HAVING S.w.f > 1": "42803",
+}
+
 // Every pinned SELECT of the diagnostic-order corpora, replayed as the body of an
-// INSERT: a body whose classification fails ends the statement in that error, not
-// in the generic one the translation fails closed with.
+// INSERT: it must end as the same SELECT does at the top level, in the same
+// SQLSTATE and message, except for the gaps insertReplayGap names; and when the
+// SELECT plans the INSERT must not end in a user-fault (42xxx, 22xxx) error. A body
+// whose classification fails ends the statement in its own error, not in the generic
+// one the translation fails closed with.
 func TestInsertSelectReplaysPinnedBodies(t *testing.T) {
 	t.Parallel()
-	var replayed, failing int
+	var replayed, failing, planning int
+	gaps, known := map[string]int{}, map[string]int{}
 	for _, corpus := range [][]diagnosticOrderCase{
 		aggregateOperandDiagnosticOrder, groupByDiagnosticOrder, groupingCheckDiagnosticOrder,
 		groupingCheckStructDiagnosticOrder, earlyGroupingSiteDiagnosticOrder, havingDiagnosticOrder,
@@ -103,23 +126,114 @@ func TestInsertSelectReplaysPinnedBodies(t *testing.T) {
 				continue
 			}
 			replayed++
-			bodyErr := insertBodyExtractError(t, sql)
+			topCode, topMessage := planOutcome(tc.sql)
 			code, message := lowerInsertOutcome(t, sql)
-			if code == "0AF00" && message == "INSERT has no exact source row" {
-				t.Errorf("%s\n ends in the generic error that discards the body's", sql)
+			if topCode == "" {
+				planning++
+			} else {
+				failing++
 			}
-			if bodyErr == nil {
+			if strings.Contains(message, "DBG") {
+				t.Errorf("%s\n ends in debug text %q", sql, message)
+			}
+			if code == topCode && message == topMessage {
 				continue
 			}
-			failing++
-			wantCode, wantMessage := outcomeOf(bodyErr)
-			if code != wantCode || message != wantMessage {
-				t.Errorf("%s\n got  %s %q\n want %s %q", sql, code, message, wantCode, wantMessage)
+			if want, ok := insertReplayKnownFault[tc.sql]; ok && topCode == "" && code == want {
+				known[tc.sql]++
+				continue
 			}
+			gap := insertReplayGap(topCode, topMessage, code, message)
+			if gap == "" || (topCode == "" && (strings.HasPrefix(code, "42") || strings.HasPrefix(code, "22"))) {
+				t.Errorf("%s\n INSERT got  %s %q\n SELECT got  %s %q", sql, code, message, topCode, topMessage)
+				continue
+			}
+			gaps[gap]++
 		}
 	}
-	if replayed < 1000 || failing < 40 {
-		t.Errorf("replayed %d bodies, %d of them failing to classify; the corpora shrank", replayed, failing)
+	if replayed < 1000 || failing < 400 || planning < 200 {
+		t.Errorf("replayed %d bodies, %d failing and %d planning at the top level; the corpora shrank", replayed, failing, planning)
+	}
+	for sql := range insertReplayKnownFault {
+		if known[sql] == 0 {
+			t.Errorf("the known fault %q no longer occurs; remove it", sql)
+		}
+	}
+	var allowed int
+	for gap, n := range gaps {
+		allowed += n
+		t.Logf("%4d  %s", n, gap)
+	}
+	if len(gaps) != 7 || allowed > replayed/5 {
+		t.Errorf("%d of %d replayed bodies fall in %d gaps; want every gap exercised, and a minority of the bodies", allowed, replayed, len(gaps))
+	}
+}
+
+// A star under GROUP BY that the top-level SELECT plans: the INSERT declines (0AF00,
+// the generic "no exact source row"), where it used to end in debug text or in a
+// user fault that the SELECT does not reach. The SELECT builder the INSERT body goes
+// through cannot build the columns the star expands to, which the same columns
+// written out do (TODO.md). The target of each has the body's width.
+var insertSelectStarGroupBy = []struct{ target, star, columns string }{
+	{"k4", "SELECT * FROM w GROUP BY id, f, g, s", "SELECT id, f, g, s FROM w GROUP BY id, f, g, s"},
+	{"k4", "SELECT * FROM w GROUP BY id, f, g, s HAVING COUNT(*) > 0", "SELECT id, f, g, s FROM w GROUP BY id, f, g, s HAVING COUNT(*) > 0"},
+	{"k4", "SELECT * FROM w GROUP BY id, f, g, s ORDER BY id", "SELECT id, f, g, s FROM w GROUP BY id, f, g, s ORDER BY id"},
+	{"k4", "SELECT * FROM w GROUP BY id, f, g, s ORDER BY f", "SELECT id, f, g, s FROM w GROUP BY id, f, g, s ORDER BY f"},
+	{"k4", "SELECT * FROM w GROUP BY 1, 2, 3, 4", "SELECT id, f, g, s FROM w GROUP BY 1, 2, 3, 4"},
+	{"k4", "SELECT w.* FROM w GROUP BY id, f, g, s", "SELECT w.id, w.f, w.g, w.s FROM w GROUP BY id, f, g, s"},
+	{"k4", "SELECT d.* FROM w AS d GROUP BY id, f, g, s", "SELECT d.id, d.f, d.g, d.s FROM w AS d GROUP BY id, f, g, s"},
+	{"k5", "SELECT *, f FROM w GROUP BY id, f, g, s", "SELECT id, f, g, s, f FROM w GROUP BY id, f, g, s"},
+	{"k5", "SELECT *, COUNT(*) FROM w GROUP BY id, f, g, s", "SELECT id, f, g, s, COUNT(*) FROM w GROUP BY id, f, g, s"},
+	{"k5", "SELECT w.*, SUM(g) FROM w GROUP BY id, f, g, s", "SELECT w.id, w.f, w.g, w.s, SUM(g) FROM w GROUP BY id, f, g, s"},
+}
+
+func TestInsertSelectStarWithGroupByDeclines(t *testing.T) {
+	t.Parallel()
+	for _, tc := range insertSelectStarGroupBy {
+		t.Run(tc.star, func(t *testing.T) {
+			t.Parallel()
+			if code, message := planOutcome(tc.star); code != "" {
+				t.Fatalf("the top-level SELECT %s ends in %s %q", tc.star, code, message)
+			}
+			if code, message := lowerInsertOutcome(t, "INSERT INTO "+tc.target+" "+tc.star); code != "0AF00" || message != "INSERT has no exact source row" {
+				t.Errorf("INSERT INTO %s %s\n got  %s %q\n want the generic decline", tc.target, tc.star, code, message)
+			}
+			// The columns written out are the control: they lower, so the decline is
+			// the star's alone.
+			if code, message := lowerInsertOutcome(t, "INSERT INTO "+tc.target+" "+tc.columns); strings.Contains(message, "DBG") || code == "42803" {
+				t.Errorf("INSERT INTO %s %s\n got  %s %q", tc.target, tc.columns, code, message)
+			}
+		})
+	}
+}
+
+// A star the SELECT cannot expand ends in the SELECT's own error, not in debug text
+// or in the generic decline.
+var insertSelectStarFaults = []struct{ target, body string }{
+	{"k4", "SELECT * FROM w WHERE nope = 1 GROUP BY f"},
+	{"k4", "SELECT * FROM w GROUP BY 99"},
+	{"k4", "SELECT * FROM w GROUP BY id, f, g"},
+	{"k4", "SELECT w.*, COUNT(*) FROM w GROUP BY f"},
+	{"k4", "SELECT zz.* FROM w GROUP BY f"},
+	{"k5", "SELECT *, f FROM w GROUP BY f"},
+	{"k5", "SELECT w.*, h.* FROM w JOIN h ON w.id = h.id GROUP BY w.f"},
+	{"k4", "SELECT * FROM (SELECT f FROM nosuchtable) d GROUP BY f"},
+}
+
+func TestInsertSelectStarFaultsAreTheSelects(t *testing.T) {
+	t.Parallel()
+	for _, tc := range insertSelectStarFaults {
+		t.Run(tc.body, func(t *testing.T) {
+			t.Parallel()
+			topCode, topMessage := planOutcome(tc.body)
+			if topCode == "" {
+				t.Fatalf("the top-level SELECT %s plans", tc.body)
+			}
+			code, message := lowerInsertOutcome(t, "INSERT INTO "+tc.target+" "+tc.body)
+			if code != topCode || message != topMessage {
+				t.Errorf("INSERT INTO %s %s\n got  %s %q\n want %s %q (the SELECT's)", tc.target, tc.body, code, message, topCode, topMessage)
+			}
+		})
 	}
 }
 
@@ -262,6 +376,36 @@ func TestDerivedOverMissingTable(t *testing.T) {
 			t.Parallel()
 			code, message := planOutcome(tc.sql)
 			if code != tc.code || message != tc.message {
+				t.Errorf("%s\n got  %s %q\n want %s %q", tc.sql, code, message, tc.code, tc.message)
+			}
+		})
+	}
+}
+
+// A table whose stored name is mixed-case, reached through a quoted identifier: a
+// derived table over it is a table that exists, where the check for a missing one
+// matches the stored name exactly. The unquoted spelling folds to upper case and
+// names no table.
+const mixedCaseDDL = rewriteDDL + ` CREATE TABLE "MixedCase"(id BIGINT, f BIGINT, PRIMARY KEY(id))`
+
+var derivedOverMixedCaseTable = []diagnosticOrderCase{
+	{"the quoted name", `SELECT f FROM "MixedCase"`, "", ""},
+	{"a star over a derived table", `SELECT * FROM (SELECT f FROM "MixedCase") d`, "", ""},
+	{"a named column", `SELECT d.f FROM (SELECT f FROM "MixedCase") d`, "", ""},
+	{"a derived table nested twice", `SELECT * FROM (SELECT * FROM (SELECT f FROM "MixedCase") e) d`, "", ""},
+	{"a derived join leg", `SELECT * FROM w JOIN (SELECT f FROM "MixedCase") d ON w.f = d.f`, "", ""},
+	{"the unquoted name", "SELECT f FROM MixedCase", "42F01", "table \"MIXEDCASE\" does not exist"},
+	{"a star over a derived table of the unquoted name", "SELECT * FROM (SELECT f FROM MixedCase) d", "42F01", "table \"MIXEDCASE\" does not exist"},
+	{"the quoted name in another case", `SELECT * FROM (SELECT f FROM "mixedcase") d`, "42F01", "table \"mixedcase\" does not exist"},
+}
+
+func TestDerivedOverMixedCaseTable(t *testing.T) {
+	t.Parallel()
+	for _, tc := range derivedOverMixedCaseTable {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := PlanPhysicalForTestWithArgs(tc.sql, mixedCaseDDL, nil, nil, nil, nil)
+			if code, message := outcomeOf(err); code != tc.code || message != tc.message {
 				t.Errorf("%s\n got  %s %q\n want %s %q", tc.sql, code, message, tc.code, tc.message)
 			}
 		})

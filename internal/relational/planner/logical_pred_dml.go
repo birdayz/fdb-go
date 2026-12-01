@@ -486,11 +486,27 @@ func buildLogicalPlanForInsertWithCatalog(
 		// VALUES form, or a body that is not one SELECT block — nothing to upgrade.
 		return op, nil
 	}
-	sq, err := extractFromSimpleTable(simpleTable)
+	// The body classifies as the top-level SELECT and a UNION's right leg do, so a
+	// star under GROUP BY has the columns it expands to. The text builder above
+	// is star-blind: it leaves Source nil for such a body, and the error it ends
+	// in is not the body's.
+	visitor := NewPlanVisitorWithTemplate(md, templateName)
+	sq, err := visitor.classifySelectBlock(simpleTable)
 	if err != nil {
-		// The text builder left Source nil for this body. The op comes back with
-		// the body's own error so the caller can check the target first.
+		// The op comes back with the body's own error so the caller can check the
+		// target first.
 		return op, &insertBodyError{err: err}
+	}
+	if insertOp.Source == nil && simpleTable.GroupByClause() != nil && selectListHasStar(simpleTable) {
+		// The SELECT builder below cannot lower the columns a star expands to under
+		// GROUP BY (an invalid output ordinal, or a false unknown column under
+		// ORDER BY), where the same columns written out lower. The body is built as
+		// a top-level SELECT builds it, for its own faults; one that builds leaves
+		// the INSERT declining, as it did before the star classified at all.
+		if _, err := visitor.visitSimpleTableBody(simpleTable); err != nil {
+			return op, &insertBodyError{err: err}
+		}
+		return op, nil
 	}
 	// Defensive: only swap Source when the catalog-aware build
 	// produced a non-nil tree. Today buildLogicalPlanForSelectWithCatalog
@@ -521,11 +537,11 @@ func buildLogicalPlanForInsertWithCatalog(
 		}
 		return nil, selErr
 	}
-	if insertOp.Source == nil {
-		return op, nil
-	}
 	if upgraded != nil {
 		insertOp.Source = upgraded
+	}
+	if insertOp.Source == nil {
+		return op, nil
 	}
 	alignInsertSelectColumns(insertOp, md)
 	return insertOp, nil

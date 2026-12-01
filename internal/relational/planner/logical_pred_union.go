@@ -119,6 +119,37 @@ func (v *PlanVisitor) visitUnionBranch(body antlrgen.IQueryExpressionBodyContext
 	return v.VisitQueryBody(body)
 }
 
+// classifySelectBlock classifies one SELECT block against the exact source scope
+// of an ordinary SELECT: the derived sources are built first, so a star over them
+// has its columns, and the star expander is made when GROUP BY, a positional
+// ORDER BY or a star beside other items needs the visible width. The unparenthesized
+// right leg of a UNION and the body of an INSERT … SELECT classify through it.
+func (v *PlanVisitor) classifySelectBlock(simpleTable *antlrgen.SimpleTableContext) (*selectQuery, error) {
+	fs, err := parseFromSource(simpleTable)
+	if err != nil {
+		return nil, err
+	}
+	fs.enclosingScope = v.enclosingScope
+	v.assignDerivedSourceBindings(fs)
+	if err := v.prepareDerivedSourceBodies(fs); err != nil {
+		return nil, err
+	}
+	var expandStar starExpander
+	if simpleTable.GroupByClause() != nil || hasPositionalOrderBy(simpleTable) || hasMixedSelectStar(simpleTable) {
+		expandStar = starExpanderFor(fs, v.md, v.templateName, v.cteScopes, v.enclosingScope)
+	}
+	cls, err := classifySelectElements(simpleTable, expandStar)
+	if err != nil {
+		return nil, err
+	}
+	v.moveCorrelatedGroupColumns(cls, fs, simpleTable, expandStar)
+	sq := selectQueryFromClassification(cls, fs)
+	if sq.limit, sq.offset, err = parseLimitClause(simpleTable); err != nil {
+		return nil, err
+	}
+	return sq, nil
+}
+
 func (v *PlanVisitor) buildUnionRightBranchStrippingOrderBy(body antlrgen.IQueryExpressionBodyContext) (logical.LogicalOperator, unionLiftedClauses, error) {
 	qtd, ok := body.(*antlrgen.QueryTermDefaultContext)
 	if !ok {
@@ -130,28 +161,8 @@ func (v *PlanVisitor) buildUnionRightBranchStrippingOrderBy(body antlrgen.IQuery
 		op, err := v.visitUnionBranch(body)
 		return op, unionLiftedClauses{limit: -1}, err
 	}
-	// Classify against the same exact source scope as an ordinary SELECT.
 	// Positional ORDER over stars needs its visible width before clauses lift.
-	fs, err := parseFromSource(simpleTable)
-	if err != nil {
-		return nil, unionLiftedClauses{limit: -1}, err
-	}
-	fs.enclosingScope = v.enclosingScope
-	v.assignDerivedSourceBindings(fs)
-	if err := v.prepareDerivedSourceBodies(fs); err != nil {
-		return nil, unionLiftedClauses{limit: -1}, err
-	}
-	var expandStar starExpander
-	if simpleTable.GroupByClause() != nil || hasPositionalOrderBy(simpleTable) || hasMixedSelectStar(simpleTable) {
-		expandStar = starExpanderFor(fs, v.md, v.templateName, v.cteScopes, v.enclosingScope)
-	}
-	cls, err := classifySelectElements(simpleTable, expandStar)
-	if err != nil {
-		return nil, unionLiftedClauses{limit: -1}, err
-	}
-	v.moveCorrelatedGroupColumns(cls, fs, simpleTable, expandStar)
-	sq := selectQueryFromClassification(cls, fs)
-	sq.limit, sq.offset, err = parseLimitClause(simpleTable)
+	sq, err := v.classifySelectBlock(simpleTable)
 	if err != nil {
 		return nil, unionLiftedClauses{limit: -1}, err
 	}
