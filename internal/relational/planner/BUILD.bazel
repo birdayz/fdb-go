@@ -355,6 +355,7 @@ go_test(
         "predicated_aggregate_arg_test.go",
         "primary_key_translation_test.go",
         "proj_col_ref_test.go",
+        "projection_diagnostic_order_test.go",
         "push_filter_covered_columns_test.go",
         "qualifier_recovery_census_main_test.go",
         "qualifier_recovery_wiring_test.go",
@@ -743,6 +744,7 @@ go_test(
         "ast_block_where.go",
         "where_nodes_test.go",
         "d4_postbuild_error_gaps_test.go",
+        "projection_diagnostic_order_test.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [
