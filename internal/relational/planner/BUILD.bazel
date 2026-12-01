@@ -286,6 +286,7 @@ go_test(
         "inline_values_semantic_test.go",
         "inner_source_aliases_test.go",
         "intersection_residual_plan_test.go",
+        "join_on_diagnostic_order_test.go",
         "join_using_quoted_alias_test.go",
         "key_component_types_test.go",
         "lateral_collection_binding_test.go",
@@ -696,6 +697,7 @@ go_test(
         "group_by_unindexed_key_index_scan_test.go",
         "ast_block_sites_test.go",
         "ast_block_rewrite_test.go",
+        "join_on_diagnostic_order_test.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [
