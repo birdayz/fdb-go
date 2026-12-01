@@ -189,3 +189,50 @@ func TestOrderByUnknownQualifierInUnion(t *testing.T) {
 		})
 	}
 }
+
+// A function that is neither a built-in nor a schema macro, in the select list:
+// the top-level SELECT refuses it ("Unsupported operator") once the FROM, the WHERE
+// and the GROUP BY keys have been resolved, before the select list's own
+// validation, the HAVING, the ORDER BY and the QUALIFY. The two pipelines that build
+// after the text pass did not check the whole list (the UNION leg's check is a static
+// list of names, INSERT's is a walk of the built plan) and ended in
+// "projection slot N has no resolved Value" or in the other fault. The bodies have
+// three columns so one list serves a SELECT, an INSERT … SELECT and a UNION leg.
+var unknownFunctionInSelectList = []diagnosticOrderCase{
+	{"alone", "SELECT id, nosuch(f), g FROM w", "0AF00", "Unsupported operator NOSUCH"},
+	{"first of the list", "SELECT nosuch(id), f, g FROM w", "0AF00", "Unsupported operator NOSUCH"},
+	{"in an aggregate argument", "SELECT id, SUM(nofn(f)), 1 FROM w GROUP BY id", "0AF00", "Unsupported operator NOFN"},
+	{"in an expression", "SELECT id, f + nosuch(g), g FROM w", "0AF00", "Unsupported operator NOSUCH"},
+	{"in a function's argument", "SELECT id, COALESCE(nosuch(f), 0), g FROM w", "0AF00", "Unsupported operator NOSUCH"},
+	{"in a CASE", "SELECT id, CASE WHEN f > 1 THEN nosuch(g) ELSE 0 END, g FROM w", "0AF00", "Unsupported operator NOSUCH"},
+	{"behind an unknown select column", "SELECT nope, nosuch(f), g FROM w", "0AF00", "Unsupported operator NOSUCH"},
+	{"behind an ungrouped column", "SELECT g, nosuch(f), COUNT(*) FROM w GROUP BY f", "0AF00", "Unsupported operator NOSUCH"},
+	{"behind an unknown ORDER BY column", "SELECT id, nosuch(f), g FROM w ORDER BY nope", "0AF00", "Unsupported operator NOSUCH"},
+	{"behind an unknown ORDER BY qualifier", "SELECT id, nosuch(f), g FROM w ORDER BY zz.f", "0AF00", "Unsupported operator NOSUCH"},
+	{"behind an unknown HAVING column", "SELECT f, nosuch(g), COUNT(*) FROM w GROUP BY f HAVING nope > 1", "0AF00", "Unsupported operator NOSUCH"},
+	{"behind an unknown aggregate argument", "SELECT id, SUM(nope), SUM(nofn(f)) FROM w GROUP BY id", "0AF00", "Unsupported operator NOFN"},
+	{"behind a WHERE fault", "SELECT id, nosuch(f), g FROM w WHERE nope = 1", "42703", "Attempting to query non existing column NOPE"},
+	{"behind an ON fault", "SELECT w.id, nosuch(w.f), w.g FROM w JOIN h ON w.nope = h.id", "42703", "Attempting to query non existing column W.NOPE"},
+	{"a function that exists", "SELECT id, f, g FROM w", "", ""},
+}
+
+func TestUnknownFunctionInSelectList(t *testing.T) {
+	t.Parallel()
+	for _, tc := range unknownFunctionInSelectList {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if code, message := planOutcome(tc.sql); code != tc.code || message != tc.message {
+				t.Fatalf("the top-level SELECT %s\n got  %s %q\n want %s %q", tc.sql, code, message, tc.code, tc.message)
+			}
+			code, message := lowerInsertOutcome(t, "INSERT INTO k "+tc.sql)
+			if code != tc.code || message != tc.message {
+				t.Errorf("INSERT INTO k %s\n got  %s %q\n want %s %q", tc.sql, code, message, tc.code, tc.message)
+			}
+			union := "SELECT id, f, g FROM w UNION ALL " + tc.sql
+			code, message = planOutcome(union)
+			if code != tc.code || message != tc.message {
+				t.Errorf("%s\n got  %s %q\n want %s %q", union, code, message, tc.code, tc.message)
+			}
+		})
+	}
+}
