@@ -142,7 +142,12 @@ func TestJoinOnDiagnosticOrder(t *testing.T) {
 // SQLSTATE and message of the error, and "" for both when it planned. An error
 // that carries no SQLSTATE is reported under "none".
 func planOutcome(sql string) (code, message string) {
-	err := planRewriteCase(sql)
+	return outcomeOf(planRewriteCase(sql))
+}
+
+// outcomeOf is how a plan ended: the SQLSTATE and message of its error, "" and ""
+// for none.
+func outcomeOf(err error) (code, message string) {
 	if err == nil {
 		return "", ""
 	}
