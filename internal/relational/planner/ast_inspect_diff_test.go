@@ -277,8 +277,8 @@ func (c *checker) exprWalks(ctx antlrgen.IExpressionContext, e ast.Expr) {
 		c.hit("walkScalarSubqueries", fmt.Sprintf("%d callbacks", min(len(want), 2)))
 	}
 
-	if complete := completeScalarSubqueries(e); complete > len(want) {
-		c.hit("walkScalarSubqueries", "legacy walk misses a subquery that a complete walk finds")
+	if complete := completeScalarSubqueries(e); complete != len(want) {
+		c.fail("walkScalarSubqueries(%q): %d callbacks, but %d scalar subqueries lie outside any other query", ctx.GetText(), len(want), complete)
 	}
 
 	if want, got := exprReferencesColumn(ctx), exprReferencesColumnAST(e); want != got {
@@ -301,7 +301,7 @@ func (c *checker) exprWalks(ctx antlrgen.IExpressionContext, e ast.Expr) {
 }
 
 // completeScalarSubqueries counts the scalar subqueries of e that lie outside
-// any other query, wherever they are: what a complete walk would report.
+// any other query, wherever they are, by a walk independent of the inspectors.
 func completeScalarSubqueries(e ast.Expr) int {
 	n := 0
 	ast.Inspect(e, func(c ast.Node) bool {
@@ -632,4 +632,25 @@ func checkInspectStatement(rep *inspectReport, ins astInspectors, sql string) {
 	b := &checker{rep: rep, sql: sql, ti: &bound, ins: ins, phase: "bound: ", bound: true}
 	b.run(cx, true)
 	checkFragments(rep, ins, sql, cx)
+}
+
+// astAtomOf is the expressionAtom of a predicated expression: e itself for an
+// atom, the tested operand for a predicate, and nil for an expression that has
+// no atom. Reading it instead of the whole expression is the mistake the
+// mutants of the inspectors reproduce.
+func astAtomOf(e ast.Expr) ast.Expr {
+	switch x := e.(type) {
+	case *ast.BetweenExpr:
+		return x.Expr()
+	case *ast.InExpr:
+		return x.Expr()
+	case *ast.LikeExpr:
+		return x.Expr()
+	case *ast.IsExpr:
+		return x.Expr()
+	}
+	if astShapeOf(e) == shapeExpression {
+		return nil
+	}
+	return e
 }

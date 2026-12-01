@@ -89,6 +89,9 @@ func (v *PlanVisitor) validateOrderByColumns(sq *selectQuery, resolver *expr.Res
 						return api.NewErrorf(api.ErrCodeUndefinedColumn,
 							"Attempting to query non existing column %s", ob.colName)
 					}
+					if err := orderByWalkFailure(walkErr); err != nil {
+						return err
+					}
 				}
 			}
 		}

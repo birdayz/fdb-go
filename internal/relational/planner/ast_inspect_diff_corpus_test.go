@@ -192,7 +192,13 @@ func TestASTInspectorsMatchLegacyOnHandwrittenShapes(t *testing.T) {
 		},
 		{
 			"SELECT a FROM t ORDER BY (SELECT MAX(x) FROM u), a + (SELECT 1 FROM u) DESC, UPPER((SELECT n FROM u)), (SELECT 1 FROM u) IN (1, 2), a IN (1, (SELECT 1 FROM u)), CASE WHEN (SELECT 1 FROM u) = 1 THEN a END, ((SELECT 2 FROM u)), (a, (SELECT 3 FROM u)), [(SELECT 4 FROM u)], (SELECT 5 FROM u) + (SELECT 6 FROM u)",
-			map[string]int{"walkScalarSubqueries: 2 callbacks": 1, "walkScalarSubqueries: 1 callbacks": 6},
+			map[string]int{"walkScalarSubqueries: 2 callbacks": 1, "walkScalarSubqueries: 1 callbacks": 9},
+		},
+		{
+			// Every position of an expression is looked in, and no nested query
+			// is: only the outermost subquery of each key is reported.
+			"SELECT a FROM t ORDER BY a BETWEEN (SELECT 1 FROM u) AND 5, a BETWEEN 0 AND (SELECT 2 FROM u), CAST((SELECT 3 FROM u) AS BIGINT), [1, 2][(SELECT 4 FROM u)], COALESCE(a, (SELECT 5 FROM u)), CASE a WHEN (SELECT 6 FROM u) THEN 1 ELSE (SELECT 7 FROM u) END, (SELECT (SELECT 8 FROM v) FROM u), EXISTS (SELECT (SELECT 9 FROM v) FROM u), a IN (SELECT (SELECT 10 FROM v) FROM u)",
+			map[string]int{"walkScalarSubqueries: 2 callbacks": 1, "walkScalarSubqueries: 1 callbacks": 7, "walkScalarSubqueries: 0 callbacks": 3},
 		},
 		{
 			"SELECT g, SUM(v) + 1, COUNT(*) FROM t WHERE x IN (SELECT MAX(y) FROM u) GROUP BY g HAVING SUM(v) > (SELECT COUNT(*) FROM u) AND MAX(w) > 1",
@@ -263,6 +269,7 @@ func TestASTInspectorMutants(t *testing.T) {
 	shapes := []string{
 		"SELECT a, t.b, s.t.c, \"x.y\", COUNT(*), SUM(t.b), SUM(a * 2), COUNT(DISTINCT a), ARRAY_AGG(a ORDER BY b) FROM t WHERE a = 1 GROUP BY 2, a ORDER BY 1",
 		"SELECT a FROM t ORDER BY (SELECT 1 FROM u), a + (SELECT 2 FROM u), a IN (1, (SELECT 3 FROM u)), CASE WHEN (SELECT 4 FROM u) = 1 THEN a END, 0",
+		"SELECT a FROM t ORDER BY a BETWEEN (SELECT 1 FROM u) AND 5, CAST((SELECT 2 FROM u) AS BIGINT), [1, 2][(SELECT 3 FROM u)], COALESCE(a, (SELECT 4 FROM u)), (SELECT (SELECT 5 FROM v) FROM u), EXISTS (SELECT (SELECT 6 FROM v) FROM u), a IN (SELECT (SELECT 7 FROM v) FROM u)",
 		"SELECT SUM(COUNT(a)), (SELECT MAX(b) FROM u WHERE u.k = t.k) FROM t WHERE c IN (SELECT d FROM v)",
 		"SELECT SUM(a IS NULL), COUNT(*) IN (0), SUM(a) IS NULL FROM t ORDER BY 1 IS NULL, 2 IN (1), 3",
 	}
@@ -298,14 +305,57 @@ func TestASTInspectorMutants(t *testing.T) {
 				return n, ok
 			}
 		},
-		"walkScalarSubqueries walks IN lists": func(i *astInspectors) {
+		"walkScalarSubqueries reads the atom of a predicated expression": func(i *astInspectors) {
 			i.walkSub = func(e ast.Expr, cb func(ast.QueryExpr)) {
-				walkScalarSubqueriesAST(e, cb)
+				walkScalarSubqueriesAST(astAtomOf(e), cb)
+			}
+		},
+		"walkScalarSubqueries skips an IN list": func(i *astInspectors) {
+			i.walkSub = func(e ast.Expr, cb func(ast.QueryExpr)) {
+				skipping(e, cb, func(n ast.Node) bool { _, ok := n.(*ast.InExpr); return ok })
+			}
+		},
+		"walkScalarSubqueries skips BETWEEN bounds": func(i *astInspectors) {
+			i.walkSub = func(e ast.Expr, cb func(ast.QueryExpr)) {
+				skipping(e, cb, func(n ast.Node) bool { _, ok := n.(*ast.BetweenExpr); return ok })
+			}
+		},
+		"walkScalarSubqueries skips CASE": func(i *astInspectors) {
+			i.walkSub = func(e ast.Expr, cb func(ast.QueryExpr)) {
+				skipping(e, cb, func(n ast.Node) bool { _, ok := n.(*ast.CaseExpr); return ok })
+			}
+		},
+		"walkScalarSubqueries skips CAST": func(i *astInspectors) {
+			i.walkSub = func(e ast.Expr, cb func(ast.QueryExpr)) {
+				skipping(e, cb, func(n ast.Node) bool { _, ok := n.(*ast.CastExpr); return ok })
+			}
+		},
+		"walkScalarSubqueries skips subscripts": func(i *astInspectors) {
+			i.walkSub = func(e ast.Expr, cb func(ast.QueryExpr)) {
+				skipping(e, cb, func(n ast.Node) bool { _, ok := n.(*ast.SubscriptExpr); return ok })
+			}
+		},
+		"walkScalarSubqueries skips function arguments": func(i *astInspectors) {
+			i.walkSub = func(e ast.Expr, cb func(ast.QueryExpr)) {
+				skipping(e, cb, func(n ast.Node) bool { _, ok := n.(*ast.FuncCallExpr); return ok })
+			}
+		},
+		"walkScalarSubqueries enters a scalar subquery": func(i *astInspectors) {
+			i.walkSub = func(e ast.Expr, cb func(ast.QueryExpr)) {
 				ast.Inspect(e, func(n ast.Node) bool {
-					if in, ok := n.(*ast.InExpr); ok {
-						for _, x := range in.List() {
-							walkScalarSubqueriesAST(x, cb)
-						}
+					if s, ok := n.(*ast.SubqueryExpr); ok {
+						cb(s.Query())
+					}
+					return true
+				})
+			}
+		},
+		"walkScalarSubqueries enters an EXISTS or IN subquery": func(i *astInspectors) {
+			i.walkSub = func(e ast.Expr, cb func(ast.QueryExpr)) {
+				ast.Inspect(e, func(n ast.Node) bool {
+					if s, ok := n.(*ast.SubqueryExpr); ok {
+						cb(s.Query())
+						return false
 					}
 					return true
 				})
@@ -353,4 +403,19 @@ func TestASTInspectorMutants(t *testing.T) {
 			t.Errorf("mutant %q was not detected by the differential", name)
 		}
 	}
+}
+
+// skipping is a scalar-subquery walk that does not look inside the nodes skip
+// accepts: the shape of a walk that forgets one kind of expression.
+func skipping(e ast.Expr, cb func(ast.QueryExpr), skip func(ast.Node) bool) {
+	ast.Inspect(e, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.SubqueryExpr:
+			cb(x.Query())
+			return false
+		case ast.QueryExpr:
+			return false
+		}
+		return !skip(n)
+	})
 }

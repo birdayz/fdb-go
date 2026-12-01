@@ -5,54 +5,20 @@ import (
 )
 
 // walkScalarSubqueriesAST is walkScalarSubqueries: it calls cb for every scalar
-// subquery reachable through the shapes the legacy walk understands, in the
-// order it reaches them. Like the legacy walk it looks inside logical and
-// arithmetic operators, NOT, parentheses and record and array constructors,
-// the operand a predicate tests, and scalar and user-defined function
-// arguments (unnamed ones before named ones); it does not look inside IN lists,
-// BETWEEN bounds, CASE, CAST, subscripts, aggregates or any other function.
+// subquery of e, wherever it sits, in source order. A scalar subquery and any
+// other query (an EXISTS or IN subquery) open their own scope and are not
+// entered.
 func walkScalarSubqueriesAST(e ast.Expr, cb func(ast.QueryExpr)) {
-	switch x := e.(type) {
-	case *ast.SubqueryExpr:
-		cb(x.Query())
-	case *ast.BinaryExpr:
-		walkScalarSubqueriesAST(x.Left(), cb)
-		walkScalarSubqueriesAST(x.Right(), cb)
-	case *ast.UnaryExpr:
-		walkScalarSubqueriesAST(x.Operand(), cb)
-	case *ast.ParenExpr:
-		walkScalarSubqueriesAST(x.Inner(), cb)
-	case *ast.BetweenExpr, *ast.InExpr, *ast.LikeExpr, *ast.IsExpr:
-		walkScalarSubqueriesAST(astAtomOf(e), cb)
-	case *ast.RecordConstructorExpr:
-		for _, f := range x.Fields() {
-			walkScalarSubqueriesAST(f.Expr(), cb)
+	ast.Inspect(e, func(n ast.Node) bool {
+		switch x := n.(type) {
+		case *ast.SubqueryExpr:
+			cb(x.Query())
+			return false
+		case ast.QueryExpr:
+			return false
 		}
-	case *ast.ArrayConstructorExpr:
-		for _, el := range x.Elements() {
-			walkScalarSubqueriesAST(el, cb)
-		}
-	case *ast.FuncCallExpr:
-		walkScalarSubqueryArgsAST(x, cb)
-	}
-}
-
-func walkScalarSubqueryArgsAST(f *ast.FuncCallExpr, cb func(ast.QueryExpr)) {
-	switch f.Kind() {
-	case ast.FuncBuiltin:
-		for _, a := range f.Args() {
-			walkScalarSubqueriesAST(a.Value(), cb)
-		}
-	case ast.FuncUserDefined:
-		args := f.Args()
-		for _, named := range []bool{false, true} {
-			for _, a := range args {
-				if _, isNamed := a.Name(); isNamed == named {
-					walkScalarSubqueriesAST(a.Value(), cb)
-				}
-			}
-		}
-	}
+		return true
+	})
 }
 
 // walkColumnRefsAST calls visit for each column reference of the subtree that

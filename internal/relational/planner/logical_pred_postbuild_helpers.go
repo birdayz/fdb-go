@@ -270,6 +270,17 @@ func rejectUnsupportedOrderByKeys(sq *selectQuery) error {
 	return nil
 }
 
+// orderByWalkFailure is the error to return for a failed ORDER BY validation
+// walk. Only a declined expression shape is left to the sort-key stage, which
+// resolves the key itself or rejects it; any other failure is the key's error.
+func orderByWalkFailure(walkErr error) error {
+	var shapeErr *expr.UnsupportedExpressionShapeError
+	if errors.As(walkErr, &shapeErr) {
+		return nil
+	}
+	return walkErr
+}
+
 // validateOrderByReferences resolves each ORDER BY key through the clause resolver.
 func validateOrderByReferences(resolver *expr.Resolver, sq *selectQuery, md *recordlayer.RecordMetaData) error {
 	if resolver := aggregateClauseResolver(resolver, sq, md); resolver != nil {
@@ -309,6 +320,9 @@ func validateOrderByReferences(resolver *expr.Resolver, sq *selectQuery, md *rec
 						}
 						return api.NewErrorf(api.ErrCodeUndefinedColumn,
 							"Attempting to query non existing column %s", ob.colName)
+					}
+					if err := orderByWalkFailure(walkErr); err != nil {
+						return err
 					}
 				}
 			}
