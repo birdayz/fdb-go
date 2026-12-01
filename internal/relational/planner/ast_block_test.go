@@ -2,6 +2,7 @@ package planner
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -33,11 +34,16 @@ func simpleTablesOf(tree antlr.Tree) []*antlrgen.SimpleTableContext {
 type pairingTally struct {
 	statements, noAST, blocks, notExtracted, notBound, bound int
 	// Of the bound blocks.
-	onJoins, commaJoins, outerJoins, usingJoins         int
-	groupKeys, exprKeys, selectItemKeys, bareKeys       int
-	having, qualifyAsHaving, qualifyAfter, qualifyPlain int
-	aggregates, nonASCII, nested                        int
-	failures                                            []string
+	onJoins, commaJoins, outerJoins, usingJoins   int
+	groupKeys, exprKeys, selectItemKeys, bareKeys int
+	// Of the group keys: those that name a position (bare or not), and those that
+	// name a SELECT alias.
+	positionKeys, aliasKeys int
+	// Of the FROM sources, past the primary and including it.
+	derivedSources, inlineSources, aliasedTables, atAliasTables int
+	having, qualifyAsHaving, qualifyAfter, qualifyPlain         int
+	aggregates, nonASCII, nested                                int
+	failures                                                    []string
 }
 
 func (p *pairingTally) String() string {
@@ -107,13 +113,45 @@ func (p *pairingTally) tally(sq *selectQuery, ascii bool) {
 	}
 	for i, k := range sq.groupBy {
 		p.groupKeys++
+		item := sq.bound.block.GroupBy[i].Expr()
+		if positionOf(item) > 0 {
+			p.positionKeys++
+		}
 		switch {
 		case k.expr == nil:
 			p.bareKeys++
-		case sq.bound.state.exprOf(k.expr) == sq.bound.block.GroupBy[i].Expr():
+		case sq.bound.state.exprOf(k.expr) == item:
 			p.exprKeys++
 		default:
 			p.selectItemKeys++
+			if _, name := item.(*ast.ColumnRefExpr); name {
+				p.aliasKeys++
+			}
+		}
+	}
+	sources := slices.Collect(func(yield func(ast.TableExpr) bool) {
+		if sq.bound.block.Primary != nil && !yield(sq.bound.block.Primary) {
+			return
+		}
+		for _, j := range sq.bound.block.Joins {
+			if !yield(j.Right) {
+				return
+			}
+		}
+	})
+	for _, src := range sources {
+		switch t := src.(type) {
+		case *ast.SubqueryTable:
+			p.derivedSources++
+		case *ast.InlineValuesTable, *ast.TableFuncExpr:
+			p.inlineSources++
+		case *ast.TableRef:
+			if t.HasAlias() {
+				p.aliasedTables++
+			}
+			if t.HasAtAlias() {
+				p.atAliasTables++
+			}
 		}
 	}
 	switch {
@@ -149,21 +187,24 @@ func TestBlockPairsOverTheSQLCorpora(t *testing.T) {
 	}{
 		// The floors are about 70% of the measured population (5975 statements and
 		// 1197 bound blocks over the yamsql corpora, 472 and 101 over the repository
-		// corpus), so a corpus that thins out fails.
+		// corpus), so a corpus that thins out fails. The yamsql corpora hold 3
+		// position and 4 alias keys, which the floors of 2 each keep, 94 derived
+		// tables and 379 aliased ones (9 and 37 over the repository corpus).
 		{"yamsql", all[:len(all)-repo], pairingTally{
 			statements: 4000, bound: 800, onJoins: 140, commaJoins: 55, outerJoins: 70, usingJoins: 1,
 			groupKeys: 550, exprKeys: 25, selectItemKeys: 2, bareKeys: 500, having: 90, qualifyAsHaving: 1,
-			qualifyPlain: 2, aggregates: 700, nested: 190,
+			qualifyPlain: 2, aggregates: 700, nested: 190, positionKeys: 2, aliasKeys: 2, derivedSources: 65, inlineSources: 1, aliasedTables: 260,
 		}},
 		{"repository SQL corpus", all[len(all)-repo:], pairingTally{
 			statements: 330, bound: 70, onJoins: 25, commaJoins: 3, outerJoins: 10, groupKeys: 40,
 			exprKeys: 8, bareKeys: 30, having: 12, qualifyAsHaving: 1, qualifyAfter: 1, aggregates: 50, nested: 25,
+			derivedSources: 6, aliasedTables: 25,
 		}},
 		// The shapes the corpora are thin on: non-ASCII text, positional and
 		// alias keys over expressions, USING beside ON, QUALIFY after HAVING.
 		{"handwritten", handwrittenPairing, pairingTally{
 			statements: 6, bound: 6, onJoins: 3, usingJoins: 1, groupKeys: 5, exprKeys: 1, selectItemKeys: 2, bareKeys: 2,
-			having: 3, qualifyAfter: 1, aggregates: 5, nonASCII: 3,
+			having: 3, qualifyAfter: 1, aggregates: 5, nonASCII: 3, positionKeys: 1, aliasKeys: 1,
 		}},
 	} {
 		var tally pairingTally
@@ -196,6 +237,11 @@ func TestBlockPairsOverTheSQLCorpora(t *testing.T) {
 			{"QUALIFY after HAVING", tally.qualifyAfter, floor.qualifyAfter},
 			{"plain QUALIFY", tally.qualifyPlain, floor.qualifyPlain},
 			{"nested blocks", tally.nested, floor.nested},
+			{"position keys", tally.positionKeys, floor.positionKeys},
+			{"alias keys", tally.aliasKeys, floor.aliasKeys},
+			{"derived-table sources", tally.derivedSources, floor.derivedSources},
+			{"inline sources", tally.inlineSources, floor.inlineSources},
+			{"aliased tables", tally.aliasedTables, floor.aliasedTables},
 		} {
 			if f.got < f.want {
 				t.Errorf("%s: only %d %s paired, want at least %d: the corpus population is too small to be meaningful", c.name, f.got, f.what, f.want)
@@ -244,6 +290,18 @@ func classifiedBlock(t *testing.T, sql string) (*antlrgen.SimpleTableContext, *s
 		t.Fatalf("extract %q: %v", sql, err)
 	}
 	return tables[0], sq
+}
+
+// selectItemExpr is the expression context of the ith SELECT item.
+func selectItemExpr(block *antlrgen.SimpleTableContext, i int) antlrgen.IExpressionContext {
+	items := block.SelectElements().AllSelectElement()
+	if i >= len(items) {
+		return nil
+	}
+	if e, ok := items[i].(*antlrgen.SelectExpressionElementContext); ok {
+		return e.Expression()
+	}
+	return nil
 }
 
 // Swapping two entries of a legacy list, dropping one, or changing what it says,
@@ -320,6 +378,109 @@ func TestPairBlockFailsOnAMutatedLegacyList(t *testing.T) {
 			sq.havingIsQualify = true
 			return !before
 		}},
+		{"swapped comma items", "SELECT a.x, COUNT(*) FROM a, b, c GROUP BY a.x", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
+			before := sq.joins[0].segments[0]
+			sq.joins[0], sq.joins[1] = sq.joins[1], sq.joins[0]
+			return sq.joins[0].segments[0] != before
+		}},
+		{"swapped comma items of derived tables", "SELECT q.x, COUNT(*) FROM t, (SELECT 1 AS x FROM z) q, (SELECT 2 AS x FROM y) r GROUP BY q.x", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
+			before := sq.joins[0].derivedQuery
+			sq.joins[0], sq.joins[1] = sq.joins[1], sq.joins[0]
+			return sq.joins[0].derivedQuery != before
+		}},
+		{"swapped derived queries beneath their own aliases", "SELECT q.x, COUNT(*) FROM t, (SELECT 1 AS x FROM z) q, (SELECT 2 AS x FROM y) r GROUP BY q.x", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
+			before := sq.joins[0].derivedQuery
+			sq.joins[0].derivedQuery, sq.joins[1].derivedQuery = sq.joins[1].derivedQuery, sq.joins[0].derivedQuery
+			return sq.joins[0].derivedQuery != before
+		}},
+		{"swapped comma items of inline sources", "SELECT t.a, COUNT(*) FROM t, VALUES (1) AS v (a), VALUES (2) AS w (b) GROUP BY t.a", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
+			before := sq.joins[0].inlineValues
+			sq.joins[0], sq.joins[1] = sq.joins[1], sq.joins[0]
+			return sq.joins[0].inlineValues != before
+		}},
+		{"an inline source from the wrong join", "SELECT t.a, COUNT(*) FROM t, VALUES (1) AS v (a), VALUES (2) AS w (b) GROUP BY t.a", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
+			before := sq.joins[0].inlineValues
+			sq.joins[0].inlineValues = sq.joins[1].inlineValues
+			return sq.joins[0].inlineValues != before
+		}},
+		{"a join's item from another join", "SELECT a.x, COUNT(*) FROM a JOIN b ON a.i = b.i JOIN c ON b.i = c.i GROUP BY a.x", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
+			before := sq.joins[0].item
+			sq.joins[0].item = sq.joins[1].item
+			return sq.joins[0].item != before
+		}},
+		{"a join's item dropped", "SELECT a.x, COUNT(*) FROM a JOIN b ON a.i = b.i GROUP BY a.x", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
+			had := sq.joins[0].item != nil
+			sq.joins[0].item = nil
+			return had
+		}},
+		{"swapped join items beneath their own ON", "SELECT a.x, COUNT(*) FROM a JOIN b ON a.i = b.i JOIN c ON b.i = c.i GROUP BY a.x", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
+			sq.joins[0].item, sq.joins[1].item = sq.joins[1].item, sq.joins[0].item
+			return true
+		}},
+		{"the primary's item dropped", "SELECT a, COUNT(*) FROM t GROUP BY a", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
+			had := sq.tableItem != nil
+			sq.tableItem = nil
+			return had
+		}},
+		{"the primary's item from a join", "SELECT x.a, COUNT(*) FROM t JOIN u ON t.i = u.i GROUP BY x.a", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
+			sq.tableItem = sq.joins[0].item
+			return true
+		}},
+		{"a table made a derived table", "SELECT x.a, COUNT(*) FROM t JOIN u ON t.i = u.i GROUP BY x.a", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
+			_, sub := classifiedBlock(t, "SELECT q.x, COUNT(*) FROM (SELECT 1 AS x FROM z) q GROUP BY q.x")
+			sq.joins[0].derivedQuery = sub.derivedQuery
+			return true
+		}},
+		{"the primary's derived query from a join", "SELECT q.x, COUNT(*) FROM (SELECT 1 AS x FROM z) q JOIN (SELECT 2 AS x FROM y) r ON q.x = r.x GROUP BY q.x", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
+			before := sq.derivedQuery
+			sq.derivedQuery = sq.joins[0].derivedQuery
+			return sq.derivedQuery != before
+		}},
+		{"a name key redirected to another aliased item", "SELECT v / 10 AS bucket, w * 2 AS other, COUNT(*) FROM t GROUP BY bucket", func(sq *selectQuery, block *antlrgen.SimpleTableContext) bool {
+			before := sq.groupBy[0].expr
+			sq.groupBy[0].expr = selectItemExpr(block, 1)
+			return before != nil && sq.groupBy[0].expr != nil && sq.groupBy[0].expr != before
+		}},
+		{"a name key redirected to an unnamed item", "SELECT v / 10 AS bucket, w * 2, COUNT(*) FROM t GROUP BY bucket", func(sq *selectQuery, block *antlrgen.SimpleTableContext) bool {
+			before := sq.groupBy[0].expr
+			sq.groupBy[0].expr = selectItemExpr(block, 1)
+			return before != nil && sq.groupBy[0].expr != nil && sq.groupBy[0].expr != before
+		}},
+		{"a name key redirected to the first of two aliased items", "SELECT v / 10 AS bucket, w * 2 AS bucket2, COUNT(*) FROM t GROUP BY bucket2", func(sq *selectQuery, block *antlrgen.SimpleTableContext) bool {
+			before := sq.groupBy[0].expr
+			sq.groupBy[0].expr = selectItemExpr(block, 0)
+			return before != nil && sq.groupBy[0].expr != nil && sq.groupBy[0].expr != before
+		}},
+		{"a position key redirected to another item", "SELECT a + 1, b * 2, COUNT(*) FROM t GROUP BY 2", func(sq *selectQuery, block *antlrgen.SimpleTableContext) bool {
+			before := sq.groupBy[0].expr
+			sq.groupBy[0].expr = selectItemExpr(block, 0)
+			return before != nil && sq.groupBy[0].expr != nil && sq.groupBy[0].expr != before
+		}},
+		{"a position key redirected to the aggregate item", "SELECT a + 1, b * 2, COUNT(*) FROM t GROUP BY 1", func(sq *selectQuery, block *antlrgen.SimpleTableContext) bool {
+			before := sq.groupBy[0].expr
+			sq.groupBy[0].expr = selectItemExpr(block, 2)
+			return before != nil && sq.groupBy[0].expr != before
+		}},
+		{"a position key of another column", "SELECT a, b, COUNT(*) FROM t GROUP BY 2", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
+			before := sq.groupBy[0].segs
+			sq.groupBy[0].segs = []string{"A"}
+			return len(before) == 1 && before[0] != "A"
+		}},
+		{"a position key with no element", "SELECT a, b, COUNT(*) FROM t GROUP BY 2", func(sq *selectQuery, _ *antlrgen.SimpleTableContext) bool {
+			had := sq.groupBy[0].element != nil
+			sq.groupBy[0].element = nil
+			return had
+		}},
+		{"a position key on another element", "SELECT a, b, COUNT(*) FROM t GROUP BY 2", func(sq *selectQuery, block *antlrgen.SimpleTableContext) bool {
+			before := sq.groupBy[0].element
+			sq.groupBy[0].element = block.SelectElements().AllSelectElement()[0]
+			return before != nil && sq.groupBy[0].element != before
+		}},
+		{"an expression position key moved onto the aggregate", "SELECT a + 1, COUNT(*) FROM t GROUP BY 1", func(sq *selectQuery, block *antlrgen.SimpleTableContext) bool {
+			before := sq.groupBy[0].element
+			sq.groupBy[0].element = block.SelectElements().AllSelectElement()[1]
+			return before != nil && sq.groupBy[0].element != before
+		}},
 		{"HAVING from the select list", "SELECT a, COUNT(*) FROM t GROUP BY a HAVING COUNT(*) > 1", func(sq *selectQuery, block *antlrgen.SimpleTableContext) bool {
 			before := sq.havingExpr
 			item, ok := block.SelectElements().AllSelectElement()[0].(*antlrgen.SelectExpressionElementContext)
@@ -391,19 +552,38 @@ func TestUnlocatedBlockFailsClosed(t *testing.T) {
 	})
 	t.Run("nothing to bind", func(t *testing.T) {
 		t.Parallel()
-		root := parseWithoutAST(t, "SELECT order_id FROM Order", "SELECT 1")
-		sq, err := extractFromSimpleTable(simpleTablesOf(root)[0])
-		if err != nil {
-			t.Fatal(err)
+		md := buildTestMetaData(t)
+		plan := func(sql string) (*antlrgen.SimpleTableContext, *selectQuery, error) {
+			root := parseWithoutAST(t, sql, "SELECT 1")
+			block := simpleTablesOf(root)[0]
+			sq, err := extractFromSimpleTable(block)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = NewPlanVisitor(md).VisitQuery(root.Statements().AllStatement()[0].SelectStatement().Query())
+			return block, sq, err
 		}
+		// The AST has no block at the span, so a plan that asked for it would fail
+		// and tell the harness. This one asks for nothing.
+		block, sq, err := plan("SELECT order_id FROM Order")
 		if needsBinding(sq) {
 			t.Fatal("a block with no ON, GROUP BY, aggregate or HAVING needs binding")
 		}
-		if _, err := NewPlanVisitor(buildTestMetaData(t)).VisitQuery(root.Statements().AllStatement()[0].SelectStatement().Query()); err != nil {
+		if err != nil {
 			t.Errorf("a block with nothing to bind asked for its AST: %v", err)
 		}
-		if sq.block == nil || sq.block.bound != nil || sq.block.err != nil {
-			t.Error("a block with nothing to bind was located")
+		if exprshadow.Enabled() && exprshadow.UnlocatedSeen(block) != 0 {
+			t.Errorf("the plan of a block with nothing to bind reported it unlocated %d times", exprshadow.UnlocatedSeen(block))
+		}
+		// The control: with a GROUP BY, the same plan over the same AST asks for the
+		// block, so the pass above is the planner not asking.
+		block, sq, err = plan("SELECT order_id FROM Order GROUP BY order_id")
+		if !needsBinding(sq) {
+			t.Fatal("the control needs no binding")
+		}
+		requireNoAST(t, "control", err)
+		if exprshadow.Enabled() && exprshadow.UnlocatedSeen(block) == 0 {
+			t.Error("the plan of a block with a GROUP BY did not ask for its AST")
 		}
 	})
 	t.Run("no classification", func(t *testing.T) {
@@ -617,6 +797,75 @@ func TestSelectOfLocatesEveryBlock(t *testing.T) {
 		}
 		if len(tables) < 1 || len(seen) != len(tables) {
 			t.Errorf("%q: %d blocks, %d located", sql, len(tables), len(seen))
+		}
+	}
+}
+
+// A clause context of another parse of the same text spans the same text and is
+// still not a clause of this block's tree: the pairing fails closed.
+func TestPairBlockRejectsAClauseOfAnotherTree(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, sql string
+		graft     func(sq, other *selectQuery)
+		foreign   func(other *selectQuery) antlrgen.IExpressionContext
+	}{
+		{
+			"ON", "SELECT * FROM a JOIN b ON a.x = b.x",
+			func(sq, other *selectQuery) { sq.joins[0].onExpr = other.joins[0].onExpr },
+			func(other *selectQuery) antlrgen.IExpressionContext { return other.joins[0].onExpr },
+		},
+		{
+			"key expression", "SELECT a + 1, COUNT(*) FROM t GROUP BY a + 1",
+			func(sq, other *selectQuery) { sq.groupBy[0].expr = other.groupBy[0].expr },
+			func(other *selectQuery) antlrgen.IExpressionContext { return other.groupBy[0].expr },
+		},
+		{
+			"HAVING", "SELECT a, COUNT(*) FROM t GROUP BY a HAVING COUNT(*) > 1",
+			func(sq, other *selectQuery) { sq.havingExpr = other.havingExpr },
+			func(other *selectQuery) antlrgen.IExpressionContext { return other.havingExpr },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, control := classifiedBlock(t, tc.sql)
+			if err := bindBlock(control); err != nil {
+				t.Fatalf("the control block does not pair: %v", err)
+			}
+			block, sq := classifiedBlock(t, tc.sql)
+			_, other := classifiedBlock(t, tc.sql)
+			if astStateOf(block) == astStateOf(tc.foreign(other)) {
+				t.Fatal("the two parses share a state")
+			}
+			tc.graft(sq, other)
+			expectAllUnlocated(block, sq)
+			exprshadow.ExpectUnlocated(tc.foreign(other))
+			requireNoAST(t, "foreign clause", bindBlock(sq))
+		})
+	}
+}
+
+// A GROUP BY key the classifier redirects, to the SELECT item its position or its
+// alias names, pairs with that item; the alias is matched as the classifier
+// matches it, in any case and quoted.
+func TestBlockPairsRedirectedGroupByKeys(t *testing.T) {
+	t.Parallel()
+	for _, sql := range []string{
+		"SELECT v / 10 AS bucket, COUNT(*) FROM t GROUP BY bucket",
+		"SELECT v / 10 AS bucket, COUNT(*) FROM t GROUP BY BUCKET",
+		"SELECT v / 10 AS \"Bucket\", COUNT(*) FROM t GROUP BY \"Bucket\"",
+		"SELECT w, v / 10 AS bucket, COUNT(*) FROM t GROUP BY w, bucket",
+		"SELECT v / 10 AS bucket, v / 10 AS other, COUNT(*) FROM t GROUP BY other",
+		"SELECT v / 10, COUNT(*) FROM t GROUP BY 1",
+		"SELECT w, v / 10 AS bucket, COUNT(*) FROM t GROUP BY 2, 1",
+		"SELECT w, v, COUNT(*) FROM t GROUP BY 2, 1",
+		"SELECT t.w AS x, COUNT(*) FROM t GROUP BY x",
+		"SELECT t.w, COUNT(*) FROM t GROUP BY 1",
+		"SELECT w AS x, v / 10 AS x2, COUNT(*) FROM t GROUP BY x2, w",
+	} {
+		_, sq := classifiedBlock(t, sql)
+		if err := bindBlock(sq); err != nil {
+			t.Errorf("%q: %v", sql, err)
 		}
 	}
 }

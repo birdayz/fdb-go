@@ -86,8 +86,8 @@ func scopeSourceCorrelation(src semantic.ScopeSource) string {
 	return src.Alias.Name()
 }
 
-// outerColumnRefFilter answers, per column reference, whether it resolves to
-// an ENCLOSING block's source. Such a reference is constant across the
+// outerColumnSegsFilter answers, per column reference's segments, whether it
+// resolves to an ENCLOSING block's source. Such a reference is constant across the
 // block's aggregated rows — composable from the aggregate output as it stands,
 // the constantCorrelations arm of Java's SemanticAnalyzer.isComposableFrom —
 // so the name-based coverage checks must not judge it: compared by bare name
@@ -96,19 +96,6 @@ func scopeSourceCorrelation(src semantic.ScopeSource) string {
 // decision is the resolver's: the reference resolves in the block's own scope
 // and is classified by its correlations. A reference that does not resolve is
 // not claimed, so it keeps the coverage checks' verdict.
-func outerColumnRefFilter(sq *selectQuery, resolver *expr.Resolver) func(antlrgen.IFullIdContext) bool {
-	isOuter := outerColumnSegsFilter(sq, resolver)
-	if isOuter == nil {
-		return nil
-	}
-	return func(id antlrgen.IFullIdContext) bool {
-		return id != nil && isOuter(fullIDSegments(id))
-	}
-}
-
-// outerColumnSegsFilter is outerColumnRefFilter over a reference's parse-tree
-// segments, for a select-list column the parser kept as segments rather than
-// as its FullId.
 func outerColumnSegsFilter(sq *selectQuery, resolver *expr.Resolver) func(segs []string) bool {
 	if sq == nil || resolver == nil || sq.enclosingScope == nil {
 		return nil

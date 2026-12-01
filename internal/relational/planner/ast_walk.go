@@ -10,6 +10,7 @@ import (
 	"fdb.dev/internal/relational/ast"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/expr"
+	"fdb.dev/internal/relational/query/lower"
 	api "fdb.dev/internal/relational/relapi"
 )
 
@@ -152,6 +153,50 @@ func walkPredicateOf(r *expr.Resolver, ctx antlrgen.IExpressionContext, e ast.Ex
 		return r.WalkOperandPredicateAST(e)
 	}
 	return r.WalkPredicateAST(e)
+}
+
+// astWalker is the lowerer's walk over the statement s belongs to: the clauses
+// the binder reads off a block are walked with it, as walkPredicate walks the
+// context of one. A clause's walk is armed with the statement's state and
+// reported to the observer with the legacy context the clause is paired with.
+type astWalker struct{ state *astState }
+
+var _ lower.Walker = astWalker{}
+
+func (w astWalker) Predicate(r *expr.Resolver, site any, e ast.Expr) (predicates.QueryPredicate, error) {
+	w.state.arm(r)
+	res := r.Observe(expr.WalkKindPredicate, site, e, func() expr.WalkResult {
+		p, err := r.WalkPredicateAST(e)
+		return expr.WalkResult{Predicate: p, Err: err}
+	})
+	return res.Predicate, res.Err
+}
+
+func (w astWalker) WherePredicate(r *expr.Resolver, site any, e ast.Expr) (predicates.QueryPredicate, error) {
+	w.state.arm(r)
+	res := r.Observe(expr.WalkKindPredicate, site, e, func() expr.WalkResult {
+		p, err := r.WalkWherePredicateAST(e)
+		return expr.WalkResult{Predicate: p, Err: err}
+	})
+	return res.Predicate, res.Err
+}
+
+func (w astWalker) Projection(r *expr.Resolver, site any, e ast.Expr) (values.Value, error) {
+	w.state.arm(r)
+	res := r.Observe(expr.WalkKindProjection, site, e, func() expr.WalkResult {
+		v, err := r.WalkExpressionForProjectionAST(e)
+		return expr.WalkResult{Value: v, Err: err}
+	})
+	return res.Value, res.Err
+}
+
+func (w astWalker) Expression(r *expr.Resolver, site any, e ast.Expr) (values.Value, error) {
+	w.state.arm(r)
+	res := r.Observe(expr.WalkKindExpression, site, e, func() expr.WalkResult {
+		v, err := r.WalkExpressionAST(e)
+		return expr.WalkResult{Value: v, Err: err}
+	})
+	return res.Value, res.Err
 }
 
 func walkPredicate(r *expr.Resolver, ctx antlrgen.IExpressionContext) (predicates.QueryPredicate, error) {

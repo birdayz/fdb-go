@@ -36,7 +36,7 @@ import (
 //   extractSelectParts / extractFromQueryTerm
 //   checkCountStar / extractAggFunc / extractAwfFields
 //   columnNameFromExpr / selectExprToColumnName
-//   exprReferencesColumn / harvestLocalColumnRefs / harvestAggregates
+//   exprReferencesColumn / harvestAggregates
 //   aggColFromAwf / extractJoinClause / orderByLess
 //
 // Destined for internal/relational/query/visitors/ per RFC 021
@@ -58,6 +58,9 @@ type groupKeyRef struct {
 	// cannot express where one segment ends and the next begins.
 	segs []string
 	expr antlrgen.IExpressionContext
+	// element is the SELECT element a positional key names (GROUP BY n); nil for
+	// every other key. A star element is the one the position expanded from.
+	element antlrgen.ISelectElementContext
 }
 
 // groupKeyRefDisplays renders the parser keys' display names for name-only
@@ -204,6 +207,11 @@ type selectQuery struct {
 	// inlineValues carries the parse-tree leaf for a literal VALUES table or a
 	// built-in table function (range).
 	inlineValues antlrgen.ITableSourceItemContext
+	// tableItem is the parse-tree item the primary FROM source was parsed from.
+	// The planner rewrites the source's name fields after parsing (the template
+	// qualifier, an enclosing alias), never the item, so the block pairing reads
+	// the source from it.
+	tableItem antlrgen.ITableSourceItemContext
 }
 
 type orderByClause struct {
@@ -371,8 +379,12 @@ func projColRef(col projCol, rendered string) logical.ColumnRef {
 type selectClassification struct {
 	// block locates the block's AST when a build needs it, and bound is the
 	// located block once its clauses are paired (ast_block.go).
-	block       *blockRef
-	bound       *boundBlock
+	block *blockRef
+	bound *boundBlock
+	// aggBind is which column of aggCols each call of the block's aggregate was
+	// built from, recorded where the aggregate is built and checked where its
+	// operands are bound (agg_binding.go). Nil when no aggregate was built.
+	aggBind     *aggBinding
 	selectSlots []selectOutputSlot // identity and typed syntax of every expanded visible position, retained across aggregate reclassification
 	// projItems is the explicit SELECT list, one item per output position.
 	// nil = SELECT * or SELECT <qualifier>.* (and a list reclassified into
@@ -480,6 +492,7 @@ func selectQueryFromClassification(cls *selectClassification, fs *fromSource) *s
 		sq.joins = fs.joins
 		sq.derivedQuery = fs.derivedQuery
 		sq.inlineValues = fs.inlineValues
+		sq.tableItem = fs.tableItem
 		sq.whereExpr = fs.whereExpr
 		sq.catalogAwareInnerPlan = fs.catalogAwareInnerPlan
 	}
@@ -519,6 +532,9 @@ type selectOutputSlot struct {
 	element     antlrgen.ISelectElementContext
 	column      *projCol
 	name, alias string
+	// source is the SELECT element the position came from: the element itself, or
+	// the star an expanded column came from (element is nil for those).
+	source antlrgen.ISelectElementContext
 }
 
 func selectOutputSlots(simpleTable *antlrgen.SimpleTableContext, expandStar starExpander) []selectOutputSlot {
@@ -527,7 +543,7 @@ func selectOutputSlots(simpleTable *antlrgen.SimpleTableContext, expandStar star
 		return slots
 	}
 	for _, element := range simpleTable.SelectElements().AllSelectElement() {
-		slot := selectOutputSlot{element: element}
+		slot := selectOutputSlot{element: element, source: element}
 		qualifier, star := "", false
 		switch e := element.(type) {
 		case *antlrgen.SelectStarElementContext:
@@ -547,7 +563,7 @@ func selectOutputSlots(simpleTable *antlrgen.SimpleTableContext, expandStar star
 		if star && expandStar != nil {
 			if columns, ok := expandStar(qualifier); ok {
 				for _, col := range columns {
-					slots = append(slots, selectOutputSlot{column: &col, name: col.name, alias: col.bare})
+					slots = append(slots, selectOutputSlot{column: &col, name: col.name, alias: col.bare, source: element})
 				}
 				continue
 			}

@@ -78,7 +78,7 @@ func (st *selectClassifier) classifySelectExpression(e *antlrgen.SelectExpressio
 			return api.NewError(api.ErrCodeUnsupportedOperation,
 				"unsupported nested aggregate(s)")
 		}
-		ac := aggSelectCol{outName: alias, outputAliased: functions.SelectOutputAlias(e) != "", selectOrdinal: selectOrdinal, aggFunc: fn, aggArg: argCol, aggExpr: argExpr, aggDistinct: isDistinct, aggArgQualified: argQual, aggArgBare: argBare, aggArgQualifier: argQualifier, aggArgSegs: argSegs, visible: true}
+		ac := aggSelectCol{outName: alias, outputAliased: functions.SelectOutputAlias(e) != "", selectOrdinal: selectOrdinal, aggFunc: fn, aggCall: selectElementAwf(e), aggArg: argCol, aggExpr: argExpr, aggDistinct: isDistinct, aggArgQualified: argQual, aggArgBare: argBare, aggArgQualifier: argQualifier, aggArgSegs: argSegs, visible: true}
 		if fn == "ARRAY_AGG" {
 			ac.aggIgnoreNulls, ac.aggLimit, ac.aggOrderBy = selectElementArrayAggOptions(e)
 		}

@@ -9,11 +9,13 @@ package planner
 
 import (
 	"strings"
+	"sync/atomic"
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
-	antlrgen "fdb.dev/internal/relational/parser/gen"
+	"fdb.dev/internal/relational/ast"
 	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/logical"
+	"fdb.dev/internal/relational/query/lower"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/internal/unicode15"
 	recordlayer "fdb.dev/pkg/recordlayer"
@@ -89,8 +91,35 @@ func groupKeysPullUpEqual(a, b values.Value) bool {
 		values.SemanticEqualsUnderAliasMap(a, b, values.EmptyAliasMap())
 }
 
+// groupingObserver, when set, is told of every grouping check and what it ended
+// in. Tests set it to hold the check to an oracle; it is nil in production.
+var groupingObserver atomic.Pointer[func(sq *selectQuery, md *recordlayer.RecordMetaData, resolver *expr.Resolver, err error)]
+
+// checkGrouping judges the grouping of a block: an aggregated block's QUALIFY is
+// resolved over the grouping's output first (42703), then every column of the
+// list, HAVING and ORDER BY must be covered by a key (42803, or 42703 for one the
+// block does not have). The judgement is over names: the sets of the keys' names
+// and of the columns the clauses name, read off the block's AST.
+func checkGrouping(sq *selectQuery, md *recordlayer.RecordMetaData, resolver *expr.Resolver) error {
+	err := judgeGrouping(sq, md, resolver)
+	if obs := groupingObserver.Load(); obs != nil {
+		(*obs)(sq, md, resolver, err)
+	}
+	return err
+}
+
+func judgeGrouping(sq *selectQuery, md *recordlayer.RecordMetaData, resolver *expr.Resolver) error {
+	if err := validateQualifyOverAggregate(sq, resolver); err != nil {
+		return err
+	}
+	if len(sq.groupBy) > 0 && !sq.countStar {
+		return validateGroupByProjection(sq, md, resolver)
+	}
+	return nil
+}
+
 func validateGroupByProjection(sq *selectQuery, md *recordlayer.RecordMetaData, resolver *expr.Resolver) error {
-	isOuter := outerColumnRefFilter(sq, resolver)
+	isOuter := outerColumnNameFilter(sq, resolver)
 	outerSegs := outerColumnSegsFilter(sq, resolver)
 	// RFC-141 §8 safety guard: GROUP BY on an EXISTS expression (e.g. `GROUP BY
 	// id, EXISTS(...)` where the EXISTS column is the grouping key) cannot be
@@ -98,15 +127,12 @@ func validateGroupByProjection(sq *selectQuery, md *recordlayer.RecordMetaData, 
 	// never resolves to a Value and the group key silently evaluates to a
 	// constant. Reject cleanly rather than ship a constant-false grouped column.
 	// Structural detection (typed ANTLR node), no text matching.
-	for _, gb := range sq.groupBy {
-		if gb.expr == nil {
-			continue
-		}
-		hasExists, err := containsExistsAtom(gb.expr)
-		if err != nil {
-			return err
-		}
-		if hasExists {
+	_, keys, err := sq.groupKeys(len(sq.groupBy))
+	if err != nil {
+		return err
+	}
+	for _, k := range keys {
+		if k.Expr != nil && expr.ContainsExistsAtomAST(k.Expr) {
 			return api.NewError(api.ErrCodeUnsupportedQuery,
 				"projected EXISTS in this query shape is not yet supported")
 		}
@@ -114,10 +140,10 @@ func validateGroupByProjection(sq *selectQuery, md *recordlayer.RecordMetaData, 
 
 	c := newGroupByProjectionCheck(sq, md)
 
-	if err := c.validateHavingCoverage(sq, isOuter); err != nil {
+	if err := c.validateHavingCoverage(sq, keys, isOuter); err != nil {
 		return err
 	}
-	if err := c.validateOrderByCoverage(sq, isOuter); err != nil {
+	if err := c.validateOrderByCoverage(sq, keys, isOuter); err != nil {
 		return err
 	}
 	if len(sq.aggCols) > 0 {
@@ -242,7 +268,7 @@ func (c *groupByProjectionCheck) existsAsField(upper string) bool {
 	//     runs BEFORE validateGroupByProjection (~L1019), so a wrong qualifier is
 	//     rejected before it ever reaches this union check.
 	//   - correlated scalar subquery: validateGroupByProjection runs first,
-	//     then the shared upgradeAggregateOperands semantic GROUP BY walk
+	//     then the shared bindAggregate semantic GROUP BY walk
 	//     rejects a wrong qualifier before translation.
 	// Both orderings are pinned by TestFDB_GroupByWrongQualifierRejected. The real
 	// hazard is a NEW call site with NO resolver gate on either side; converging
@@ -299,11 +325,14 @@ func (c *groupByProjectionCheck) checkColumn(col string) error {
 
 // groupByCoveredColumns returns the columns a GROUP BY covers (keys and the
 // columns inside GROUP BY expression keys).
-func groupByCoveredColumns(sq *selectQuery) map[string]bool {
+func groupByCoveredColumns(sq *selectQuery, keys []lower.Key) (map[string]bool, error) {
 	groupByColumns := make(map[string]bool)
-	for _, gb := range sq.groupBy {
+	for i, gb := range sq.groupBy {
 		if gb.expr != nil {
-			for _, c := range harvestBareColumnRefsOutsideSubqueries(gb.expr) {
+			if i >= len(keys) || keys[i].Expr == nil {
+				return nil, unpaired(gb.expr)
+			}
+			for _, c := range harvestLocalBareColumnRefsOutsideSubqueriesAST(keys[i].Expr, nil) {
 				groupByColumns[unicode15.ToUpperString(c)] = true
 			}
 			continue
@@ -313,7 +342,7 @@ func groupByCoveredColumns(sq *selectQuery) map[string]bool {
 			groupByColumns[unicode15.ToUpperString(gb.bare)] = true
 		}
 	}
-	return groupByColumns
+	return groupByColumns, nil
 }
 
 // HAVING obeys the SAME grouping rule as the SELECT list: a base column
@@ -333,10 +362,17 @@ func groupByCoveredColumns(sq *selectQuery) map[string]bool {
 // id's colliding ordinal (wrong rows), or leaked an internal "ordinal
 // resolution ... malformed plan" when id's base ordinal exceeded the
 // aggregated row width. Mirrors the SELECT-list/aggCols validation above.
-func (c *groupByProjectionCheck) validateHavingCoverage(sq *selectQuery, isOuter func(antlrgen.IFullIdContext) bool) error {
+func (c *groupByProjectionCheck) validateHavingCoverage(sq *selectQuery, keys []lower.Key, isOuter func(ast.QualifiedName) bool) error {
 	if sq.havingExpr != nil {
-		groupByColumns := groupByCoveredColumns(sq)
-		for _, ref := range harvestLocalBareColumnRefsOutsideSubqueries(sq.havingExpr, isOuter) {
+		groupByColumns, err := groupByCoveredColumns(sq, keys)
+		if err != nil {
+			return err
+		}
+		having, _, err := sq.havingNodes()
+		if err != nil {
+			return err
+		}
+		for _, ref := range harvestLocalBareColumnRefsOutsideSubqueriesAST(having, isOuter) {
 			bare := unicode15.ToUpperString(ref)
 			if groupByColumns[bare] {
 				continue
@@ -355,17 +391,24 @@ func (c *groupByProjectionCheck) validateHavingCoverage(sq *selectQuery, isOuter
 // reference remains the user-facing 42803 error, not an internal 0AF00
 // contract failure. Aggregate operands are skipped by this walk, while a
 // unique bare output alias wins before source-column interpretation.
-func (c *groupByProjectionCheck) validateOrderByCoverage(sq *selectQuery, isOuter func(antlrgen.IFullIdContext) bool) error {
+func (c *groupByProjectionCheck) validateOrderByCoverage(sq *selectQuery, keys []lower.Key, isOuter func(ast.QualifiedName) bool) error {
 	if len(sq.orderBy) > 0 {
-		groupByColumns := groupByCoveredColumns(sq)
+		groupByColumns, err := groupByCoveredColumns(sq, keys)
+		if err != nil {
+			return err
+		}
 		for _, ob := range sq.orderBy {
 			if ob.pos > 0 || ob.rawExpr == nil {
 				continue
 			}
-			if bare, n := orderByOutputAliasBinding(ob.rawExpr, sq, nil); bare && n == 1 {
+			item, err := sq.orderByExpr(ob)
+			if err != nil {
+				return err
+			}
+			if bare, n := orderByOutputAliasBindingAST(item, sq, nil); bare && n == 1 {
 				continue
 			}
-			for _, ref := range harvestLocalBareColumnRefsOutsideSubqueries(ob.rawExpr, isOuter) {
+			for _, ref := range harvestLocalBareColumnRefsOutsideSubqueriesAST(item, isOuter) {
 				bare := unicode15.ToUpperString(ref)
 				if groupByColumns[bare] {
 					continue
@@ -390,7 +433,7 @@ func (c *groupByProjectionCheck) validateOrderByCoverage(sq *selectQuery, isOute
 	return nil
 }
 
-func (c *groupByProjectionCheck) validateAggColsGrouping(sq *selectQuery, isOuter func(antlrgen.IFullIdContext) bool, outerSegs func(segs []string) bool) error {
+func (c *groupByProjectionCheck) validateAggColsGrouping(sq *selectQuery, isOuter func(ast.QualifiedName) bool, outerSegs func(segs []string) bool) error {
 	for _, ac := range sq.aggCols {
 		if ac.aggFunc != "" || !ac.visible {
 			continue
@@ -401,8 +444,11 @@ func (c *groupByProjectionCheck) validateAggColsGrouping(sq *selectQuery, isOute
 			// aggregate calls and verify each is in GROUP BY.
 			// Expressions that are purely constant or only reference
 			// aggregate results are fine.
-			refs := harvestLocalColumnRefs(ac.outExpr, isOuter)
-			for _, ref := range refs {
+			item, err := sq.outputExpr(ac.outExpr)
+			if err != nil {
+				return err
+			}
+			for _, ref := range harvestLocalColumnRefsAST(item, isOuter) {
 				if err := c.checkColumn(ref); err != nil {
 					return err
 				}

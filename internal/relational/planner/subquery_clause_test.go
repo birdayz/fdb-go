@@ -265,12 +265,12 @@ func TestSubqueryClauseHavingDoesNotStealProjectionEdges(t *testing.T) {
 	owner.scalarSubqueries = []logical.ScalarSubquery{{Alias: values.NamedCorrelationIdentifier("PROJECTED_SCALAR")}}
 	existsBefore := append([]logical.ExistsSubquery(nil), owner.subqueries...)
 	scalarBefore := append([]logical.ScalarSubquery(nil), owner.scalarSubqueries...)
-	sq := parseSelect(t, "SELECT COUNT(*) FROM t HAVING COUNT(*) > (SELECT MAX(id) FROM t)")
+	_, sq := classifiedBlock(t, "SELECT COUNT(*) FROM t HAVING COUNT(*) > (SELECT MAX(id) FROM t)")
 	op := buildLogicalPlanForSelect(sq)
 	if op == nil {
 		t.Fatal("missing grouped plan")
 	}
-	if err := upgradeHavingPredicate(op, sq, md, "", nil, owner); err != nil {
+	if err := bindHaving(op, sq, md, "", nil, owner); err != nil {
 		t.Fatal(err)
 	}
 	agg := findAggregate(op)

@@ -11,7 +11,7 @@ import (
 // aggregate's operand binds to ITS OWN column when two aggregates in one SELECT
 // list have arguments whose spellings share a suffix.
 //
-// WHAT THIS GUARDS. upgradeAggregateOperands matches a parsed argument against
+// WHAT THIS GUARDS. bindAggregate matches a parsed argument against
 // the aggregate slot's operand TEXT, and it needs more than one candidate
 // spelling because the builder strips the SOURCE qualifier when naming a slot —
 // `COUNT(a.n.sk)` is named "N.SK" there. The set of candidates is therefore the

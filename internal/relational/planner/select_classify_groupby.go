@@ -161,6 +161,7 @@ func (st *selectClassifier) groupByPositionKey(posName string, position int) (gr
 			}
 		}
 	}
+	key.element = slot.source
 	return key, nil
 }
 

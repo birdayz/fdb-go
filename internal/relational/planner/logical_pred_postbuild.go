@@ -81,13 +81,13 @@ func buildLogicalPlanForSelectWithCTECatalog_postBuildUnfolded(op logical.Logica
 	}
 
 	if len(sq.joins) > 0 {
-		if err := upgradeJoinOnPredicates(op, sq, md, templateName, queryCTEScopes, cteOnScopes); err != nil {
+		if err := bindJoinOns(op, sq, md, templateName, queryCTEScopes, cteOnScopes); err != nil {
 			return nil, err
 		}
 	}
 
 	if len(sq.aggCols) > 0 {
-		if uerr := upgradeAggregateOperands(op, sq, md, templateName, queryCTEScopes); uerr != nil {
+		if uerr := bindAggregate(op, sq, md, templateName, queryCTEScopes); uerr != nil {
 			return nil, uerr
 		}
 	}
@@ -106,7 +106,7 @@ func buildLogicalPlanForSelectWithCTECatalog_postBuildUnfolded(op logical.Logica
 	attachProjectionScalarSubqueries(op, existsPlanner)
 
 	if sq.havingExpr != nil {
-		if herr := upgradeHavingPredicate(op, sq, md, templateName, queryCTEScopes, existsPlanner); herr != nil {
+		if herr := bindHaving(op, sq, md, templateName, queryCTEScopes, existsPlanner); herr != nil {
 			return nil, herr
 		}
 	}

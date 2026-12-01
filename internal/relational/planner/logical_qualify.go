@@ -8,6 +8,7 @@ import (
 	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
 	"fdb.dev/internal/relational/query/logical"
+	"fdb.dev/internal/relational/query/lower"
 	"fdb.dev/internal/relational/query/semantic"
 	"fdb.dev/internal/relational/relapi"
 	recordlayer "fdb.dev/pkg/recordlayer"
@@ -42,7 +43,11 @@ func buildQualifyPredicate(
 		return nil, api.NewError(api.ErrCodeUnsupportedQuery,
 			"QUALIFY clause could not be resolved against the query scope")
 	}
-	pred, err := walkPredicate(resolver, sq.qualifyExpr)
+	walker, key, err := sq.qualifyKey()
+	if err != nil {
+		return nil, err
+	}
+	pred, err := lower.Qualify(walker, resolver, key)
 	if err != nil {
 		if mapped := mapPredicateWalkError(err); mapped != nil {
 			return nil, mapped

@@ -100,7 +100,7 @@ func TestFDB_QualifiedNestedAccessorShapeMatrix(t *testing.T) {
 		// would fail them and the admitted reference must then be re-pointed at
 		// `CO|200;300`. That is exactly what happened, and exactly what they now
 		// assert — measured, not predicted. The GROUP BY qualified path
-		// (upgradeAggregateOperands) is one of the callers of the mint this file
+		// (bindAggregate) is one of the callers of the mint this file
 		// exists to guard, so these are the arms that put it under test.
 		//
 		// THE HARD FROM SHAPES ARE THE POINT. Both go through the ladder's

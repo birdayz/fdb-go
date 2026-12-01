@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
-	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/semantic"
 	"fdb.dev/internal/relational/query/semantic/rlcatalog"
@@ -144,10 +143,9 @@ func buildWherePredicateForJoinsWithCTEScopes(
 	md *recordlayer.RecordMetaData,
 	templateName string,
 	sq *selectQuery,
-	whereExpr antlrgen.IWhereExprContext,
 	cteScopes map[string]semantic.ScopeSource,
 ) (predicates.QueryPredicate, bool, error) {
-	if md == nil || sq == nil || sq.tableName == "" || whereExpr == nil || whereExpr.Expression() == nil {
+	if md == nil || sq == nil || sq.tableName == "" || sq.whereCondition() == nil {
 		return nil, false, nil
 	}
 	if selectHasInlineValuesSource(sq) {
@@ -158,7 +156,7 @@ func buildWherePredicateForJoinsWithCTEScopes(
 		if resolver == nil {
 			return nil, false, nil
 		}
-		pred, err := walkPredicate(resolver, whereExpr.Expression())
+		pred, err := sq.walkWhere(resolver)
 		if err != nil {
 			return nil, false, internalWalkError(err)
 		}
@@ -219,7 +217,7 @@ func buildWherePredicateForJoinsWithCTEScopes(
 		return nil, false, nil
 	}
 	resolver := expr.New(analyzer, marked)
-	pred, err := walkPredicate(resolver, whereExpr.Expression())
+	pred, err := sq.walkWhere(resolver)
 	if err != nil {
 		return nil, false, internalWalkError(err)
 	}
@@ -239,9 +237,8 @@ func buildWherePredicateForJoins(
 	md *recordlayer.RecordMetaData,
 	templateName string,
 	sq *selectQuery,
-	whereExpr antlrgen.IWhereExprContext,
 ) (predicates.QueryPredicate, bool, error) {
-	if md == nil || sq == nil || sq.tableName == "" || whereExpr == nil || whereExpr.Expression() == nil {
+	if md == nil || sq == nil || sq.tableName == "" || sq.whereCondition() == nil {
 		return nil, false, nil
 	}
 	cat := rlcatalog.Wrap(md)
@@ -287,7 +284,7 @@ func buildWherePredicateForJoins(
 		return nil, false, nil
 	}
 	resolver := expr.New(analyzer, marked)
-	pred, err := walkPredicate(resolver, whereExpr.Expression())
+	pred, err := sq.walkWhere(resolver)
 	if err != nil {
 		return nil, false, internalWalkError(err)
 	}

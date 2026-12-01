@@ -87,14 +87,14 @@ func (v *PlanVisitor) visitSimpleTableBodyUnfolded(simpleTable *antlrgen.SimpleT
 
 	// (9) Upgrade JOIN ON predicates.
 	if len(sq.joins) > 0 {
-		if err := upgradeJoinOnPredicates(op, sq, v.md, v.templateName, queryCTEScopes, v.cteOnScopes, v.cteProducers); err != nil {
+		if err := bindJoinOns(op, sq, v.md, v.templateName, queryCTEScopes, v.cteOnScopes, v.cteProducers); err != nil {
 			return nil, err
 		}
 	}
 
 	// (10) Upgrade aggregate operands + GROUP BY key values.
 	if len(sq.aggCols) > 0 {
-		if uerr := upgradeAggregateOperands(op, sq, v.md, v.templateName, queryCTEScopes); uerr != nil {
+		if uerr := bindAggregate(op, sq, v.md, v.templateName, queryCTEScopes); uerr != nil {
 			return nil, uerr
 		}
 	}

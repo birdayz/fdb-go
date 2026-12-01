@@ -183,7 +183,7 @@ func extractJoinClause(jp antlrgen.IJoinPartContext) (joinClause, error) {
 			alias = functions.NormalizeIdentifier(atomItem.GetAlias().GetText())
 		}
 		onExpr, usingUids := joinOnOrUsing(j.Expression(), j.USING(), j.UidList())
-		return joinClause{tableName: tblName, joinType: joinTypeInner, alias: alias, aliasExplicit: atomItem.GetAlias() != nil, onExpr: onExpr, usingUids: usingUids, segments: parts, atAlias: atAliasOf(atomItem)}, nil
+		return joinClause{tableName: tblName, joinType: joinTypeInner, alias: alias, aliasExplicit: atomItem.GetAlias() != nil, onExpr: onExpr, usingUids: usingUids, segments: parts, atAlias: atAliasOf(atomItem), item: atomItem}, nil
 
 	case *antlrgen.OuterJoinContext:
 		jt := joinTypeLeft
@@ -221,7 +221,7 @@ func extractJoinClause(jp antlrgen.IJoinPartContext) (joinClause, error) {
 			alias = functions.NormalizeIdentifier(atomItem.GetAlias().GetText())
 		}
 		onExpr, usingUids := joinOnOrUsing(j.Expression(), j.USING(), j.UidList())
-		return joinClause{tableName: tblName, joinType: jt, alias: alias, aliasExplicit: atomItem.GetAlias() != nil, onExpr: onExpr, usingUids: usingUids, segments: parts}, nil
+		return joinClause{tableName: tblName, joinType: jt, alias: alias, aliasExplicit: atomItem.GetAlias() != nil, onExpr: onExpr, usingUids: usingUids, segments: parts, item: atomItem}, nil
 
 	case *antlrgen.StraightJoinContext:
 		return joinClause{}, api.NewError(api.ErrCodeUnsupportedQuery, "STRAIGHT_JOIN is not supported")
@@ -267,5 +267,6 @@ func joinClauseForSubquerySource(subItem *antlrgen.SubqueryTableItemContext, jt 
 		alias:        alias,
 		derivedQuery: subItem.Query(),
 		segments:     []string{alias},
+		item:         subItem,
 	}, nil
 }

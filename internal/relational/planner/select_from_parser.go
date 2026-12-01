@@ -86,6 +86,8 @@ type joinClause struct {
 	derivedQuery antlrgen.IQueryContext
 	// inlineValues is the literal-table / table-function source for this leg.
 	inlineValues antlrgen.ITableSourceItemContext
+	// item is the parse-tree item the leg was parsed from; see selectQuery.tableItem.
+	item antlrgen.ITableSourceItemContext
 	// bindingID is the leg's binding correlation name when its alias
 	// DUPLICATES an earlier FROM leg's at the same level; empty when the
 	// alias itself binds (every non-duplicate leg — zero change for
@@ -127,6 +129,7 @@ type fromSource struct {
 	tableNamePath      []string // selectQuery.tableNamePath
 	derivedQuery       antlrgen.IQueryContext
 	inlineValues       antlrgen.ITableSourceItemContext
+	tableItem          antlrgen.ITableSourceItemContext // selectQuery.tableItem
 	joins              []joinClause
 	whereExpr          antlrgen.IWhereExprContext
 	// catalogAwareInnerPlan is the PRIMARY derived source's inner plan, built
@@ -257,6 +260,19 @@ func assignFromLegBindingIDs(fs *fromSource) {
 // single source of truth for FROM parsing — both extractFromSimpleTable
 // and PlanVisitor.visitFrom delegate here.
 func parseFromSource(simpleTable *antlrgen.SimpleTableContext) (*fromSource, error) {
+	fs, err := parseFromSourceItems(simpleTable)
+	if err != nil {
+		return nil, err
+	}
+	if from := simpleTable.FromClause(); from != nil {
+		if base, ok := from.TableSources().AllTableSource()[0].(*antlrgen.TableSourceBaseContext); ok {
+			fs.tableItem = base.TableSourceItem()
+		}
+	}
+	return fs, nil
+}
+
+func parseFromSourceItems(simpleTable *antlrgen.SimpleTableContext) (*fromSource, error) {
 	fromClause := simpleTable.FromClause()
 	if fromClause == nil {
 		return &fromSource{}, nil
@@ -344,6 +360,7 @@ func appendCommaSource(extraCrossJoins []joinClause, eb *antlrgen.TableSourceBas
 			segments:      parts,
 			atAlias:       atAliasOf(item),
 			fromComma:     true,
+			item:          item,
 		})
 	case *antlrgen.SubqueryTableItemContext:
 		alias := ""
@@ -361,6 +378,7 @@ func appendCommaSource(extraCrossJoins []joinClause, eb *antlrgen.TableSourceBas
 			onExpr:       nil,
 			derivedQuery: item.Query(),
 			fromComma:    true,
+			item:         item,
 		})
 	case *antlrgen.InlineTableItemContext, *antlrgen.TableValuedFunctionContext:
 		alias := inlineValuesCarrierAlias(item, len(extraCrossJoins)+1)
@@ -370,6 +388,7 @@ func appendCommaSource(extraCrossJoins []joinClause, eb *antlrgen.TableSourceBas
 			alias:        alias,
 			inlineValues: item,
 			fromComma:    true,
+			item:         item,
 		})
 	default:
 		return nil, api.NewErrorf(api.ErrCodeUnsupportedOperation,

@@ -167,13 +167,8 @@ func (v *PlanVisitor) validateGroupAndAggregateColumns(sq *selectQuery, resolver
 // (6) Validate GROUP BY projection constraints (42803), the QUALIFY of
 // an aggregated block first (42703).
 func (v *PlanVisitor) validateGroupingAndProjectionExprs(sq *selectQuery, resolver *expr.Resolver) error {
-	if err := validateQualifyOverAggregate(sq, resolver); err != nil {
+	if err := checkGrouping(sq, v.md, resolver); err != nil {
 		return err
-	}
-	if len(sq.groupBy) > 0 && !sq.countStar {
-		if err := validateGroupByProjection(sq, v.md, resolver); err != nil {
-			return err
-		}
 	}
 
 	// (7) Detect overflow numeric literals and correlated-subquery

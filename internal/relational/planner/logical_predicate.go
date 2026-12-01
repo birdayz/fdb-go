@@ -153,7 +153,7 @@ func (visitor *PlanVisitor) buildLogicalPlanForSelect(sq *selectQuery) (logical.
 	if op == nil || md == nil {
 		// Returned WITHOUT the ON-EXISTS fold (_postBuild) — sound only because
 		// the fold has nothing to do here: the one producer of a parked
-		// ON-EXISTS, upgradeJoinOnPredicates, runs inside _postBuild and needs
+		// ON-EXISTS, bindJoinOns, runs inside _postBuild and needs
 		// the catalog, so a plan built with no md never carries one. Should a
 		// producer ever run before this point, route this return through the
 		// fold too; the translator's translateJoin assertion refuses an unfolded

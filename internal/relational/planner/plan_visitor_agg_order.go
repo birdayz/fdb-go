@@ -15,6 +15,7 @@ import (
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/logical"
+	"fdb.dev/internal/relational/query/lower"
 	"fdb.dev/internal/relational/query/semantic"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/internal/unicode15"
@@ -80,7 +81,7 @@ func (v *PlanVisitor) visitSelectGroupBy(op logical.LogicalOperator, cls *select
 	// uses (buildAggregateOutputSlots). EXPRESSION keys resolve with the
 	// walk that builds them (value context, Java's visitGroupByItem) and
 	// compare by value; one that does not resolve fails on its own error
-	// in upgradeAggregateOperands. A scope that cannot be built has so far
+	// in bindAggregate. A scope that cannot be built has so far
 	// meant an unresolvable FROM, which fails on its own. Measured live
 	// (DuplicateGroupByJavaProbe): Java 42702s every duplicate shape
 	// BEFORE planning; the check therefore sits at aggregate BUILD time,
@@ -122,21 +123,30 @@ func (v *PlanVisitor) rejectDuplicateGroupKeys(cls *selectClassification, fs *fr
 		}
 		return n
 	}(); exprKeyCount > 1 {
-		if resolver := buildSelectScope(selectQueryFromClassification(cls, fs), v.md, v.templateName, v.cteScopes); resolver != nil {
-			for i, k := range cls.groupBy {
-				if k.bare != "" || k.expr == nil {
-					continue
+		sq := selectQueryFromClassification(cls, fs)
+		if resolver := buildSelectScope(sq, v.md, v.templateName, v.cteScopes); resolver != nil {
+			walker, walks, err := sq.groupKeys(len(cls.groupBy))
+			if err != nil {
+				return err
+			}
+			exprKeyVals, err = lower.GroupKeys(walker, resolver, walks, func(i int, walk lower.KeyWalk) (values.Value, error) {
+				if cls.groupBy[i].bare != "" || walk == nil {
+					return nil, nil
 				}
-				val, walkErr := walkProjection(resolver, k.expr)
+				val, walkErr := walk()
 				if ie := internalWalkError(walkErr); ie != nil {
-					return ie
+					return nil, ie
 				}
-				if walkErr == nil {
-					// The comparison below reads the keys' literals and
-					// parameters, so the plan holds only for these values.
-					tableInForce(k.expr).PinConstants(val)
-					exprKeyVals[i] = val
+				if walkErr != nil {
+					return nil, nil
 				}
+				// The comparison below reads the keys' literals and
+				// parameters, so the plan holds only for these values.
+				walker.state.table().PinConstants(val)
+				return val, nil
+			})
+			if err != nil {
+				return err
 			}
 		}
 	}
@@ -160,7 +170,7 @@ func (v *PlanVisitor) rejectDuplicateGroupKeys(cls *selectClassification, fs *fr
 // newAggregateOperator wraps op in the canonical [keys..., calls...] aggregate
 // and returns it with the visible output columns.
 func newAggregateOperator(op logical.LogicalOperator, cls *selectClassification, fs *fromSource, keys []logical.GroupKey, strip func(string) string) (*logical.LogicalAggregate, []aggSelectCol) {
-	aggCalls, aggProvenance, hasDistinct := logicalAggregateCalls(cls.aggCols, cls.countStar, strip)
+	aggCalls, aggSources, hasDistinct := logicalAggregateCalls(cls.aggCols, cls.countStar, strip)
 	outputAggCols := visibleAggregateOutputColumns(cls.aggCols, cls.countStar, cls.countStarAlias)
 	// Every aggregate's internal ABI is canonical and alias-free:
 	// [group keys..., aggregate calls...]. SQL aliases belong exclusively to
@@ -170,9 +180,7 @@ func newAggregateOperator(op logical.LogicalOperator, cls *selectClassification,
 	aggAliases := make([]string, len(aggCalls))
 	aggOp := logical.NewAggregate(op, keys, aggCalls, aggAliases, cls.havingExpr != nil)
 	aggOp.OuterCorrelations = aggregateOuterCorrelations(fs.enclosingScope, op)
-	aggOp.CallProvenance = aggProvenance
-	aggOp.HasCallProvenance = true
-	aggOp.CallProvenanceCols = len(cls.aggCols)
+	cls.aggBind = newAggBinding(aggOp, aggSources, len(cls.aggCols))
 	aggOp.HasDistinctAggregate = hasDistinct
 	aggOp.OutputSlots = buildAggregateOutputSlots(keys, outputAggCols, strip)
 	return aggOp, outputAggCols

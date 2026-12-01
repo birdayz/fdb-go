@@ -46,10 +46,14 @@ func TestMain(m *testing.M) {
 	querycensus.ResetQualifierRecoveryCensus()
 	querycensus.SetLegIdentityCensusEnabled(true)
 	exprshadow.Install()
+	installGroupingOracle()
 	code := m.Run()
 	querycensus.SetLegIdentityCensusEnabled(false)
 
 	if failed := assertPlannerQualifierRecoveryCensus(os.Stderr); failed && code == 0 {
+		code = 1
+	}
+	if assertGroupingOracle(os.Stderr) && code == 0 {
 		code = 1
 	}
 	code = plannerShadowLane.Finish(code)
@@ -68,14 +72,9 @@ var plannerShadowLane = exprshadow.Lane{
 	// The cells this package's corpus does not reach.
 	Exempt: []exprshadow.FloorExemption{
 		{Kind: expr.WalkKindPredicate, Family: "subscript"},
-		{Kind: expr.WalkKindExpression, Family: "paren"},
 		{Kind: expr.WalkKindExpression, Family: "subscript"},
-		{Kind: expr.WalkKindExpression, Family: "window"},
-		{Kind: expr.WalkKindExpression, Family: "vector-distance"},
 		{Kind: expr.WalkKindProjection, Family: "subscript"},
-		{Kind: expr.WalkKindProjection, Family: "aggregate"},
 		{Kind: expr.WalkKindProjection, Family: "window"},
-		{Kind: expr.WalkKindProjection, Family: "vector-distance"},
 	},
 	Macros: exprshadow.MacroFloor{
 		MinCalls: 200,

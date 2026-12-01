@@ -2466,6 +2466,101 @@ fast and full lanes plus Java/FDB acceptance pass. Then move to WS-F.
   (`SELECT g FROM w` with a non-covering secondary index) plans the index scan under PREFER_INDEX,
   and `SELECT g, COUNT(*) FROM w GROUP BY g` fails with 0AF00.
 
+## Aggregate operands: findings from the P3F.5-4 review
+
+- [ ] Found by the P3F.5-4 review; the review measured both at `cf2edb384`, before the
+  aggregate operand switch, and each needs a JVM probe before Go changes. (1) A HAVING that repeats a SELECT-list
+  aggregate over parameters is 0AF00 "post-aggregate expression could not bind an aggregate call
+  to the native output row" when the two parameters differ and plans when they are equal:
+  `SELECT f, SUM(g + ?) FROM w GROUP BY f HAVING SUM(g + ?) > 1` with the arguments 5 and 6 fails,
+  with 5 and 5 it plans (table `w(id, f, g, s)`; statement parameters 1 and 2). (2) An
+  aggregate over arithmetic on a struct is XX000 "The argument to an arithmetic operator expecting
+  an argument of a primitive type, is invoked with an argument of a complex type, e.g. an array or
+  a record.": with `CREATE TYPE AS STRUCT st(a BIGINT, b BIGINT)` and `CREATE TABLE p(id BIGINT,
+  v st, PRIMARY KEY(id))`, `SELECT SUM(v + 1) FROM p`, `SELECT id, SUM(v + 1) FROM p GROUP BY id`
+  and `SELECT COUNT(v + 1) FROM p` fail, as does `SELECT SUM(p.v + 1) FROM p`, while `SELECT
+  SUM(v.a + 1) FROM p` plans. An internal error code (XX000) is wrong for a statement the user
+  wrote: probe Java's code for arithmetic on a record and map it.
+
+## Planner: pre-existing findings from the P3F.5 reviews
+
+Each predates P3F.5 and was measured unchanged at the P3F.5-6 tip (`76e294c44`); the P3F.5 switches
+change no behaviour, so none is a regression. Tables are `w(id BIGINT, f BIGINT, g BIGINT, s STRING)`
+and `h(id, f, g)` unless the entry says otherwise; each statement's result is the planner's
+(`PlanPhysicalForTestWithArgs`), and each needs a JVM probe before Go changes.
+
+- [ ] **Medium:** arithmetic on parameters in a GROUP BY key is XX000 when the arguments are strings:
+  `SELECT COUNT(*) FROM w GROUP BY f * ?, ? * f` with the arguments `'a'`, `'b'` (and
+  `GROUP BY f * ?` or `GROUP BY ? * f` with `'a'`) fails XX000 "unable to encapsulate arithmetic
+  operation due to type mismatch(es)", while `GROUP BY f + ?` with `'a'` plans and the same statement
+  with the arguments 2 and 3 plans. A type error the user wrote should be 22xxx or 42xxx, not an
+  internal code; probe Java's code for `BIGINT * STRING` and map it.
+- [ ] **Low:** COUNT of an expression is judged as a predicate. `SELECT COUNT(s || 'x') FROM w` (and
+  `SELECT f, COUNT(s || 'x') FROM w GROUP BY f`) is 42804 "expected boolean expression, got type
+  STRING NULL", while `COUNT(s)` plans; `SELECT COUNT(s = 'pq') FROM w` and `SELECT COUNT(f > 1)
+  FROM w` are 0AF00 "aggregate operand \"S='pq'\" did not resolve to an exact Value". Find which
+  rule rejects a non-column COUNT operand, and what Java does for each (COUNT over a string
+  expression, COUNT over a boolean expression).
+- [ ] **Low:** a GROUP BY alias of an expression is not resolved in the clauses that read the key's
+  output, with `GROUP BY f + 1 AS z`: (1) `SELECT z FROM w GROUP BY f + 1 AS z HAVING MAX(z) > 1`
+  and `SELECT COUNT(*) FROM w GROUP BY f + 1 AS z HAVING MAX(z) > 1` are 42703 "Attempting to query
+  non existing column Z", while `SELECT MAX(z) FROM w GROUP BY f + 1 AS z` plans (check Java). (2) `SELECT z FROM w GROUP BY f + 1 AS z ORDER BY z + 1` and the `COUNT(*)`
+  form are 42703 with an **empty** column name, "Attempting to query non existing column ". (3)
+  `SELECT COUNT(*) FROM w GROUP BY f + 1 AS z ORDER BY z` is 42703 "Attempting to query non existing
+  column f + 1" (the key's source text, not `Z`), while `SELECT z FROM w GROUP BY f + 1 AS z ORDER BY
+  z` plans.
+- [ ] **Low:** grouping by a record constructor over a table with an array column is 0AF00 "no plan
+  found": with `CREATE TABLE r(id BIGINT, tags STRING ARRAY, PRIMARY KEY(id))`, `SELECT (r.*),
+  COUNT(*) FROM r GROUP BY r`. The same statement over `w`, `h` and a table with a struct column
+  plans (`StreamingAgg(keys=[{ID: …, F: …}], InMemorySort(…))`), so the array column is the
+  difference; probably the key cannot be sorted. Decide whether the key is a 0AF00 by design (name the column in the message)
+  or a plan.
+- [ ] **Low:** a table SQL function with an aggregate body plans as a join with a table function.
+  With `CREATE FUNCTION tf(IN lo BIGINT) AS SELECT f, COUNT(*) AS n FROM w WHERE id > lo GROUP BY f`
+  in the template, `SELECT n FROM tf(5) AS t` plans as `NestedLoopJoin(INNER, TableFunction(range),
+  StreamingAgg(keys=[_current.F#1], InMemorySort(…, Scan(W, [<>]))))`, output `{N: COUNT(*)#1}`.
+  Verify the shape is intended (a `range` table function beside the body) and that the rows are the body's, with an end-to-end test in
+  `tests/sql`.
+- [ ] **Low:** plan-identity follow-ups of the determinism branch (`fix/plan-tiebreak-alias-blind`,
+  not yet merged; its TODO.md holds the first two): EXPLAIN text prints generated `q$N` correlation
+  names, and `Replan` should vary the counter deliberately. Not in that TODO: the
+  `CoveringIndexValuePlan` arm of `stablePlanNodeHash` hashes `values.ExplainValue(field.Value)`
+  (`internal/recordlayer/query/plan/cascades/cost_model_hash_diag.go:358`), which prints generated
+  aliases, so two covering plans that differ only in an alias hash apart; and `deepHashCode` (the
+  logical, REWRITING-phase hash, `cost_model_hash_diag.go:112`) is alias-sensitive by design, so a
+  REWRITING tie between alias-only twins resolves by arrival order. Make both alias-blind, or pin
+  that no REWRITING tie can reach them.
+- [ ] **Medium:** Criterion #7 (primary scan against index scan) abstains for every plan under an
+  in-memory sort, so equal-cost alternatives fall to the plan hash. The fix, the sort-count rung before
+  #7 and #7 sort-transparent as Java's tree-wide PREFER_INDEX rung is, is on
+  `fix/primary-vs-index-under-sort` (16423b7ed; one explain golden moves, and its TODO entry holds the
+  Java probe to add); it needs the owner's decision (D5) before it lands.
+
+## Planner: pre-existing findings from the P3F.6-1 corpus
+
+Each was measured at the P3F.5-7 tip (`c9a921aaa`), and again unchanged after the WHERE switch: the
+corpus in `planner/where_diagnostic_order_test.go` pins the current outcomes, so any fix moves a pin.
+Tables are `w(id BIGINT, f BIGINT, g BIGINT, s STRING)` and `h(id, f, g)`; each statement's result is the
+planner's (`PlanPhysicalForTestWithArgs`), and each needs a JVM probe before Go changes.
+
+- [ ] **Medium:** a WHERE the walker cannot resolve falls through to the text builders, and the plan ends
+  0AF00 "Cascades translation failed" with no word of the cause. `SELECT id FROM w WHERE nope > 1` is
+  42703 "Attempting to query non existing column NOPE", but `WHERE ((nope > 1))` (a doubly parenthesized
+  predicate), `WHERE nofn(f) > 1` (an unknown function) and `WHERE RANK() OVER (ORDER BY f) = 1` are
+  all the generic 0AF00. Find which walk error is unmapped (`mapPredicateWalkError` has no arm for it)
+  and give each the SQLSTATE Java gives (probe it).
+- [ ] **Medium:** an IN over a subquery in a WHERE is 0AF00 "Cascades translation failed" at the top
+  level: `SELECT id FROM w WHERE f IN (SELECT f FROM h)`, `NOT IN`, with a parameter in the subquery,
+  and a row value `(f, g) IN (SELECT f, g FROM h)`. An error inside the subquery is hidden the same
+  way: a select-list column that does not exist in the subquery is the same 0AF00, not 42703. Decide whether this is a missing
+  feature (then say so in the message) or a bug, and surface the subquery's own faults first.
+- [ ] **Low:** the QUALIFY rank is refused with a message that is the planner's internal one when the
+  distance function is not the index's: `QUALIFY ROW_NUMBER() OVER (PARTITION BY zone ORDER BY
+  cosine_distance(embedding, [1.0, 0.0, 0.0])) <= 3` over an EUCLIDEAN_METRIC index fails with no
+  SQLSTATE, "planning failed: query is not plannable: index-only predicate …". The same happens with an
+  unpartitioned rank over a partitioned index. A user error should carry 0AF00 or 42xxx and name the
+  index's metric.
+
 ## Java-corpus plan comparison (quality review 2026-10-24, RFC-273)
 
 The javacorpus runner books every plan directive as a counted skip

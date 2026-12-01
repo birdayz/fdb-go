@@ -27,7 +27,7 @@ import (
 //     read as `source . column`.
 //
 // WHAT WAS ACTUALLY BROKEN, measured on this branch before the fix by disabling
-// the refusal that stood in front of it: the ladder in upgradeAggregateOperands
+// the refusal that stood in front of it: the ladder in bindAggregate
 // minted a qualified grouping key as `colRef{table: Qualifier, col: Bare}`,
 // i.e. as `table.column`. For `r.v.z` that asks the scope for a source named
 // "R.V", nothing answers, and the key degraded to a flat dotted

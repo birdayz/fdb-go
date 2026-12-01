@@ -82,6 +82,7 @@ func TestBindFlattensFROMInThePlannersOrder(t *testing.T) {
 			[]string{", b", "INNER c ON b.k = c.k", ", d", "INNER e ON d.k = e.k"},
 		},
 		{"CROSS", "SELECT * FROM a CROSS JOIN b", "a", []string{"CROSS b"}},
+		{"CROSS with an ON keeps it", "SELECT * FROM a CROSS JOIN b ON a.x = b.x", "a", []string{"CROSS b ON a.x = b.x"}},
 		{"conditionless", "SELECT * FROM a JOIN b", "a", []string{"INNER b"}},
 		{"USING", "SELECT * FROM a JOIN b USING (id, k)", "a", []string{"INNER b USING id,k"}},
 		{"LEFT", "SELECT * FROM a LEFT JOIN b ON a.x = b.x", "a", []string{"LEFT b ON a.x = b.x"}},
@@ -182,6 +183,30 @@ func TestBindReadsGroupByHavingAndQualify(t *testing.T) {
 				if (c.got == nil) != (c.want == "") || (c.got != nil && ast.Format(c.got) != c.want) {
 					t.Errorf("%s = %v, want %q", c.name, c.got, c.want)
 				}
+			}
+		})
+	}
+}
+
+func TestBindReadsWhere(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, sql, where string }{
+		{"none", "SELECT a FROM t", ""},
+		{"a comparison", "SELECT a FROM t WHERE a > 1", "a > 1"},
+		{"with a join", "SELECT * FROM t JOIN u ON t.x = u.x WHERE u.y = 2", "u.y = 2"},
+		{"with a subquery", "SELECT a FROM t WHERE EXISTS (SELECT 1 FROM u WHERE u.x = t.x)", "EXISTS (SELECT 1 FROM u WHERE u.x = t.x)"},
+		{"of the block, not of a subquery", "SELECT a FROM t WHERE a IN (SELECT x FROM u WHERE x > 1)", "a IN (SELECT x FROM u WHERE x > 1)"},
+		{"with the rest", "SELECT a, COUNT(*) FROM t WHERE a > 1 GROUP BY a HAVING COUNT(*) > 1 QUALIFY a > 2", "a > 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			q := selectOf(t, tc.sql)
+			b := Bind(q)
+			if (b.Where == nil) != (tc.where == "") || (b.Where != nil && ast.Format(b.Where) != tc.where) {
+				t.Errorf("WHERE = %v, want %q", b.Where, tc.where)
+			}
+			if b.Where != q.Where() {
+				t.Error("the WHERE is not the query's")
 			}
 		})
 	}

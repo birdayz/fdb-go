@@ -75,11 +75,11 @@
 //     query, embedded, catalog, ...); the ast package proper must not import
 //     the parser, the generated parser or ANTLR at all (empty baseline).
 //   - R11 (binder and lowerer free of ANTLR): production files of
-//     internal/relational/query/binder and internal/relational/query/lower must
-//     not import the parser (or its generated package), ANTLR, the relational
-//     planner or the embedded engine (empty baseline r11Allow). They read the
-//     AST and are driven by the planner, never the reverse. Test files are
-//     exempt.
+//     internal/relational/query/binder and internal/relational/query/lower, and
+//     of any package beneath them, must not import the parser (or its generated
+//     package), the AST's text parser (ast/parse), ANTLR, the relational planner
+//     or the embedded engine (empty baseline r11Allow). They read the AST and
+//     are driven by the planner, never the reverse. Test files are exempt.
 //   - R12 (expression walker free of ANTLR): production files of
 //     internal/relational/query/expr must not import the generated parser or
 //     ANTLR (empty baseline r12Allow). The planner's parse-tree skeleton and the
@@ -215,13 +215,15 @@ var (
 	}
 	// binderRoots are the packages of the AST binder and lowerer (R11), and
 	// r11ForbiddenRoots what their production files must not import: the parser
-	// (its generated package included), ANTLR, and the layers that call them.
+	// (its generated package included), the AST's text parser, ANTLR, and the
+	// layers that call them.
 	binderRoots = []string{
 		"fdb.dev/internal/relational/query/binder",
 		"fdb.dev/internal/relational/query/lower",
 	}
 	r11ForbiddenRoots = []string{
 		"fdb.dev/internal/relational/parser",
+		"fdb.dev/internal/relational/ast/parse",
 		"github.com/antlr4-go/antlr",
 		"fdb.dev/internal/relational/planner",
 		"fdb.dev/internal/relational/embedded",
@@ -495,16 +497,17 @@ func checkSQLASTIsolation(pass *analysis.Pass, spec *ast.ImportSpec, pkgPath, im
 }
 
 // isBinderFile reports whether a file is a production file of the binder or the
-// lowerer: any non-test file of those packages (not a subpackage).
+// lowerer: any non-test file of those packages or of a package beneath them.
 func isBinderFile(pkgPath string, isTest bool) bool {
-	return !isTest && slices.Contains(binderRoots, pkgPath)
+	return !isTest && withinAny(pkgPath, binderRoots)
 }
 
 // checkBinderIsolation enforces R11: a file of the binder or the lowerer imports
-// neither the parser, ANTLR, the planner nor the embedded engine.
+// neither the parser, the AST's text parser, ANTLR, the planner nor the embedded
+// engine.
 func checkBinderIsolation(pass *analysis.Pass, spec *ast.ImportSpec, pkgPath, filename, imp string, isTest bool) {
 	if isBinderFile(pkgPath, isTest) && withinAny(imp, r11ForbiddenRoots) && !isFileImportAllowed(r11Allow, filename, imp) {
-		report(pass, spec, "archdeps (R11): binder/lowerer file "+filename+" must not import parser, ANTLR, planner or embedded package "+imp)
+		report(pass, spec, "archdeps (R11): binder/lowerer file "+filename+" must not import parser, ast/parse, ANTLR, planner or embedded package "+imp)
 	}
 }
 

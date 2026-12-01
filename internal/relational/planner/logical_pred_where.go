@@ -16,6 +16,7 @@ import (
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/logical"
+	"fdb.dev/internal/relational/query/lower"
 	"fdb.dev/internal/relational/query/semantic"
 	"fdb.dev/internal/relational/query/semantic/rlcatalog"
 	"fdb.dev/internal/relational/relapi"
@@ -23,9 +24,9 @@ import (
 	recordlayer "fdb.dev/pkg/recordlayer"
 )
 
-// buildWherePredicateForTable converts a WHERE expression context
+// buildWherePredicateForTable converts the WHERE of a block over one table
 // into a predicates.QueryPredicate using the expr walker, with a
-// single-source scope over the named table. Returns (nil, false) on
+// single-source scope over the table. Returns (nil, false) on
 // any shape the walker can't handle, on a catalog lookup miss, or
 // when metadata is nil.
 //
@@ -35,16 +36,12 @@ import (
 // coarse — unsupported shape, catalog miss, nil metadata all land
 // in the same (nil, false) bucket — because every error at this
 // boundary has the same handling: use text. The one error it returns is the
-// planner's own (a context with no AST node), which is never a shape to decline.
-//
-// tableAlias may be empty; the table's own name fills in.
-func buildWherePredicateForTable(
-	md *recordlayer.RecordMetaData,
-	tableName, tableAlias string,
-	tablePath []string,
-	whereExpr antlrgen.IWhereExprContext,
-) (predicates.QueryPredicate, bool, error) {
-	pred, ok, err := buildWherePredicateForTableE(md, tableName, tableAlias, tablePath, whereExpr)
+// planner's own (a clause with no AST node), which is never a shape to decline.
+func buildWherePredicateForTable(md *recordlayer.RecordMetaData, sq *selectQuery) (predicates.QueryPredicate, bool, error) {
+	if md == nil || sq.tableName == "" || sq.whereCondition() == nil {
+		return nil, false, nil
+	}
+	pred, ok, err := buildTableWherePredicate(md, sq.tableName, sq.tableAlias, sq.sourceSegments, sq.walkWhere)
 	return pred, ok, internalWalkError(err)
 }
 
@@ -64,6 +61,20 @@ func buildWherePredicateForTableE(
 	if md == nil || tableName == "" || whereExpr == nil || whereExpr.Expression() == nil {
 		return nil, false, nil
 	}
+	return buildTableWherePredicate(md, tableName, tableAlias, tablePath, func(r *expr.Resolver) (predicates.QueryPredicate, error) {
+		return walkPredicate(r, whereExpr.Expression())
+	})
+}
+
+// buildTableWherePredicate is the walk of a WHERE, which walk makes, in a
+// single-source scope over the named table. The walk's failure comes back mapped
+// when it is a recognized one, as buildWherePredicateForTableE returns it.
+func buildTableWherePredicate(
+	md *recordlayer.RecordMetaData,
+	tableName, tableAlias string,
+	tablePath []string,
+	walk func(*expr.Resolver) (predicates.QueryPredicate, error),
+) (predicates.QueryPredicate, bool, error) {
 	cat := rlcatalog.Wrap(md)
 	analyzer := semantic.NewAnalyzer(cat, false)
 	// The table's parse-time segments when the caller has them: a quoted name
@@ -91,7 +102,7 @@ func buildWherePredicateForTableE(
 		return nil, false, nil
 	}
 	resolver := expr.New(analyzer, scope)
-	pred, err := walkPredicate(resolver, whereExpr.Expression())
+	pred, err := walk(resolver)
 	if err != nil {
 		// Classify with the shared mapper (the same the SELECT WHERE / JOIN-ON paths
 		// use) so a bare semantic failure — undefined column (ColumnNotFoundError →
@@ -121,7 +132,6 @@ func buildWherePredicate(
 	md *recordlayer.RecordMetaData,
 	templateName string,
 	sq *selectQuery,
-	whereExpr antlrgen.IWhereExprContext,
 ) (predicates.QueryPredicate, bool, error) {
 	if sq == nil {
 		return nil, false, nil
@@ -131,22 +141,22 @@ func buildWherePredicate(
 		if ie := internalWalkError(err); ie != nil {
 			return nil, false, ie
 		}
-		if resolver == nil || whereExpr == nil || whereExpr.Expression() == nil {
+		if resolver == nil || sq.whereCondition() == nil {
 			return nil, false, nil
 		}
-		pred, err := walkPredicate(resolver, whereExpr.Expression())
+		pred, err := sq.walkWhere(resolver)
 		if err != nil {
 			return nil, false, internalWalkError(err)
 		}
 		return pred, true, nil
 	}
 	if sq.derivedQuery != nil {
-		return buildWherePredicateForDerived(md, sq, whereExpr)
+		return buildWherePredicateForDerived(md, sq)
 	}
 	if len(sq.joins) == 0 {
-		return buildWherePredicateForTable(md, sq.tableName, sq.tableAlias, sq.sourceSegments, whereExpr)
+		return buildWherePredicateForTable(md, sq)
 	}
-	return buildWherePredicateForJoins(md, templateName, sq, whereExpr)
+	return buildWherePredicateForJoins(md, templateName, sq)
 }
 
 // buildWherePredicateForDerived handles `FROM (SELECT ...) AS alias`.
@@ -160,13 +170,8 @@ func buildWherePredicate(
 // builder. Phase 4.0 Type hierarchy port unlocks computed
 // projections (the seed has no way to infer the projected
 // expression's result type).
-func buildWherePredicateForDerived(
-	md *recordlayer.RecordMetaData,
-	sq *selectQuery,
-	whereExpr antlrgen.IWhereExprContext,
-) (predicates.QueryPredicate, bool, error) {
-	if md == nil || sq == nil || sq.tableName == "" || sq.derivedQuery == nil ||
-		whereExpr == nil || whereExpr.Expression() == nil {
+func buildWherePredicateForDerived(md *recordlayer.RecordMetaData, sq *selectQuery) (predicates.QueryPredicate, bool, error) {
+	if md == nil || sq == nil || sq.tableName == "" || sq.derivedQuery == nil || sq.whereCondition() == nil {
 		return nil, false, nil
 	}
 	src, sourceErr := boundDerivedSource(md, sq.tableName, sq.bindingID, sq.catalogAwareInnerPlan, nil)
@@ -180,7 +185,7 @@ func buildWherePredicateForDerived(
 		return nil, false, nil
 	}
 	resolver := expr.New(analyzer, scope)
-	pred, err := walkPredicate(resolver, whereExpr.Expression())
+	pred, err := sq.walkWhere(resolver)
 	if err != nil {
 		return nil, false, internalWalkError(err)
 	}
@@ -200,37 +205,66 @@ func whereFaultFirst(resolver *expr.Resolver, sq *selectQuery, err error) error 
 	}
 	// The FROM, its ONs included, resolves first, in join order. A USING
 	// join's synthesized ON is checked by its own pre-pass.
-	for _, j := range sq.joins {
+	for i, j := range sq.joins {
 		if j.onExpr == nil || len(j.usingColTexts) != 0 {
 			continue
 		}
-		if onErr := clauseFault(resolver, j.onExpr, err); onErr != nil {
+		if onErr := onClauseFault(resolver, sq, i, err); onErr != nil {
 			return onErr
 		}
 	}
-	if sq.whereExpr == nil {
+	if sq.whereCondition() == nil {
 		return err
 	}
-	if whereErr := clauseFault(resolver, sq.whereExpr.Expression(), err); whereErr != nil {
+	if whereErr := whereClauseFault(resolver, sq, err); whereErr != nil {
 		return whereErr
 	}
 	return err
 }
 
-// clauseFault is the fault a clause reports when resolved alone, or nil when
-// it resolves (or holds a subquery, which needs the clause's planner).
-func clauseFault(resolver *expr.Resolver, where antlrgen.IExpressionContext, err error) error {
-	if where == nil {
-		return nil
+// whereClauseFault is onClauseFault for the WHERE of sq, walked over its AST. A
+// condition with a subquery is not walked: it needs the clause's planner. An EXISTS
+// is walked with none, and fails.
+func whereClauseFault(resolver *expr.Resolver, sq *selectQuery, err error) error {
+	walker, key, lookupErr := sq.whereKey()
+	if lookupErr != nil {
+		return lookupErr
 	}
-	hasSubquery, guardErr := containsSubqueryAtom(where)
-	if guardErr != nil {
-		return guardErr
+	// skip deliberately means "no fault from this clause", not "walked and passed".
+	skip := func(lower.Walk) (predicates.QueryPredicate, error) { return nil, nil }
+	_, walkErr := lower.WhereBy(walker, resolver, key, lower.WherePaths{
+		Plain:    func(walk lower.Walk) (predicates.QueryPredicate, error) { return walk() },
+		Subquery: skip,
+	})
+	return faultOf(walkErr, err)
+}
+
+// onClauseFault is clauseFault for the ON of sq.joins[i], walked over its AST. A
+// condition with an EXISTS is walked too, as its own walk with no subquery
+// planner fails, unless it holds a subquery as well.
+func onClauseFault(resolver *expr.Resolver, sq *selectQuery, i int, err error) error {
+	walker, site, on, lookupErr := sq.joinOn(i)
+	if lookupErr != nil {
+		return lookupErr
 	}
-	if hasSubquery {
-		return nil
-	}
-	_, walkErr := walkPredicate(resolver, where)
+	// skip deliberately means "no fault from this clause", not "walked and passed".
+	skip := func(lower.Walk) (predicates.QueryPredicate, error) { return nil, nil }
+	_, walkErr := lower.JoinOn(walker, resolver, site, on, lower.OnPaths{
+		Plain:    func(walk lower.Walk) (predicates.QueryPredicate, error) { return walk() },
+		Subquery: skip,
+		Exists: func(walk lower.Walk) (predicates.QueryPredicate, error) {
+			if expr.ContainsSubqueryAtomAST(on) {
+				return nil, nil
+			}
+			return walk()
+		},
+	})
+	return faultOf(walkErr, err)
+}
+
+// faultOf is the fault a clause's failed walk reports, or nil when the walk did
+// not fail with a fault of the clause. err is the build's own failure.
+func faultOf(walkErr, err error) error {
 	if walkErr == nil {
 		return nil
 	}
@@ -346,10 +380,10 @@ func mapPredicateWalkError(walkErr error) *api.Error {
 func buildWherePredicateFromCTEScope(
 	src semantic.ScopeSource,
 	tableAlias string,
-	whereExpr antlrgen.IWhereExprContext,
+	sq *selectQuery,
 	md *recordlayer.RecordMetaData,
 ) (predicates.QueryPredicate, bool, error) {
-	if whereExpr == nil || whereExpr.Expression() == nil || md == nil {
+	if sq.whereCondition() == nil || md == nil {
 		return nil, false, nil
 	}
 	cat := rlcatalog.Wrap(md)
@@ -362,7 +396,7 @@ func buildWherePredicateFromCTEScope(
 		return nil, false, nil
 	}
 	resolver := expr.New(analyzer, scope)
-	pred, err := walkPredicate(resolver, whereExpr.Expression())
+	pred, err := sq.walkWhere(resolver)
 	if err != nil {
 		return nil, false, internalWalkError(err)
 	}

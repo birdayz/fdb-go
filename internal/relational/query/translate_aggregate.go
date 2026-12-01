@@ -22,7 +22,7 @@ import (
 // the un-collapsed seed even without a GROUP BY (the global SUM(EL) case) — so this
 // marks the input underAggregate to trigger the bake; a pure COUNT(*) references
 // nothing and keeps the raw seed unbaked. The resolved operands are populated on the
-// logical node before cascades translation (upgradeAggregateOperands).
+// logical node before cascades translation (bindAggregate).
 func aggregateOperandReferencesColumn(a *logical.LogicalAggregate) bool {
 	for _, op := range a.AggregateOperands {
 		if op == nil {
@@ -222,7 +222,7 @@ func (t *cascadesTranslator) aggregateSpecForCall(a *logical.LogicalAggregate, i
 		return expressions.AggregateSpec{}, false
 	}
 	spec := expressions.AggregateSpec{Function: fn, OperandName: call.Operand, IgnoreNulls: call.IgnoreNulls, Limit: call.Limit}
-	// The resolved operand (set by upgradeAggregateOperands /
+	// The resolved operand (set by bindAggregate /
 	// buildCorrelatedScalar via resolver.WalkExpression) is the sole
 	// source of truth. COUNT(*) is represented by a nil operand, which is
 	// the GroupBy expression's explicit count-star contract. Every other

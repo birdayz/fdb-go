@@ -59,36 +59,28 @@ func visibleAggregateOutputColumns(aggCols []aggSelectCol, countStar bool, count
 // harvested duplicate COUNT(*) only; the public OutputSlots are built
 // separately from visibleAggregateOutputColumns and therefore never expose a
 // hidden call.
+//
+// The sources are the binding of the calls to the columns that produced them,
+// parallel to the calls: every append below appends to both, and every
+// `continue` skips both, so that a column's operand is resolved into the call it
+// fed and no other (RFC-241).
 func logicalAggregateCalls(
 	aggCols []aggSelectCol,
 	countStar bool,
 	strip func(string) string,
-) ([]logical.AggregateCall, []logical.AggCallProvenance, bool) {
+) ([]logical.AggregateCall, []aggCallSource, bool) {
 	calls := make([]logical.AggregateCall, 0, len(aggCols)+1)
-	// provenance stays PARALLEL to calls: every append below appends to both,
-	// and every `continue` skips both. Letting them drift is the same class of
-	// silent misbinding RFC-241 removed, so the two appends are deliberately
-	// adjacent at each site rather than factored apart.
-	provenance := make([]logical.AggCallProvenance, 0, len(aggCols)+1)
+	sources := make([]aggCallSource, 0, len(aggCols)+1)
 	hasDistinct := false
 	if countStar {
 		calls = append(calls, logical.AggregateCall{Func: "COUNT", Operand: "*", Star: true})
-		provenance = append(provenance, logical.AggCallProvenance{AggColIdx: -1, Operand: "*"})
+		sources = append(sources, aggCallSource{col: -1})
 	}
 	for aggColIdx, ac := range aggCols {
 		if ac.aggFunc == "" {
 			continue
 		}
-		// ONE derivation, shared with the consumer that validates against it
-		// (aggColOperandText). Duplicating it is what re-opens RFC-241: the
-		// two sides agreeing is the whole mechanism, and an asserted agreement
-		// between two copies is not enforced by anything.
-		arg := aggColOperandText(ac)
-		// Recorded BEFORE the strip. A consumer holding only aggCols can
-		// recompute this form and cannot reproduce strip, so this is the only
-		// text the two sides can compare on. See logical.AggCallProvenance.
-		preStrip := arg
-		arg = strip(arg)
+		arg := strip(aggColOperandText(ac))
 		call := logical.AggregateCall{
 			Func:       unicode15.ToUpperString(ac.aggFunc),
 			Operand:    arg,
@@ -109,12 +101,9 @@ func logicalAggregateCalls(
 		}
 		hasDistinct = hasDistinct || call.Distinct
 		calls = append(calls, call)
-		provenance = append(provenance, logical.AggCallProvenance{
-			AggColIdx: aggColIdx,
-			Operand:   preStrip,
-		})
+		sources = append(sources, newAggCallSource(aggColIdx, ac))
 	}
-	return calls, provenance, hasDistinct
+	return calls, sources, hasDistinct
 }
 
 // aggregateOutputSQLName never publishes an accumulator rendering as a name.
@@ -246,7 +235,7 @@ func buildAggregateOutputSlots(keys []logical.GroupKey, aggCols []aggSelectCol, 
 					// would misdescribe the only thing keeping this `break`
 					// honest. This builder runs inside visitSelectGroupBy
 					// (plan_visitor_agg_order.go); the guard runs from
-					// upgradeAggregateOperands (plan_visitor_simple_table.go), later in the
+					// bindAggregate (plan_visitor_simple_table.go), later in the
 					// SAME plan build. So a
 					// conflatable pair DOES reach this loop and DOES get bound to
 					// slots 0 and 1 — measured — and what makes that harmless is

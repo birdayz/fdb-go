@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"strings"
 
+	"fdb.dev/internal/relational/ast"
 	"fdb.dev/internal/relational/functions"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/logical"
@@ -501,14 +502,12 @@ func buildShellAggregate(op logical.LogicalOperator, sq *selectQuery, strip func
 			keys[i] = stripGroupKeyLeadingSegments(keys[i], stripped)
 		}
 	}
-	aggCalls, aggProvenance, hasDistinct := logicalAggregateCalls(sq.aggCols, sq.countStar, strip)
+	aggCalls, aggSources, hasDistinct := logicalAggregateCalls(sq.aggCols, sq.countStar, strip)
 	outputAggCols := visibleAggregateOutputColumns(sq.aggCols, sq.countStar, sq.countStarAlias)
 	aggAliases := make([]string, len(aggCalls))
 	aggOp := logical.NewAggregate(op, keys, aggCalls, aggAliases, sq.havingExpr != nil)
 	aggOp.OuterCorrelations = aggregateOuterCorrelations(sq.enclosingScope, op)
-	aggOp.CallProvenance = aggProvenance
-	aggOp.HasCallProvenance = true
-	aggOp.CallProvenanceCols = len(sq.aggCols)
+	sq.aggBind = newAggBinding(aggOp, aggSources, len(sq.aggCols))
 	aggOp.HasDistinctAggregate = hasDistinct
 	aggOp.OutputSlots = buildAggregateOutputSlots(keys, outputAggCols, strip)
 	op = aggOp
@@ -628,15 +627,17 @@ func buildShellProjection(op logical.LogicalOperator, sq *selectQuery, strip fun
 	return op
 }
 
-// selectOutputAliasPosition resolves a bare ORDER BY name to its visible SELECT
-// slot, before any GROUP alias or projection-name rewriting. Qualified references
-// and computed expressions do not name output aliases.
-// The caller carries this position through rebasing instead of resolving the
-// selected expression's rendering as another name. Ambiguous names select no
-// owner; semantic validation reports their match count before source resolution.
-func selectOutputAliasPosition(authored antlrgen.IExpressionContext, outputNames []string) (position, matches int) {
-	name, _, _, segments := splitColumnRef(authored)
-	if len(segments) == 1 {
+// selectOutputAliasPositionAST is selectOutputAliasPosition for the key's AST
+// expression.
+func selectOutputAliasPositionAST(authored ast.Expr, outputNames []string) (position, matches int) {
+	name, _, _, segments := splitColumnRefAST(authored)
+	return outputAliasPosition(name, len(segments), outputNames)
+}
+
+// outputAliasPosition is the position of the one output name that name is, when
+// it is a plain name of one segment; matches counts the names that are it.
+func outputAliasPosition(name string, segments int, outputNames []string) (position, matches int) {
+	if segments == 1 {
 		for i, alias := range outputNames {
 			if alias != "" && alias == name {
 				position = i + 1
@@ -648,4 +649,15 @@ func selectOutputAliasPosition(authored antlrgen.IExpressionContext, outputNames
 		position = 0
 	}
 	return position, matches
+}
+
+// selectOutputAliasPosition resolves a bare ORDER BY name to its visible SELECT
+// slot, before any GROUP alias or projection-name rewriting. Qualified references
+// and computed expressions do not name output aliases.
+// The caller carries this position through rebasing instead of resolving the
+// selected expression's rendering as another name. Ambiguous names select no
+// owner; semantic validation reports their match count before source resolution.
+func selectOutputAliasPosition(authored antlrgen.IExpressionContext, outputNames []string) (position, matches int) {
+	name, _, _, segments := splitColumnRef(authored)
+	return outputAliasPosition(name, len(segments), outputNames)
 }
