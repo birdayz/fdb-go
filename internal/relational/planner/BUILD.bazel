@@ -384,6 +384,7 @@ go_test(
         "sparse_aggregate_candidate_test.go",
         "sparse_unique_index_ddl_test.go",
         "sql_plan_fuzz_test.go",
+        "star_diagnostic_order_test.go",
         "stated_error_render_test.go",
         "statistics_leaf_typing_test.go",
         "statistics_reader_test.go",
@@ -759,6 +760,7 @@ go_test(
         "ast_block_orderby.go",
         "ast_inspect_legacy_test.go",
         "orderby_binding_test.go",
+        "star_diagnostic_order_test.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [
