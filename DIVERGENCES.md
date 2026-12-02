@@ -4949,6 +4949,20 @@ The ported validator's messages carry the names and versions inline ("former ind
 index in meta-data (subspace key=…, index=…)"), where Java's `MetaDataException` carries them as log
 keys beside a fixed message. The fixed part of each message is Java's.
 
+## A CAST with no cast defined is reported ahead of the FROM's ON clause
+
+**Diagnostic order, one answer when a statement holds both faults.** Go resolves a select list's
+columns, and so reports a CAST with no cast defined (`CAST(f AS BOOLEAN)` over a LONG: 22F3H, "No cast
+defined from LONG to BOOLEAN"), before it binds the ON clauses of the block's joins, validates its
+aggregate and ORDER BY, and reports their faults. Java's `QueryVisitor.visitSimpleTable` visits the FROM
+(its joins, and each ON) before the select list, so for `SELECT CAST(w.f AS BOOLEAN) FROM w JOIN h ON
+nofn(w.id) = h.id` Java reports the ON's fault where Go reports the cast. Every block ends this way: the
+top-level SELECT, a derived table, a CTE, an EXISTS, a scalar subquery, a parenthesized or unparenthesized
+UNION ALL branch and the SELECT of an INSERT share one list of steps (`buildBlockUpgrades`). A statement
+with the cast fault alone, or the ON fault alone, ends as Java's does. The order is pinned by the "quirk"
+rows of `internal/relational/planner/testdata/step_order.jsonl`, each in all five contexts. It is not
+measured against a live Java.
+
 ## Driver DSN parameters vs Java connection Properties
 
 The Go driver takes connection options from the DSN query string. Java takes them from JDBC `Properties` (`Options.fromProperties`, Options.java:520-533). Where the two differ:

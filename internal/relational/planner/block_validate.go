@@ -165,7 +165,7 @@ func validateGroupingAndProjectionExprs(env blockEnv, sq *selectQuery, resolver 
 
 	// (7) Detect overflow numeric literals and correlated-subquery
 	// rejections in projection expressions, and a NESTED EXISTS in an item.
-	return validateProjectionItems(selectListResolvers(resolver, sq, env.md), sq, !env.quirks.nestedExistsLate)
+	return validateProjectionItems(selectListResolvers(resolver, sq, env.md), sq)
 }
 
 // rejectUnsupportedOrderByKeys rejects ORDER BY keys holding a scalar subquery or EXISTS.
@@ -204,7 +204,7 @@ func orderByWalkFailure(walkErr error) error {
 // validateProjectionItems walks the select list's expressions with each resolver
 // as projections, and ends in the first fault a walk's failure is (projectionWalkFault).
 // A list with no expression is not located.
-func validateProjectionItems(resolvers []*expr.Resolver, sq *selectQuery, nestedExists bool) error {
+func validateProjectionItems(resolvers []*expr.Resolver, sq *selectQuery) error {
 	if len(resolvers) == 0 {
 		return nil
 	}
@@ -218,7 +218,7 @@ func validateProjectionItems(resolvers []*expr.Resolver, sq *selectQuery, nested
 				return nil
 			}
 			if _, walkErr := item.AsProjection(); walkErr != nil {
-				return projectionWalkFault(walkErr, nestedExists)
+				return projectionWalkFault(walkErr)
 			}
 			return nil
 		})
@@ -231,8 +231,8 @@ func validateProjectionItems(resolvers []*expr.Resolver, sq *selectQuery, nested
 
 // projectionWalkFault is the error a failed walk of a select item ends the validation
 // in, nil when the walk's failure is left to the build. A NESTED EXISTS in an item
-// is not foldable, and is rejected where nestedExists says so (RFC-141 R4).
-func projectionWalkFault(walkErr error, nestedExists bool) error {
+// is not foldable, and is rejected (RFC-141 R4).
+func projectionWalkFault(walkErr error) error {
 	if ie := internalWalkError(walkErr); ie != nil {
 		return ie
 	}
@@ -254,7 +254,7 @@ func projectionWalkFault(walkErr error, nestedExists bool) error {
 		return api.NewError(api.ErrCodeUnsupportedOperation, corrErr.Error())
 	}
 	var nested *expr.NestedExistsProjectionError
-	if nestedExists && errors.As(walkErr, &nested) {
+	if errors.As(walkErr, &nested) {
 		return api.NewError(api.ErrCodeUnsupportedQuery, nested.Error())
 	}
 	return nil

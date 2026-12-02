@@ -90,7 +90,6 @@ func (visitor *PlanVisitor) buildBlock(op logical.LogicalOperator, sq *selectQue
 		md: visitor.md, templateName: visitor.templateName,
 		cteScopes: visitor.cteScopes, cteOnScopes: visitor.cteOnScopes, cteProducers: visitor.cteProducers,
 		bindings: sq.bindings, unknownFn: unknownSelectListFunction(sq, visitor.md),
-		quirks: blockQuirks{castAfterOn: true, nestedExistsLate: true, qualifyInFallback: true, onWithoutCTEBodies: true},
 	}
 	built, err := buildBlockUpgrades(op, sq, stars, env)
 	if err != nil {

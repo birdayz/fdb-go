@@ -125,7 +125,7 @@ func TestItemEntryScanFindsEachShape(t *testing.T) {
 func a(it item) { it.AsExpression() }
 func b(it item) { _ = func() { it.AsProjection() } }
 func c(it item) { it.AsExpression(); it.AsProjection(); it.AsExpression() }
-func d() { validateProjectionItems(nil, nil, false) }
+func d() { validateProjectionItems(nil, nil) }
 func e() { other.Expression() }
 func f() { AsExpression() }
 `
