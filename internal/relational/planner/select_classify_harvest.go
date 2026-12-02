@@ -27,7 +27,8 @@ import (
 // that are neither aggregates nor outExprs (bare group column
 // references) and for outExprs that reference columns: both are GR1
 // violations when there's no GROUP BY.
-func (cls *selectClassification) checkAggregatesNeedGroupBy() error {
+func (st *selectClassifier) checkAggregatesNeedGroupBy() error {
+	cls := st.cls
 	hasAggregates := cls.countStar
 	for _, ac := range cls.aggCols {
 		if ac.aggFunc != "" {
@@ -46,10 +47,14 @@ func (cls *selectClassification) checkAggregatesNeedGroupBy() error {
 				// column refs are inside a SUM/MAX/... call). An outExpr
 				// that references columns but contains no aggregates is a
 				// bare-column expression (e.g. `v + 1`) and violates GR1.
-				if !exprReferencesColumn(ac.outExpr) {
+				node, src, err := st.nodeOf(ac.outExpr)
+				if err != nil {
+					return err
+				}
+				if !exprReferencesColumnAST(node) {
 					continue
 				}
-				if len(harvestAggregates(ac.outExpr)) > 0 {
+				if len(src.harvestAggregatesAST(node)) > 0 {
 					continue
 				}
 			}
@@ -97,9 +102,9 @@ func (cls *selectClassification) applyHavingAndQualify(simpleTable *antlrgen.Sim
 // expression text, so the proto path's groupExprByName check fires
 // and skips the FD lookup. Walks selectItemsSnapshot to find the
 // original projExpr for each groupCol entry; matches against
-// cls.groupBy[] by GetText. Idempotent — runs once after both
+// cls.groupBy[] by source text. Idempotent — runs once after both
 // SELECT-list reclassification (if any) and GROUP BY parsing.
-func (st *selectClassifier) redirectGroupColsToGroupByExprs() {
+func (st *selectClassifier) redirectGroupColsToGroupByExprs() error {
 	cls := st.cls
 	if len(cls.aggCols) > 0 && len(cls.groupBy) > 0 && len(st.selectItemsSnapshot) > 0 {
 		for ai, ac := range cls.aggCols {
@@ -118,7 +123,10 @@ func (st *selectClassifier) redirectGroupColsToGroupByExprs() {
 			if origExpr == nil {
 				continue
 			}
-			projText := canonicalTextOf(origExpr)
+			projText, err := st.textOf(origExpr)
+			if err != nil {
+				return err
+			}
 			for _, gn := range cls.groupBy {
 				if gn.expr != nil && projText == gn.display {
 					cls.aggCols[ai].groupCol = gn.display
@@ -128,6 +136,7 @@ func (st *selectClassifier) redirectGroupColsToGroupByExprs() {
 			}
 		}
 	}
+	return nil
 }
 
 // Post-GROUP-BY: when a SELECT-list outExpr (an expression that
@@ -142,13 +151,17 @@ func (st *selectClassifier) redirectGroupColsToGroupByExprs() {
 // time — and the underlying column ('amt') is not in the rowMap
 // because GROUP BY summarized the rows. Symmetric with the alias
 // redirect just above.
-func (cls *selectClassification) routeOutExprsToGroupKeys() {
+func (st *selectClassifier) routeOutExprsToGroupKeys() error {
+	cls := st.cls
 	if len(cls.aggCols) > 0 && len(cls.groupBy) > 0 {
 		for ai, ac := range cls.aggCols {
 			if ac.outExpr == nil || ac.aggFunc != "" {
 				continue
 			}
-			outExprText := canonicalTextOf(ac.outExpr)
+			outExprText, err := st.textOf(ac.outExpr)
+			if err != nil {
+				return err
+			}
 			for _, gn := range cls.groupBy {
 				if gn.expr != nil && outExprText == gn.display {
 					cls.aggCols[ai].outExpr = nil
@@ -159,6 +172,7 @@ func (cls *selectClassification) routeOutExprsToGroupKeys() {
 			}
 		}
 	}
+	return nil
 }
 
 // countStar fast path assumes a single synthetic row. With GROUP BY
@@ -200,13 +214,17 @@ func (st *selectClassifier) harvestHavingOrderByAggregates() error {
 	cls := st.cls
 	harvestExprs := cls.harvestExpressions()
 	if len(harvestExprs) > 0 {
-		newAggs, err := cls.harvestNewAggregates(harvestExprs)
+		newAggs, err := st.harvestNewAggregates(harvestExprs)
 		if err != nil {
 			return err
 		}
-		newAggs = cls.appendOrderByWrapperAggregates(newAggs)
+		if newAggs, err = st.appendOrderByWrapperAggregates(newAggs); err != nil {
+			return err
+		}
 		if len(newAggs) > 0 {
-			st.demoteProjColsForHarvest()
+			if err := st.demoteProjColsForHarvest(); err != nil {
+				return err
+			}
 			cls.aggCols = append(cls.aggCols, newAggs...)
 		}
 	}
@@ -226,22 +244,35 @@ func (cls *selectClassification) harvestExpressions() []antlrgen.IExpressionCont
 	return harvestExprs
 }
 
-func (cls *selectClassification) harvestNewAggregates(harvestExprs []antlrgen.IExpressionContext) ([]aggSelectCol, error) {
+func (st *selectClassifier) harvestNewAggregates(harvestExprs []antlrgen.IExpressionContext) ([]aggSelectCol, error) {
+	cls := st.cls
 	existing := make(map[string]struct{}, len(cls.aggCols))
 	for _, ac := range cls.aggCols {
 		existing[ac.outName] = struct{}{}
 	}
 	var newAggs []aggSelectCol
 	for _, hexpr := range harvestExprs {
-		if hasNestedAggregateInTree(hexpr) {
+		node, src, err := st.nodeOf(hexpr)
+		if err != nil {
+			return nil, err
+		}
+		if hasNestedAggregateAST(node) {
 			return nil, api.NewError(api.ErrCodeUnsupportedOperation,
 				"unsupported nested aggregate(s)")
 		}
-		for _, ac := range harvestAggregates(hexpr) {
-			if _, ok := existing[ac.outName]; ok {
+		var ec *elementCtxs
+		for _, h := range src.harvestAggregatesAST(node) {
+			if _, ok := existing[h.outName]; ok {
 				continue
 			}
-			existing[ac.outName] = struct{}{}
+			existing[h.outName] = struct{}{}
+			if ec == nil {
+				ec = ctxsOfTree(astStateOf(hexpr), hexpr)
+			}
+			ac, err := aggColOfCall(ec, h)
+			if err != nil {
+				return nil, err
+			}
 			// ac.visible stays false — not in user's SELECT list.
 			newAggs = append(newAggs, ac)
 		}
@@ -249,7 +280,8 @@ func (cls *selectClassification) harvestNewAggregates(harvestExprs []antlrgen.IE
 	return newAggs, nil
 }
 
-func (cls *selectClassification) appendOrderByWrapperAggregates(newAggs []aggSelectCol) []aggSelectCol {
+func (st *selectClassifier) appendOrderByWrapperAggregates(newAggs []aggSelectCol) ([]aggSelectCol, error) {
+	cls := st.cls
 	// ORDER BY items that wrap aggregates in an expression (e.g.
 	// `ORDER BY SUM(v) * 2`) get their own non-visible outExpr
 	// aggCols entry. The proto sort path can then look up the entry
@@ -259,7 +291,14 @@ func (cls *selectClassification) appendOrderByWrapperAggregates(newAggs []aggSel
 	// colName so the Value-based sort resolver picks up rawExpr.
 	obAggIdx := 0
 	for obIdx, ob := range cls.orderBy {
-		if ob.expr == nil || len(harvestAggregates(ob.expr)) == 0 {
+		if ob.expr == nil {
+			continue
+		}
+		wraps, err := st.hasAggregate(ob.expr)
+		if err != nil {
+			return nil, err
+		}
+		if !wraps {
 			continue
 		}
 		outName := ""
@@ -280,10 +319,10 @@ func (cls *selectClassification) appendOrderByWrapperAggregates(newAggs []aggSel
 		cls.orderBy[obIdx].expr = nil
 		obAggIdx++
 	}
-	return newAggs
+	return newAggs, nil
 }
 
-func (st *selectClassifier) demoteProjColsForHarvest() {
+func (st *selectClassifier) demoteProjColsForHarvest() error {
 	cls := st.cls
 	if len(cls.aggCols) == 0 && len(st.projItems) > 0 {
 		// No SELECT-list aggregates yet; demote the plain projItems
@@ -307,7 +346,10 @@ func (st *selectClassifier) demoteProjColsForHarvest() {
 			gcSegs := c.segs
 			if item.expr != nil {
 				inheritedName = ""
-				projText := canonicalTextOf(item.expr)
+				projText, err := st.textOf(item.expr)
+				if err != nil {
+					return err
+				}
 				matched := false
 				for _, gn := range cls.groupBy {
 					if gn.expr != nil && projText == gn.display {
@@ -330,4 +372,5 @@ func (st *selectClassifier) demoteProjColsForHarvest() {
 		cls.aggCols = append(prepended, cls.aggCols...)
 		cls.projItems = nil
 	}
+	return nil
 }
