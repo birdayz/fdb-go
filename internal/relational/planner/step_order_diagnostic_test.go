@@ -18,8 +18,12 @@ import (
 // SQLSTATE and message each ends in and, for one that plans, its explain (and the
 // literal-pooled plan where that differs). A statement is a block holding one
 // fault, or two faults of different clauses, wrapped in the context, or a block
-// holding one fault inside a context whose enclosing block holds another. Each
-// line of testdata/step_order.jsonl is [name, sql, code, message, shape, pooled].
+// holding one fault inside a context whose enclosing block holds another. The
+// "quirk" statements are the ones the two pipelines end differently, each in the
+// contexts of both: a CAST with no cast defined, an EXISTS nested in a select
+// item, a WHERE that cannot be walked beside a QUALIFY, and an ON-clause EXISTS
+// over a CTE. Each line of testdata/step_order.jsonl is [name, sql, code, message,
+// shape, pooled].
 //
 //go:embed testdata/step_order.jsonl
 var stepOrderData string
@@ -34,8 +38,8 @@ func TestPostBuildStepOrder(t *testing.T) {
 		}
 		cases = append(cases, projectionCase{name: f[0], sql: f[1], ddl: "p", code: f[2], message: f[3], shape: f[4], pooled: f[5]})
 	}
-	if len(cases) < 4000 {
-		t.Fatalf("the corpus holds %d statements, want at least 4000", len(cases))
+	if len(cases) < 4400 {
+		t.Fatalf("the corpus holds %d statements, want at least 4400", len(cases))
 	}
 	runStarCases(t, cases)
 }
