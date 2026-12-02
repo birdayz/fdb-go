@@ -562,44 +562,6 @@ type selectOutputSlot struct {
 	source antlrgen.ISelectElementContext
 }
 
-func selectOutputSlots(simpleTable *antlrgen.SimpleTableContext, expandStar starExpander) []selectOutputSlot {
-	var slots []selectOutputSlot
-	if simpleTable.SelectElements() == nil {
-		return slots
-	}
-	for _, element := range simpleTable.SelectElements().AllSelectElement() {
-		slot := selectOutputSlot{element: element, source: element}
-		qualifier, star := "", false
-		switch e := element.(type) {
-		case *antlrgen.SelectStarElementContext:
-			star = true
-		case *antlrgen.SelectQualifierStarElementContext:
-			if e.Uid() != nil {
-				qualifier, star = functions.NormalizeIdentifier(e.Uid().GetText()), true
-			}
-		case *antlrgen.SelectExpressionElementContext:
-			slot.alias = functions.SelectOutputAlias(e)
-			name, err := columnNameFromExpr(e.Expression(), "SELECT expression")
-			if err != nil {
-				name = canonicalTextOf(e.Expression())
-			}
-			slot.name = name
-		}
-		if star && expandStar != nil {
-			if columns, ok := expandStar(qualifier); ok {
-				for _, col := range columns {
-					slots = append(slots, selectOutputSlot{column: &col, name: col.name, alias: col.bare, source: element})
-				}
-				continue
-			}
-		}
-		// Parse-only callers without exact source attributes retain their star
-		// placeholder. They cannot validate its positional width.
-		slots = append(slots, slot)
-	}
-	return slots
-}
-
 func extractFromSimpleTable(simpleTable *antlrgen.SimpleTableContext) (*selectQuery, error) {
 	return extractFromSimpleTableWithStar(simpleTable, nil)
 }

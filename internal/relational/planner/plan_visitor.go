@@ -559,7 +559,7 @@ func (v *PlanVisitor) visitSimpleTableBody(simpleTable *antlrgen.SimpleTableCont
 // grouped block with an enclosing one, the only block whose select list can
 // read another block's source, resolving each reference in the block's own
 // scope.
-func (v *PlanVisitor) moveCorrelatedGroupColumns(cls *selectClassification, fs *fromSource, simpleTable *antlrgen.SimpleTableContext, expandStar starExpander) {
+func (v *PlanVisitor) moveCorrelatedGroupColumns(cls *selectClassification, fs *fromSource, simpleTable *antlrgen.SimpleTableContext) {
 	if simpleTable.GroupByClause() == nil || fs.enclosingScope == nil || len(cls.aggCols) == 0 {
 		return
 	}
@@ -568,7 +568,7 @@ func (v *PlanVisitor) moveCorrelatedGroupColumns(cls *selectClassification, fs *
 	if isOuter == nil {
 		return
 	}
-	correlatedGroupColumnsToComputed(cls, selectOutputSlots(simpleTable, expandStar), isOuter)
+	correlatedGroupColumnsToComputed(cls, cls.selectSlots, isOuter)
 }
 
 // buildCTEBodyQuery builds a CTE body plan, PRESERVING the body's own WITH

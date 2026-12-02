@@ -130,17 +130,6 @@ func columnNameFromExpr(expr antlrgen.IExpressionContext, context string) (strin
 	}
 }
 
-// selectExprToColumnName extracts a plain column name and optional alias from a
-// SelectExpressionElementContext. Returns (colName, alias, error).
-func selectExprToColumnName(e *antlrgen.SelectExpressionElementContext) (string, string, error) {
-	colName, err := columnNameFromExpr(e.Expression(), "SELECT expression")
-	if err != nil {
-		return "", "", err
-	}
-	alias := functions.SelectOutputAlias(e)
-	return colName, alias, nil
-}
-
 // exprReferencesColumn reports whether the expression tree contains any
 // FullColumnName references. Used to distinguish constant expressions
 // (SELECT 1, SUM(v) FROM t) from column-bearing expressions (SELECT grp,

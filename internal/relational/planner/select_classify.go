@@ -41,15 +41,11 @@ func classifyBlock(simpleTable *antlrgen.SimpleTableContext, expandStar starExpa
 	if expandStar == nil && simpleTable.FromClause() == nil {
 		expandStar = noFromStarExpander
 	}
-	// Parse SELECT list: either *, a list of column name expressions, COUNT(*), or
-	// a GROUP BY aggregate list (mix of group-by columns + aggregate functions).
-	selElems := simpleTable.SelectElements()
-	st := &selectClassifier{expandStar: expandStar}
-	st.slots = selectOutputSlots(simpleTable, expandStar)
-	if selElems != nil {
-		if err := st.classifySelectList(); err != nil {
-			return nil, err
-		}
+	// The SELECT list: either *, a list of column name expressions, COUNT(*), or a GROUP
+	// BY aggregate list (mix of group-by columns + aggregate functions).
+	st := &selectClassifier{expandStar: expandStar, block: newBlockRef(simpleTable)}
+	if err := st.bindSelectList(simpleTable); err != nil {
+		return nil, err
 	}
 	return st.classifyClauses(simpleTable)
 }
@@ -57,7 +53,7 @@ func classifyBlock(simpleTable *antlrgen.SimpleTableContext, expandStar starExpa
 // classifyClauses classifies the clauses after the SELECT list, which st has classified.
 func (st *selectClassifier) classifyClauses(simpleTable *antlrgen.SimpleTableContext) (*selectClassification, error) {
 	cls := &selectClassification{
-		block:          newBlockRef(simpleTable),
+		block:          st.block,
 		selectSlots:    st.slots,
 		projItems:      st.projItems,
 		projQualifier:  st.projQualifier,
@@ -131,6 +127,7 @@ func (st *selectClassifier) classifyClauses(simpleTable *antlrgen.SimpleTableCon
 // selectClassifier holds the mutable state classifySelectElements threads
 // through its stages.
 type selectClassifier struct {
+	block          *blockRef
 	expandStar     starExpander
 	slots          []selectOutputSlot
 	projItems      []projItem

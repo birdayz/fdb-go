@@ -142,7 +142,7 @@ func (v *PlanVisitor) classifySelectBlock(simpleTable *antlrgen.SimpleTableConte
 	if err != nil {
 		return nil, err
 	}
-	v.moveCorrelatedGroupColumns(cls, fs, simpleTable, expandStar)
+	v.moveCorrelatedGroupColumns(cls, fs, simpleTable)
 	sq := selectQueryFromClassification(cls, fs)
 	if sq.limit, sq.offset, err = parseLimitClause(simpleTable); err != nil {
 		return nil, err

@@ -465,8 +465,8 @@ func TestAggregateColumnsOfPlainColumnsLocateNothing(t *testing.T) {
 			t.Errorf("column %d has an expression", i)
 		}
 	}
-	if sq.block.bound != nil {
-		t.Error("a block with no expression argument was located")
+	if sq.bound != nil {
+		t.Error("a block with no expression argument was paired")
 	}
 }
 
@@ -508,7 +508,7 @@ func TestAggregateColumnThatDoesNotPairFailsClosed(t *testing.T) {
 	t.Run("no AST", func(t *testing.T) {
 		t.Parallel()
 		root := parseWithoutAST(t, sql, "SELECT 1")
-		sq, err := extractFromSimpleTable(simpleTablesOf(root)[0])
+		sq, err := legacyExtractFromSimpleTable(simpleTablesOf(root)[0])
 		if err != nil {
 			t.Fatal(err)
 		}

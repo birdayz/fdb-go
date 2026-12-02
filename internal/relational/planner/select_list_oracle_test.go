@@ -107,6 +107,7 @@ func listDiffers(got *selectClassification, gotErr error, want *selectClassifica
 type listOracle struct {
 	mu         sync.Mutex
 	blocks     int
+	unlocated  int
 	shapes     map[string]int
 	mismatches []string
 	taps       map[string]*listRun
@@ -127,6 +128,9 @@ func (o *listOracle) observe(simpleTable *antlrgen.SimpleTableContext, expandSta
 	if diff == "" {
 		diff = log.unreplayed()
 	}
+	// A block the AST has no node of is the planner's own defect, which the classification of
+	// the list reports and the old one did not need the AST to find.
+	unlocated := diff != "" && wantErr == nil && internalWalkError(gotErr) != nil
 	text := canonicalTextOf(simpleTable)
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -144,7 +148,10 @@ func (o *listOracle) observe(simpleTable *antlrgen.SimpleTableContext, expandSta
 	for shape := range listShapes(want, wantErr) {
 		o.shapes[shape]++
 	}
-	if diff != "" {
+	switch {
+	case unlocated:
+		o.unlocated++
+	case diff != "":
 		o.mismatches = append(o.mismatches, fmt.Sprintf("%s: %s", text, diff))
 	}
 	return got, gotErr
@@ -231,6 +238,10 @@ var listOracleFloors = struct {
 	},
 }
 
+// listOracleUnlocatedFixtures is the number of blocks of trees whose AST was made not to
+// have them, which the tests plan to see the plan fail closed.
+const listOracleUnlocatedFixtures = 10
+
 // assertListOracle reports where the oracle and the classification parted, and, when the
 // whole suite ran, whether the oracle judged every kind of list.
 func assertListOracle(w io.Writer) bool {
@@ -251,6 +262,10 @@ func assertListOracle(w io.Writer) bool {
 			f.Value.String(), listJudge.blocks, len(listJudge.mismatches))
 		return failed
 	}
+	if listJudge.unlocated > listOracleUnlocatedFixtures {
+		fmt.Fprintf(w, "list oracle: %d blocks with no AST, want at most %d\n", listJudge.unlocated, listOracleUnlocatedFixtures)
+		failed = true
+	}
 	fl := listOracleFloors
 	if listJudge.blocks < fl.blocks {
 		fmt.Fprintf(w, "list oracle: %d blocks, want at least %d\n", listJudge.blocks, fl.blocks)
@@ -262,7 +277,7 @@ func assertListOracle(w io.Writer) bool {
 			failed = true
 		}
 	}
-	fmt.Fprintf(w, "list oracle: %d blocks, shapes %v, %d mismatches\n", listJudge.blocks, listJudge.shapes, len(listJudge.mismatches))
+	fmt.Fprintf(w, "list oracle: %d blocks, %d with no AST, shapes %v, %d mismatches\n", listJudge.blocks, listJudge.unlocated, listJudge.shapes, len(listJudge.mismatches))
 	return failed
 }
 

@@ -102,7 +102,7 @@ func (v *PlanVisitor) classifySimpleTable(simpleTable *antlrgen.SimpleTableConte
 	if err != nil {
 		return nil, nil, "", err
 	}
-	v.moveCorrelatedGroupColumns(cls, fs, simpleTable, expandStar)
+	v.moveCorrelatedGroupColumns(cls, fs, simpleTable)
 
 	// Validate unsupported functions before building the plan.
 	for _, item := range cls.projItems {

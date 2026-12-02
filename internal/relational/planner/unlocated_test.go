@@ -65,7 +65,7 @@ func parseWithoutQueryContexts(t *testing.T, sql string) antlrgen.IRootContext {
 
 func selectOf(t *testing.T, root antlrgen.IRootContext) *selectQuery {
 	t.Helper()
-	sq, err := extractSelectParts(root.Statements().AllStatement()[0].SelectStatement())
+	sq, err := legacyExtractFromSimpleTable(simpleTablesOf(root)[0])
 	if err != nil {
 		t.Fatal(err)
 	}
