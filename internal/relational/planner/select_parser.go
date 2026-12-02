@@ -447,6 +447,9 @@ type selectClassification struct {
 	// (buildPostAggregateProjection skips hidden accumulators), for
 	// recordProjectionNameAuthorship.
 	postAggSlotCols []aggSelectCol
+	// outputStrip is the qualifiers the block's build removed from the names of its
+	// output slots and group keys, which an ORDER BY key is compared with.
+	outputStrip sortStrip
 }
 
 // correlatedGroupColumnsToComputed moves each visible select-list column of a

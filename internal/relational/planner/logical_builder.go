@@ -450,6 +450,7 @@ func buildPostAggregateProjection(op logical.LogicalOperator, aggCols []aggSelec
 // stripPrefix, when non-empty, is removed from column names (derived
 // table qualifier like "X.").
 func buildSelectShell(op logical.LogicalOperator, sq *selectQuery, stripPrefix string) logical.LogicalOperator {
+	sq.outputStrip = sortStrip{derived: stripPrefix}
 	strip := func(s string) string {
 		if stripPrefix != "" && strings.HasPrefix(unicode15.ToUpperString(s), stripPrefix) {
 			return s[len(stripPrefix):]
@@ -575,7 +576,7 @@ func shellSortKey(ob orderByClause, sq *selectQuery, strip func(string) string) 
 		nullsFirst = *ob.nullsFirst
 	}
 	// Pos is pure INFORMATION (the ordinal into THIS select's
-	// list), never a bake directive: upgradeSortKeyValues resolves
+	// list), never a bake directive: bindSortKeys resolves
 	// it into the OUTER projection's typed item Value (clearing
 	// Pos), and the translator bakes a surviving Pos only into a
 	// select-list-carrying input (the aggregate reshaping

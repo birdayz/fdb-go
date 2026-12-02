@@ -1488,7 +1488,7 @@ func TestLegColumns_CTEScopeResolvesBody(t *testing.T) {
 // prefers an EXACT POINTER-identity output field over an earlier
 // semantically-equal one. When two SELECT-list aliases share a
 // semantically-equal value (`id AS a, id AS b ORDER BY b`),
-// upgradeSortKeyValues copies the EXACT projected Value pointer into the sort
+// bindSortKeys copies the EXACT projected Value pointer into the sort
 // key, so the key actually names the pointer-identical field (`b`). A single
 // semantic-equality pass would return the first equal field (`a`) and pull up to
 // the WRONG output column name. The two-pass design

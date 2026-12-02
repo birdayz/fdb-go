@@ -166,7 +166,7 @@ func (t *cascadesTranslator) translateSortKey(env sortKeyEnv, i int, k logical.S
 	// round-trip, which diverges for computed items whose canonical source
 	// text differs from the derived output spelling (`col1 + 10` vs
 	// `(COL1 + 10)`). A key whose ordinal was already resolved into
-	// the select list's typed item Value (upgradeSortKeyValues) keeps
+	// the select list's typed item Value (bindSortKeys) keeps
 	// that Value — the input projection here can be a DERIVED source's
 	// layout, whose slots are not this select's ordinals.
 	exactAggregateValue := k.HasAggregateOutputOrdinal || k.AggregateOutputValueExact

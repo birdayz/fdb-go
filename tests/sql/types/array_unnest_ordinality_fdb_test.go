@@ -2333,7 +2333,7 @@ func TestFDB_ArrayUnnestOrdinality(t *testing.T) {
 		// Silent-wrong, no-op-sort hazard: a COMPUTED ORDER BY
 		// expression (`V + 0`) over a lateral-unnest element. Qualifying a BARE sort
 		// key (`ORDER BY V`) via qualifyShadowedSortKeys handles the plain case, but a
-		// COMPUTED key flows through upgradeSortKeyValues, which built its resolver
+		// COMPUTED key flows through bindSortKeys, which built its resolver
 		// via buildProjectionResolverWithCTEScopes — that resolver returns nil for an
 		// unnest (it resolves the dotted source `T1.ARR1` as a TABLE and fails),
 		// never registering the unnest's AS/AT virtual columns. So the sort key stayed

@@ -17,7 +17,6 @@ import (
 	"fdb.dev/internal/relational/query/logical"
 	"fdb.dev/internal/relational/query/semantic"
 	"fdb.dev/internal/relational/relapi"
-	"fdb.dev/internal/unicode15"
 	recordlayer "fdb.dev/pkg/recordlayer"
 )
 
@@ -80,12 +79,12 @@ func orderByOutputAliasNames(sq *selectQuery, resolver *expr.Resolver) []string 
 	return names
 }
 
-// upgradeSortKeyValues walks the logical plan's LogicalSort and resolves
+// bindSortKeys walks the logical plan's LogicalSort and resolves
 // sort key expressions through the expression walker. When an ORDER BY
 // key is an aggregate expression (SUM(v)*2, COALESCE(SUM(v),0)), the
 // walker produces a Value tree with AggregateValues rewritten to
 // FieldValues referencing the aggregate output.
-func upgradeSortKeyValues(op logical.LogicalOperator, sq *selectQuery, md *recordlayer.RecordMetaData, templateName string, cteScopes map[string]semantic.ScopeSource) error {
+func bindSortKeys(op logical.LogicalOperator, sq *selectQuery, md *recordlayer.RecordMetaData, templateName string, cteScopes map[string]semantic.ScopeSource) error {
 	sort := findSort(op)
 	if sort == nil || len(sort.Keys) == 0 {
 		return nil
@@ -121,15 +120,23 @@ func upgradeSortKeyValues(op logical.LogicalOperator, sq *selectQuery, md *recor
 	// column names first, then table columns. Aliases take precedence.
 	proj := findProjection(op)
 	agg := findAggregate(op)
-	groupKeyOrdinalByDisplay := groupKeyOrdinalsByDisplay(agg)
-	colToIdx := sortKeyOutputIndex(sq, proj)
-
 	if len(sort.Keys) != len(sq.orderBy) {
 		return api.NewError(api.ErrCodeInternalError, "ORDER BY binding lost its parsed key positions")
 	}
 	resolver := buildProjectionResolverWithCTEScopes(sq, md, templateName, cteScopes)
 	positionalKey, outputBound := bindSortKeyOutputSlots(sort, sq, proj, resolver)
-	bindSortKeyOutputText(sort, proj, agg, colToIdx, groupKeyOrdinalByDisplay, outputBound)
+	var before []logical.SortKey
+	obs := sortObserver.Load()
+	if obs != nil {
+		before = slices.Clone(sort.Keys)
+	}
+	err := bindSortKeyIdentities(sort, sq, proj, agg, outputBound)
+	if obs != nil {
+		(*obs)(sortBinding{sort: sort, before: before, after: slices.Clone(sort.Keys), sq: sq, proj: proj, agg: agg, outputBound: outputBound, err: err})
+	}
+	if err != nil {
+		return err
+	}
 
 	if resolver == nil {
 		return nil
@@ -141,87 +148,6 @@ func upgradeSortKeyValues(op logical.LogicalOperator, sq *selectQuery, md *recor
 		return err
 	}
 	return validatePositionalSortColumns(sort, sq, positionalKey)
-}
-
-// groupKeyOrdinalsByDisplay maps each group key's identity text (exprIdentityText) to its
-// output ordinal; nil when the select has no keyed aggregate.
-func groupKeyOrdinalsByDisplay(agg *logical.LogicalAggregate) map[string]int {
-	// groupKeyOrdinalByDisplay carries the group key's OUTPUT ORDINAL — its index
-	// in agg.GroupKeys, which IS its slot in the aggregate's [keys..., calls...]
-	// output row. It used to carry the rendered output NAME, which is what the
-	// consumer needs to spell the key, but the name is not what identifies the
-	// key: aggregateGroupKeyOutputName renders a FieldValue as its bare leaf, so
-	// two keys of `GROUP BY o.k, i.k` both render "K" and a map holding that name
-	// cannot say which key it came from. The ordinal can, and the name is derived
-	// back from it at the one place that needs to spell it.
-	var groupKeyOrdinalByDisplay map[string]int
-	if agg != nil && len(agg.GroupKeys) > 0 {
-		groupKeyOrdinalByDisplay = make(map[string]int)
-		for gkOrdinal, gk := range agg.GroupKeys {
-			gkv := gk.Value
-			if gkv == nil {
-				continue
-			}
-			// The sort sits ABOVE the aggregate, so the group-key sort key must read
-			// the AGGREGATE OUTPUT column name — what the executor (aggKeyName /
-			// aggregateCursor.finalizeGroup) keys the group-key column by: a FieldValue
-			// group key flows under its bare Field NAME (`V`), NOT its qualified explain
-			// (`V.V`). A qualified group key value arises from a lateral-unnest SHADOWING
-			// group key (`FROM t, t.arr AS V, u GROUP BY V`, resolved to FieldValue(QOV(V),
-			// V) by bindAggregate) — using the raw explain `V.V` here would key
-			// the sort by a column the aggregate output does not carry → a no-op sort
-			// (ORDER BY DESC silently ignored, P2b). Mirror aggKeyName:
-			// the field name for a FieldValue, the explain for a computed key (whose
-			// output column IS its explain). RFC-142. That naming rule still
-			// applies; it is applied at the READ below, to the key this
-			// ordinal names.
-			groupKeyOrdinalByDisplay[exprIdentityText(gk.Display)] = gkOrdinal
-		}
-	}
-	return groupKeyOrdinalByDisplay
-}
-
-// sortKeyOutputIndex maps each select item's identity text (exprIdentityText) to its
-// select-list position.
-func sortKeyOutputIndex(sq *selectQuery, proj *logical.LogicalProject) map[string]int {
-	// colToIdx maps a NON-aliased select item's canonical text to its select-list
-	// position — the correspondence `ORDER BY <n>` (positional, whose key Expr is
-	// the item's rendered name) and a text-form computed key (`ORDER BY col1 +
-	// 10`) resolve through. Copying the EXACT projected Value (pointer) lets the
-	// translator's pull-up bake the key to its OUTPUT ordinal: the key
-	// must carry a plan-time ordinal, since a runtime name read silently
-	// no-op-sorts when the rendered text and the output column spelling
-	// diverge, e.g. a computed column named `(COL1 + 10)` vs the source text
-	// `col1 + 10`. First-match on duplicate renderings — the duplicates are the
-	// same expression, so the sort order is identical either way.
-	colToIdx := make(map[string]int, len(sq.projItems))
-	for i, item := range sq.projItems {
-		key := exprIdentityText(item.col.name)
-		if _, dup := colToIdx[key]; !dup {
-			colToIdx[key] = i
-		}
-	}
-	// GROUPED-select correspondence (Java LogicalOperator.generateSelect): for
-	// an aggregate query the SELECT list lives in aggCols, not projItems, so the
-	// maps above are empty — but the reshaping POST-AGGREGATE projection carries
-	// the items' rendered texts, aliases, and resolved output Values. Map them
-	// to their output slots so a computed ORDER BY key (`ORDER BY a + b` over
-	// `SELECT a + b, MAX(c) … GROUP BY a, b`) copies the EXACT projected Value
-	// pointer and the translator's pull-up (pullUpToOutputField) bakes the key
-	// to the projection OUTPUT ordinal. Without this the key resolves against
-	// the FROM scope (base-row ordinals) and the enforcer sort ABOVE the
-	// projection reads a foreign slot — silent mis-sort when the ordinal lands
-	// in range, an ordinal-model malformed-plan error when it doesn't.
-	// First-match semantics mirror colToIdx; existing entries win.
-	if proj != nil {
-		for i, ptext := range proj.Projections {
-			key := exprIdentityText(ptext)
-			if _, dup := colToIdx[key]; !dup {
-				colToIdx[key] = i
-			}
-		}
-	}
-	return colToIdx
 }
 
 // bindSortKeyOutputSlots binds the selected output slots to their sort keys
@@ -274,79 +200,6 @@ func bindSortKeyOutputSlots(sort *logical.LogicalSort, sq *selectQuery, proj *lo
 		}
 	}
 	return positionalKey, outputBound
-}
-
-// bindSortKeyOutputText binds the sort keys that name a select-list item or a
-// group key by their text.
-func bindSortKeyOutputText(sort *logical.LogicalSort, proj *logical.LogicalProject, agg *logical.LogicalAggregate, colToIdx map[string]int, groupKeyOrdinalByDisplay map[string]int, outputBound []bool) {
-	for i := range sort.Keys {
-		// A successfully resolved output slot is the SQL binding
-		// authority. Its Expr is retained only for diagnostics; feeding that text
-		// through the alias/column maps below can select another slot when a
-		// computed SELECT item is omitted from sq.projItems (for example SELECT
-		// score+0 AS id, id AS y ... ORDER BY 2). Never let a later text match
-		// overwrite the exact projected Value copied by ordinal above.
-		if outputBound[i] || sort.Keys[i].Pos > 0 {
-			continue
-		}
-		if idx, ok := colToIdx[exprIdentityText(sort.Keys[i].Expr)]; ok && proj != nil {
-			if idx < len(proj.ProjectedValues) && proj.ProjectedValues[idx] != nil {
-				// ORDER BY resolves in the SELECT output namespace before the
-				// input namespace. Keep the projection's exact Value INSTANCE as
-				// that authority even when an earlier catalog pass already filled
-				// an independently constructed, type-correct input Value. Aggregate
-				// index DDL translates this pointer through OutputSlots; retaining
-				// the input instance makes every ordered aggregate appear absent
-				// from its own projection list.
-				sort.Keys[i].Value = proj.ProjectedValues[idx]
-				if len(proj.AggregateOutputOrdinals) == len(proj.Projections) {
-					sort.Keys[i].AggregateOutputValueExact = true
-				}
-			}
-		}
-		if groupKeyOrdinalByDisplay != nil && !sort.Keys[i].AggregateOutputValueExact {
-			if gkOrdinal, ok := groupKeyOrdinalByDisplay[exprIdentityText(sort.Keys[i].Expr)]; ok {
-				// The name is spelled FROM the ordinal — the same authority
-				// (aggregateGroupKeyOutputName over that slot's own key Value)
-				// the map used to transport, now read off the key the ordinal
-				// names instead of off whichever key wrote the map entry last.
-				explain := aggregateNativeOutputName(agg, gkOrdinal)
-				// The sort reads the row ABOVE the outermost operator. Directly
-				// over the aggregate that is the AGGREGATE output name; with a
-				// visible PROJECTION in between (mixed aliased/uneliased select
-				// list) the sort key must read the PROJECTION's OUTPUT column
-				// for the same underlying group key — the aggregate-output bare
-				// name is not a column of the projected row (a lazy key naming
-				// it is loud at runtime under the ordinal model; the retired
-				// name read no-op-sorted silently).
-				//
-				// DEFERRED-strip inversion: when the reshaping projection sits
-				// ABOVE the sort (a group key read only by ORDER BY defers the
-				// strip), the sort reads the AGGREGATE row — redirecting the
-				// key to the projection ALIAS would read a column that exists
-				// only above (loud failure), or silently bind a same-named
-				// hidden key. Redirect only when the sort is above the
-				// projection.
-				if proj != nil && !operatorContains(proj, sort) {
-					for pi, ptext := range proj.Projections {
-						if !sameExprText(ptext, sort.Keys[i].Expr) {
-							continue
-						}
-						if pi < len(proj.Aliases) && proj.Aliases[pi] != "" {
-							explain = unicode15.ToUpperString(proj.Aliases[pi])
-						} else {
-							explain = unicode15.ToUpperString(ptext)
-						}
-						break
-					}
-				}
-				sort.Keys[i].Expr = explain
-				sort.Keys[i].AggregateOutputOrdinal = gkOrdinal
-				sort.Keys[i].HasAggregateOutputOrdinal = true
-				sort.Keys[i].Value = nil
-			}
-		}
-	}
 }
 
 // resolveSortKeyExprValues resolves the remaining sort keys through the resolver.

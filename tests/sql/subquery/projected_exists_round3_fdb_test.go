@@ -144,7 +144,7 @@ func TestFDB_ProjectedExists_Round3(t *testing.T) {
 	// ── Fix 2: ORDER BY referencing the EXISTS SELECT-list alias ────────────
 	//
 	// `SELECT id, EXISTS(...) AS has_t2 FROM t1 ORDER BY has_t2 DESC`. Before the
-	// fix the sort key's Value was the raw ExistsValue (upgradeSortKeyValues
+	// fix the sort key's Value was the raw ExistsValue (bindSortKeys
 	// copies the projected expression), re-applied ABOVE the FlatMap → false for
 	// every row → no real ordering. The fix pulls the sort key up to a FieldValue
 	// over the folded output column has_t2 (Java's OrderByExpression.pullUp), so
