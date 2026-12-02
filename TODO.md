@@ -2640,6 +2640,9 @@ template-qualified source. The owner kept the visitor's diagnostic order; what f
   SQLSTATE ("projection result slot 0 has no resolved computed value"), and `GROUP BY SUM(w.f)` beside a
   JOIN … ON fault trips the "planner context with no AST node" observer (63 statements of the step-order
   cross product, left out of its corpus).
+- [ ] **Low:** in a GROUP BY block a QUALIFY column with an unknown qualifier passes the grouping check when its
+  bare name is a key (`SELECT w.f, g FROM w GROUP BY f QUALIFY zz.f > 1` judges `zz.f` as the key `f`, ignores the
+  qualifier, and reports the list's ungrouped `g`); the qualifier should be resolved first (42703).
 - [ ] **Low:** Go's 42803 says 'column "G" must appear in the GROUP BY clause …' for a source the
   coverage tables can look up and "Invalid reference to non-grouping expression W.G#2" (Java's text)
   for a template-qualified one or an expression; Java uses the second everywhere

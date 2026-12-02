@@ -583,8 +583,15 @@ var starOracleFloors = struct {
 // an allowance that no block uses is one that may be hiding nothing, or a rule that is dead.
 var starAllowedFloors = map[string]int{
 	"a prepared CTE producer": 470, "a resolved scan source": 640, "a scan source's producer": 470, "a stripped derived qualifier": 1680,
-	// the blocks with no GROUP BY whose HAVING or ORDER BY aggregate makes them one group, that the
-	// grouping check does not refuse (an outer-only star), whose legacy rebuild is the old defect
+}
+
+// starAllowedExact are the allowances bounded from above as well as below: every block that
+// uses one is a statement of the corpus, so a new block of the kind fails the oracle until it
+// is pinned and counted here. The blocks with no GROUP BY whose HAVING or ORDER BY aggregate
+// makes them one group, that the grouping check does not refuse (an outer-only star in
+// EXISTS), have the old defect for a legacy rebuild; the allowance passes any such block
+// whose operator holds the aggregate, so its count is exact.
+var starAllowedExact = map[string]int{
 	"a legacy rebuild over the aggregate of HAVING or ORDER BY": 2,
 }
 
@@ -627,6 +634,12 @@ func assertStarOracle(w io.Writer) bool {
 	for kind, want := range starAllowedFloors {
 		if got := starJudge.allowed[kind]; got < want {
 			fmt.Fprintf(w, "star oracle: %d differences of the kind %q, want at least %d\n", got, kind, want)
+			failed = true
+		}
+	}
+	for kind, want := range starAllowedExact {
+		if got := starJudge.allowed[kind]; got != want {
+			fmt.Fprintf(w, "star oracle: %d differences of the kind %q, want exactly %d (pin a new block of the kind and count it)\n", got, kind, want)
 			failed = true
 		}
 	}
