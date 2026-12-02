@@ -3583,6 +3583,12 @@ three-row table) and no row over an empty one, where `COUNT(*) = 0` holds. A que
 has an aggregate (`SELECT COUNT(*) FROM e HAVING COUNT(*) = 0`) agrees in both engines. Go answers the
 SQL result. Both engines' answers are pinned in `conformance/count_on_empty_conformance_test.go`.
 
+A star, a written-out column or a column list beside such a HAVING (or an ORDER BY aggregate) is a
+different case: Java answers the rows unfiltered and writes them through an `INSERT … SELECT`, and Go
+answers neither the SQL result nor Java's (wrong rows or XX000/0AF00; TODO.md, "a star or column beside a
+HAVING/ORDER BY aggregate with no GROUP BY"). Both engines' answers are pinned in
+`conformance/star_beside_aggregate_java_probe_test.go`.
+
 ## HNSW efSearch beyond memory
 
 Java's `Search.beamSearchLayer` sizes its result queue `new PriorityQueue<>(efSearch + 1)`, so a

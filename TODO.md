@@ -2565,6 +2565,27 @@ planner's (`PlanPhysicalForTestWithArgs`), and each needs a JVM probe before Go 
   aggregate operation due to type mismatch(es)" in Java (`AggregateInWhereJavaProbe`,
   `first_aggregate_type_error`): Java refuses the aggregate while it builds it, before the comparison is typed.
 
+## Planner: a star or column beside a HAVING/ORDER BY aggregate with no GROUP BY (wrong rows; owner decision)
+
+Measured against Java 4.14.2.0 by `conformance/star_beside_aggregate_java_probe_test.go`
+(`StarBesideAggregateJavaProbe`, 144 probes on a five-row and an empty source). Java does NOT refuse the
+family with 42803: a block whose select list holds no aggregate and which has no GROUP BY drops its HAVING
+(whatever it says) and answers the rows unfiltered; `INSERT … SELECT` writes every source row. Only an
+ORDER BY aggregate is refused (0AF00 "Cascades planner could not plan query"), and `SELECT *, COUNT(*)` /
+`SELECT a, COUNT(*)` are 42803 in both engines. So the deferred rebuild of `star_expand.go`
+(`rebuildsOverStars`) cannot be deleted by a 42803 refusal that follows Java; nothing was implemented.
+
+- [ ] **High (wrong rows):** Go answers neither. `SELECT * FROM w HAVING COUNT(*) > 1` plans the bare
+  aggregate and answers the COUNT(*) row; a qualified star (`w.*`, `x.*`, a join leg, a derived or CTE
+  star, EXISTS, a UNION leg) is XX000 "projection name provenance: 0 aggregate outputs for N slots"; written-out
+  columns (`SELECT id, f FROM w HAVING COUNT(*) > 1`, `SELECT a FROM w HAVING …`) are 0AF00 "invalid native
+  output ordinal"; INSERT … SELECT forms are 22000 or XX000 or 0AF00 and write nothing. Decide: (a) fail
+  closed with 42803 (SQL: a column must be grouped; Go already says 42803 for `SELECT a + 1 FROM w HAVING
+  COUNT(*) > 1` and `SELECT a, COUNT(*) FROM w`), a documented divergence beside "HAVING without GROUP
+  BY over a select list without an aggregate", then delete the deferred rebuild; or (b) answer Java's
+  unfiltered rows (wrong by SQL). Recommended: (a). Every Go answer is pinned in the probe, so the fix moves
+  those rows.
+
 ## Planner: error-order gaps between the visitor and the postbuild pipelines (D4)
 
 The postbuild pipeline builds the unparenthesized UNION right leg and the body of INSERT … SELECT;
