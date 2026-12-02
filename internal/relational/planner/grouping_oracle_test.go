@@ -440,7 +440,10 @@ func (o *groupingOracle) observe(sq *selectQuery, md *recordlayer.RecordMetaData
 	// legacy verdict is the answer to; the planner's fixtures of it are counted.
 	unlocated := internalWalkError(got) != nil
 	diff := ""
-	if !unlocated {
+	// A block with no GROUP BY whose aggregates are all of its HAVING or ORDER BY is judged
+	// as its GROUP BY twin with no key is; the legacy check never judged it, and the
+	// twin pairs (star_ungrouped_twin_test.go) hold it to the twin.
+	if !unlocated && !sq.isUngroupedAggregate() {
 		diff = o.check(s, got)
 	}
 	code, _ := outcomeOf(got)
@@ -477,6 +480,7 @@ func groupingShapes(sq *selectQuery, resolver *expr.Resolver) map[string]bool {
 		"an expression key":     false,
 		"a qualified key":       false,
 		"an ORDER BY of a name": false,
+		"no GROUP BY, an aggregate of HAVING or ORDER BY": sq.isUngroupedAggregate(),
 	}
 	for _, ob := range sq.orderBy {
 		if ob.pos == 0 && ob.rawExpr != nil {
@@ -532,6 +536,7 @@ var groupingOracleFloors = struct {
 	shapes: map[string]int{
 		"HAVING": 1200, "QUALIFY": 450, "a computed list item": 1500, "a qualified key": 900, "a select list column": 1900,
 		"an ORDER BY of a name": 1400, "an enclosing block": 800, "an expression key": 500,
+		"no GROUP BY, an aggregate of HAVING or ORDER BY": 1100,
 	},
 }
 

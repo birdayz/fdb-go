@@ -42,7 +42,7 @@ func finishBlock(op logical.LogicalOperator, hasQualify bool) (logical.LogicalOp
 
 // buildBlockUpgrades runs the upgrades over op, which the caller built over the
 // block's expanded select list (stars is how the expansion ended: its fault, when
-// it had one, or the rebuild it still owes). It is the one list of steps of every
+// it had one). It is the one list of steps of every
 // block, whoever built it: the visitor, for the top-level block, a derived table, a
 // CTE, an EXISTS and a scalar subquery; the sub-build, for the right branch of a
 // UNION ALL and the SELECT of an INSERT.
@@ -65,11 +65,6 @@ func buildBlockUpgrades(op logical.LogicalOperator, sq *selectQuery, stars starP
 	// ON's faults (the deferred fallback above).
 	if stars.err != nil {
 		return nil, stars.err
-	}
-	if stars.deferred != nil {
-		if op = stars.rebuild(sq, md, templateName, queryCTEScopes); op == nil {
-			return nil, nil
-		}
 	}
 	if err := bindLateralCollections(op, sq, md, templateName, queryCTEScopes); err != nil {
 		return nil, err

@@ -173,11 +173,8 @@ func rewriteAggregateRefsInPredicate(pred predicates.QueryPredicate, agg *logica
 // to query non existing column X". References to an enclosing query are left
 // to it.
 func validateQualifyOverAggregate(sq *selectQuery, resolver *expr.Resolver) error {
-	if sq.qualifyAfterAggregate == nil && !sq.havingIsQualify {
-		return nil
-	}
-	_, qualify, err := sq.havingNodes()
-	if err != nil {
+	qualify, err := sq.qualifyOverGrouping()
+	if err != nil || qualify == nil {
 		return err
 	}
 	keys := make(map[string]bool)

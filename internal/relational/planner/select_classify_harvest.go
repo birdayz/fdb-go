@@ -59,11 +59,17 @@ func (cls *selectClassification) checkAggregatesNeedGroupBy() error {
 			if offender == "" {
 				offender = ac.outName
 			}
-			return api.NewErrorf(api.ErrCodeGroupingError,
-				"column %q must appear in the GROUP BY clause or be used in an aggregate function", offender)
+			return ungroupedColumnError(offender)
 		}
 	}
 	return nil
+}
+
+// ungroupedColumnError is the 42803 of a column written outside an aggregate in a
+// block that is one group.
+func ungroupedColumnError(column string) error {
+	return api.NewErrorf(api.ErrCodeGroupingError,
+		"column %q must appear in the GROUP BY clause or be used in an aggregate function", column)
 }
 
 func (cls *selectClassification) applyHavingAndQualify(simpleTable *antlrgen.SimpleTableContext) {

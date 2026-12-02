@@ -413,10 +413,17 @@ func (o *starOracle) check(x starExpansion) string {
 	if !rebuilt {
 		return "" // the block is the one the build made of it, and the legacy path kept it
 	}
+	if refusedAsUngrouped(x) {
+		return "" // the grouping check refuses the block before its operator is used
+	}
 	if (op == nil) != (x.op == nil) {
 		return fmt.Sprintf("the rebuilt operator is nil: %v, the built one: %v", op == nil, x.op == nil)
 	}
 	if op == nil {
+		return ""
+	}
+	if legacyRebuildIsTheDefect(x) {
+		o.noteAllowed("a legacy rebuild over the aggregate of HAVING or ORDER BY")
 		return ""
 	}
 	var parts []string
@@ -438,6 +445,54 @@ func (o *starOracle) check(x starExpansion) string {
 		return fmt.Sprintf("explain differs:\nlegacy\n%s\nbuilt\n%s", want, got)
 	}
 	return ""
+}
+
+// ungroupedAggregateBlock is the block of x, as the expansion left it, when it is one
+// group by its HAVING or ORDER BY aggregate (selectQuery.isUngroupedAggregate).
+func ungroupedAggregateBlock(x starExpansion) (*selectQuery, bool) {
+	if x.after == nil {
+		return nil, false
+	}
+	sq := *x.before
+	sq.selectClassification = *x.after
+	return &sq, sq.isUngroupedAggregate()
+}
+
+// refusedAsUngrouped is whether a block that writes a star is one the grouping check
+// refuses as one group (judgeGrouping over the block as the expansion left it): a column
+// of the list, of HAVING or of ORDER BY that is not a value of the group, or a QUALIFY
+// fault. The visitor and the text builder shape the operator of such a block alike only by
+// accident, and it is never used; the list the expansion made of it, and its fault, are
+// still compared. A block of the same population the check does not refuse
+// (`EXISTS (SELECT o.* FROM w HAVING COUNT(*) > 1)`, whose star is a constant of the
+// group) plans, and its operator is compared (legacyRebuildIsTheDefect).
+func refusedAsUngrouped(x starExpansion) bool {
+	sq, ok := ungroupedAggregateBlock(x)
+	if !ok {
+		return false
+	}
+	resolver := buildSelectScope(sq, x.md, x.templateName, x.cteScopes)
+	return resolver != nil && judgeGrouping(sq, x.md, resolver) != nil
+}
+
+// legacyRebuildIsTheDefect is whether the legacy rebuild of the block, which is one group by
+// its HAVING or ORDER BY aggregate and which the grouping check does not refuse, is not the
+// operator to compare the built one with: the old deferred rebuild projected the list over
+// the aggregate's row and answered XX000, the defect the visitor's build does not have. The
+// built operator must hold the aggregate; what it plans is pinned by the corpus.
+func legacyRebuildIsTheDefect(x starExpansion) bool {
+	_, ok := ungroupedAggregateBlock(x)
+	return ok && hasLogicalAggregate(x.op)
+}
+
+func hasLogicalAggregate(op logical.LogicalOperator) bool {
+	if op == nil {
+		return false
+	}
+	if _, ok := op.(*logical.LogicalAggregate); ok {
+		return true
+	}
+	return slices.ContainsFunc(op.Children(), hasLogicalAggregate)
 }
 
 func (o *starOracle) observe(x starExpansion) {
@@ -512,22 +567,34 @@ var starOracleFloors = struct {
 	refused int
 	shapes  map[string]int
 }{
-	calls:   4600,
-	refused: 270,
+	calls:   6300,
+	refused: 480,
 	shapes: map[string]int{
 		"a sole bare star": 470, "a sole qualified star": 1100, "stars beside items": 75, "a join": 680, "a derived table": 340,
 		"a WHERE": 430, "an ORDER BY": 240, "a LIMIT": 250, "DISTINCT": 225, "an enclosing block": 110, "a lateral source": 150,
 		// the blocks the legacy path expanded and a gate that exempted aggregates skipped, the
 		// blocks it left alone, and every block that was written with a star and ended unchanged
-		"a star beside an aggregate": 290, "a sole qualified star beside an aggregate": 135, "a bare star beside an aggregate": 160,
+		"a star beside an aggregate": 450, "a sole qualified star beside an aggregate": 250, "a bare star beside an aggregate": 200,
 		"a block left as it was": 2900,
 	},
 }
 
 // starAllowedFloors are the visitor-build differences the whole binary's run must see:
 // an allowance that no block uses is one that may be hiding nothing, or a rule that is dead.
+// The counts move by a few between runs (a resolved scan source has been seen at 638-644),
+// so each floor leaves a margin of about a tenth below what a run sees.
 var starAllowedFloors = map[string]int{
-	"a prepared CTE producer": 380, "a resolved scan source": 540, "a scan source's producer": 380, "a stripped derived qualifier": 1370,
+	"a prepared CTE producer": 420, "a resolved scan source": 570, "a scan source's producer": 420, "a stripped derived qualifier": 1500,
+}
+
+// starAllowedExact are the allowances bounded from above as well as below: every block that
+// uses one is a statement of the corpus, so a new block of the kind fails the oracle until it
+// is pinned and counted here. The blocks with no GROUP BY whose HAVING or ORDER BY aggregate
+// makes them one group, that the grouping check does not refuse (an outer-only star in
+// EXISTS), have the old defect for a legacy rebuild; the allowance passes any such block
+// whose operator holds the aggregate, so its count is exact.
+var starAllowedExact = map[string]int{
+	"a legacy rebuild over the aggregate of HAVING or ORDER BY": 2,
 }
 
 // assertStarOracle reports where the oracle and the expansion parted, and, when the
@@ -569,6 +636,12 @@ func assertStarOracle(w io.Writer) bool {
 	for kind, want := range starAllowedFloors {
 		if got := starJudge.allowed[kind]; got < want {
 			fmt.Fprintf(w, "star oracle: %d differences of the kind %q, want at least %d\n", got, kind, want)
+			failed = true
+		}
+	}
+	for kind, want := range starAllowedExact {
+		if got := starJudge.allowed[kind]; got != want {
+			fmt.Fprintf(w, "star oracle: %d differences of the kind %q, want exactly %d (pin a new block of the kind and count it)\n", got, kind, want)
 			failed = true
 		}
 	}
@@ -670,11 +743,10 @@ func TestStarOracleSeesABlockTheGateSkips(t *testing.T) {
 			t.Errorf("%s: a block the legacy path expanded and the expansion skipped was not reported", sql)
 		}
 		pass := expandStars(sq, md, defaultEmbeddedTemplate, nil)
-		if pass.before == nil || !pass.changed || pass.err != nil || pass.deferred == nil {
-			t.Fatalf("%s: the sole qualified star beside an aggregate was not expanded for the rebuild: %+v", sql, pass)
+		if pass.before == nil || !pass.changed || pass.err != nil {
+			t.Fatalf("%s: the sole qualified star beside an aggregate was not expanded: %+v", sql, pass)
 		}
-		x := starExpansion{before: pass.before, changed: true, op: pass.rebuild(sq, md, defaultEmbeddedTemplate, nil), md: md, templateName: defaultEmbeddedTemplate, after: &sq.selectClassification}
-		if diff := starJudge.check(x); diff != "" {
+		if diff := starJudge.check(expansionOf(sq, pass)); diff != "" {
 			t.Errorf("%s: the expansion parts from the legacy path: %s", sql, diff)
 		}
 	}
@@ -820,7 +892,7 @@ func TestOnlyTheStarExpansionReadsTheStarObserver(t *testing.T) {
 	want := []observerUse{
 		{"star_expand.go", "<package>", "decl"},
 		{"star_expand.go", "expandStars", "Load"},
-		{"star_expand.go", "tell", "Load"},
+		{"star_expand.go", "observe", "Load"},
 	}
 	if !slices.Equal(sortedUses(uses), sortedUses(want)) {
 		t.Errorf("production source uses starObserver as %v, want only %v: the observer is the tests', so it is never stored, swapped or read anywhere else", uses, want)

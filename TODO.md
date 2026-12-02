@@ -2565,6 +2565,32 @@ planner's (`PlanPhysicalForTestWithArgs`), and each needs a JVM probe before Go 
   aggregate operation due to type mismatch(es)" in Java (`AggregateInWhereJavaProbe`,
   `first_aggregate_type_error`): Java refuses the aggregate while it builds it, before the comparison is typed.
 
+## Planner: a star or column beside a HAVING/ORDER BY aggregate with no GROUP BY (done)
+
+Measured against Java 4.14.2.0 by `conformance/star_beside_aggregate_java_probe_test.go`
+(`StarBesideAggregateJavaProbe`, 144 probes on a five-row and an empty source): Java drops the HAVING of a
+block whose select list holds no aggregate and answers the rows unfiltered (an `INSERT ... SELECT` writes
+every row); only an ORDER BY aggregate is refused (0AF00). Go answered neither (the bare aggregate's row,
+XX000, 0AF00) and now refuses with 42803, the text of `SELECT a, COUNT(*) FROM w`. The block is judged as a
+GROUP BY block with no key (`judgeGrouping` → `validateUngroupedProjection`, so every context is covered and the
+faults are in the order of its GROUP BY twin's: QUALIFY, HAVING, ORDER BY, the list; DIVERGENCES.md, "HAVING without
+GROUP BY over a select list without an aggregate"). The deferred rebuild of a sole qualified star beside an
+aggregate (`rebuildsOverStars`) is gone with it.
+
+- [x] **High (wrong rows):** `SELECT * FROM w HAVING COUNT(*) > 1` no longer answers the aggregate row; the
+  qualified, aliased, join-leg, derived and CTE stars, written-out columns and `INSERT ... SELECT` forms end 42803
+  (`tests/sql/agg/star_beside_aggregate_fdb_test.go`, `star_ungrouped_aggregate_test.go`).
+- [ ] **Low:** a fault in a HAVING the aggregate build finds (an unknown column beside the aggregate) is reported
+  after the refusal, and a WHERE the walker cannot resolve (`WHERE nofn(f) > 1`, the generic 0AF00 above) loses to it,
+  as both do in the GROUP BY twin (`star_ungrouped_twin_test.go`). Decide whether each of them should come first, in
+  both.
+- [ ] **Low:** a column of an enclosing block beside a HAVING aggregate in a subquery (`EXISTS (SELECT o.id FROM w
+  HAVING COUNT(*) > 1)` over o) stays 0AF00 "post-aggregate projection contains an invalid native output ordinal",
+  though SQL gives the outer column as a constant of the group and the star spelling (`EXISTS (SELECT o.* FROM w
+  HAVING COUNT(*) > 1)`) plans, `FirstOrDefault(PredicatesFilter(StreamingAgg(keys=[]), COUNT(*) > 1))`, and answers
+  correctly (it was XX000; the star oracle compares its operator, no longer exempting it). The two spellings of one
+  block disagree.
+
 ## Planner: error-order gaps between the visitor and the postbuild pipelines (D4)
 
 The postbuild pipeline builds the unparenthesized UNION right leg and the body of INSERT … SELECT;
@@ -2614,6 +2640,9 @@ template-qualified source. The owner kept the visitor's diagnostic order; what f
   SQLSTATE ("projection result slot 0 has no resolved computed value"), and `GROUP BY SUM(w.f)` beside a
   JOIN … ON fault trips the "planner context with no AST node" observer (63 statements of the step-order
   cross product, left out of its corpus).
+- [ ] **Low:** in a GROUP BY block a QUALIFY column with an unknown qualifier passes the grouping check when its
+  bare name is a key (`SELECT w.f, g FROM w GROUP BY f QUALIFY zz.f > 1` judges `zz.f` as the key `f`, ignores the
+  qualifier, and reports the list's ungrouped `g`); the qualifier should be resolved first (42703).
 - [ ] **Low:** Go's 42803 says 'column "G" must appear in the GROUP BY clause …' for a source the
   coverage tables can look up and "Invalid reference to non-grouping expression W.G#2" (Java's text)
   for a template-qualified one or an expression; Java uses the second everywhere
