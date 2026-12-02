@@ -33,8 +33,18 @@ type projectionCase struct {
 	shape, pooled  string
 }
 
+// projectionAggregateIndexDDL serves grouped aggregates over W from indexes.
+const projectionAggregateIndexDDL = projectionDDL +
+	" CREATE INDEX w_cnt_by_f AS SELECT COUNT(*) FROM w GROUP BY f" +
+	" CREATE INDEX w_sum_g_by_f AS SELECT SUM(g) FROM w GROUP BY f" +
+	" CREATE INDEX w_cnt_g_by_f AS SELECT COUNT(g) FROM w GROUP BY f" +
+	" CREATE INDEX w_max_g_by_f AS SELECT MAX(g) FROM w GROUP BY f" +
+	" CREATE INDEX w_min_g_by_f AS SELECT MIN(g) FROM w GROUP BY f"
+
 func projectionDDLOf(key string) string {
 	switch key {
+	case "a":
+		return projectionAggregateIndexDDL
 	case "s":
 		return groupingStructDDL
 	case "v":
