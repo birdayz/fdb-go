@@ -85,6 +85,7 @@ func splitColumnRef(expr antlrgen.IExpressionContext) (bare, qualifier string, q
 // "COUNT(*)") from an IExpressionContext.
 // context is used in error messages (e.g. "SELECT expression", "ORDER BY expression").
 func columnNameFromExpr(expr antlrgen.IExpressionContext, context string) (string, error) {
+	tapAgg(siteColumnName, expr)
 	pred, ok := expr.(*antlrgen.PredicatedExpressionContext)
 	if !ok {
 		return "", api.NewErrorf(api.ErrCodeUnsupportedOperation,

@@ -546,6 +546,7 @@ func resolveLimitAtom(atom antlrgen.ILimitClauseAtomContext) (val int64, ok bool
 // both atoms are LABELED; there is no positional `LIMIT a, b` form, so the
 // two labeled accessors cover every atom.
 func parseLimitClause(simpleTable *antlrgen.SimpleTableContext) (limit, offset int64, err error) {
+	tapAgg(siteLimit, simpleTable)
 	limit = -1
 	limitClauseCtx := simpleTable.LimitClause()
 	if limitClauseCtx == nil {

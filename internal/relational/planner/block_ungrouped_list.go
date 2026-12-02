@@ -21,6 +21,9 @@ func (sq *selectQuery) isUngroupedAggregate() bool {
 		return false
 	}
 	for _, ac := range sq.aggCols {
+		if ac.visible && ac.aggFunc == "" && ac.outExpr != nil {
+			tapAgg(siteHarvest, ac.outExpr)
+		}
 		if ac.visible && (ac.aggFunc != "" || ac.outExpr != nil && len(harvestAggregates(ac.outExpr)) > 0) {
 			return false
 		}
