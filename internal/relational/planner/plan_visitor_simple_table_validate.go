@@ -9,11 +9,11 @@ package planner
 import (
 	"errors"
 
-	antlrgen "fdb.dev/internal/relational/parser/gen"
+	"fdb.dev/internal/relational/ast"
 	"fdb.dev/internal/relational/query/expr"
+	"fdb.dev/internal/relational/query/lower"
 	"fdb.dev/internal/relational/query/semantic"
 	"fdb.dev/internal/relational/relapi"
-	"fdb.dev/pkg/recordlayer"
 )
 
 // validateSimpleTableColumns runs the ORDER BY, GROUP BY / aggregate and
@@ -30,80 +30,71 @@ func (v *PlanVisitor) validateSimpleTableColumns(sq *selectQuery, resolver *expr
 
 // (3) Validate ORDER BY columns (ambiguous/undefined, scalar subquery rejection).
 func (v *PlanVisitor) validateOrderByColumns(sq *selectQuery, resolver *expr.Resolver) error {
-	for _, ob := range sq.orderBy {
-		if ob.rawExpr != nil {
-			hasSubquery := false
-			walkScalarSubqueries(ob.rawExpr, func(_ antlrgen.IQueryContext) {
-				hasSubquery = true
-			})
-			if hasSubquery {
-				return api.NewError(api.ErrCodeUnsupportedSort,
-					"ORDER BY with scalar subquery is not supported")
+	if err := rejectUnsupportedOrderByKeys(sq); err != nil {
+		return err
+	}
+	resolver = aggregateClauseResolver(resolver, sq, v.md)
+	if resolver == nil {
+		return nil
+	}
+	walker, keys, err := sq.orderByKeys(sq.orderBy)
+	if err != nil {
+		return err
+	}
+	return lower.OrderBy(walker, resolver, keys, func(i int, item lower.Item) error {
+		return validateOrderByKeyColumn(resolver, sq, sq.orderBy[i], keys[i].Expr, item)
+	})
+}
+
+// validateOrderByKeyColumn resolves the ORDER BY key ob, whose node is key, through
+// the clause resolver.
+func validateOrderByKeyColumn(resolver *expr.Resolver, sq *selectQuery, ob orderByClause, key ast.Expr, item lower.Item) error {
+	// Java resolves visible output aliases before consulting source scope,
+	// including when the source has zero or one column with that name.
+	if key != nil {
+		if bare, matches := orderByOutputAliasBindingAST(key, sq, resolver); bare && matches > 0 {
+			if matches > 1 {
+				name, _, _, _ := splitColumnRefAST(key)
+				return api.NewErrorf(api.ErrCodeAmbiguousColumn, "Ambiguous alias %s", name)
 			}
-			// RFC-141 R4: EXISTS in an ORDER BY key is NOT a
-			// directly-handled position. The sort-key resolver carries no
-			// SubqueryPlanner, so the EXISTS fails to resolve, the key keeps its
-			// raw text form, and the existential is never evaluated → a silent
-			// WRONG ORDERING (every row ties on a constant). Reject cleanly rather
-			// than mis-order (mirrors the scalar-subquery rejection above).
-			hasExists, guardErr := containsExistsAtom(ob.rawExpr)
-			if guardErr != nil {
-				return guardErr
-			}
-			if hasExists {
-				return api.NewError(api.ErrCodeUnsupportedQuery,
-					"EXISTS in an ORDER BY clause is not yet supported")
-			}
+			return nil
 		}
 	}
-	if resolver := aggregateClauseResolver(resolver, sq, v.md); resolver != nil {
-		for _, ob := range sq.orderBy {
-			// Java resolves visible output aliases before consulting source scope,
-			// including when the source has zero or one column with that name.
-			if bare, matches := orderByOutputAliasBinding(ob.rawExpr, sq, resolver); bare && matches > 0 {
-				if matches > 1 {
-					name, _, _, _ := splitColumnRef(ob.rawExpr)
-					return api.NewErrorf(api.ErrCodeAmbiguousColumn, "Ambiguous alias %s", name)
-				}
-				continue
-			}
-			if ob.rawExpr != nil {
-				if _, walkErr := walkExpression(resolver, ob.rawExpr); walkErr != nil {
-					if ie := internalWalkError(walkErr); ie != nil {
-						return ie
-					}
-					var ambigErr *semantic.AmbiguousColumnError
-					if errors.As(walkErr, &ambigErr) {
-						// Java's exact SemanticAnalyzer text — the reference as
-						// written, byte-equal in the conformance harness
-						// (verified for duplicate AND distinct aliases).
-						return api.NewErrorf(api.ErrCodeAmbiguousColumn,
-							"Ambiguous reference %s", ambigErr.Reference())
-					}
-					var srcNotFound *semantic.SourceNotFoundError
-					if errors.As(walkErr, &srcNotFound) {
-						return unknownSourceError(srcNotFound)
-					}
-					var notFoundErr *semantic.ColumnNotFoundError
-					if errors.As(walkErr, &notFoundErr) {
-						if ob.bare != "" {
-							if resolveColumnRefStructural(resolver, ob.bare, ob.qualifier, ob.qualified, ob.segs) == nil {
-								continue
-							}
-						} else if ob.colName != "" && resolveColumnName(resolver, ob.colName) == nil {
-							continue
-						}
-						return api.NewErrorf(api.ErrCodeUndefinedColumn,
-							"Attempting to query non existing column %s", ob.colName)
-					}
-					if err := orderByWalkFailure(walkErr); err != nil {
-						return err
-					}
-				}
-			}
-		}
+	if !item.Present() {
+		return nil
 	}
-	return nil
+	_, walkErr := item.AsExpression()
+	if walkErr == nil {
+		return nil
+	}
+	if ie := internalWalkError(walkErr); ie != nil {
+		return ie
+	}
+	var ambigErr *semantic.AmbiguousColumnError
+	if errors.As(walkErr, &ambigErr) {
+		// Java's exact SemanticAnalyzer text — the reference as written,
+		// byte-equal in the conformance harness (verified for duplicate AND
+		// distinct aliases).
+		return api.NewErrorf(api.ErrCodeAmbiguousColumn,
+			"Ambiguous reference %s", ambigErr.Reference())
+	}
+	var srcNotFound *semantic.SourceNotFoundError
+	if errors.As(walkErr, &srcNotFound) {
+		return unknownSourceError(srcNotFound)
+	}
+	var notFoundErr *semantic.ColumnNotFoundError
+	if errors.As(walkErr, &notFoundErr) {
+		if ob.bare != "" {
+			if resolveColumnRefStructural(resolver, ob.bare, ob.qualifier, ob.qualified, ob.segs) == nil {
+				return nil
+			}
+		} else if ob.colName != "" && resolveColumnName(resolver, ob.colName) == nil {
+			return nil
+		}
+		return api.NewErrorf(api.ErrCodeUndefinedColumn,
+			"Attempting to query non existing column %s", ob.colName)
+	}
+	return orderByWalkFailure(walkErr)
 }
 
 // (4) Validate GROUP BY columns.
@@ -172,47 +163,6 @@ func (v *PlanVisitor) validateGroupingAndProjectionExprs(sq *selectQuery, resolv
 	}
 
 	// (7) Detect overflow numeric literals and correlated-subquery
-	// rejections in projection expressions.
-	for _, resolver := range selectListResolvers(resolver, sq, v.md) {
-		for _, item := range sq.projItems {
-			e := item.expr
-			if e == nil {
-				continue
-			}
-			if _, walkErr := walkProjection(resolver, e); walkErr != nil {
-				if ie := internalWalkError(walkErr); ie != nil {
-					return ie
-				}
-				var nfe *recordlayer.NumberFormatError
-				if errors.As(walkErr, &nfe) {
-					return walkErr
-				}
-				var binErr *expr.InvalidBinaryLiteralError
-				if errors.As(walkErr, &binErr) {
-					return api.NewError(api.ErrCodeInvalidBinaryRepresentation, binErr.Error())
-				}
-				var corrErr *CorrelatedExistsError
-				if errors.As(walkErr, &corrErr) {
-					// Route through the SAME classifier the WHERE-EXISTS path uses so
-					// both forms agree on the SQLSTATE: a GENUINE resolution failure in
-					// the ON (missing column/source) unwraps to 42703/42702, while only a
-					// DELIBERATE Unsupported decline (nested-subquery / OUTER-ON /
-					// collision / RIGHT-FULL) reports 0A000. Without this the projected
-					// path reported 0A000 for a genuine missing column, diverging from the
-					// WHERE-EXISTS path's 42703.
-					if mapped := mapPredicateWalkError(walkErr); mapped != nil {
-						return mapped
-					}
-					return api.NewError(api.ErrCodeUnsupportedOperation, corrErr.Error())
-				}
-				// RFC-141 R4 (P1b): a SELECT item with a NESTED EXISTS is
-				// not foldable; reject cleanly (never a silent constant-false / NULL).
-				var nestedExists *expr.NestedExistsProjectionError
-				if errors.As(walkErr, &nestedExists) {
-					return api.NewError(api.ErrCodeUnsupportedQuery, nestedExists.Error())
-				}
-			}
-		}
-	}
-	return nil
+	// rejections in projection expressions, and a NESTED EXISTS in an item.
+	return validateProjectionItems(selectListResolvers(resolver, sq, v.md), sq, true)
 }

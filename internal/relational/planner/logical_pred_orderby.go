@@ -21,24 +21,6 @@ import (
 	recordlayer "fdb.dev/pkg/recordlayer"
 )
 
-// orderByOutputAliasBinding classifies an ORDER BY key for the
-// output-alias-precedence rule: bareIdent is true only when the RAW key is
-// exactly a single-segment column reference (typed walk — columnNameFromExpr
-// canonicalizes aggregate calls too, so `ORDER BY SUM(K)` must NOT match a
-// quoted "SUM(K)" alias and thereby suppress a genuine ambiguity inside the
-// aggregate's argument, review-caught); matches counts how many projection
-// output columns bind the name (a presence-only check let duplicate aliases
-// K, K bypass 42702 and silently sort by whichever the alias map kept last,
-// review-caught). The precedence applies only when bareIdent && matches==1.
-func orderByOutputAliasBinding(rawExpr antlrgen.IExpressionContext, sq *selectQuery, resolver *expr.Resolver) (bareIdent bool, matches int) {
-	_, _, _, segments := splitColumnRef(rawExpr)
-	if len(segments) != 1 {
-		return false, 0
-	}
-	_, matches = selectOutputAliasPosition(rawExpr, orderByOutputAliasNames(sq, resolver))
-	return true, matches
-}
-
 // orderByOutputAliasBindingAST is orderByOutputAliasBinding for the key's AST
 // expression.
 func orderByOutputAliasBindingAST(key ast.Expr, sq *selectQuery, resolver *expr.Resolver) (bareIdent bool, matches int) {
@@ -392,7 +374,11 @@ func resolveSortKeyExprValues(sort *logical.LogicalSort, sq *selectQuery, proj *
 		)
 		switch {
 		case ob != nil && ob.rawExpr != nil:
-			v, err = walkExpression(resolver, ob.rawExpr)
+			item, itemErr := sq.orderByKey(resolver, *ob)
+			if itemErr != nil {
+				return itemErr
+			}
+			v, err = item.AsExpression()
 		case sort.Keys[i].Bare != "":
 			// A lifted/rebuilt key can legitimately outlive the raw ORDER BY
 			// parse node. Its structured segments are still resolution-grade:

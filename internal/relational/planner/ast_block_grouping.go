@@ -40,15 +40,21 @@ func (sq *selectQuery) havingNodes() (having, qualify ast.Expr, err error) {
 // orderByExpr is the node of the ORDER BY item ob, which is one of the items of
 // the block's query.
 func (sq *selectQuery) orderByExpr(ob orderByClause) (ast.Expr, error) {
+	_, e, err := sq.orderByItem(ob)
+	return e, err
+}
+
+// orderByItem is orderByExpr and the state of the tree its node is in.
+func (sq *selectQuery) orderByItem(ob orderByClause) (*astState, ast.Expr, error) {
 	bb, err := sq.locatedBlock(ob.rawExpr)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	node := pairedExpr(bb.state, ob.rawExpr)
 	if node == nil || !slices.ContainsFunc(bb.block.Query.OrderBy(), func(it ast.OrderByItem) bool { return it.Expr() == node }) {
-		return nil, unpaired(ob.rawExpr)
+		return nil, nil, unpaired(ob.rawExpr)
 	}
-	return node, nil
+	return bb.state, node, nil
 }
 
 // outputExpr is the node of the expression ctx of an aggregate column that is
@@ -56,22 +62,29 @@ func (sq *selectQuery) orderByExpr(ob orderByClause) (ast.Expr, error) {
 // from. One the planner built from text of its own (a fragment, parsed on its
 // own) is located as a fragment.
 func (sq *selectQuery) outputExpr(ctx antlrgen.IExpressionContext) (ast.Expr, error) {
+	_, e, err := sq.outputItem(ctx)
+	return e, err
+}
+
+// outputItem is outputExpr and the state of the tree its node is in: the block's,
+// or a fragment's own.
+func (sq *selectQuery) outputItem(ctx antlrgen.IExpressionContext) (*astState, ast.Expr, error) {
 	bb, err := sq.locatedBlock(ctx)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if astStateOf(ctx) != bb.state {
-		_, e, err := locate(ctx)
+		s, e, err := locate(ctx)
 		if err != nil {
-			return nil, unpaired(ctx)
+			return nil, nil, unpaired(ctx)
 		}
-		return e, nil
+		return s, e, nil
 	}
 	node := pairedExpr(bb.state, ctx)
 	if node == nil || !slices.Contains(blockExprRoots(bb.block.Query), node) {
-		return nil, unpaired(ctx)
+		return nil, nil, unpaired(ctx)
 	}
-	return node, nil
+	return bb.state, node, nil
 }
 
 // blockExprRoots are the expressions of q's select list, GROUP BY and ORDER BY.

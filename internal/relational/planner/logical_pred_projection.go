@@ -14,6 +14,7 @@ import (
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
 	"fdb.dev/internal/relational/query/expr"
 	"fdb.dev/internal/relational/query/logical"
+	"fdb.dev/internal/relational/query/lower"
 	"fdb.dev/internal/relational/query/semantic"
 	"fdb.dev/internal/relational/relapi"
 	recordlayer "fdb.dev/pkg/recordlayer"
@@ -264,11 +265,15 @@ func resolvePostAggregateProjection(op logical.LogicalOperator, proj *logical.Lo
 			vals[i] = nil
 		}
 	}
-	for i, e := range sq.postAggExprs {
-		if i >= len(vals) || e == nil {
-			continue
+	walker, keys, err := sq.itemKeys(sq.postAggExprs[:min(len(sq.postAggExprs), len(vals))])
+	if err != nil {
+		return err
+	}
+	err = lower.Projection(walker, resolver, keys, func(i int, item lower.Item) error {
+		if !item.Present() {
+			return nil
 		}
-		v, err := walkExpression(resolver, e)
+		v, err := item.AsExpression()
 		if err != nil {
 			// Propagate real semantic errors (e.g. 42703 undefined
 			// column from a correlated scalar subquery). Only
@@ -277,13 +282,17 @@ func resolvePostAggregateProjection(op logical.LogicalOperator, proj *logical.Lo
 			if errors.As(err, &apiErr) {
 				return err
 			}
-			continue
+			return nil
 		}
 		aggSlots[i] = containsAggregate(v) // pre-rewrite: aggregate nodes still present
 		if err = validatePostAggregateValueDraft(v, agg); err != nil {
 			return err
 		}
 		vals[i] = v
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	proj.ProjectedValues = vals
 	proj.AggregateSlots = aggSlots
@@ -332,21 +341,18 @@ func resolveRegularProjection(proj *logical.LogicalProject, sq *selectQuery, md 
 	vals := make([]values.Value, len(proj.Projections))
 	copy(vals, proj.ProjectedValues)
 	aggSlots := make([]bool, len(proj.Projections))
-	for i, item := range sq.projItems {
-		if i >= len(vals) {
-			break
-		}
-		e := item.expr
-		if e == nil {
+	walker, keys, err := sq.itemKeys(sq.projectionExprs(len(vals)))
+	if err != nil {
+		return err
+	}
+	err = lower.Projection(walker, resolver, keys, func(i int, item lower.Item) error {
+		if !item.Present() {
 			bindProjectionSourceRow(resolver, proj, sq, vals, i)
-			continue
+			return nil
 		}
-		v, err := walkProjection(resolver, e)
+		v, err := item.AsProjection()
 		if err != nil {
-			if err := classifyProjectionWalkError(err); err != nil {
-				return err
-			}
-			continue
+			return classifyProjectionWalkError(err)
 		}
 		if fn := unsafeScalarFunctionName(v); fn != "" {
 			// Java rejects the call by NAME, during encapsulation:
@@ -364,6 +370,10 @@ func resolveRegularProjection(proj *logical.LogicalProject, sq *selectQuery, md 
 				"aggregate expression reached a projection without an aggregate output owner")
 		}
 		vals[i] = v
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	proj.ProjectedValues = vals
 	proj.AggregateSlots = aggSlots
