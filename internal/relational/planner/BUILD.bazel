@@ -390,6 +390,7 @@ go_test(
         "stated_error_render_test.go",
         "statistics_leaf_typing_test.go",
         "statistics_reader_test.go",
+        "step_order_diagnostic_test.go",
         "struct_ddl_test.go",
         "subquery_clause_test.go",
         "system_filter_test.go",
@@ -765,6 +766,8 @@ go_test(
         "star_diagnostic_order_test.go",
         "star_expand.go",
         "star_oracle_test.go",
+        "step_order_diagnostic_test.go",
+        "testdata/step_order.jsonl",
     ],
     tags = ["resources:cpu:4"],
     deps = [
