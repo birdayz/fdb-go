@@ -18,10 +18,10 @@ import (
 
 // upgradeProjectionAndSortValues upgrades projection, HAVING and sort-key
 // values and attaches the planner's subqueries.
-func (v *PlanVisitor) upgradeProjectionAndSortValues(op logical.LogicalOperator, sq *selectQuery, resolver *expr.Resolver, existsPlanner *existsSubqueryPlanner, queryCTEScopes map[string]semantic.ScopeSource) (logical.LogicalOperator, error) {
+func upgradeProjectionAndSortValues(env blockEnv, op logical.LogicalOperator, sq *selectQuery, resolver *expr.Resolver, existsPlanner *existsSubqueryPlanner, queryCTEScopes map[string]semantic.ScopeSource) (logical.LogicalOperator, error) {
 	// (12) Upgrade projection values.
 	if len(sq.projItems) > 0 || len(sq.postAggExprs) > 0 {
-		if err := upgradeProjectionValues(op, sq, v.md, v.templateName, queryCTEScopes, existsPlanner); err != nil {
+		if err := upgradeProjectionValues(op, sq, env.md, env.templateName, queryCTEScopes, existsPlanner); err != nil {
 			return nil, err
 		}
 	}
@@ -41,13 +41,13 @@ func (v *PlanVisitor) upgradeProjectionAndSortValues(op logical.LogicalOperator,
 
 	// (14) Upgrade HAVING predicate.
 	if sq.havingExpr != nil {
-		if herr := bindHaving(op, sq, v.md, v.templateName, queryCTEScopes, existsPlanner); herr != nil {
+		if herr := bindHaving(op, sq, env.md, env.templateName, queryCTEScopes, existsPlanner); herr != nil {
 			return nil, herr
 		}
 	}
 
 	// (15) Upgrade sort key values.
-	if err := upgradeSortKeyValues(op, sq, v.md, v.templateName, queryCTEScopes); err != nil {
+	if err := upgradeSortKeyValues(op, sq, env.md, env.templateName, queryCTEScopes); err != nil {
 		return nil, err
 	}
 
@@ -82,12 +82,12 @@ func (v *PlanVisitor) upgradeProjectionAndSortValues(op logical.LogicalOperator,
 }
 
 // upgradeWherePredicate installs the WHERE (and QUALIFY) predicate on op.
-func (v *PlanVisitor) upgradeWherePredicate(op logical.LogicalOperator, sq *selectQuery, resolver *expr.Resolver, existsPlanner *existsSubqueryPlanner, queryCTEScopes map[string]semantic.ScopeSource) (logical.LogicalOperator, error) {
+func upgradeWherePredicate(env blockEnv, op logical.LogicalOperator, sq *selectQuery, resolver *expr.Resolver, existsPlanner *existsSubqueryPlanner, queryCTEScopes map[string]semantic.ScopeSource) (logical.LogicalOperator, error) {
 	// (16) Upgrade WHERE predicate.
 	if sq.whereExpr == nil {
 		// No WHERE, but a QUALIFY filter (vector K-NN ROW_NUMBER() <= K) must
 		// still be attached — synthesize a filter above the scan if none exists.
-		qualPred, qErr := buildQualifyPredicate(v.md, v.templateName, sq, queryCTEScopes)
+		qualPred, qErr := buildQualifyPredicate(env.md, env.templateName, sq, queryCTEScopes)
 		if qErr != nil {
 			return nil, qErr
 		}
@@ -120,7 +120,7 @@ func (v *PlanVisitor) upgradeWherePredicate(op logical.LogicalOperator, sq *sele
 	if err != nil {
 		return nil, err
 	}
-	return v.installWherePredicate(op, sq, existsPlanner, preWalkPred, queryCTEScopes)
+	return installWherePredicate(env, op, sq, existsPlanner, preWalkPred, queryCTEScopes)
 }
 
 // walkWherePredicate pre-walks the WHERE expression through the scope; a nil
@@ -149,13 +149,13 @@ func walkWherePredicate(walker astWalker, key lower.Key, resolver *expr.Resolver
 	return preWalkPred, nil
 }
 
-func (v *PlanVisitor) installWherePredicate(op logical.LogicalOperator, sq *selectQuery, existsPlanner *existsSubqueryPlanner, preWalkPred predicates.QueryPredicate, queryCTEScopes map[string]semantic.ScopeSource) (logical.LogicalOperator, error) {
+func installWherePredicate(env blockEnv, op logical.LogicalOperator, sq *selectQuery, existsPlanner *existsSubqueryPlanner, preWalkPred predicates.QueryPredicate, queryCTEScopes map[string]semantic.ScopeSource) (logical.LogicalOperator, error) {
 	hasSubqueries := len(existsPlanner.subqueries) > 0 ||
 		len(existsPlanner.scalarSubqueries) > 0 ||
 		len(existsPlanner.correlatedScalarSubqueries) > 0
 	if hasSubqueries && preWalkPred != nil {
 		pred := preWalkPred
-		combined, qErr := combineQualifyPred(v.md, v.templateName, sq, queryCTEScopes, pred)
+		combined, qErr := combineQualifyPred(env.md, env.templateName, sq, queryCTEScopes, pred)
 		if qErr != nil {
 			return nil, qErr
 		}
@@ -186,7 +186,7 @@ func (v *PlanVisitor) installWherePredicate(op logical.LogicalOperator, sq *sele
 
 	if preWalkPred != nil {
 		pred := preWalkPred
-		combined, qErr := combineQualifyPred(v.md, v.templateName, sq, queryCTEScopes, pred)
+		combined, qErr := combineQualifyPred(env.md, env.templateName, sq, queryCTEScopes, pred)
 		if qErr != nil {
 			return nil, qErr
 		}
@@ -204,22 +204,25 @@ func (v *PlanVisitor) installWherePredicate(op logical.LogicalOperator, sq *sele
 			// A TOMBSTONE entry (nil Table: declared CTE, schema underivable)
 			// must not reach scope construction — ResolveColumn nil-derefs.
 			var err error
-			if pred, predOk, err = buildWherePredicateFromCTEScope(src, sq.tableAlias, sq, v.md); err != nil {
+			if pred, predOk, err = buildWherePredicateFromCTEScope(src, sq.tableAlias, sq, env.md); err != nil {
 				return nil, err
 			}
 		}
 	}
 	if !predOk && queryCTEScopes != nil && len(sq.joins) > 0 {
 		var err error
-		if pred, predOk, err = buildWherePredicateForJoinsWithCTEScopes(v.md, v.templateName, sq, queryCTEScopes); err != nil {
+		if pred, predOk, err = buildWherePredicateForJoinsWithCTEScopes(env.md, env.templateName, sq, queryCTEScopes); err != nil {
 			return nil, err
 		}
 	}
 	if !predOk {
 		var err error
-		if pred, predOk, err = buildWherePredicate(v.md, v.templateName, sq); err != nil {
+		if pred, predOk, err = buildWherePredicate(env.md, env.templateName, sq); err != nil {
 			return nil, err
 		}
+	}
+	if env.quirks.qualifyInFallback {
+		return installFallbackWithQualify(env, op, sq, queryCTEScopes, pred, predOk)
 	}
 	if !predOk {
 		// Keep the canonical text filter created by visitWhere. The Cascades
@@ -232,4 +235,28 @@ func (v *PlanVisitor) installWherePredicate(op logical.LogicalOperator, sq *sele
 		return nil, installErr
 	}
 	return op, nil
+}
+
+// installFallbackWithQualify installs the WHERE the text builders made, if they
+// made one, together with the QUALIFY (the vector K-NN ROW_NUMBER() filter):
+// upgradeFirstFilter replaces, so both are attached at once.
+func installFallbackWithQualify(env blockEnv, op logical.LogicalOperator, sq *selectQuery, queryCTEScopes map[string]semantic.ScopeSource, pred predicates.QueryPredicate, ok bool) (logical.LogicalOperator, error) {
+	qualPred, qErr := buildQualifyPredicate(env.md, env.templateName, sq, queryCTEScopes)
+	if qErr != nil {
+		return nil, qErr
+	}
+	if qualPred != nil {
+		if ok {
+			pred = predicates.NewAnd(pred, qualPred)
+		} else {
+			pred, ok = qualPred, true
+		}
+	}
+	if !ok {
+		return op, nil
+	}
+	if installErr := installFirstWherePredicate(op, pred); installErr != nil {
+		return nil, installErr
+	}
+	return wrapGlobalRankVectorLimit(op, pred), nil
 }

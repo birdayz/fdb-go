@@ -84,6 +84,21 @@ func buildLogicalPlanForSelectWithCTECatalog(sq *selectQuery, md *recordlayer.Re
 	return visitor.buildLogicalPlanForSelect(sq)
 }
 
+// buildBlock runs the upgrades of a block the sub-build has built, and finishes it.
+func (visitor *PlanVisitor) buildBlock(op logical.LogicalOperator, sq *selectQuery, stars starPass) (logical.LogicalOperator, error) {
+	env := blockEnv{
+		md: visitor.md, templateName: visitor.templateName,
+		cteScopes: visitor.cteScopes, cteOnScopes: visitor.cteOnScopes, cteProducers: visitor.cteProducers,
+		bindings: sq.bindings, unknownFn: unknownSelectListFunction(sq, visitor.md),
+		quirks: blockQuirks{castAfterOn: true, nestedExistsLate: true, qualifyInFallback: true, onWithoutCTEBodies: true},
+	}
+	built, err := buildBlockUpgrades(op, sq, stars, env)
+	if err != nil {
+		return nil, err
+	}
+	return finishBlock(built, sq.qualifyExpr != nil)
+}
+
 func (visitor *PlanVisitor) buildLogicalPlanForSelect(sq *selectQuery) (logical.LogicalOperator, error) {
 	if sq == nil {
 		return nil, nil
@@ -122,7 +137,7 @@ func (visitor *PlanVisitor) buildLogicalPlanForSelect(sq *selectQuery) (logical.
 			return nil, nil
 		}
 		stars.observe(op, &sq.selectClassification, md, templateName, queryCTEScopes, sq.limit, sq.offset)
-		return buildLogicalPlanForSelectWithCTECatalog_postBuild(op, sq, stars, md, templateName, cteScopes, cteOnScopes, visitor.cteProducers)
+		return visitor.buildBlock(op, sq, stars)
 	}
 
 	// Strip the qualifier (the schema template's name) off the parser's qualified
@@ -158,9 +173,9 @@ func (visitor *PlanVisitor) buildLogicalPlanForSelect(sq *selectQuery) (logical.
 	stars := expandStars(sq, md, templateName, queryCTEScopes)
 	op := buildLogicalPlanForSelect(sq)
 	if op == nil || md == nil {
-		// Returned WITHOUT the ON-EXISTS fold (_postBuild) — sound only because
+		// Returned WITHOUT the ON-EXISTS fold (buildBlock) — sound only because
 		// the fold has nothing to do here: the one producer of a parked
-		// ON-EXISTS, bindJoinOns, runs inside _postBuild and needs
+		// ON-EXISTS, bindJoinOns, runs inside buildBlockUpgrades and needs
 		// the catalog, so a plan built with no md never carries one. Should a
 		// producer ever run before this point, route this return through the
 		// fold too; the translator's translateJoin assertion refuses an unfolded
@@ -183,14 +198,14 @@ func (visitor *PlanVisitor) buildLogicalPlanForSelect(sq *selectQuery) (logical.
 	}
 	// Reject AT-ordinality on a TABLE / non-array source (`FROM t, U AT O`, a
 	// present-scalar correlated field, …) HERE — at FROM-source analysis time,
-	// before _postBuild resolves this (sub)query's WHERE / projection columns. This
+	// before buildBlockUpgrades resolves this (sub)query's WHERE / projection columns. This
 	// is the catalog SELECT-build path's copy of the top-level PlanVisitor's early
 	// pass (plan_visitor.go's rejectAtOrdinalityOnTableWithCTEs after visitFrom): a
 	// subquery / derived-table / INSERT…SELECT body whose OWN predicate resolves
 	// first masks the intended WRONG_OBJECT_TYPE (42809) with a scope-level
 	// undefined-column (42703) — the AT source registers a virtual unnest binding
-	// that SHADOWS the real table, so `U.ID` fails to resolve during _postBuild's
-	// predicate walk. The post-attach backstop (cascades_generator.go) only walks an
+	// that SHADOWS the real table, so `U.ID` fails to resolve during the
+	// predicate walk of buildBlockUpgrades. The post-attach backstop (cascades_generator.go) only walks an
 	// already-attached subquery tree, so it never sees a subquery whose construction
 	// fails first; running the same early rejection on the built FROM tree here, in
 	// EVERY SELECT build path, surfaces 42809 regardless of which path plans the
@@ -199,7 +214,7 @@ func (visitor *PlanVisitor) buildLogicalPlanForSelect(sq *selectQuery) (logical.
 		return nil, err
 	}
 	stars.observe(op, &sq.selectClassification, md, templateName, queryCTEScopes, sq.limit, sq.offset)
-	return buildLogicalPlanForSelectWithCTECatalog_postBuild(op, sq, stars, md, templateName, cteScopes, cteOnScopes, visitor.cteProducers)
+	return visitor.buildBlock(op, sq, stars)
 }
 
 // normalizeQualifiedSelectSources strips the qualifier (the schema template's

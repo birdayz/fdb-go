@@ -197,6 +197,9 @@ type selectQuery struct {
 	offset int64
 	// joins describes JOIN clauses (nil = no joins).
 	joins []joinClause
+	// joinNodes are the joins of the built FROM operator, innermost first: the
+	// handle of joins[i] is joinNodes[i], recorded where the builder makes it.
+	joinNodes []*logical.LogicalJoin
 	// tableQualifierAliases is the exact, query-local exception to
 	// alias-hides-table-name resolution. A key is a FROM correlation alias that
 	// also spelled the qualifier (the schema template's name) of a later real table
@@ -493,6 +496,7 @@ func selectQueryFromClassification(cls *selectClassification, fs *fromSource) *s
 		sq.tableNamePath = fs.tableNamePath
 		sq.resolvedSource = fs.resolvedSource
 		sq.joins = fs.joins
+		sq.joinNodes = fs.joinNodes
 		sq.derivedQuery = fs.derivedQuery
 		sq.inlineValues = fs.inlineValues
 		sq.tableItem = fs.tableItem

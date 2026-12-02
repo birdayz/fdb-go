@@ -14,40 +14,74 @@ import (
 	recordlayer "fdb.dev/pkg/recordlayer"
 )
 
-func buildLogicalPlanForSelectWithCTECatalog_postBuild(op logical.LogicalOperator, sq *selectQuery, stars starPass, md *recordlayer.RecordMetaData, templateName string, cteScopes map[string]semantic.ScopeSource, cteOnScopes map[string]semantic.ScopeSource, cteProducers ...logical.CTERegistry) (logical.LogicalOperator, error) {
-	built, err := buildLogicalPlanForSelectWithCTECatalog_postBuildUnfolded(op, sq, stars, md, templateName, cteScopes, cteOnScopes, cteProducers...)
-	if err != nil {
-		return nil, err
-	}
-	// The block's last step: an inner join's ON-clause EXISTS becomes a
-	// WHERE-EXISTS (on_exists_fold.go), so no plan leaves the builder with a
-	// join carrying its own existential.
-	if sq.qualifyExpr != nil {
-		if err := retainQualifyProvenance(built); err != nil {
+// blockEnv is what the steps that upgrade a block read beside the block itself:
+// the catalog, the CTE scopes and producers it sees, the subquery planner's
+// bindings, and the unknown function its select list names, if any.
+type blockEnv struct {
+	md           *recordlayer.RecordMetaData
+	templateName string
+	cteScopes    map[string]semantic.ScopeSource
+	cteOnScopes  map[string]semantic.ScopeSource
+	cteProducers logical.CTERegistry
+	bindings     *bindingAllocator
+	unknownFn    string
+	quirks       blockQuirks
+}
+
+// blockQuirks are the steps at which the sub-build (the right branch of a UNION ALL,
+// the SELECT of an INSERT) and the visitor still differ in the outcome of a statement.
+// The visitor's own steps are the ones written out; each field, set by the sub-build
+// alone, keeps its behaviour until the order of that step is decided. The statements
+// that tell them apart are pinned in testdata/step_order.jsonl.
+type blockQuirks struct {
+	// castAfterOn: a CAST with no cast defined is reported when the projection is
+	// upgraded, after the ON clauses, the aggregate and the validations of the
+	// block (Java's order: the FROM first), not when its column is resolved ahead
+	// of them.
+	castAfterOn bool
+	// nestedExistsLate: an EXISTS nested in a select item is refused when the
+	// projection is upgraded, not by the validation of the select list.
+	nestedExistsLate bool
+	// qualifyInFallback: a WHERE that could not be walked is built from its text
+	// together with the QUALIFY, which the WHERE's text builders leave out.
+	qualifyInFallback bool
+	// onWithoutCTEBodies: the ON clauses are bound without the CTE producers the
+	// block reads, so an ON-clause EXISTS over a CTE has no result producer.
+	onWithoutCTEBodies bool
+}
+
+// finishBlock is the block's last steps, after buildBlockUpgrades: the QUALIFY's
+// provenance is kept, and an inner join's ON-clause EXISTS becomes a WHERE-EXISTS
+// (on_exists_fold.go), so no plan leaves the builder with a join carrying its own
+// existential.
+func finishBlock(op logical.LogicalOperator, hasQualify bool) (logical.LogicalOperator, error) {
+	if hasQualify {
+		if err := retainQualifyProvenance(op); err != nil {
 			return nil, err
 		}
 	}
-	return foldInnerOnExistsIntoWhere(built)
+	return foldInnerOnExistsIntoWhere(op)
 }
 
-// buildLogicalPlanForSelectWithCTECatalog_postBuildUnfolded runs the upgrades over
-// op, which the caller built over the block's expanded select list (stars is how
-// the expansion ended: its fault, when it had one, or the rebuild it still owes);
-// buildLogicalPlanForSelectWithCTECatalog_postBuild folds the block's
-// ON-clause EXISTS afterwards.
-func buildLogicalPlanForSelectWithCTECatalog_postBuildUnfolded(op logical.LogicalOperator, sq *selectQuery, stars starPass, md *recordlayer.RecordMetaData, templateName string, cteScopes map[string]semantic.ScopeSource, cteOnScopes map[string]semantic.ScopeSource, cteProducers ...logical.CTERegistry) (_ logical.LogicalOperator, err error) {
-	queryCTEScopes := singleSourceQueryBlockCTEScopes(sq, cteScopes, cteOnScopes)
-	// Build the semantic scope once. All identifier resolution below
-	// goes through this scope — same architecture as Java's
-	// QueryVisitor holding a SemanticAnalyzer.
+// buildBlockUpgrades runs the upgrades over op, which the caller built over the
+// block's expanded select list (stars is how the expansion ended: its fault, when
+// it had one, or the rebuild it still owes). It is the one list of steps of every
+// block, whoever built it: the visitor, for the top-level block, a derived table, a
+// CTE, an EXISTS and a scalar subquery; the sub-build, for the right branch of a
+// UNION ALL and the SELECT of an INSERT.
+func buildBlockUpgrades(op logical.LogicalOperator, sq *selectQuery, stars starPass, env blockEnv) (_ logical.LogicalOperator, err error) {
+	md, templateName := env.md, env.templateName
+	queryCTEScopes := singleSourceQueryBlockCTEScopes(sq, env.cteScopes, env.cteOnScopes)
+	// Build the semantic scope once. All identifier resolution below goes
+	// through this scope, as Java's QueryVisitor holds one SemanticAnalyzer.
 	resolver := buildSelectScope(sq, md, templateName, queryCTEScopes)
 	// Java resolves the WHERE before the select list (QueryVisitor.java:
 	// 272-274 before :283-322): a fault in both reports the WHERE's.
 	defer func() { err = whereFaultFirst(resolver, sq, err) }()
 	// Java refuses an unknown function while it resolves the select list, before
-	// any grouping rule; the visitor checks it at this point too.
-	if fn := unknownSelectListFunction(sq, md); fn != "" {
-		return nil, api.NewError(api.ErrCodeUnsupportedQuery, "Unsupported operator "+fn)
+	// any grouping rule.
+	if env.unknownFn != "" {
+		return nil, api.NewError(api.ErrCodeUnsupportedQuery, "Unsupported operator "+env.unknownFn)
 	}
 
 	// A star the block could not expand is reported here, behind the WHERE's and
@@ -60,31 +94,19 @@ func buildLogicalPlanForSelectWithCTECatalog_postBuildUnfolded(op logical.Logica
 			return nil, nil
 		}
 	}
-
 	if err := bindLateralCollections(op, sq, md, templateName, queryCTEScopes); err != nil {
 		return nil, err
 	}
 
-	// Resolve projection columns through the scope. Only plain column
-	// references (projItems[i].expr == nil) are resolved — computed
-	// expressions / literals have non-nil expr entries and go
-	// through the expression walker instead. Skip aggregate queries
-	// (aggCols / countStar) — their projection names are aggregate
-	// output labels, not column references.
-	if resolver := aggregateClauseResolver(resolver, sq, md); resolver != nil && sq.projItems != nil && len(sq.aggCols) == 0 && !sq.countStar {
-		if err := resolveProjectionColumns(resolver, op, sq); err != nil {
-			return nil, err
-		}
+	if err := resolveProjectionColumns(env, op, sq, resolver); err != nil {
+		return nil, err
 	}
-
-	if err := validateSelectClauseReferences(resolver, sq, md); err != nil {
+	if err := validateSimpleTableColumns(env, sq, resolver); err != nil {
 		return nil, err
 	}
 
-	// Derived-table/CTE references resolve to the OUTPUT column name verbatim
-	// (Java semantics); the projection already emits under that name, so there
-	// is nothing to rewrite back to a source column.
-
+	// Derived-table references resolve to the OUTPUT column name verbatim; the
+	// projection already emits under that name, so nothing is rewritten back.
 	if needsBinding(sq) {
 		if err := bindBlock(sq); err != nil {
 			return nil, err
@@ -92,56 +114,35 @@ func buildLogicalPlanForSelectWithCTECatalog_postBuildUnfolded(op logical.Logica
 	}
 
 	if len(sq.joins) > 0 {
-		if err := bindJoinOns(op, sq, md, templateName, queryCTEScopes, cteOnScopes); err != nil {
+		onProducers := []logical.CTERegistry{env.cteProducers}
+		if env.quirks.onWithoutCTEBodies {
+			onProducers = nil
+		}
+		if err := bindJoinOns(sq, md, templateName, queryCTEScopes, env.cteOnScopes, onProducers...); err != nil {
 			return nil, err
 		}
 	}
-
 	if len(sq.aggCols) > 0 {
-		if uerr := bindAggregate(op, sq, md, templateName, queryCTEScopes); uerr != nil {
-			return nil, uerr
-		}
-	}
-
-	// Create a unified SubqueryPlanner early so both projection and
-	// WHERE walks can build inner plans for EXISTS and scalar subqueries.
-	existsPlanner := newPostBuildExistsPlanner(sq, md, templateName, resolver, queryCTEScopes, cteScopes, cteOnScopes, cteProducers)
-
-	if len(sq.projItems) > 0 || len(sq.postAggExprs) > 0 {
-		if err := upgradeProjectionValues(op, sq, md, templateName, queryCTEScopes, existsPlanner); err != nil {
+		if err := bindAggregate(op, sq, md, templateName, queryCTEScopes); err != nil {
 			return nil, err
 		}
 	}
 
-	// Attach scalar subqueries from projections to the LogicalProject.
-	attachProjectionScalarSubqueries(op, existsPlanner)
-
-	if sq.havingExpr != nil {
-		if herr := bindHaving(op, sq, md, templateName, queryCTEScopes, existsPlanner); herr != nil {
-			return nil, herr
-		}
+	// One SubqueryPlanner for the EXISTS and scalar subqueries of the projection,
+	// the HAVING and the WHERE.
+	existsPlanner := &existsSubqueryPlanner{
+		bindings:     env.bindings,
+		md:           md,
+		templateName: templateName,
+		outerScope:   resolverScope(resolver),
+		outerScopes:  buildOuterScopeSources(sq, md, templateName, queryCTEScopes),
+		cteScopes:    env.cteScopes,
+		cteOnScopes:  env.cteOnScopes,
+		cteProducers: env.cteProducers,
 	}
-
-	if err := upgradeSortKeyValues(op, sq, md, templateName, queryCTEScopes); err != nil {
+	op, err = upgradeProjectionAndSortValues(env, op, sq, resolver, existsPlanner, queryCTEScopes)
+	if err != nil {
 		return nil, err
 	}
-
-	// A BARE ORDER BY sort key that binds to a lateral-unnest SHADOWING source
-	// (`FROM t, t.arr AS v, …`) must sort by the key QUALIFIED to the unnest
-	// correlation (`v.v`), exactly as the bare PROJECTION column above. A LATER FROM
-	// item with its own `v` overwrites the bare sort key last-leg-wins in mergeRows;
-	// the qualified `v.v` survives. Without this the SORT reads the clobbered bare
-	// key → rows in the WRONG ORDER (silent-wrong). This is the SUBQUERY / DML /
-	// derived-table SELECT-build twin of the PlanVisitor's step (15a), reusing the
-	// SAME qualifyShadowedSortKeys / ResolveColumnShadowingQualified helpers so the
-	// catalog and top-level paths shadow ORDER BY identically. RFC-142.
-	if resolver != nil {
-		if qerr := qualifyShadowedSortKeys(op, resolver); qerr != nil {
-			return nil, qerr
-		}
-	}
-
-	op = attachProjectedExistsFilter(op, sq, existsPlanner)
-
-	return attachPostBuildWherePredicate(op, sq, md, templateName, queryCTEScopes, resolver, existsPlanner)
+	return upgradeWherePredicate(env, op, sq, resolver, existsPlanner, queryCTEScopes)
 }

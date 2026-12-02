@@ -206,11 +206,11 @@ var scopeShells = map[siteKey]string{
 // none of them, so none can be handed to the pairing.
 var entryPoints = []string{
 	"bindBlock", "needsBinding", "pairClauses", "joinOn", "groupKeys", "orderByKeys", "orderByKey", "whereKey", "qualifyKey", "walkWhere", "visitSimpleTableBodyUnfolded", "visitSimpleTableClauses",
-	"buildLogicalPlanForSelectWithCTECatalog_postBuild", "buildLogicalPlanForSelectWithCTECatalog_postBuildUnfolded",
+	"buildBlock", "buildBlockUpgrades",
 }
 
 // bindSites are the functions that call bindBlock.
-var bindSites = []string{"buildLogicalPlanForSelectWithCTECatalog_postBuildUnfolded", "visitSimpleTableBodyUnfolded"}
+var bindSites = []string{"buildBlockUpgrades"}
 
 func TestEverySelectQuerySiteIsAccountedFor(t *testing.T) {
 	t.Parallel()
@@ -263,7 +263,7 @@ func TestEverySelectQuerySiteIsAccountedFor(t *testing.T) {
 		t.Errorf("%d calls of selectQueryFromClassification with an empty classification, want the 2 scope shells", len(s.emptyCalls))
 	}
 
-	// bindBlock is called by the two build sites and nowhere else.
+	// bindBlock is called by the one list of the steps that upgrade a block, and nowhere else.
 	var callers []string
 	for fn, called := range s.calls {
 		if called["bindBlock"] {

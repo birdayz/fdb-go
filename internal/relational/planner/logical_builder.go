@@ -211,6 +211,7 @@ func buildLogicalPlanForSelect(sq *selectQuery) logical.LogicalOperator {
 	// the current op as Left and scans the joined table as Right.
 	// Produces `InnerJoin(on ...) → LeftScan → RightScan` nested as
 	// the logical operator tree expects.
+	sq.joinNodes = nil
 	for _, j := range sq.joins {
 		right, ok := buildJoinRightSource(sq, j)
 		if !ok {
@@ -220,7 +221,9 @@ func buildLogicalPlanForSelect(sq *selectQuery) logical.LogicalOperator {
 		if j.onExpr != nil {
 			onText = canonicalTextOf(j.onExpr)
 		}
-		op = logical.NewJoin(op, right, logicalJoinKind(j), onText)
+		join := logical.NewJoin(op, right, logicalJoinKind(j), onText)
+		sq.joinNodes = append(sq.joinNodes, join)
+		op = join
 	}
 
 	if sq.whereExpr != nil {
