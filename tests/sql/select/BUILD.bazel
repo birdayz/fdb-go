@@ -52,6 +52,7 @@ go_test(
         "order_by_nonselected_probe_test.go",
         "orderby_dnf_probe_test.go",
         "orderby_mixed_dir_probe_test.go",
+        "orderby_slot_binding_fdb_test.go",
         "pagination_limit_fdb_test.go",
         "paren_operand_flatten_fdb_test.go",
         "positional_row_render_test.go",
