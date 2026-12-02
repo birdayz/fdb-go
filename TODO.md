@@ -2601,7 +2601,8 @@ template-qualified source. The owner kept the visitor's diagnostic order; what f
   (`findUnsupportedFunctionInSelectQuery`, before the build) beside the postbuild entry's md-aware
   `unknownSelectListFunction`; the pipeline merge keeps one of them.
 - [ ] **Medium:** the two pipelines run one list of steps (`buildBlockUpgrades`), but four steps still end
-  differently for the sub-build (the unparenthesized UNION right leg and INSERT … SELECT): the
+  differently for the sub-build (the unparenthesized UNION right leg, INSERT … SELECT, and the CTE
+  exact-scope derivation `buildExactScopeSourceOrBodyError`): the
   `blockQuirks` of `planner/block_upgrades.go`, each kept as the sub-build had it, and each pinned with
   its visitor twin (the "quirk" rows of `testdata/step_order.jsonl`; the owner decides each, then the
   field and its pins go). (1) `castAfterOn`: a CAST with no cast defined (`CAST(f AS BOOLEAN)`, 22F3H) is
@@ -2616,6 +2617,10 @@ template-qualified source. The owner kept the visitor's diagnostic order; what f
   whichever order wins. (4) `onWithoutCTEBodies`: the sub-build binds the ON clauses without the CTE
   producers, so an ON-clause EXISTS over a CTE in a UNION right leg ends 0AF00 "EXISTS input has no result
   producer", where the visitor plans it.
+- [ ] **Medium:** `SELECT * FROM (SELECT w.f FROM w ORDER BY SUM(w.f)) AS q` ends in a raw error with no
+  SQLSTATE ("projection result slot 0 has no resolved computed value"), and `GROUP BY SUM(w.f)` beside a
+  JOIN … ON fault trips the "planner context with no AST node" observer (63 statements of the step-order
+  cross product, left out of its corpus).
 - [ ] **Low:** Go's 42803 says 'column "G" must appear in the GROUP BY clause …' for a source the
   coverage tables can look up and "Invalid reference to non-grouping expression W.G#2" (Java's text)
   for a template-qualified one or an expression; Java uses the second everywhere

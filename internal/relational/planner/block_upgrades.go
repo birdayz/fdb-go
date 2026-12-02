@@ -29,7 +29,9 @@ type blockEnv struct {
 }
 
 // blockQuirks are the steps at which the sub-build (the right branch of a UNION ALL,
-// the SELECT of an INSERT) and the visitor still differ in the outcome of a statement.
+// the SELECT of an INSERT, and the derivation of a CTE's exact scope in
+// buildExactScopeSourceOrBodyError) and the visitor still differ in the outcome of a
+// statement.
 // The visitor's own steps are the ones written out; each field, set by the sub-build
 // alone, keeps its behaviour until the order of that step is decided. The statements
 // that tell them apart are pinned in testdata/step_order.jsonl.
