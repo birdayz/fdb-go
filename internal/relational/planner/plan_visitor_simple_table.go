@@ -57,9 +57,6 @@ func (v *PlanVisitor) visitSimpleTableBodyUnfolded(simpleTable *antlrgen.SimpleT
 	if stars.before != nil {
 		stars.observe(op, cls, v.md, v.templateName, singleSourceQueryBlockCTEScopes(sq, v.cteScopes, v.cteOnScopes), limit, offset)
 	}
-	if stars.deferred != nil {
-		sq.limit, sq.offset = limit, offset
-	}
 	return buildBlockUpgrades(op, sq, stars, env)
 }
 

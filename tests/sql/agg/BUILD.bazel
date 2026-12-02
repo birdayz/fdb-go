@@ -88,6 +88,7 @@ go_test(
         "scalar_aggregate_alias_fdb_test.go",
         "select_distinct_null_probe_test.go",
         "sparse_unique_distinct_fdb_test.go",
+        "star_beside_aggregate_fdb_test.go",
         "star_group_by_expansion_fdb_test.go",
         "struct_grouping_fdb_test.go",
         "unique_pending_index_distinct_fdb_test.go",

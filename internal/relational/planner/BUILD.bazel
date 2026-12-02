@@ -24,6 +24,7 @@ go_library(
         "binding_allocator.go",
         "binding_offsets.go",
         "block_project.go",
+        "block_ungrouped_list.go",
         "block_upgrades.go",
         "block_validate.go",
         "block_where.go",
@@ -771,6 +772,7 @@ go_test(
         "qualify_where_pins_test.go",
         "testdata/qualify_where_pins.jsonl",
         "star_ungrouped_aggregate_test.go",
+        "block_ungrouped_list.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [

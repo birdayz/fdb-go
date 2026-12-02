@@ -413,6 +413,9 @@ func (o *starOracle) check(x starExpansion) string {
 	if !rebuilt {
 		return "" // the block is the one the build made of it, and the legacy path kept it
 	}
+	if refusedAsUngrouped(x.after) {
+		return "" // the grouping check refuses the block before its operator is used
+	}
 	if (op == nil) != (x.op == nil) {
 		return fmt.Sprintf("the rebuilt operator is nil: %v, the built one: %v", op == nil, x.op == nil)
 	}
@@ -438,6 +441,15 @@ func (o *starOracle) check(x starExpansion) string {
 		return fmt.Sprintf("explain differs:\nlegacy\n%s\nbuilt\n%s", want, got)
 	}
 	return ""
+}
+
+// refusedAsUngrouped is whether a block that writes a star is one checkUngroupedSelectList
+// refuses (or the classifier does, with the aggregate in the list): no GROUP BY, an
+// aggregate, and so a list of columns beside it. The visitor and the text builder shape
+// the operator of such a block alike only by accident, and it is never used; the list the
+// expansion made of it, and its fault, are still compared.
+func refusedAsUngrouped(c *selectClassification) bool {
+	return len(c.groupBy) == 0 && !c.countStar && hasAggregateColumn(c.aggCols)
 }
 
 func (o *starOracle) observe(x starExpansion) {
@@ -512,14 +524,14 @@ var starOracleFloors = struct {
 	refused int
 	shapes  map[string]int
 }{
-	calls:   4600,
-	refused: 270,
+	calls:   6300,
+	refused: 540,
 	shapes: map[string]int{
 		"a sole bare star": 470, "a sole qualified star": 1100, "stars beside items": 75, "a join": 680, "a derived table": 340,
 		"a WHERE": 430, "an ORDER BY": 240, "a LIMIT": 250, "DISTINCT": 225, "an enclosing block": 110, "a lateral source": 150,
 		// the blocks the legacy path expanded and a gate that exempted aggregates skipped, the
 		// blocks it left alone, and every block that was written with a star and ended unchanged
-		"a star beside an aggregate": 290, "a sole qualified star beside an aggregate": 135, "a bare star beside an aggregate": 160,
+		"a star beside an aggregate": 450, "a sole qualified star beside an aggregate": 250, "a bare star beside an aggregate": 200,
 		"a block left as it was": 2900,
 	},
 }
@@ -527,7 +539,7 @@ var starOracleFloors = struct {
 // starAllowedFloors are the visitor-build differences the whole binary's run must see:
 // an allowance that no block uses is one that may be hiding nothing, or a rule that is dead.
 var starAllowedFloors = map[string]int{
-	"a prepared CTE producer": 380, "a resolved scan source": 540, "a scan source's producer": 380, "a stripped derived qualifier": 1370,
+	"a prepared CTE producer": 470, "a resolved scan source": 640, "a scan source's producer": 470, "a stripped derived qualifier": 1680,
 }
 
 // assertStarOracle reports where the oracle and the expansion parted, and, when the
@@ -670,11 +682,10 @@ func TestStarOracleSeesABlockTheGateSkips(t *testing.T) {
 			t.Errorf("%s: a block the legacy path expanded and the expansion skipped was not reported", sql)
 		}
 		pass := expandStars(sq, md, defaultEmbeddedTemplate, nil)
-		if pass.before == nil || !pass.changed || pass.err != nil || pass.deferred == nil {
-			t.Fatalf("%s: the sole qualified star beside an aggregate was not expanded for the rebuild: %+v", sql, pass)
+		if pass.before == nil || !pass.changed || pass.err != nil {
+			t.Fatalf("%s: the sole qualified star beside an aggregate was not expanded: %+v", sql, pass)
 		}
-		x := starExpansion{before: pass.before, changed: true, op: pass.rebuild(sq, md, defaultEmbeddedTemplate, nil), md: md, templateName: defaultEmbeddedTemplate, after: &sq.selectClassification}
-		if diff := starJudge.check(x); diff != "" {
+		if diff := starJudge.check(expansionOf(sq, pass)); diff != "" {
 			t.Errorf("%s: the expansion parts from the legacy path: %s", sql, diff)
 		}
 	}
@@ -820,7 +831,7 @@ func TestOnlyTheStarExpansionReadsTheStarObserver(t *testing.T) {
 	want := []observerUse{
 		{"star_expand.go", "<package>", "decl"},
 		{"star_expand.go", "expandStars", "Load"},
-		{"star_expand.go", "tell", "Load"},
+		{"star_expand.go", "observe", "Load"},
 	}
 	if !slices.Equal(sortedUses(uses), sortedUses(want)) {
 		t.Errorf("production source uses starObserver as %v, want only %v: the observer is the tests', so it is never stored, swapped or read anywhere else", uses, want)

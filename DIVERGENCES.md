@@ -3583,11 +3583,22 @@ three-row table) and no row over an empty one, where `COUNT(*) = 0` holds. A que
 has an aggregate (`SELECT COUNT(*) FROM e HAVING COUNT(*) = 0`) agrees in both engines. Go answers the
 SQL result. Both engines' answers are pinned in `conformance/count_on_empty_conformance_test.go`.
 
-A star, a written-out column or a column list beside such a HAVING (or an ORDER BY aggregate) is a
-different case: Java answers the rows unfiltered and writes them through an `INSERT … SELECT`, and Go
-answers neither the SQL result nor Java's (wrong rows or XX000/0AF00; TODO.md, "a star or column beside a
-HAVING/ORDER BY aggregate with no GROUP BY"). Both engines' answers are pinned in
-`conformance/star_beside_aggregate_java_probe_test.go`.
+A star, a written-out column or a column beside an aggregate of such a HAVING (or of an ORDER BY) is a
+different case: Java answers the block's rows unfiltered, the HAVING dropped (`SELECT * FROM t HAVING
+COUNT(*) > 100` answers every row of t, and none over an empty t), and an `INSERT ... SELECT` of it
+writes every source row; only an ORDER BY aggregate is refused (0AF00 "Cascades planner could not plan
+query"). The block is one group and the column is no value of it, so Go refuses it, 42803 "column ... must
+appear in the GROUP BY clause or be used in an aggregate function" (the message of `SELECT a, COUNT(*) FROM
+t`), for the first column the list names outside an aggregate or the star expands to, in every context
+(top level, derived table, CTE, EXISTS, scalar subquery, UNION leg, `INSERT ... SELECT`, which writes
+nothing), over rows and over none. The refusal comes after the faults of the block's FROM, WHERE, ON,
+aggregate operands, select-list columns, ORDER BY columns and star, and before the faults of its HAVING
+and of an ORDER BY key the aggregate build finds (an unknown HAVING column, an ambiguous ORDER BY key),
+as a column beside a select-list aggregate does. A list of literals or of expressions answers as before
+(`SELECT 1 FROM t HAVING COUNT(*) > 1`), as does a column of an enclosing block, an aggregate-only list,
+a HAVING with no aggregate (dropped, as in Java) and a GROUP BY. Both engines' answers are pinned in
+`conformance/star_beside_aggregate_java_probe_test.go`, and Go's, end to end, in
+`tests/sql/agg/star_beside_aggregate_fdb_test.go`.
 
 ## HNSW efSearch beyond memory
 

@@ -162,6 +162,9 @@ func validateGroupingAndProjectionExprs(env blockEnv, sq *selectQuery, resolver 
 	if err := checkGrouping(sq, env.md, resolver); err != nil {
 		return err
 	}
+	if err := checkUngroupedSelectList(sq, resolver); err != nil {
+		return err
+	}
 
 	// (7) Detect overflow numeric literals and correlated-subquery
 	// rejections in projection expressions, and a NESTED EXISTS in an item.

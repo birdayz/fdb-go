@@ -2565,26 +2565,29 @@ planner's (`PlanPhysicalForTestWithArgs`), and each needs a JVM probe before Go 
   aggregate operation due to type mismatch(es)" in Java (`AggregateInWhereJavaProbe`,
   `first_aggregate_type_error`): Java refuses the aggregate while it builds it, before the comparison is typed.
 
-## Planner: a star or column beside a HAVING/ORDER BY aggregate with no GROUP BY (wrong rows; owner decision)
+## Planner: a star or column beside a HAVING/ORDER BY aggregate with no GROUP BY (done)
 
 Measured against Java 4.14.2.0 by `conformance/star_beside_aggregate_java_probe_test.go`
-(`StarBesideAggregateJavaProbe`, 144 probes on a five-row and an empty source). Java does NOT refuse the
-family with 42803: a block whose select list holds no aggregate and which has no GROUP BY drops its HAVING
-(whatever it says) and answers the rows unfiltered; `INSERT … SELECT` writes every source row. Only an
-ORDER BY aggregate is refused (0AF00 "Cascades planner could not plan query"), and `SELECT *, COUNT(*)` /
-`SELECT a, COUNT(*)` are 42803 in both engines. So the deferred rebuild of `star_expand.go`
-(`rebuildsOverStars`) cannot be deleted by a 42803 refusal that follows Java; nothing was implemented.
+(`StarBesideAggregateJavaProbe`, 144 probes on a five-row and an empty source): Java drops the HAVING of a
+block whose select list holds no aggregate and answers the rows unfiltered (an `INSERT ... SELECT` writes
+every row); only an ORDER BY aggregate is refused (0AF00). Go answered neither (the bare aggregate's row,
+XX000, 0AF00) and now refuses with 42803, the text of `SELECT a, COUNT(*) FROM w`
+(`checkUngroupedSelectList`, a step of the block's upgrades, so every context is covered; DIVERGENCES.md,
+"HAVING without GROUP BY over a select list without an aggregate"). The deferred rebuild of a sole
+qualified star beside an aggregate (`rebuildsOverStars`) is gone with it.
 
-- [ ] **High (wrong rows):** Go answers neither. `SELECT * FROM w HAVING COUNT(*) > 1` plans the bare
-  aggregate and answers the COUNT(*) row; a qualified star (`w.*`, `x.*`, a join leg, a derived or CTE
-  star, EXISTS, a UNION leg) is XX000 "projection name provenance: 0 aggregate outputs for N slots"; written-out
-  columns (`SELECT id, f FROM w HAVING COUNT(*) > 1`, `SELECT a FROM w HAVING …`) are 0AF00 "invalid native
-  output ordinal"; INSERT … SELECT forms are 22000 or XX000 or 0AF00 and write nothing. Decide: (a) fail
-  closed with 42803 (SQL: a column must be grouped; Go already says 42803 for `SELECT a + 1 FROM w HAVING
-  COUNT(*) > 1` and `SELECT a, COUNT(*) FROM w`), a documented divergence beside "HAVING without GROUP
-  BY over a select list without an aggregate", then delete the deferred rebuild; or (b) answer Java's
-  unfiltered rows (wrong by SQL). Recommended: (a). Every Go answer is pinned in the probe, so the fix moves
-  those rows.
+- [x] **High (wrong rows):** `SELECT * FROM w HAVING COUNT(*) > 1` no longer answers the aggregate row; the
+  qualified, aliased, join-leg, derived and CTE stars, written-out columns and `INSERT ... SELECT` forms end 42803
+  (`tests/sql/agg/star_beside_aggregate_fdb_test.go`, `star_ungrouped_aggregate_test.go`).
+- [ ] **Low:** the refusal is made after the aggregate build's own steps resolve their operands, so a fault in
+  a HAVING (an unknown column beside the aggregate) or in an ORDER BY key the aggregate build resolves
+  (an ambiguous key over a join) is reported after it, as for a select-list aggregate; and a WHERE the walker
+  cannot resolve (`WHERE nofn(f) > 1`, the generic 0AF00 above) loses to it, as it does to every grouping
+  refusal. Decide whether each of them should come first.
+- [ ] **Low:** a column of an enclosing block beside a HAVING aggregate in a subquery (`SELECT o.id FROM w HAVING
+  COUNT(*) > 1` inside an EXISTS over o) is 0AF00 "post-aggregate projection contains an invalid native output
+  ordinal", though SQL gives the outer column as a constant of the group; the star spelling (`SELECT o.* ...`)
+  plans, and answers the EXISTS correctly.
 
 ## Planner: error-order gaps between the visitor and the postbuild pipelines (D4)
 
