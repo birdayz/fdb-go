@@ -290,6 +290,7 @@ func (v *PlanVisitor) visitFrom(simpleTable *antlrgen.SimpleTableContext, fs *fr
 	// JOINs chain left-to-right from the primary scan. Each join wraps
 	// the current op as Left and scans the joined table as Right.
 	resolvesToTable := newUnnestTableResolver(v.md, v.templateName)
+	fs.joinNodes = nil
 	for i, j := range fs.joins {
 		var right logical.LogicalOperator
 		if j.inlineValues != nil {
@@ -335,7 +336,9 @@ func (v *PlanVisitor) visitFrom(simpleTable *antlrgen.SimpleTableContext, fs *fr
 		if j.onExpr != nil {
 			onText = canonicalTextOf(j.onExpr)
 		}
-		op = logical.NewJoin(op, right, kind, onText)
+		join := logical.NewJoin(op, right, kind, onText)
+		fs.joinNodes = append(fs.joinNodes, join)
+		op = join
 	}
 
 	return op, nil

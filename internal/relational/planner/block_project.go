@@ -17,11 +17,11 @@ import (
 )
 
 // (2) Resolve projection columns through the scope.
-func (v *PlanVisitor) resolveProjectionColumns(op logical.LogicalOperator, sq *selectQuery, resolver *expr.Resolver) error {
-	if resolver := aggregateClauseResolver(resolver, sq, v.md); resolver != nil && sq.projItems != nil && len(sq.aggCols) == 0 && !sq.countStar {
+func resolveProjectionColumns(env blockEnv, op logical.LogicalOperator, sq *selectQuery, resolver *expr.Resolver) error {
+	if resolver := aggregateClauseResolver(resolver, sq, env.md); resolver != nil && sq.projItems != nil && len(sq.aggCols) == 0 && !sq.countStar {
 		proj := findProjection(op)
 		for i, item := range sq.projItems {
-			if err := resolveProjectionColumn(resolver, sq, proj, i, item.col); err != nil {
+			if err := resolveProjectionColumn(resolver, sq, proj, i, item.col, env.quirks.castAfterOn); err != nil {
 				return err
 			}
 		}
@@ -31,7 +31,7 @@ func (v *PlanVisitor) resolveProjectionColumns(op logical.LogicalOperator, sq *s
 
 // resolveProjectionColumn resolves one projection column through the scope and
 // records its bound value on the logical projection.
-func resolveProjectionColumn(resolver *expr.Resolver, sq *selectQuery, proj *logical.LogicalProject, i int, col projCol) error {
+func resolveProjectionColumn(resolver *expr.Resolver, sq *selectQuery, proj *logical.LogicalProject, i int, col projCol, castAfterOn bool) error {
 	if col.bound != nil {
 		if proj == nil || i >= len(proj.Projections) {
 			return api.NewError(api.ErrCodeInternalError, "star attribute has no logical projection slot")
@@ -44,7 +44,7 @@ func resolveProjectionColumn(resolver *expr.Resolver, sq *selectQuery, proj *log
 	}
 
 	if i < len(sq.projItems) && sq.projItems[i].expr != nil {
-		return bindProjectionExpression(resolver, sq, proj, i)
+		return bindProjectionExpression(resolver, sq, proj, i, castAfterOn)
 	}
 	if col.bare != "" {
 		if err := resolveColumnRefStructural(resolver, col.bare, col.qualifier, col.qualified, col.segs); err != nil {
@@ -75,7 +75,7 @@ func resolveProjectionColumn(resolver *expr.Resolver, sq *selectQuery, proj *log
 // bindProjectionExpression binds the walked value of a computed projection
 // slot, surfacing the semantic faults that must not fall back to the name
 // channel.
-func bindProjectionExpression(resolver *expr.Resolver, sq *selectQuery, proj *logical.LogicalProject, i int) error {
+func bindProjectionExpression(resolver *expr.Resolver, sq *selectQuery, proj *logical.LogicalProject, i int, castAfterOn bool) error {
 	if proj != nil {
 		item, err := sq.projectionItem(resolver, i)
 		if err != nil {
@@ -106,7 +106,7 @@ func bindProjectionExpression(resolver *expr.Resolver, sq *selectQuery, proj *lo
 			// unwalkable-shape declines the legacy channel
 			// may still plan.
 			var apiErr *api.Error
-			if errors.As(walkErr, &apiErr) && apiErr.Code == api.ErrCodeInvalidCast {
+			if errors.As(walkErr, &apiErr) && apiErr.Code == api.ErrCodeInvalidCast && !castAfterOn {
 				return apiErr
 			}
 		}

@@ -552,15 +552,7 @@ func (v *PlanVisitor) visitSimpleTableBody(simpleTable *antlrgen.SimpleTableCont
 	if err != nil {
 		return nil, err
 	}
-	if simpleTable.QualifyClause() != nil {
-		if err := retainQualifyProvenance(op); err != nil {
-			return nil, err
-		}
-	}
-	// The block's last step: an inner join's ON-clause EXISTS becomes a
-	// WHERE-EXISTS (on_exists_fold.go), so no plan leaves the builder with a
-	// join carrying its own existential.
-	return foldInnerOnExistsIntoWhere(op)
+	return finishBlock(op, simpleTable.QualifyClause() != nil)
 }
 
 // moveCorrelatedGroupColumns applies correlatedGroupColumnsToComputed to a

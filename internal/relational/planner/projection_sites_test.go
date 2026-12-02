@@ -21,10 +21,8 @@ import (
 // each site that walks one, and as nothing else.
 var projectionSiteEntries = map[string][]string{
 	"resolveSortKeyExprValues":       {"AsExpression"},
-	"validateOrderByKeyReference":    {"AsExpression"},
 	"validateOrderByKeyColumn":       {"AsExpression"},
 	"bindProjectionExpression":       {"AsExpression"},
-	"bindProjectionExprValue":        {"AsExpression"},
 	"resolvePostAggregateProjection": {"AsExpression"},
 	"resolveRegularProjection":       {"AsProjection"},
 	"validateProjectionItems":        {"AsProjection"},
@@ -32,7 +30,7 @@ var projectionSiteEntries = map[string][]string{
 
 // projectionSiteCallers are the functions that validate the select list through
 // validateProjectionItems, and so take its entry.
-var projectionSiteCallers = []string{"validateProjectionExprWalks", "validateGroupingAndProjectionExprs"}
+var projectionSiteCallers = []string{"validateGroupingAndProjectionExprs"}
 
 // itemEntryCalls is, per function of the Go source src, the item entries it calls
 // (a method of the name, on anything) and whether it calls validateProjectionItems.

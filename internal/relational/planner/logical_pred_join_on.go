@@ -8,6 +8,8 @@
 package planner
 
 import (
+	"slices"
+
 	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
@@ -34,20 +36,17 @@ func bindingOrAlias(bindingID string, aliasID semantic.Identifier) string {
 	return aliasID.Name()
 }
 
-// bindJoinOns walks the logical plan tree to find LogicalJoin nodes and gives
-// each its OnPredicate, the ON condition of its AST resolved in the full join
-// scope. The join nodes are created in order matching sq.joins, so we match them
-// sequentially by walking the left-child spine (the builder chains joins
-// left-to-right with op = NewJoin(op, right, ...)).
-func bindJoinOns(op logical.LogicalOperator, sq *selectQuery, md *recordlayer.RecordMetaData, templateName string, cteScopes map[string]semantic.ScopeSource, cteOnScopes map[string]semantic.ScopeSource, cteProducers ...logical.CTERegistry) error {
+// bindJoinOns gives each join of the block its OnPredicate, the ON condition of
+// its AST resolved in the full join scope. The joins are the handles the builder
+// recorded as it made them, innermost first, one for each of sq.joins.
+func bindJoinOns(sq *selectQuery, md *recordlayer.RecordMetaData, templateName string, cteScopes map[string]semantic.ScopeSource, cteOnScopes map[string]semantic.ScopeSource, cteProducers ...logical.CTERegistry) error {
 	cat := rlcatalog.Wrap(md)
 	analyzer := semantic.NewAnalyzer(cat, false)
 
-	// Collect LogicalJoin nodes from the left-child spine. The builder
-	// chains joins left-to-right: Join(Join(Scan, R0), R1), so the
-	// outermost join wraps the LAST sq.joins entry. We collect them
-	// and then match in reverse.
-	joins := collectLeftSpineJoins(op)
+	// The outermost join wraps the LAST sq.joins entry; the ON clauses bind
+	// outermost first.
+	joins := slices.Clone(sq.joinNodes)
+	slices.Reverse(joins)
 
 	sources, ok, err := buildJoinOnScopeSources(sq, md, templateName, analyzer, cteScopes, cteOnScopes)
 	if err != nil {
@@ -57,7 +56,7 @@ func bindJoinOns(op logical.LogicalOperator, sq *selectQuery, md *recordlayer.Re
 		return nil
 	}
 
-	// Match collected joins with sq.joins in reverse order.
+	// Match the joins with sq.joins in reverse order.
 	for i, j := range joins {
 		sqIdx := len(sq.joins) - 1 - i
 		if sqIdx < 0 || sqIdx >= len(sq.joins) {
@@ -69,25 +68,6 @@ func bindJoinOns(op logical.LogicalOperator, sq *selectQuery, md *recordlayer.Re
 	}
 	attachBoundJoinPredicates(joins, sq, sources)
 	return nil
-}
-
-// collectLeftSpineJoins returns the LogicalJoin nodes on the left-child spine, outermost first.
-func collectLeftSpineJoins(op logical.LogicalOperator) []*logical.LogicalJoin {
-	var joins []*logical.LogicalJoin
-	for cur := op; cur != nil; {
-		j, ok := cur.(*logical.LogicalJoin)
-		if !ok {
-			ch := cur.Children()
-			if len(ch) > 0 {
-				cur = ch[0]
-				continue
-			}
-			break
-		}
-		joins = append(joins, j)
-		cur = j.Left
-	}
-	return joins
 }
 
 // joinOnScopeBuilder accumulates the full FROM scope the ON predicates resolve against.

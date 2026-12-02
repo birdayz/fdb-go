@@ -138,6 +138,9 @@ type fromSource struct {
 	// derived JOIN legs all along. Without it the text-only builder would take the
 	// primary source's body alone, with resolved Values on none of its projections.
 	catalogAwareInnerPlan logical.LogicalOperator
+	// joinNodes are the joins of the built FROM operator, innermost first: the
+	// handle of joins[i] is joinNodes[i].
+	joinNodes []*logical.LogicalJoin
 }
 
 // inlineValuesCarrierAlias returns the authored inline-table alias, or a

@@ -12,8 +12,7 @@ import (
 	"fdb.dev/internal/relational/relapi"
 )
 
-// visitSimpleTableBodyUnfolded builds the block; visitSimpleTableBody folds
-// its ON-clause EXISTS afterwards.
+// visitSimpleTableBodyUnfolded builds the block; visitSimpleTableBody finishes it.
 func (v *PlanVisitor) visitSimpleTableBodyUnfolded(simpleTable *antlrgen.SimpleTableContext) (_ logical.LogicalOperator, err error) {
 	fs, cls, unknownFn, err := v.classifySimpleTable(simpleTable)
 	if err != nil {
@@ -42,94 +41,26 @@ func (v *PlanVisitor) visitSimpleTableBodyUnfolded(simpleTable *antlrgen.SimpleT
 		return op, nil
 	}
 
-	// --- Catalog-aware upgrades (inlined from _postBuild) ---
-	//
-	// Build a selectQuery from the classification + FROM source for the
-	// upgrade functions. The operator tree was already built by the
-	// visit methods above; the selectQuery carries parse-tree metadata
-	// that the upgrade functions need for semantic resolution.
+	// The catalog-aware upgrades share one list of steps with the sub-build
+	// (buildBlockUpgrades). They read a selectQuery built from the classification
+	// and the FROM source: the parse-tree metadata the semantic resolution needs.
 	sq := selectQueryFromClassification(cls, fs)
 	sq.enclosingScope = v.enclosingScope
 	rememberTemplateAliasTableQualifiers(sq, resolvesToTable)
-	queryCTEScopes := singleSourceQueryBlockCTEScopes(sq, v.cteScopes, v.cteOnScopes)
+	env := blockEnv{
+		md: v.md, templateName: v.templateName,
+		cteScopes: v.cteScopes, cteOnScopes: v.cteOnScopes, cteProducers: v.cteProducers,
+		bindings: v.bindings, unknownFn: unknownFn,
+	}
+	// The LIMIT parsed once already, by visitLimit, without a fault.
+	limit, offset, _ := parseLimitClause(simpleTable)
 	if stars.before != nil {
-		limit, offset, _ := parseLimitClause(simpleTable)
-		stars.observe(op, cls, v.md, v.templateName, queryCTEScopes, limit, offset)
-	}
-
-	// Build the semantic scope once. All identifier resolution goes
-	// through this scope — same architecture as Java's QueryVisitor
-	// holding a SemanticAnalyzer.
-	resolver := buildSelectScope(sq, v.md, v.templateName, queryCTEScopes)
-	// Java resolves the WHERE before the select list (QueryVisitor.java:
-	// 272-274 before :283-322): a fault in both reports the WHERE's.
-	defer func() { err = whereFaultFirst(resolver, sq, err) }()
-	if unknownFn != "" {
-		return nil, api.NewError(api.ErrCodeUnsupportedQuery, "Unsupported operator "+unknownFn)
-	}
-
-	if stars.err != nil {
-		return nil, stars.err
+		stars.observe(op, cls, v.md, v.templateName, singleSourceQueryBlockCTEScopes(sq, v.cteScopes, v.cteOnScopes), limit, offset)
 	}
 	if stars.deferred != nil {
-		if sq.limit, sq.offset, err = parseLimitClause(simpleTable); err != nil {
-			return nil, err
-		}
-		if op = stars.rebuild(sq, v.md, v.templateName, queryCTEScopes); op == nil {
-			return nil, nil
-		}
+		sq.limit, sq.offset = limit, offset
 	}
-	if err := bindLateralCollections(op, sq, v.md, v.templateName, queryCTEScopes); err != nil {
-		return nil, err
-	}
-
-	if err := v.resolveProjectionColumns(op, sq, resolver); err != nil {
-		return nil, err
-	}
-	if err := v.validateSimpleTableColumns(sq, resolver); err != nil {
-		return nil, err
-	}
-
-	// (8) Derived-table references resolve to the OUTPUT column name verbatim;
-	// the projection already emits under that name — nothing to rewrite.
-
-	if needsBinding(sq) {
-		if err := bindBlock(sq); err != nil {
-			return nil, err
-		}
-	}
-
-	// (9) Upgrade JOIN ON predicates.
-	if len(sq.joins) > 0 {
-		if err := bindJoinOns(op, sq, v.md, v.templateName, queryCTEScopes, v.cteOnScopes, v.cteProducers); err != nil {
-			return nil, err
-		}
-	}
-
-	// (10) Upgrade aggregate operands + GROUP BY key values.
-	if len(sq.aggCols) > 0 {
-		if uerr := bindAggregate(op, sq, v.md, v.templateName, queryCTEScopes); uerr != nil {
-			return nil, uerr
-		}
-	}
-
-	// (11) Create a unified SubqueryPlanner for EXISTS/scalar subqueries.
-	existsPlanner := &existsSubqueryPlanner{
-		bindings:     v.bindings,
-		md:           v.md,
-		templateName: v.templateName,
-		outerScope:   resolverScope(resolver),
-		outerScopes:  buildOuterScopeSources(sq, v.md, v.templateName, queryCTEScopes),
-		cteScopes:    v.cteScopes,
-		cteOnScopes:  v.cteOnScopes,
-		cteProducers: v.cteProducers,
-	}
-
-	op, err = v.upgradeProjectionAndSortValues(op, sq, resolver, existsPlanner, queryCTEScopes)
-	if err != nil {
-		return nil, err
-	}
-	return v.upgradeWherePredicate(op, sq, resolver, existsPlanner, queryCTEScopes)
+	return buildBlockUpgrades(op, sq, stars, env)
 }
 
 // classifySimpleTable parses the FROM source and classifies the SELECT list,
