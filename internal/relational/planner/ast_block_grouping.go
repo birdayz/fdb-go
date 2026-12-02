@@ -37,6 +37,23 @@ func (sq *selectQuery) havingNodes() (having, qualify ast.Expr, err error) {
 	return b.Having, nil, nil
 }
 
+// qualifyOverGrouping is the node of the QUALIFY resolved over the grouping's
+// output, nil when there is none: that of an aggregated block (havingNodes), or the
+// plain QUALIFY of a block with no GROUP BY whose aggregates all belong to its HAVING
+// or ORDER BY, which is one group (isUngroupedAggregate) and is judged as its GROUP BY
+// twin's is. Only that clause is paired.
+func (sq *selectQuery) qualifyOverGrouping() (ast.Expr, error) {
+	if sq.qualifyAfterAggregate != nil || sq.havingIsQualify {
+		_, qualify, err := sq.havingNodes()
+		return qualify, err
+	}
+	if sq.qualifyExpr == nil || !sq.isUngroupedAggregate() {
+		return nil, nil
+	}
+	_, key, err := sq.qualifyKey()
+	return key.Expr, err
+}
+
 // orderByExpr is the node of the ORDER BY item ob, which is one of the items of
 // the block's query.
 func (sq *selectQuery) orderByExpr(ob orderByClause) (ast.Expr, error) {

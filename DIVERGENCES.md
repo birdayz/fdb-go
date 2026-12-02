@@ -3591,12 +3591,19 @@ query"). The block is one group and the column is no value of it, so Go refuses 
 appear in the GROUP BY clause or be used in an aggregate function" (the message of `SELECT a, COUNT(*) FROM
 t`), for the first column the list names outside an aggregate or the star expands to, in every context
 (top level, derived table, CTE, EXISTS, scalar subquery, UNION leg, `INSERT ... SELECT`, which writes
-nothing), over rows and over none. The refusal comes after the faults of the block's FROM, WHERE, ON,
-aggregate operands, select-list columns, ORDER BY columns and star, and before the faults of its HAVING
-and of an ORDER BY key the aggregate build finds (an unknown HAVING column, an ambiguous ORDER BY key),
-as a column beside a select-list aggregate does. A list of literals or of expressions answers as before
+nothing), over rows and over none. The block is judged as the same block with a GROUP BY on a column it does
+not name is, in the visitor's order: the faults of its FROM, WHERE, ON, aggregate operands, select-list
+columns and ORDER BY keys (an unknown or an ambiguous key) come first; then a column of its QUALIFY (42703
+"Attempting to query non existing column", the QUALIFY being resolved over the grouping's output, where
+nothing is a key), the first column of its HAVING outside an aggregate, the first of an ORDER BY key
+outside an aggregate (each 42803 naming that column), and last the list's first column or the star's; the
+faults the aggregate build finds in the HAVING (an unknown column) come after, as in the GROUP BY twin
+(`internal/relational/planner/star_ungrouped_twin_test.go` pins 899 pairs). A list of literals or of expressions answers as before
 (`SELECT 1 FROM t HAVING COUNT(*) > 1`), as does a column of an enclosing block, an aggregate-only list,
-a HAVING with no aggregate (dropped, as in Java) and a GROUP BY. Both engines' answers are pinned in
+a HAVING with no aggregate (dropped, as in Java) and a GROUP BY; but a column of such a block's HAVING, ORDER BY or
+QUALIFY outside an aggregate is 42803 or 42703 as the twin's is (`SELECT 1 FROM t HAVING COUNT(*) > 1 ORDER BY a`
+was "Invalid reference to non-grouping expression", and `... QUALIFY a > 0` filtered the rows before the
+aggregate). Both engines' answers are pinned in
 `conformance/star_beside_aggregate_java_probe_test.go`, and Go's, end to end, in
 `tests/sql/agg/star_beside_aggregate_fdb_test.go`.
 

@@ -389,6 +389,8 @@ go_test(
         "star_diagnostic_order_test.go",
         "star_oracle_test.go",
         "star_ungrouped_aggregate_test.go",
+        "star_ungrouped_twin_more_test.go",
+        "star_ungrouped_twin_test.go",
         "stated_error_render_test.go",
         "statistics_leaf_typing_test.go",
         "statistics_reader_test.go",
@@ -773,6 +775,8 @@ go_test(
         "testdata/qualify_where_pins.jsonl",
         "star_ungrouped_aggregate_test.go",
         "block_ungrouped_list.go",
+        "star_ungrouped_twin_more_test.go",
+        "star_ungrouped_twin_test.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [

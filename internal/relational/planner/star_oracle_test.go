@@ -413,13 +413,17 @@ func (o *starOracle) check(x starExpansion) string {
 	if !rebuilt {
 		return "" // the block is the one the build made of it, and the legacy path kept it
 	}
-	if refusedAsUngrouped(x.after) {
+	if refusedAsUngrouped(x) {
 		return "" // the grouping check refuses the block before its operator is used
 	}
 	if (op == nil) != (x.op == nil) {
 		return fmt.Sprintf("the rebuilt operator is nil: %v, the built one: %v", op == nil, x.op == nil)
 	}
 	if op == nil {
+		return ""
+	}
+	if legacyRebuildIsTheDefect(x) {
+		o.noteAllowed("a legacy rebuild over the aggregate of HAVING or ORDER BY")
 		return ""
 	}
 	var parts []string
@@ -443,13 +447,52 @@ func (o *starOracle) check(x starExpansion) string {
 	return ""
 }
 
-// refusedAsUngrouped is whether a block that writes a star is one checkUngroupedSelectList
-// refuses (or the classifier does, with the aggregate in the list): no GROUP BY, an
-// aggregate, and so a list of columns beside it. The visitor and the text builder shape
-// the operator of such a block alike only by accident, and it is never used; the list the
-// expansion made of it, and its fault, are still compared.
-func refusedAsUngrouped(c *selectClassification) bool {
-	return len(c.groupBy) == 0 && !c.countStar && hasAggregateColumn(c.aggCols)
+// ungroupedAggregateBlock is the block of x, as the expansion left it, when it is one
+// group by its HAVING or ORDER BY aggregate (selectQuery.isUngroupedAggregate).
+func ungroupedAggregateBlock(x starExpansion) (*selectQuery, bool) {
+	if x.after == nil {
+		return nil, false
+	}
+	sq := *x.before
+	sq.selectClassification = *x.after
+	return &sq, sq.isUngroupedAggregate()
+}
+
+// refusedAsUngrouped is whether a block that writes a star is one the grouping check
+// refuses as one group (judgeGrouping over the block as the expansion left it): a column
+// of the list, of HAVING or of ORDER BY that is not a value of the group, or a QUALIFY
+// fault. The visitor and the text builder shape the operator of such a block alike only by
+// accident, and it is never used; the list the expansion made of it, and its fault, are
+// still compared. A block of the same population the check does not refuse
+// (`EXISTS (SELECT o.* FROM w HAVING COUNT(*) > 1)`, whose star is a constant of the
+// group) plans, and its operator is compared (legacyRebuildIsTheDefect).
+func refusedAsUngrouped(x starExpansion) bool {
+	sq, ok := ungroupedAggregateBlock(x)
+	if !ok {
+		return false
+	}
+	resolver := buildSelectScope(sq, x.md, x.templateName, x.cteScopes)
+	return resolver != nil && judgeGrouping(sq, x.md, resolver) != nil
+}
+
+// legacyRebuildIsTheDefect is whether the legacy rebuild of the block, which is one group by
+// its HAVING or ORDER BY aggregate and which the grouping check does not refuse, is not the
+// operator to compare the built one with: the old deferred rebuild projected the list over
+// the aggregate's row and answered XX000, the defect the visitor's build does not have. The
+// built operator must hold the aggregate; what it plans is pinned by the corpus.
+func legacyRebuildIsTheDefect(x starExpansion) bool {
+	_, ok := ungroupedAggregateBlock(x)
+	return ok && hasLogicalAggregate(x.op)
+}
+
+func hasLogicalAggregate(op logical.LogicalOperator) bool {
+	if op == nil {
+		return false
+	}
+	if _, ok := op.(*logical.LogicalAggregate); ok {
+		return true
+	}
+	return slices.ContainsFunc(op.Children(), hasLogicalAggregate)
 }
 
 func (o *starOracle) observe(x starExpansion) {
@@ -540,6 +583,9 @@ var starOracleFloors = struct {
 // an allowance that no block uses is one that may be hiding nothing, or a rule that is dead.
 var starAllowedFloors = map[string]int{
 	"a prepared CTE producer": 470, "a resolved scan source": 640, "a scan source's producer": 470, "a stripped derived qualifier": 1680,
+	// the blocks with no GROUP BY whose HAVING or ORDER BY aggregate makes them one group, that the
+	// grouping check does not refuse (an outer-only star), whose legacy rebuild is the old defect
+	"a legacy rebuild over the aggregate of HAVING or ORDER BY": 2,
 }
 
 // assertStarOracle reports where the oracle and the expansion parted, and, when the

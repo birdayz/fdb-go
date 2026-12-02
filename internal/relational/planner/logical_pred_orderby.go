@@ -44,6 +44,12 @@ func orderByOutputAliasNames(sq *selectQuery, resolver *expr.Resolver) []string 
 		for _, ac := range visibleAggregateOutputColumns(sq.aggCols, sq.countStar, sq.countStarAlias) {
 			names = append(names, aggregateOutputSQLName(ac))
 		}
+		// A star of a block that is one group because of its HAVING or ORDER BY aggregate
+		// is expanded after the classification, so the columns it names are not aggCols
+		// yet; as a GROUP BY block's expanded star is, they are output names.
+		if sq.isUngroupedAggregate() {
+			names = append(names, starOutputNames(sq, resolver)...)
+		}
 		return names
 	}
 	names := make([]string, len(sq.selectSlots))

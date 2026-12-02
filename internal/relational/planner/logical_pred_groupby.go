@@ -115,6 +115,9 @@ func judgeGrouping(sq *selectQuery, md *recordlayer.RecordMetaData, resolver *ex
 	if len(sq.groupBy) > 0 && !sq.countStar {
 		return validateGroupByProjection(sq, md, resolver)
 	}
+	if sq.isUngroupedAggregate() {
+		return validateUngroupedProjection(sq, md, resolver)
+	}
 	return nil
 }
 
@@ -167,6 +170,9 @@ type groupByProjectionCheck struct {
 	tableFields    map[string]bool
 	sourceNames    map[string]bool
 	groupByExprSet map[string]bool
+	// resolver is the block's, set where the star of the list is not expanded yet
+	// (validateUngroupedProjection) and its output names are read off the scope.
+	resolver *expr.Resolver
 }
 
 func newGroupByProjectionCheck(sq *selectQuery, md *recordlayer.RecordMetaData) *groupByProjectionCheck {
@@ -410,7 +416,7 @@ func (c *groupByProjectionCheck) validateOrderByCoverage(sq *selectQuery, keys [
 			if err != nil {
 				return err
 			}
-			if bare, n := orderByOutputAliasBindingAST(item, sq, nil); bare && n == 1 {
+			if bare, n := orderByOutputAliasBindingAST(item, sq, c.resolver); bare && n == 1 {
 				continue
 			}
 			for _, ref := range harvestLocalBareColumnRefsOutsideSubqueriesAST(item, isOuter) {

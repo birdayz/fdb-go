@@ -27,7 +27,7 @@ import (
 // expansion to replace: a sole qualified star, a bare star (or an aggregate-only list,
 // which holds no items either), or a star beside other items. It does not look at the
 // block's aggregates: a star beside them is refused as ungrouped where the block's
-// columns are checked (checkUngroupedSelectList), not here.
+// columns are checked (validateUngroupedProjection), not here.
 func blockHasStar(cls *selectClassification) bool {
 	return cls.projQualifier != "" || cls.projItems == nil || hasStarItem(cls.projItems)
 }
