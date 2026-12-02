@@ -19,11 +19,15 @@ import (
 // literal-pooled plan where that differs). A statement is a block holding one
 // fault, or two faults of different clauses, wrapped in the context, or a block
 // holding one fault inside a context whose enclosing block holds another. The
-// "quirk" statements are the ones the two pipelines end differently, each in the
-// contexts of both: a CAST with no cast defined, an EXISTS nested in a select
+// "quirk" statements are the ones that tell the two builders' steps apart, each in
+// the contexts of both: a CAST with no cast defined, an EXISTS nested in a select
 // item, a WHERE that cannot be walked beside a QUALIFY, and an ON-clause EXISTS
-// over a CTE. Each line of testdata/step_order.jsonl is [name, sql, code, message,
-// shape, pooled].
+// over a CTE. They end alike in every context, but for ten INSERT rows whose WHERE
+// is left a text-only filter (the INSERT is built, and the translation that
+// declines the filter is not run here; qualify_where_pins.jsonl pins it through
+// the body) and two unparenthesized UNION ALL rows whose ORDER BY or GROUP BY the
+// union reads differently. Each line of testdata/step_order.jsonl is [name, sql,
+// code, message, shape, pooled].
 //
 //go:embed testdata/step_order.jsonl
 var stepOrderData string

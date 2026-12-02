@@ -2600,23 +2600,16 @@ template-qualified source. The owner kept the visitor's diagnostic order; what f
 - [ ] **Low:** the UNION right leg still runs its own static unsupported-function check
   (`findUnsupportedFunctionInSelectQuery`, before the build) beside the postbuild entry's md-aware
   `unknownSelectListFunction`; the pipeline merge keeps one of them.
-- [ ] **Medium:** the two pipelines run one list of steps (`buildBlockUpgrades`), but four steps still end
-  differently for the sub-build (the unparenthesized UNION right leg, INSERT … SELECT, and the CTE
-  exact-scope derivation `buildExactScopeSourceOrBodyError`): the
-  `blockQuirks` of `planner/block_upgrades.go`, each kept as the sub-build had it, and each pinned with
-  its visitor twin (the "quirk" rows of `testdata/step_order.jsonl`; the owner decides each, then the
-  field and its pins go). (1) `castAfterOn`: a CAST with no cast defined (`CAST(f AS BOOLEAN)`, 22F3H) is
-  the visitor's error at the projection's column step, ahead of the ON clauses, the aggregate and the
-  ORDER BY validation; the sub-build reports it at the projection upgrade, after them (Java reads the FROM
-  and its ON first, so the sub-build's order is Java's). (2) `nestedExistsLate`: an EXISTS nested in a
-  select item (`CASE WHEN EXISTS (…) THEN 1 END`) is refused 0AF00 by the visitor's validation of the list,
-  and later by the sub-build. (3) `qualifyInFallback`: a WHERE the walker cannot resolve (`nofn(f) > 1`)
-  is built from its text; the visitor leaves a QUALIFY out of that filter (0AF00 at the top level, a
-  QUALIFY fault unreported under INSERT), the sub-build ANDs it in, which drops the WHERE from the plan
-  (`… UNION ALL SELECT f FROM w WHERE nofn(f) > 1 QUALIFY f > 0` plans) — a silent wrong result to fix
-  whichever order wins. (4) `onWithoutCTEBodies`: the sub-build binds the ON clauses without the CTE
-  producers, so an ON-clause EXISTS over a CTE in a UNION right leg ends 0AF00 "EXISTS input has no result
-  producer", where the visitor plans it.
+- [ ] **Low:** a CAST with no cast defined (`CAST(f AS BOOLEAN)`, 22F3H) is reported at the projection's
+  column step, ahead of the ON clauses, the aggregate and the ORDER BY validation, in every block (the
+  visitor's order, which the UNION right leg, INSERT … SELECT and the CTE exact-scope derivation now share).
+  Java visits the FROM, and its ON, before the select list, so beside an ON fault Java reports the ON's.
+  Recorded in DIVERGENCES.md; moving the cast to Java's order is one step of `buildBlockUpgrades`.
+- [ ] **Low:** a duplicate GROUP BY key in a joined block names the column bare in the UNION right leg and
+  the INSERT body (`SELECT id FROM h UNION ALL SELECT w.f FROM w JOIN h ON w.id = h.id GROUP BY w.f, w.f`:
+  42702 "Ambiguous columns for F") and qualified everywhere the visitor builds the block ("… for W.F", the
+  parenthesized branch, a derived table). Not a step-order difference: the two builders classify the key
+  differently. Pinned by the `step_order.jsonl` row "quirk 356 unionr" beside its twin "quirk 355 unionp".
 - [ ] **Medium:** `SELECT * FROM (SELECT w.f FROM w ORDER BY SUM(w.f)) AS q` ends in a raw error with no
   SQLSTATE ("projection result slot 0 has no resolved computed value"), and `GROUP BY SUM(w.f)` beside a
   JOIN … ON fault trips the "planner context with no AST node" observer (63 statements of the step-order

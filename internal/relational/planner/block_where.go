@@ -221,9 +221,6 @@ func installWherePredicate(env blockEnv, op logical.LogicalOperator, sq *selectQ
 			return nil, err
 		}
 	}
-	if env.quirks.qualifyInFallback {
-		return installFallbackWithQualify(env, op, sq, queryCTEScopes, pred, predOk)
-	}
 	if !predOk {
 		// Keep the canonical text filter created by visitWhere. The Cascades
 		// translator deliberately declines text-only filters, so this remains
@@ -235,28 +232,4 @@ func installWherePredicate(env blockEnv, op logical.LogicalOperator, sq *selectQ
 		return nil, installErr
 	}
 	return op, nil
-}
-
-// installFallbackWithQualify installs the WHERE the text builders made, if they
-// made one, together with the QUALIFY (the vector K-NN ROW_NUMBER() filter):
-// upgradeFirstFilter replaces, so both are attached at once.
-func installFallbackWithQualify(env blockEnv, op logical.LogicalOperator, sq *selectQuery, queryCTEScopes map[string]semantic.ScopeSource, pred predicates.QueryPredicate, ok bool) (logical.LogicalOperator, error) {
-	qualPred, qErr := buildQualifyPredicate(env.md, env.templateName, sq, queryCTEScopes)
-	if qErr != nil {
-		return nil, qErr
-	}
-	if qualPred != nil {
-		if ok {
-			pred = predicates.NewAnd(pred, qualPred)
-		} else {
-			pred, ok = qualPred, true
-		}
-	}
-	if !ok {
-		return op, nil
-	}
-	if installErr := installFirstWherePredicate(op, pred); installErr != nil {
-		return nil, installErr
-	}
-	return wrapGlobalRankVectorLimit(op, pred), nil
 }

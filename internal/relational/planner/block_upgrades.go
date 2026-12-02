@@ -25,31 +25,6 @@ type blockEnv struct {
 	cteProducers logical.CTERegistry
 	bindings     *bindingAllocator
 	unknownFn    string
-	quirks       blockQuirks
-}
-
-// blockQuirks are the steps at which the sub-build (the right branch of a UNION ALL,
-// the SELECT of an INSERT, and the derivation of a CTE's exact scope in
-// buildExactScopeSourceOrBodyError) and the visitor still differ in the outcome of a
-// statement.
-// The visitor's own steps are the ones written out; each field, set by the sub-build
-// alone, keeps its behaviour until the order of that step is decided. The statements
-// that tell them apart are pinned in testdata/step_order.jsonl.
-type blockQuirks struct {
-	// castAfterOn: a CAST with no cast defined is reported when the projection is
-	// upgraded, after the ON clauses, the aggregate and the validations of the
-	// block (Java's order: the FROM first), not when its column is resolved ahead
-	// of them.
-	castAfterOn bool
-	// nestedExistsLate: an EXISTS nested in a select item is refused when the
-	// projection is upgraded, not by the validation of the select list.
-	nestedExistsLate bool
-	// qualifyInFallback: a WHERE that could not be walked is built from its text
-	// together with the QUALIFY, which the WHERE's text builders leave out.
-	qualifyInFallback bool
-	// onWithoutCTEBodies: the ON clauses are bound without the CTE producers the
-	// block reads, so an ON-clause EXISTS over a CTE has no result producer.
-	onWithoutCTEBodies bool
 }
 
 // finishBlock is the block's last steps, after buildBlockUpgrades: the QUALIFY's
@@ -116,11 +91,7 @@ func buildBlockUpgrades(op logical.LogicalOperator, sq *selectQuery, stars starP
 	}
 
 	if len(sq.joins) > 0 {
-		onProducers := []logical.CTERegistry{env.cteProducers}
-		if env.quirks.onWithoutCTEBodies {
-			onProducers = nil
-		}
-		if err := bindJoinOns(sq, md, templateName, queryCTEScopes, env.cteOnScopes, onProducers...); err != nil {
+		if err := bindJoinOns(sq, md, templateName, queryCTEScopes, env.cteOnScopes, env.cteProducers); err != nil {
 			return nil, err
 		}
 	}
