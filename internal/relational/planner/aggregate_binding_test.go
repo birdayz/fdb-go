@@ -85,9 +85,9 @@ func TestAggregateBindingRecordsTheColumnOfEachCall(t *testing.T) {
 	}
 }
 
-// A block rebuilt (expandStarsAndRebuild, buildShellAggregate) records a binding
-// of its own, and the one for the operator it replaced is stale: it is refused, by
-// the identity of the operator.
+// A block built a second time (buildShellAggregate over the same selectQuery)
+// records a binding of its own, and the one for the operator it replaced is stale:
+// it is refused, by the identity of the operator.
 func TestAggregateBindingOfAReplacedOperatorIsRefused(t *testing.T) {
 	t.Parallel()
 	sq, first := builtBlock(t, "SELECT f, SUM(g) FROM w GROUP BY f")

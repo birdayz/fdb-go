@@ -23,6 +23,11 @@ type observerUse struct{ file, fn, what string }
 
 // scanObserverUses is the uses of groupingObserver in the Go source src, named file.
 func scanObserverUses(file, src string) ([]observerUse, error) {
+	return scanUsesOf("groupingObserver", file, src)
+}
+
+// scanUsesOf is the uses of the name in the Go source src, named file.
+func scanUsesOf(observer, file, src string) ([]observerUse, error) {
 	f, err := parser.ParseFile(token.NewFileSet(), file, src, 0)
 	if err != nil {
 		return nil, err
@@ -38,18 +43,18 @@ func scanObserverUses(file, src string) ([]observerUse, error) {
 			switch n := n.(type) {
 			case *ast.ValueSpec:
 				for _, name := range n.Names {
-					if name.Name == "groupingObserver" {
+					if name.Name == observer {
 						seen[name] = true
 						uses = append(uses, observerUse{file, fn, "decl"})
 					}
 				}
 			case *ast.SelectorExpr:
-				if id, ok := n.X.(*ast.Ident); ok && id.Name == "groupingObserver" {
+				if id, ok := n.X.(*ast.Ident); ok && id.Name == observer {
 					seen[id] = true
 					uses = append(uses, observerUse{file, fn, n.Sel.Name})
 				}
 			case *ast.Ident:
-				if n.Name == "groupingObserver" && !seen[n] {
+				if n.Name == observer && !seen[n] {
 					uses = append(uses, observerUse{file, fn, "bare"})
 				}
 			}

@@ -135,9 +135,8 @@ type fromSource struct {
 	// catalogAwareInnerPlan is the PRIMARY derived source's inner plan, built
 	// through the catalog-aware path — the exact twin of
 	// joinClause.catalogAwareInnerPlan, which has carried the same thing for
-	// derived JOIN legs all along. Without it a rebuild (qualified/hidden star
-	// expansion) re-entered the text-only builder for the primary source alone,
-	// and the body came back with resolved Values on none of its projections.
+	// derived JOIN legs all along. Without it the text-only builder would take the
+	// primary source's body alone, with resolved Values on none of its projections.
 	catalogAwareInnerPlan logical.LogicalOperator
 }
 

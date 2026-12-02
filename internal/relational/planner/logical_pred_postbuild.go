@@ -14,8 +14,8 @@ import (
 	recordlayer "fdb.dev/pkg/recordlayer"
 )
 
-func buildLogicalPlanForSelectWithCTECatalog_postBuild(op logical.LogicalOperator, sq *selectQuery, md *recordlayer.RecordMetaData, templateName string, cteScopes map[string]semantic.ScopeSource, cteOnScopes map[string]semantic.ScopeSource, cteProducers ...logical.CTERegistry) (logical.LogicalOperator, error) {
-	built, err := buildLogicalPlanForSelectWithCTECatalog_postBuildUnfolded(op, sq, md, templateName, cteScopes, cteOnScopes, cteProducers...)
+func buildLogicalPlanForSelectWithCTECatalog_postBuild(op logical.LogicalOperator, sq *selectQuery, stars starPass, md *recordlayer.RecordMetaData, templateName string, cteScopes map[string]semantic.ScopeSource, cteOnScopes map[string]semantic.ScopeSource, cteProducers ...logical.CTERegistry) (logical.LogicalOperator, error) {
+	built, err := buildLogicalPlanForSelectWithCTECatalog_postBuildUnfolded(op, sq, stars, md, templateName, cteScopes, cteOnScopes, cteProducers...)
 	if err != nil {
 		return nil, err
 	}
@@ -30,10 +30,12 @@ func buildLogicalPlanForSelectWithCTECatalog_postBuild(op logical.LogicalOperato
 	return foldInnerOnExistsIntoWhere(built)
 }
 
-// buildLogicalPlanForSelectWithCTECatalog_postBuildUnfolded runs the upgrades;
+// buildLogicalPlanForSelectWithCTECatalog_postBuildUnfolded runs the upgrades over
+// op, which the caller built over the block's expanded select list (stars is how
+// the expansion ended: its fault, when it had one, or the rebuild it still owes);
 // buildLogicalPlanForSelectWithCTECatalog_postBuild folds the block's
 // ON-clause EXISTS afterwards.
-func buildLogicalPlanForSelectWithCTECatalog_postBuildUnfolded(op logical.LogicalOperator, sq *selectQuery, md *recordlayer.RecordMetaData, templateName string, cteScopes map[string]semantic.ScopeSource, cteOnScopes map[string]semantic.ScopeSource, cteProducers ...logical.CTERegistry) (_ logical.LogicalOperator, err error) {
+func buildLogicalPlanForSelectWithCTECatalog_postBuildUnfolded(op logical.LogicalOperator, sq *selectQuery, stars starPass, md *recordlayer.RecordMetaData, templateName string, cteScopes map[string]semantic.ScopeSource, cteOnScopes map[string]semantic.ScopeSource, cteProducers ...logical.CTERegistry) (_ logical.LogicalOperator, err error) {
 	queryCTEScopes := singleSourceQueryBlockCTEScopes(sq, cteScopes, cteOnScopes)
 	// Build the semantic scope once. All identifier resolution below
 	// goes through this scope — same architecture as Java's
@@ -48,12 +50,15 @@ func buildLogicalPlanForSelectWithCTECatalog_postBuildUnfolded(op logical.Logica
 		return nil, api.NewError(api.ErrCodeUnsupportedQuery, "Unsupported operator "+fn)
 	}
 
-	op, stop, err := expandStarsAndRebuild(op, sq, md, templateName, queryCTEScopes)
-	if err != nil {
-		return nil, err
+	// A star the block could not expand is reported here, behind the WHERE's and
+	// ON's faults (the deferred fallback above).
+	if stars.err != nil {
+		return nil, stars.err
 	}
-	if stop {
-		return op, nil
+	if stars.deferred != nil {
+		if op = stars.rebuild(sq, md, templateName, queryCTEScopes); op == nil {
+			return nil, nil
+		}
 	}
 
 	if err := bindLateralCollections(op, sq, md, templateName, queryCTEScopes); err != nil {

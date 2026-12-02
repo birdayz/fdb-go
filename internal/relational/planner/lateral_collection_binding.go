@@ -24,7 +24,7 @@ import (
 	"fdb.dev/pkg/recordlayer"
 )
 
-// bindLateralCollections runs after the SELECT's final FROM-tree rebuild. Java's
+// bindLateralCollections runs once the SELECT's FROM tree is built. Java's
 // generateCorrelatedFieldAccess consumes resolveCorrelatedIdentifier's underlying
 // Value: the collection's identity is settled before the Explode is constructed.
 func bindLateralCollections(op logical.LogicalOperator, sq *selectQuery, md *recordlayer.RecordMetaData, templateName string, cteScopes map[string]semantic.ScopeSource) error {

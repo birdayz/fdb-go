@@ -47,6 +47,7 @@ func TestMain(m *testing.M) {
 	querycensus.SetLegIdentityCensusEnabled(true)
 	exprshadow.Install()
 	installGroupingOracle()
+	installStarOracle()
 	code := m.Run()
 	querycensus.SetLegIdentityCensusEnabled(false)
 
@@ -54,6 +55,9 @@ func TestMain(m *testing.M) {
 		code = 1
 	}
 	if assertGroupingOracle(os.Stderr) && code == 0 {
+		code = 1
+	}
+	if assertStarOracle(os.Stderr) && code == 0 {
 		code = 1
 	}
 	code = plannerShadowLane.Finish(code)
