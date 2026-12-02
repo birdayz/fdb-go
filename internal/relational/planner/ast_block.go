@@ -43,8 +43,8 @@ type boundBlock struct {
 	block *binder.Block
 }
 
-// blockRef locates the AST of a simple table the first time a build needs it. A
-// block that needs none (no ON, GROUP BY, aggregate or HAVING) never locates.
+// blockRef locates the AST of a simple table the first time a build needs it. The
+// classification of the select list needs it, so every block with a list locates.
 type blockRef struct {
 	ctx   *antlrgen.SimpleTableContext
 	once  sync.Once
