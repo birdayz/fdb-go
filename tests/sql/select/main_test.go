@@ -8,7 +8,7 @@ import (
 	"fdb.dev/internal/relational/sqltest/testkit"
 )
 
-// The suite reaches every ported family in each entry kind it calls, except the cells below: it binds no parameter in a predicate or expression, writes no record in a predicate, no cast in a predicate or expression, and no user function, window or vector distance.
+// The suite reaches every ported family in each entry kind it calls, except the cells below: it binds no parameter in a predicate, writes no record in a predicate, no cast in a predicate or expression, and no user function, window or vector distance.
 func TestMain(m *testing.M) {
 	testkit.MainLane(m, exprshadow.Lane{
 		MinCalls: 6000, MinBlocks: 115, FamilyHits: 1,
