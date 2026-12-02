@@ -8,6 +8,8 @@
 package planner
 
 import (
+	"sync/atomic"
+
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 )
 
@@ -18,10 +20,26 @@ import (
 // FROM clause. Both extractFromSimpleTable (proto path) and
 // PlanVisitor.VisitSimpleTable (Cascades path) delegate here.
 func classifySelectElements(simpleTable *antlrgen.SimpleTableContext, expandStar starExpander) (*selectClassification, error) {
+	if obs := listObserver.Load(); obs != nil {
+		return (*obs)(simpleTable, expandStar, func(expand starExpander) (*selectClassification, error) {
+			return classifyBlock(simpleTable, expand)
+		})
+	}
+	return classifyBlock(simpleTable, expandStar)
+}
+
+// listObserver, when set, is handed every classification of a block and the means to make
+// it, so that a test can hold the result to an oracle. It is nil in production.
+var listObserver atomic.Pointer[func(*antlrgen.SimpleTableContext, starExpander, func(starExpander) (*selectClassification, error)) (*selectClassification, error)]
+
+// noFromStarExpander is the expansion of a block with no FROM: a bare star is empty.
+func noFromStarExpander(qualifier string) ([]projCol, bool) {
+	return []projCol{}, qualifier == ""
+}
+
+func classifyBlock(simpleTable *antlrgen.SimpleTableContext, expandStar starExpander) (*selectClassification, error) {
 	if expandStar == nil && simpleTable.FromClause() == nil {
-		expandStar = func(qualifier string) ([]projCol, bool) {
-			return []projCol{}, qualifier == ""
-		}
+		expandStar = noFromStarExpander
 	}
 	// Parse SELECT list: either *, a list of column name expressions, COUNT(*), or
 	// a GROUP BY aggregate list (mix of group-by columns + aggregate functions).
@@ -33,7 +51,11 @@ func classifySelectElements(simpleTable *antlrgen.SimpleTableContext, expandStar
 			return nil, err
 		}
 	}
+	return st.classifyClauses(simpleTable)
+}
 
+// classifyClauses classifies the clauses after the SELECT list, which st has classified.
+func (st *selectClassifier) classifyClauses(simpleTable *antlrgen.SimpleTableContext) (*selectClassification, error) {
 	cls := &selectClassification{
 		block:          newBlockRef(simpleTable),
 		selectSlots:    st.slots,

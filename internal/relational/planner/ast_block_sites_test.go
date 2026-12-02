@@ -186,8 +186,8 @@ func scanPlannerSites(t *testing.T) *sourceSites {
 // blockCarriers are the functions that make a selectQuery from a classification
 // that classifySelectElements made, and so carry the block's locator.
 var blockCarriers = map[siteKey]string{
-	{"select_classify.go", "classifySelectElements", "selectClassification", 0}: "the one site that sets block",
-	{"select_parser.go", "selectQueryFromClassification", "selectQuery", 0}:     "copies a classification, block included",
+	{"select_classify.go", "classifyClauses", "selectClassification", 0}:    "the one site that sets block",
+	{"select_parser.go", "selectQueryFromClassification", "selectQuery", 0}: "copies a classification, block included",
 }
 
 // scopeShells are the sites that make a selectQuery or a selectClassification
@@ -235,7 +235,7 @@ func TestEverySelectQuerySiteIsAccountedFor(t *testing.T) {
 	}
 
 	// Only the classifier gives a classification its block.
-	carriers := map[siteKey]bool{{"select_classify.go", "classifySelectElements", "selectClassification", 0}: true}
+	carriers := map[siteKey]bool{{"select_classify.go", "classifyClauses", "selectClassification", 0}: true}
 	if !maps.Equal(s.blockKeys, carriers) {
 		t.Errorf("block is set at %v, want only %v", slices.Collect(maps.Keys(s.blockKeys)), slices.Collect(maps.Keys(carriers)))
 	}

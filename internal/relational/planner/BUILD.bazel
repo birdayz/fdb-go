@@ -385,6 +385,8 @@ go_test(
         "select_helpers_test.go",
         "select_list_classification_cases_test.go",
         "select_list_classification_test.go",
+        "select_list_legacy_test.go",
+        "select_list_oracle_test.go",
         "sort_binding_test.go",
         "sort_projection_layering_test.go",
         "sort_pullup_test.go",
@@ -789,6 +791,8 @@ go_test(
         "sort_binding_test.go",
         "select_list_classification_cases_test.go",
         "select_list_classification_test.go",
+        "select_list_legacy_test.go",
+        "select_list_oracle_test.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [
