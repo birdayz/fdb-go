@@ -19,7 +19,6 @@ func TestMain(m *testing.M) {
 			{Kind: expr.WalkKindPredicate, Family: "user-function"},
 			{Kind: expr.WalkKindPredicate, Family: "window"},
 			{Kind: expr.WalkKindPredicate, Family: "vector-distance"},
-			{Kind: expr.WalkKindExpression, Family: "param"},
 			{Kind: expr.WalkKindExpression, Family: "cast"},
 			{Kind: expr.WalkKindExpression, Family: "user-function"},
 			{Kind: expr.WalkKindExpression, Family: "window"},
