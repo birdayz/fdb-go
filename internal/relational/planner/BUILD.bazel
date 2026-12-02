@@ -384,6 +384,7 @@ go_test(
         "secondary_unique_proof_reachability_test.go",
         "select_clause_classification_cases_test.go",
         "select_clause_classification_test.go",
+        "select_clause_legacy_test.go",
         "select_helpers_test.go",
         "select_list_classification_cases_test.go",
         "select_list_classification_test.go",
@@ -797,6 +798,7 @@ go_test(
         "select_bind_list.go",
         "select_clause_classification_cases_test.go",
         "select_clause_classification_test.go",
+        "select_clause_legacy_test.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [

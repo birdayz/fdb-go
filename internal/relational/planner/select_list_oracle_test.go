@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -14,14 +15,15 @@ import (
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 )
 
-// A block's SELECT list is classified into the planner's projection items, aggregate
-// columns, output slots and the rest of selectClassification. The classification used to
-// read the parse tree (select_list_legacy_test.go); it reads the block's AST now. The
-// legacy classifier is kept as an oracle: classifySelectElements tells listObserver of
-// every block it classifies, in every test of this package, and the oracle classifies the
-// same block the old way and requires the same classification, field by field, the same
-// context and Value instances, and the same error, with the star expansions the
-// binder asked for answered the same way.
+// A block's SELECT list and the clauses after it (GROUP BY, HAVING, QUALIFY, ORDER BY) are
+// classified into the planner's projection items, aggregate columns, output slots, group
+// keys, sort keys and the rest of selectClassification. The classification used to read the
+// parse tree (select_list_legacy_test.go, select_clause_legacy_test.go); it reads the
+// block's AST now. The legacy classifier is kept as an oracle: classifySelectElements tells
+// listObserver of every block it classifies, in every test of this package, and the oracle
+// classifies the same block the old way and requires the same classification, field by
+// field, the same context and Value instances, and the same error, with the star
+// expansions the binder asked for answered the same way.
 
 // expansionLog records the star expansions a classification asked for and replays them to
 // the oracle, so that both classifications are given the same columns and Values.
@@ -162,36 +164,62 @@ func listShapes(cls *selectClassification, err error) map[string]bool {
 	out := map[string]bool{}
 	if err != nil {
 		out["an error"] = true
-		if _, m := outcomeOf(err); strings.Contains(m, "nested aggregate") {
-			out["an error: a nested aggregate"] = true
+		_, m := outcomeOf(err)
+		for sub, shape := range map[string]string{
+			"nested aggregate":             "an error: a nested aggregate",
+			"out of range":                 "an error: a position out of range",
+			"duplicate column":             "an error: a repeated ORDER BY position",
+			"duplicate alias":              "an error: a repeated GROUP BY alias",
+			"must appear in the GROUP BY":  "an error: an ungrouped column",
+			"cannot be used with GROUP BY": "an error: a star with GROUP BY",
+			"cannot be expanded":           "an error: a star with GROUP BY",
+		} {
+			if strings.Contains(m, sub) {
+				out[shape] = true
+			}
 		}
 		return out
 	}
 	for name, present := range map[string]bool{
-		"a plain item":          len(cls.projItems) > 0,
-		"a computed item":       slices.ContainsFunc(cls.projItems, func(it projItem) bool { return it.expr != nil }),
-		"an aliased item":       slices.ContainsFunc(cls.projItems, func(it projItem) bool { return it.alias != "" }),
-		"a star item":           hasStarItem(cls.projItems),
-		"a sole qualified star": cls.projQualifier != "",
-		"a count star":          cls.countStar,
-		"an aggregate":          slices.ContainsFunc(cls.aggCols, func(ac aggSelectCol) bool { return ac.aggFunc != "" && ac.visible }),
-		"a hidden aggregate":    slices.ContainsFunc(cls.aggCols, func(ac aggSelectCol) bool { return ac.aggFunc != "" && !ac.visible }),
-		"a wrapped aggregate":   slices.ContainsFunc(cls.aggCols, func(ac aggSelectCol) bool { return ac.visible && ac.outExpr != nil }),
-		"a group column":        slices.ContainsFunc(cls.aggCols, func(ac aggSelectCol) bool { return ac.groupCol != "" }),
-		"a bound group column":  slices.ContainsFunc(cls.aggCols, func(ac aggSelectCol) bool { return ac.groupColValue != nil }),
-		"a DISTINCT aggregate":  slices.ContainsFunc(cls.aggCols, func(ac aggSelectCol) bool { return ac.aggDistinct }),
-		"an ARRAY_AGG":          slices.ContainsFunc(cls.aggCols, func(ac aggSelectCol) bool { return ac.aggFunc == "ARRAY_AGG" }),
-		"an aliased aggregate":  slices.ContainsFunc(cls.aggCols, func(ac aggSelectCol) bool { return ac.outputAliased }),
-		"an expression operand": slices.ContainsFunc(cls.aggCols, func(ac aggSelectCol) bool { return ac.aggExpr != nil }),
-		"a qualified operand":   slices.ContainsFunc(cls.aggCols, func(ac aggSelectCol) bool { return ac.aggArgQualified }),
-		"a struct path":         slices.ContainsFunc(cls.projItems, func(it projItem) bool { return len(it.col.segs) > 2 }) || slices.ContainsFunc(cls.aggCols, func(ac aggSelectCol) bool { return len(ac.groupColSegs) > 2 || len(ac.aggArgSegs) > 2 }),
-		"an expanded star slot": slices.ContainsFunc(cls.selectSlots, func(s selectOutputSlot) bool { return s.column != nil }),
-		"a group by":            len(cls.groupBy) > 0,
-		"an order by":           len(cls.orderBy) > 0,
-		"a having":              cls.havingExpr != nil,
-		"a distinct block":      cls.distinct,
-		"several slots":         len(cls.selectSlots) > 1,
-		"a slot with an alias":  slices.ContainsFunc(cls.selectSlots, func(s selectOutputSlot) bool { return s.alias != "" && s.column == nil }),
+		"a plain item":           len(cls.projItems) > 0,
+		"a computed item":        slices.ContainsFunc(cls.projItems, func(it projItem) bool { return it.expr != nil }),
+		"an aliased item":        slices.ContainsFunc(cls.projItems, func(it projItem) bool { return it.alias != "" }),
+		"a star item":            hasStarItem(cls.projItems),
+		"a sole qualified star":  cls.projQualifier != "",
+		"a count star":           cls.countStar,
+		"an aggregate":           slices.ContainsFunc(cls.aggCols, func(ac aggSelectCol) bool { return ac.aggFunc != "" && ac.visible }),
+		"a hidden aggregate":     slices.ContainsFunc(cls.aggCols, func(ac aggSelectCol) bool { return ac.aggFunc != "" && !ac.visible }),
+		"a wrapped aggregate":    slices.ContainsFunc(cls.aggCols, func(ac aggSelectCol) bool { return ac.visible && ac.outExpr != nil }),
+		"a group column":         slices.ContainsFunc(cls.aggCols, func(ac aggSelectCol) bool { return ac.groupCol != "" }),
+		"a bound group column":   slices.ContainsFunc(cls.aggCols, func(ac aggSelectCol) bool { return ac.groupColValue != nil }),
+		"a DISTINCT aggregate":   slices.ContainsFunc(cls.aggCols, func(ac aggSelectCol) bool { return ac.aggDistinct }),
+		"an ARRAY_AGG":           slices.ContainsFunc(cls.aggCols, func(ac aggSelectCol) bool { return ac.aggFunc == "ARRAY_AGG" }),
+		"an aliased aggregate":   slices.ContainsFunc(cls.aggCols, func(ac aggSelectCol) bool { return ac.outputAliased }),
+		"an expression operand":  slices.ContainsFunc(cls.aggCols, func(ac aggSelectCol) bool { return ac.aggExpr != nil }),
+		"a qualified operand":    slices.ContainsFunc(cls.aggCols, func(ac aggSelectCol) bool { return ac.aggArgQualified }),
+		"a struct path":          slices.ContainsFunc(cls.projItems, func(it projItem) bool { return len(it.col.segs) > 2 }) || slices.ContainsFunc(cls.aggCols, func(ac aggSelectCol) bool { return len(ac.groupColSegs) > 2 || len(ac.aggArgSegs) > 2 }),
+		"an expanded star slot":  slices.ContainsFunc(cls.selectSlots, func(s selectOutputSlot) bool { return s.column != nil }),
+		"a group by":             len(cls.groupBy) > 0,
+		"an order by":            len(cls.orderBy) > 0,
+		"a having":               cls.havingExpr != nil,
+		"a group by position":    slices.ContainsFunc(cls.groupBy, func(k groupKeyRef) bool { return k.element != nil }),
+		"a group by expression":  slices.ContainsFunc(cls.groupBy, func(k groupKeyRef) bool { return k.expr != nil }),
+		"a group by alias":       len(cls.groupByAliases) > 0,
+		"a group by struct path": slices.ContainsFunc(cls.groupBy, func(k groupKeyRef) bool { return len(k.segs) > 2 }),
+		"a bound group by key":   slices.ContainsFunc(cls.groupBy, func(k groupKeyRef) bool { return k.bound != nil }),
+		"an order by position":   slices.ContainsFunc(cls.orderBy, func(o orderByClause) bool { return o.pos > 0 }),
+		"an order by expression": slices.ContainsFunc(cls.orderBy, func(o orderByClause) bool { return o.expr != nil }),
+		"an order by name":       slices.ContainsFunc(cls.orderBy, func(o orderByClause) bool { return o.bareRef }),
+		"an order by path":       slices.ContainsFunc(cls.orderBy, func(o orderByClause) bool { return o.qualified }),
+		"an order by wrapper":    slices.ContainsFunc(cls.aggCols, func(ac aggSelectCol) bool { return !ac.visible && ac.aggFunc == "" && ac.outExpr != nil }),
+		"a descending order by":  slices.ContainsFunc(cls.orderBy, func(o orderByClause) bool { return !o.ascending }),
+		"a NULLS order by":       slices.ContainsFunc(cls.orderBy, func(o orderByClause) bool { return o.nullsFirst != nil }),
+		"a having qualify":       cls.havingIsQualify,
+		"a qualify":              cls.qualifyExpr != nil || cls.qualifyAfterAggregate != nil || cls.havingIsQualify,
+		"a having and qualify":   cls.havingExpr != nil && !cls.havingIsQualify && cls.qualifyAfterAggregate != nil,
+		"a distinct block":       cls.distinct,
+		"several slots":          len(cls.selectSlots) > 1,
+		"a slot with an alias":   slices.ContainsFunc(cls.selectSlots, func(s selectOutputSlot) bool { return s.alias != "" && s.column == nil }),
 	} {
 		if present {
 			out[name] = true
@@ -207,34 +235,54 @@ var listOracleFloors = struct {
 	blocks int
 	shapes map[string]int
 }{
-	blocks: 54900,
+	blocks: 60000,
 	shapes: map[string]int{
-		"a DISTINCT aggregate":         200,
-		"a bound group column":         1120,
-		"a computed item":              8240,
-		"a count star":                 590,
-		"a distinct block":             730,
-		"a group by":                   13440,
-		"a group column":               10420,
-		"a having":                     6500,
-		"a hidden aggregate":           4970,
-		"a plain item":                 29020,
-		"a qualified operand":          1300,
-		"a slot with an alias":         4150,
-		"a sole qualified star":        2000,
-		"a star item":                  160,
-		"a struct path":                510,
-		"a wrapped aggregate":          3540,
-		"an ARRAY_AGG":                 300,
-		"an aggregate":                 7520,
-		"an aliased aggregate":         2730,
-		"an aliased item":              3740,
-		"an error":                     1210,
-		"an error: a nested aggregate": 120,
-		"an expanded star slot":        2390,
-		"an expression operand":        1000,
-		"an order by":                  10980,
-		"several slots":                15260,
+		"a DISTINCT aggregate":                   200,
+		"a bound group column":                   1120,
+		"a computed item":                        8240,
+		"a count star":                           590,
+		"a distinct block":                       730,
+		"a group by":                             13440,
+		"a group column":                         10420,
+		"a having":                               6500,
+		"a hidden aggregate":                     4970,
+		"a plain item":                           29020,
+		"a qualified operand":                    1300,
+		"a slot with an alias":                   4150,
+		"a sole qualified star":                  2000,
+		"a star item":                            160,
+		"a struct path":                          510,
+		"a wrapped aggregate":                    3540,
+		"an ARRAY_AGG":                           300,
+		"an aggregate":                           7520,
+		"an aliased aggregate":                   2730,
+		"an aliased item":                        3740,
+		"an error":                               1210,
+		"an error: a nested aggregate":           120,
+		"a NULLS order by":                       150,
+		"a bound group by key":                   104,
+		"a descending order by":                  1100,
+		"a group by alias":                       1060,
+		"a group by expression":                  2110,
+		"a group by position":                    1110,
+		"a group by struct path":                 650,
+		"a having and qualify":                   560,
+		"a having qualify":                       1220,
+		"a qualify":                              3880,
+		"an error: a position out of range":      710,
+		"an error: a repeated GROUP BY alias":    51,
+		"an error: a repeated ORDER BY position": 17,
+		"an error: a star with GROUP BY":         165,
+		"an error: an ungrouped column":          440,
+		"an order by expression":                 1810,
+		"an order by name":                       5740,
+		"an order by path":                       2550,
+		"an order by position":                   1240,
+		"an order by wrapper":                    324,
+		"an expanded star slot":                  2390,
+		"an expression operand":                  1000,
+		"an order by":                            10980,
+		"several slots":                          15260,
 	},
 }
 
@@ -311,6 +359,9 @@ func cloneClassification(cls *selectClassification) *selectClassification {
 	c.projItems = slices.Clone(cls.projItems)
 	c.aggCols = slices.Clone(cls.aggCols)
 	c.selectSlots = slices.Clone(cls.selectSlots)
+	c.groupBy = slices.Clone(cls.groupBy)
+	c.orderBy = slices.Clone(cls.orderBy)
+	c.groupByAliases = maps.Clone(cls.groupByAliases)
 	return &c
 }
 
@@ -360,6 +411,52 @@ func TestListOracleSeesADisagreement(t *testing.T) {
 			"other segments":    func(c *selectClassification) { col(c, isMax).aggArgSegs = []string{"G"} },
 			"a dropped column":  func(c *selectClassification) { c.aggCols = c.aggCols[1:] },
 			"a distinct":        func(c *selectClassification) { col(c, isMax).aggDistinct = true },
+		}},
+		{"group keys", "SELECT f + 1 AS oracle_g, COUNT(*) FROM w GROUP BY f + 1 AS k, g", "oracle_g", map[string]mutation{
+			"another display":   func(c *selectClassification) { c.groupBy[0].display = "x" },
+			"no expression":     func(c *selectClassification) { c.groupBy[0].expr = nil },
+			"another bare":      func(c *selectClassification) { c.groupBy[1].bare = "F" },
+			"another segments":  func(c *selectClassification) { c.groupBy[1].segs = []string{"W", "G"} },
+			"another qualifier": func(c *selectClassification) { c.groupBy[1].qualifier = "W" },
+			"a qualified key":   func(c *selectClassification) { c.groupBy[1].qualified = true },
+			"a dropped key":     func(c *selectClassification) { c.groupBy = c.groupBy[:1] },
+			"another order":     func(c *selectClassification) { c.groupBy[0], c.groupBy[1] = c.groupBy[1], c.groupBy[0] },
+			"another alias":     func(c *selectClassification) { c.groupByAliases["K"] = 1 },
+			"no aliases":        func(c *selectClassification) { c.groupByAliases = nil },
+		}},
+		{"a GROUP BY position", "SELECT f AS oracle_p, g FROM w GROUP BY 1, 2", "oracle_p", map[string]mutation{
+			"no element":     func(c *selectClassification) { c.groupBy[0].element = nil },
+			"another source": func(c *selectClassification) { c.groupBy[0].element = c.groupBy[1].element },
+			"another name":   func(c *selectClassification) { c.groupBy[1].display = "F" },
+		}},
+		{"sort keys", "SELECT f AS oracle_o, COUNT(*) FROM w GROUP BY f ORDER BY 1 DESC NULLS LAST, f + 1, SUM(g) * 2", "oracle_o", map[string]mutation{
+			"another name":        func(c *selectClassification) { c.orderBy[0].colName = "x" },
+			"another position":    func(c *selectClassification) { c.orderBy[0].pos = 2 },
+			"ascending":           func(c *selectClassification) { c.orderBy[0].ascending = true },
+			"another nulls":       func(c *selectClassification) { c.orderBy[0].nullsFirst = nil },
+			"no raw":              func(c *selectClassification) { c.orderBy[1].rawExpr = nil },
+			"another raw":         func(c *selectClassification) { c.orderBy[1].rawExpr = c.orderBy[0].rawExpr },
+			"a bare ref":          func(c *selectClassification) { c.orderBy[1].bareRef = true },
+			"another bare":        func(c *selectClassification) { c.orderBy[0].bare = "F" },
+			"a wrapper":           func(c *selectClassification) { c.orderBy[2].expr = c.orderBy[1].expr },
+			"a name":              func(c *selectClassification) { c.orderBy[2].colName = "F" },
+			"a dropped key":       func(c *selectClassification) { c.orderBy = c.orderBy[:2] },
+			"a harvested wrapper": func(c *selectClassification) { c.aggCols = c.aggCols[:len(c.aggCols)-1] },
+			"a harvested aggregate": func(c *selectClassification) {
+				col(c, func(ac aggSelectCol) bool { return ac.aggFunc == "SUM" }).visible = true
+			},
+		}},
+		{"having", "SELECT COUNT(*) AS oracle_h FROM w GROUP BY f HAVING SUM(g) > 1 QUALIFY MAX(g) > 1", "oracle_h", map[string]mutation{
+			"no having":        func(c *selectClassification) { c.havingExpr = nil },
+			"another having":   func(c *selectClassification) { c.havingExpr = c.qualifyAfterAggregate },
+			"no qualify":       func(c *selectClassification) { c.qualifyAfterAggregate = nil },
+			"a qualify":        func(c *selectClassification) { c.qualifyExpr = c.havingExpr },
+			"a having qualify": func(c *selectClassification) { c.havingIsQualify = true },
+			"no harvest":       func(c *selectClassification) { c.aggCols = c.aggCols[:len(c.aggCols)-1] },
+		}},
+		{"qualify", "SELECT COUNT(*) AS oracle_u FROM w GROUP BY f QUALIFY SUM(g) > 1", "oracle_u", map[string]mutation{
+			"not a having qualify": func(c *selectClassification) { c.havingIsQualify = false },
+			"no having":            func(c *selectClassification) { c.havingExpr = nil },
 		}},
 		{"count star", "SELECT COUNT(*) AS oracle_c FROM w", "oracle_c", map[string]mutation{
 			"not a count star": func(c *selectClassification) { c.countStar = false },
@@ -432,6 +529,15 @@ func TestListShapes(t *testing.T) {
 		{"SELECT f, COUNT(*) AS oracle_s3 FROM w GROUP BY f", "oracle_s3", "a group column"},
 		{"SELECT COUNT(DISTINCT f) AS oracle_s4 FROM w", "oracle_s4", "a DISTINCT aggregate"},
 		{"SELECT w.*, f AS oracle_s5 FROM w", "oracle_s5", "an expanded star slot"},
+		{"SELECT f + 1 AS oracle_s6 FROM w GROUP BY f + 1 AS k", "oracle_s6", "a group by alias"},
+		{"SELECT f AS oracle_s7 FROM w GROUP BY 1", "oracle_s7", "a group by position"},
+		{"SELECT f + 1 AS oracle_s8, COUNT(*) FROM w GROUP BY f + 1", "oracle_s8", "a group by expression"},
+		{"SELECT f AS oracle_s9 FROM w ORDER BY 1 DESC NULLS FIRST", "oracle_s9", "an order by position"},
+		{"SELECT f AS oracle_s10 FROM w ORDER BY f + 1", "oracle_s10", "an order by expression"},
+		{"SELECT f AS oracle_s11 FROM w GROUP BY f ORDER BY SUM(g) * 2", "oracle_s11", "an order by wrapper"},
+		{"SELECT f AS oracle_s12 FROM w GROUP BY f QUALIFY SUM(g) > 1", "oracle_s12", "a having qualify"},
+		{"SELECT f AS oracle_s13 FROM w GROUP BY f HAVING SUM(g) > 1 QUALIFY MAX(g) > 1", "oracle_s13", "a having and qualify"},
+		{"SELECT f AS oracle_s14 FROM w ORDER BY f DESC NULLS LAST", "oracle_s14", "a NULLS order by"},
 	} {
 		run := tappedList(t, tc.sql, tc.contains)
 		if !listShapes(run.want, run.wantErr)[tc.shape] {
