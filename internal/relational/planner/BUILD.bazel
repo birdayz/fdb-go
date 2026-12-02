@@ -366,6 +366,7 @@ go_test(
         "push_filter_covered_columns_test.go",
         "qualifier_recovery_census_main_test.go",
         "qualifier_recovery_wiring_test.go",
+        "qualify_where_pins_test.go",
         "query_bindings_test.go",
         "query_hash_test.go",
         "quoted_primary_key_plan_test.go",
@@ -766,6 +767,8 @@ go_test(
         "block_upgrades.go",
         "block_validate.go",
         "block_where.go",
+        "qualify_where_pins_test.go",
+        "testdata/qualify_where_pins.jsonl",
     ],
     tags = ["resources:cpu:4"],
     deps = [
