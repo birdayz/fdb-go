@@ -382,6 +382,8 @@ go_test(
         "rule_match_budget_test.go",
         "same_shaped_join_legs_test.go",
         "secondary_unique_proof_reachability_test.go",
+        "select_clause_classification_cases_test.go",
+        "select_clause_classification_test.go",
         "select_helpers_test.go",
         "select_list_classification_cases_test.go",
         "select_list_classification_test.go",
@@ -793,6 +795,8 @@ go_test(
         "select_list_legacy_test.go",
         "select_list_oracle_test.go",
         "select_bind_list.go",
+        "select_clause_classification_cases_test.go",
+        "select_clause_classification_test.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [
