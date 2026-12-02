@@ -9,6 +9,7 @@ package planner
 import (
 	"sync/atomic"
 
+	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/logical"
 	"fdb.dev/internal/relational/query/semantic"
 	recordlayer "fdb.dev/pkg/recordlayer"
@@ -20,15 +21,33 @@ import (
 // cannot be expanded does not stop the build: the block is built over the star as it
 // was, and the fault is reported where the expansion has always reported it, after
 // the block's WHERE and ON faults and the unknown-function check, so no diagnostic
-// moves.
+// moves. The one block still built twice is a sole qualified star beside an aggregate
+// (rebuildsOverStars).
 
-// blockHasStar reports whether the block's select list holds a star the expansion
-// may replace: a sole qualified star, a bare star, or a star beside other items.
+// blockHasStar reports whether the block's select list may hold a star for the
+// expansion to replace: a sole qualified star, a bare star (or an aggregate-only list,
+// which holds no items either), or a star beside other items. It does not look at the
+// block's aggregates: whether a bare star over them is left as it is, and a sole
+// qualified star beside them is not, is the expansion's own to say.
 func blockHasStar(cls *selectClassification) bool {
-	if cls.projItems == nil && !cls.countStar && len(cls.aggCols) == 0 {
-		return true // SELECT * or SELECT <qualifier>.*
+	return cls.projQualifier != "" || cls.projItems == nil || hasStarItem(cls.projItems)
+}
+
+// writesStar reports whether the select list as it was written holds a star. The
+// classification keeps that apart from the list's items, in the sole qualifier and in
+// the element each output slot came from, whatever the block's aggregates; the
+// oracle's population is the blocks that write one, whichever of them the gate admits.
+func writesStar(cls *selectClassification) bool {
+	if cls.projQualifier != "" || hasStarItem(cls.projItems) {
+		return true
 	}
-	return hasStarItem(cls.projItems)
+	for _, slot := range cls.selectSlots {
+		switch slot.source.(type) {
+		case *antlrgen.SelectStarElementContext, *antlrgen.SelectQualifierStarElementContext:
+			return true
+		}
+	}
+	return false
 }
 
 // expandBlockStars replaces the stars of the block's select list with the columns
@@ -59,43 +78,90 @@ func expandBlockStars(sq *selectQuery, md *recordlayer.RecordMetaData, templateN
 	return changed, nil
 }
 
+// starList is the part of a block's classification the expansion rewrites.
+type starList struct {
+	items     []projItem
+	slots     []selectOutputSlot
+	qualifier string
+}
+
+func (l *starList) applyTo(cls *selectClassification) {
+	cls.projItems, cls.selectSlots, cls.projQualifier = l.items, l.slots, l.qualifier
+}
+
 // starPass is how one block's expansion ended. before is the block as the expansion
-// was given it, kept only while a test observes the expansion.
+// was given it, kept only while a test observes the expansion, and only for a block
+// that writes a star. deferred is the expanded list of a block that is still built over
+// the list as it was written and then built again over the expanded one (see
+// rebuildsOverStars); the block's classification is not changed until then.
 type starPass struct {
-	changed bool
-	err     error
-	before  *selectQuery
+	changed  bool
+	err      error
+	before   *selectQuery
+	deferred *starList
+}
+
+// rebuildsOverStars reports whether a block's expansion is still followed by a build
+// over the expanded list of a second, text-only builder: a sole qualified star beside
+// an aggregate (of HAVING or ORDER BY, or of the list), which the visitor's own build
+// of the expanded list reads another way. Every such block ends in a diagnostic of the
+// aggregates' own (XX000 "projection name provenance", 0AF00 "ORDER BY aggregate
+// expression has no aggregate output owner", a type mismatch of an INSERT) or in a plan
+// that returns the aggregate row without the star's columns. That behaviour is kept
+// as it was, to be corrected where it is a fault of its own, not here; the rebuild goes
+// with it.
+func rebuildsOverStars(cls *selectClassification) bool {
+	return cls.projItems == nil && cls.projQualifier != "" && (cls.countStar || len(cls.aggCols) > 0)
+}
+
+// rebuild expands a deferred pass over sq and builds the block again, as the
+// expansion did before it was made ahead of the build; the operator is nil when the
+// build made none.
+func (p starPass) rebuild(sq *selectQuery, md *recordlayer.RecordMetaData, templateName string, cteScopes map[string]semantic.ScopeSource) logical.LogicalOperator {
+	p.deferred.applyTo(&sq.selectClassification)
+	sq.resolvesToTable = newUnnestTableResolver(md, templateName)
+	op := buildLogicalPlanForSelect(sq)
+	p.tell(op, &sq.selectClassification, md, templateName, cteScopes, sq.limit, sq.offset)
+	return op
 }
 
 // expandStars is expandBlockStars that leaves sq as it was when the expansion fails.
 func expandStars(sq *selectQuery, md *recordlayer.RecordMetaData, templateName string, cteScopes map[string]semantic.ScopeSource) (pass starPass) {
-	if md == nil || !blockHasStar(&sq.selectClassification) {
+	if md == nil {
 		return pass
 	}
-	if starObserver.Load() != nil {
+	if starObserver.Load() != nil && writesStar(&sq.selectClassification) {
 		before := *sq
 		pass.before = &before
+	}
+	if !blockHasStar(&sq.selectClassification) {
+		return pass
 	}
 	work := *sq
 	if pass.changed, pass.err = expandBlockStars(&work, md, templateName, cteScopes); pass.err != nil || !pass.changed {
 		pass.changed = false
 		return pass
 	}
-	sq.projItems, sq.selectSlots, sq.projQualifier = work.projItems, work.selectSlots, work.projQualifier
+	list := &starList{work.projItems, work.selectSlots, work.projQualifier}
+	if rebuildsOverStars(&sq.selectClassification) {
+		pass.deferred = list
+		return pass
+	}
+	list.applyTo(&sq.selectClassification)
 	return pass
 }
 
 // expandClassifiedStars expands the stars of a classification over the scope of
 // the block's FROM, which the FROM build has finished with.
 func (v *PlanVisitor) expandClassifiedStars(cls *selectClassification, fs *fromSource) starPass {
-	if v.md == nil || !blockHasStar(cls) {
+	if v.md == nil || !(blockHasStar(cls) || writesStar(cls)) {
 		return starPass{}
 	}
 	sq := selectQueryFromClassification(cls, fs)
 	sq.enclosingScope = v.enclosingScope
 	rememberTemplateAliasTableQualifiers(sq, newUnnestTableResolver(v.md, v.templateName))
 	pass := expandStars(sq, v.md, v.templateName, singleSourceQueryBlockCTEScopes(sq, v.cteScopes, v.cteOnScopes))
-	if pass.changed {
+	if pass.changed && pass.deferred == nil {
 		cls.projItems, cls.selectSlots, cls.projQualifier = sq.projItems, sq.selectSlots, sq.projQualifier
 	}
 	return pass
@@ -115,15 +181,22 @@ type starExpansion struct {
 	cteScopes    map[string]semantic.ScopeSource
 }
 
-// starObserver, when set, is told of every block whose stars were expanded or
-// refused. Tests set it to hold the expansion to an oracle; it is nil in production.
+// starObserver, when set, is told of every block that writes a star, whether its stars
+// were expanded, refused or left as they were. Tests set it to hold the expansion to an
+// oracle; it is nil in production.
 var starObserver atomic.Pointer[func(starExpansion)]
 
 // observe tells the observer of the pass; after is the block's classification as the
 // build read it, and limit and offset are the block's, which the block's clauses carry
-// when the visitor built it.
+// when the visitor built it. A deferred pass is told of when the block is built again.
 func (p starPass) observe(op logical.LogicalOperator, after *selectClassification, md *recordlayer.RecordMetaData, templateName string, cteScopes map[string]semantic.ScopeSource, limit, offset int64) {
-	if p.before == nil || (!p.changed && p.err == nil) {
+	if p.deferred == nil {
+		p.tell(op, after, md, templateName, cteScopes, limit, offset)
+	}
+}
+
+func (p starPass) tell(op logical.LogicalOperator, after *selectClassification, md *recordlayer.RecordMetaData, templateName string, cteScopes map[string]semantic.ScopeSource, limit, offset int64) {
+	if p.before == nil {
 		return
 	}
 	if obs := starObserver.Load(); obs != nil {

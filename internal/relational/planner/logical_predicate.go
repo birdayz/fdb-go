@@ -122,7 +122,7 @@ func (visitor *PlanVisitor) buildLogicalPlanForSelect(sq *selectQuery) (logical.
 			return nil, nil
 		}
 		stars.observe(op, &sq.selectClassification, md, templateName, queryCTEScopes, sq.limit, sq.offset)
-		return buildLogicalPlanForSelectWithCTECatalog_postBuild(op, sq, stars.err, md, templateName, cteScopes, cteOnScopes, visitor.cteProducers)
+		return buildLogicalPlanForSelectWithCTECatalog_postBuild(op, sq, stars, md, templateName, cteScopes, cteOnScopes, visitor.cteProducers)
 	}
 
 	// Strip the qualifier (the schema template's name) off the parser's qualified
@@ -199,7 +199,7 @@ func (visitor *PlanVisitor) buildLogicalPlanForSelect(sq *selectQuery) (logical.
 		return nil, err
 	}
 	stars.observe(op, &sq.selectClassification, md, templateName, queryCTEScopes, sq.limit, sq.offset)
-	return buildLogicalPlanForSelectWithCTECatalog_postBuild(op, sq, stars.err, md, templateName, cteScopes, cteOnScopes, visitor.cteProducers)
+	return buildLogicalPlanForSelectWithCTECatalog_postBuild(op, sq, stars, md, templateName, cteScopes, cteOnScopes, visitor.cteProducers)
 }
 
 // normalizeQualifiedSelectSources strips the qualifier (the schema template's

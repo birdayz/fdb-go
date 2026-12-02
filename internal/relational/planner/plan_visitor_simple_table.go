@@ -71,6 +71,14 @@ func (v *PlanVisitor) visitSimpleTableBodyUnfolded(simpleTable *antlrgen.SimpleT
 	if stars.err != nil {
 		return nil, stars.err
 	}
+	if stars.deferred != nil {
+		if sq.limit, sq.offset, err = parseLimitClause(simpleTable); err != nil {
+			return nil, err
+		}
+		if op = stars.rebuild(sq, v.md, v.templateName, queryCTEScopes); op == nil {
+			return nil, nil
+		}
+	}
 	if err := bindLateralCollections(op, sq, v.md, v.templateName, queryCTEScopes); err != nil {
 		return nil, err
 	}

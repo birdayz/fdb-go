@@ -25,11 +25,14 @@ import (
 // A block's stars were expanded after the block was built, and the block was then
 // built again over the expanded list: legacyExpandStarsAndRebuild is that path, kept
 // as an oracle. The expansion is now made before the block is built, and the block is
-// built once; the oracle is told of every block whose stars were expanded or refused,
-// in every test of this package, expands the very same block as it was and rebuilds
-// it, and requires that
+// built once; the oracle is told of every block that writes a star, whether the
+// expansion changed it, refused it or left it as it was (a block's aggregates do not
+// exempt it, nor does the gate that admits it to the expansion: the population is
+// what the select list was written as), in every test of this package, expands the very
+// same block as it was and rebuilds it, and requires that
 //
 //   - a refusal is the same refusal (SQLSTATE and message);
+//   - a block the expansion left as it was is one the legacy path leaves too;
 //   - the select list, its output slots and the sole qualifier are the same field by
 //     field, down to each bound attribute;
 //   - the operator the block was built to is the rebuilt one, node by node and field
@@ -407,6 +410,9 @@ func (o *starOracle) check(x starExpansion) string {
 	if d := legacyListDiffers(&leg.selectClassification, x.after); d != "" {
 		return d
 	}
+	if !rebuilt {
+		return "" // the block is the one the build made of it, and the legacy path kept it
+	}
 	if (op == nil) != (x.op == nil) {
 		return fmt.Sprintf("the rebuilt operator is nil: %v, the built one: %v", op == nil, x.op == nil)
 	}
@@ -458,15 +464,21 @@ func starShapes(x starExpansion) map[string]bool {
 		"a sole bare star":      sq.projItems == nil && sq.projQualifier == "",
 		"a sole qualified star": sq.projItems == nil && sq.projQualifier != "",
 		"stars beside items":    hasStarItem(sq.projItems),
-		"a join":                len(sq.joins) > 0,
-		"a derived table":       sq.derivedQuery != nil,
-		"a WHERE":               sq.whereExpr != nil,
-		"an ORDER BY":           len(sq.orderBy) > 0,
-		"a LIMIT":               sq.limit >= 0 || sq.offset > 0,
-		"DISTINCT":              sq.distinct,
-		"an enclosing block":    sq.enclosingScope != nil,
-		"a refused star":        x.err != nil,
-		"a lateral source":      false,
+		// a star in a block with an aggregate and no GROUP BY (an aggregate of HAVING or
+		// ORDER BY, or one in the list), which the expansion has to treat as it always did
+		"a star beside an aggregate":                (sq.countStar || len(sq.aggCols) > 0) && len(sq.groupBy) == 0,
+		"a sole qualified star beside an aggregate": sq.projItems == nil && sq.projQualifier != "" && (sq.countStar || len(sq.aggCols) > 0) && len(sq.groupBy) == 0,
+		"a bare star beside an aggregate":           sq.projItems == nil && sq.projQualifier == "" && (sq.countStar || len(sq.aggCols) > 0) && len(sq.groupBy) == 0,
+		"a block left as it was":                    !x.changed && x.err == nil,
+		"a join":                                    len(sq.joins) > 0,
+		"a derived table":                           sq.derivedQuery != nil,
+		"a WHERE":                                   sq.whereExpr != nil,
+		"an ORDER BY":                               len(sq.orderBy) > 0,
+		"a LIMIT":                                   sq.limit >= 0 || sq.offset > 0,
+		"DISTINCT":                                  sq.distinct,
+		"an enclosing block":                        sq.enclosingScope != nil,
+		"a refused star":                            x.err != nil,
+		"a lateral source":                          false,
 	}
 	for _, j := range sq.joins {
 		shapes["a lateral source"] = shapes["a lateral source"] || strings.Contains(j.tableName, ".") && j.derivedQuery == nil
@@ -500,11 +512,15 @@ var starOracleFloors = struct {
 	refused int
 	shapes  map[string]int
 }{
-	calls:   1650,
+	calls:   4600,
 	refused: 270,
 	shapes: map[string]int{
 		"a sole bare star": 470, "a sole qualified star": 1100, "stars beside items": 75, "a join": 680, "a derived table": 340,
 		"a WHERE": 430, "an ORDER BY": 240, "a LIMIT": 250, "DISTINCT": 225, "an enclosing block": 110, "a lateral source": 150,
+		// the blocks the legacy path expanded and a gate that exempted aggregates skipped, the
+		// blocks it left alone, and every block that was written with a star and ended unchanged
+		"a star beside an aggregate": 290, "a sole qualified star beside an aggregate": 135, "a bare star beside an aggregate": 160,
+		"a block left as it was": 2900,
 	},
 }
 
@@ -618,6 +634,71 @@ func TestStarOracleSeesADisagreement(t *testing.T) {
 		if starJudge.check(mutate(*sample)) == "" {
 			t.Errorf("an expansion with %s was not reported", name)
 		}
+	}
+}
+
+// The oracle's population is the blocks that write a star, not the blocks the gate
+// admits. A sole qualified star beside an aggregate of HAVING or ORDER BY (no GROUP BY)
+// was once left unexpanded by a gate that took any aggregate for a reason to skip the
+// block; the legacy path expanded it, and an oracle that heard only of the admitted
+// blocks never saw the two part. Such a block is reported, the gate admits it now, and
+// a bare star beside the same aggregates, which the legacy path leaves as it is, is
+// heard of, and agreed with.
+func TestStarOracleSeesABlockTheGateSkips(t *testing.T) {
+	t.Parallel()
+	md, err := harnessMetaData(rewriteDDL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expansionOf := func(sq *selectQuery, pass starPass) starExpansion {
+		return starExpansion{before: pass.before, after: &sq.selectClassification, changed: pass.changed, err: pass.err, op: buildLogicalPlanForSelect(sq), md: md, templateName: defaultEmbeddedTemplate}
+	}
+	for _, sql := range []string{
+		"SELECT w.* FROM w HAVING COUNT(*) > 1",
+		"SELECT w.* FROM w ORDER BY COUNT(*)",
+		"SELECT w.* FROM w HAVING SUM(f) > 1 ORDER BY MAX(f)",
+	} {
+		_, sq := classifiedBlock(t, sql)
+		sq.resolvesToTable = newUnnestTableResolver(md, defaultEmbeddedTemplate)
+		if !(sq.countStar || len(sq.aggCols) > 0) {
+			t.Fatalf("%s: the block holds no aggregate, so it is not the block this test is about", sql)
+		}
+		before := *sq
+		// The block as a gate that exempts it would pass it on: not expanded.
+		skipped := starExpansion{before: &before, after: &sq.selectClassification, op: buildLogicalPlanForSelect(sq), md: md, templateName: defaultEmbeddedTemplate}
+		if starJudge.check(skipped) == "" {
+			t.Errorf("%s: a block the legacy path expanded and the expansion skipped was not reported", sql)
+		}
+		pass := expandStars(sq, md, defaultEmbeddedTemplate, nil)
+		if pass.before == nil || !pass.changed || pass.err != nil || pass.deferred == nil {
+			t.Fatalf("%s: the sole qualified star beside an aggregate was not expanded for the rebuild: %+v", sql, pass)
+		}
+		x := starExpansion{before: pass.before, changed: true, op: pass.rebuild(sq, md, defaultEmbeddedTemplate, nil), md: md, templateName: defaultEmbeddedTemplate, after: &sq.selectClassification}
+		if diff := starJudge.check(x); diff != "" {
+			t.Errorf("%s: the expansion parts from the legacy path: %s", sql, diff)
+		}
+	}
+	for _, sql := range []string{
+		"SELECT * FROM w HAVING COUNT(*) > 1",
+		"SELECT * FROM w ORDER BY COUNT(*)",
+	} {
+		_, sq := classifiedBlock(t, sql)
+		sq.resolvesToTable = newUnnestTableResolver(md, defaultEmbeddedTemplate)
+		pass := expandStars(sq, md, defaultEmbeddedTemplate, nil)
+		if pass.before == nil {
+			t.Fatalf("%s: a block that writes a star was not offered to the observer", sql)
+		}
+		if pass.changed || pass.err != nil {
+			t.Fatalf("%s: a bare star beside an aggregate was not left as it was: %+v", sql, pass)
+		}
+		if diff := starJudge.check(expansionOf(sq, pass)); diff != "" {
+			t.Errorf("%s: the expansion parts from the legacy path: %s", sql, diff)
+		}
+	}
+	// A block that writes no star is not the oracle's business.
+	_, sq := classifiedBlock(t, "SELECT COUNT(*) FROM w HAVING COUNT(*) > 1")
+	if pass := expandStars(sq, md, defaultEmbeddedTemplate, nil); pass.before != nil {
+		t.Errorf("a block with no star was offered to the observer")
 	}
 }
 
@@ -739,7 +820,7 @@ func TestOnlyTheStarExpansionReadsTheStarObserver(t *testing.T) {
 	want := []observerUse{
 		{"star_expand.go", "<package>", "decl"},
 		{"star_expand.go", "expandStars", "Load"},
-		{"star_expand.go", "observe", "Load"},
+		{"star_expand.go", "tell", "Load"},
 	}
 	if !slices.Equal(sortedUses(uses), sortedUses(want)) {
 		t.Errorf("production source uses starObserver as %v, want only %v: the observer is the tests', so it is never stored, swapped or read anywhere else", uses, want)
