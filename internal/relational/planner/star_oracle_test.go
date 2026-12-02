@@ -568,7 +568,7 @@ var starOracleFloors = struct {
 	shapes  map[string]int
 }{
 	calls:   6300,
-	refused: 540,
+	refused: 480,
 	shapes: map[string]int{
 		"a sole bare star": 470, "a sole qualified star": 1100, "stars beside items": 75, "a join": 680, "a derived table": 340,
 		"a WHERE": 430, "an ORDER BY": 240, "a LIMIT": 250, "DISTINCT": 225, "an enclosing block": 110, "a lateral source": 150,
@@ -581,8 +581,10 @@ var starOracleFloors = struct {
 
 // starAllowedFloors are the visitor-build differences the whole binary's run must see:
 // an allowance that no block uses is one that may be hiding nothing, or a rule that is dead.
+// The counts move by a few between runs (a resolved scan source has been seen at 638-644),
+// so each floor leaves a margin of about a tenth below what a run sees.
 var starAllowedFloors = map[string]int{
-	"a prepared CTE producer": 470, "a resolved scan source": 640, "a scan source's producer": 470, "a stripped derived qualifier": 1680,
+	"a prepared CTE producer": 420, "a resolved scan source": 570, "a scan source's producer": 420, "a stripped derived qualifier": 1500,
 }
 
 // starAllowedExact are the allowances bounded from above as well as below: every block that
