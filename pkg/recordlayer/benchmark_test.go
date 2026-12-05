@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -661,32 +662,74 @@ func BenchmarkScanIndexRecords(b *testing.B) {
 	}
 }
 
-// BenchmarkSaveRecordWithMultipleIndexes measures saving an Order with VALUE +
-// COUNT + SUM indexes — the most expensive common write path.
-func BenchmarkSaveRecordWithMultipleIndexes(b *testing.B) {
-	ensureBenchDB(b)
+const (
+	benchMultiPriceIndex = "bench_multi_price"
+	benchMultiCountIndex = "bench_multi_count"
+	benchMultiSumIndex   = "bench_multi_sum"
+	benchMultiPrices     = 100
+)
 
-	priceIndex := NewIndex("bench_multi_price", Field("price"))
-	countIndex := NewCountIndex("bench_multi_count", GroupAll(Field("price")))
-	sumIndex := NewSumIndex("bench_multi_sum", GroupAll(Field("price")))
-
+func benchMultiIndexMetadata(tb testing.TB) *RecordMetaData {
+	tb.Helper()
 	builder := NewRecordMetaDataBuilder().SetRecords(demopb.File_record_layer_demo_proto)
 	builder.GetRecordType("Order").SetPrimaryKey(Field("order_id"))
 	builder.GetRecordType("Customer").SetPrimaryKey(Field("customer_id"))
 	builder.GetRecordType("TypedRecord").SetPrimaryKey(Field("id"))
-	builder.AddIndex("Order", priceIndex)
-	builder.AddIndex("Order", countIndex)
-	builder.AddIndex("Order", sumIndex)
+	builder.AddIndex("Order", NewIndex(benchMultiPriceIndex, Field("price")))
+	builder.AddIndex("Order", NewCountIndex(benchMultiCountIndex, GroupAll(Field("price"))))
+	builder.AddIndex("Order", NewSumIndex(benchMultiSumIndex, GroupBy(Field("price"), Field("price"))))
 	md, err := builder.Build()
 	if err != nil {
-		b.Fatalf("metadata: %v", err)
+		tb.Fatalf("metadata: %v", err)
 	}
+	return md
+}
 
+func TestBenchmarkMultiIndexMetadata(t *testing.T) {
+	t.Parallel()
+	md := benchMultiIndexMetadata(t)
+	indexes := md.GetIndexesForRecordType("Order")
+	if len(indexes) != 3 {
+		t.Fatalf("Order has %d indexes; want VALUE, COUNT, SUM", len(indexes))
+	}
+	for _, want := range []struct {
+		name, typ         string
+		grouping, grouped int
+	}{
+		{benchMultiPriceIndex, IndexTypeValue, 0, 0},
+		{benchMultiCountIndex, IndexTypeCount, 1, 0},
+		{benchMultiSumIndex, IndexTypeSum, 1, 1},
+	} {
+		idx := md.GetIndex(want.name)
+		if idx == nil || !slices.Contains(indexes, idx) || idx.Type != want.typ {
+			t.Fatalf("Order index %q = %+v; want type %s", want.name, idx, want.typ)
+		}
+		fields := []string{"price"}
+		if want.typ == IndexTypeSum {
+			fields = append(fields, "price") // grouping key, then SUM operand
+		}
+		if got := idx.RootExpression.FieldNames(); !slices.Equal(got, fields) {
+			t.Fatalf("%s fields = %v; want %v", want.name, got, fields)
+		}
+		grouping, ok := idx.RootExpression.(*GroupingKeyExpression)
+		if ok != (want.typ != IndexTypeValue) || ok &&
+			(grouping.GetGroupingCount() != want.grouping || grouping.GetGroupedCount() != want.grouped) {
+			t.Fatalf("%s key = %v; want grouping=%d grouped=%d", want.name, idx.RootExpression, want.grouping, want.grouped)
+		}
+	}
+}
+
+// BenchmarkSaveRecordWithMultipleIndexes measures saving an Order with a price
+// VALUE index, a COUNT per price, and a SUM of prices per price bucket.
+func BenchmarkSaveRecordWithMultipleIndexes(b *testing.B) {
+	ensureBenchDB(b)
+
+	md := benchMultiIndexMetadata(b)
 	ss := benchSubspace(b)
 	ctx := context.Background()
 
 	// Pre-create the store.
-	_, err = sharedDB.Run(ctx, func(rtx *FDBRecordContext) (any, error) {
+	_, err := sharedDB.Run(ctx, func(rtx *FDBRecordContext) (any, error) {
 		_, err := NewStoreBuilder().
 			SetContext(rtx).
 			SetMetaDataProvider(md).
@@ -710,13 +753,49 @@ func BenchmarkSaveRecordWithMultipleIndexes(b *testing.B) {
 			if err != nil {
 				return nil, err
 			}
-			return store.SaveRecord(benchOrder(int64(i), int32(i%100)))
+			// Start at one so even the single-iteration calibration writes a nonzero SUM.
+			return store.SaveRecord(benchOrder(int64(i), int32(i%benchMultiPrices+1)))
 		})
 		if err != nil {
 			b.Fatalf("iteration %d: %v", i, err)
 		}
 	}
 	verifyOrders(b, md, ss, 0, int64(b.N), true)
+	verifyBenchMultiIndexes(b, md, ss)
+}
+
+// verifyBenchMultiIndexes checks a representative bucket after the timer stops.
+func verifyBenchMultiIndexes(b *testing.B, md *RecordMetaData, ss subspace.Subspace) {
+	b.Helper()
+	price := int64(min(b.N, 2)) // Prefer price 2 so COUNT and SUM differ.
+	count := 1 + (int64(b.N)-price)/benchMultiPrices
+	ctx := context.Background()
+	if _, err := sharedDB.Run(ctx, func(rtx *FDBRecordContext) (any, error) {
+		store, err := NewStoreBuilder().SetContext(rtx).SetMetaDataProvider(md).SetSubspace(ss).Open()
+		if err != nil {
+			return nil, err
+		}
+		for _, want := range []struct {
+			index string
+			key   tuple.Tuple
+			value tuple.Tuple
+		}{
+			{benchMultiPriceIndex, tuple.Tuple{price, price - 1}, nil},
+			{benchMultiCountIndex, tuple.Tuple{price}, tuple.Tuple{count}},
+			{benchMultiSumIndex, tuple.Tuple{price}, tuple.Tuple{price * count}},
+		} {
+			entries, err := AsList(ctx, store.ScanIndex(md.GetIndex(want.index), TupleRangeAllOf(want.key), nil, ForwardScan()))
+			if err != nil {
+				return nil, err
+			}
+			if len(entries) != 1 || !slices.Equal(entries[0].Key, want.key) || !slices.Equal(entries[0].Value, want.value) {
+				return nil, fmt.Errorf("%s: got %v; want %v => %v", want.index, entries, want.key, want.value)
+			}
+		}
+		return nil, nil
+	}); err != nil {
+		b.Fatalf("verify indexes: %v", err)
+	}
 }
 
 // BenchmarkGetRecordCount measures reading the atomic record count.

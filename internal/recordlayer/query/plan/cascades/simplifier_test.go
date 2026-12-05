@@ -338,36 +338,12 @@ func TestSimplify_CrossRuleCooperation(t *testing.T) {
 	}
 }
 
-// Full-pipeline test under Java's ConstantFoldingRuleSet. Only the TRUE
-// identity goes: `5 = 5` compares two literals, which are not effective
-// constants; NOT over a constant has no rule; Java neither flattens a nested
-// AND nor removes a duplicate conjunct (absorption decides survivors).
+// TestSimplify_FullPipeline pins the exact result tree, including the arity
+// that set-based PredicateEquals cannot distinguish by itself.
 func TestSimplify_FullPipeline(t *testing.T) {
 	t.Parallel()
-	// Input:
-	//   AND(
-	//     AND(5 = 5, NOT NOT TRUE),   ← kept
-	//     age >= 18,
-	//     age >= 18,                  ← kept
-	//     TRUE                        ← AND identity, dropped
-	//   )
-	age := simplifierFields(t, simplifierFieldSpec{name: "age", typ: values.NullableLong})[0]
-	agePred := predicates.NewComparisonPredicate(
-		age,
-		predicates.Comparison{Type: predicates.ComparisonGreaterThanEq, Operand: values.LiteralValue(int64(18))},
-	)
-	inner := predicates.NewAnd(
-		predicates.NewComparisonPredicate(
-			&values.ConstantValue{Value: int64(5), Typ: values.NullableLong},
-			predicates.Comparison{Type: predicates.ComparisonEquals, Operand: values.LiteralValue(int64(5))},
-		),
-		predicates.NewNot(predicates.NewNot(predicates.NewConstantPredicate(predicates.TriTrue))),
-	)
-	pred := predicates.NewAnd(inner, agePred, agePred, predicates.NewConstantPredicate(predicates.TriTrue))
-	got := mustSimplify(t, pred, ConstantFoldingRules())
-	if want := predicates.NewAnd(inner, agePred, agePred); !predicates.PredicateEquals(got, want) {
-		t.Fatalf("got %s, want %s", got.Explain(), want.Explain())
-	}
+	build, want := fullSimplificationFixture(t)
+	assertSimplificationTree(t, mustSimplify(t, build(), ConstantFoldingRules()), want)
 }
 
 // IS NULL / IS NOT NULL fold at plan time when the LHS is a known
