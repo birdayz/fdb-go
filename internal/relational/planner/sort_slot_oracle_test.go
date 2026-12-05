@@ -370,8 +370,7 @@ func TestSortOracleSeesADisagreement(t *testing.T) {
 	}
 }
 
-// The binding by identity is the only reader of the observer: the oracle is the tests', so
-// it is never stored, swapped or read anywhere else.
+// In production, the identity binding may load the observer; only tests may install it.
 func TestOnlyTheSortKeyBindingReadsTheSortObserver(t *testing.T) {
 	t.Parallel()
 	entries, err := fs.ReadDir(plannerSources, ".")

@@ -3,6 +3,7 @@ package planner
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -32,20 +33,24 @@ func oracleKeyOfBlock(block *antlrgen.SimpleTableContext) (oracleBlockKey, bool)
 	return oracleBlockKey{sql, span}, ok
 }
 
-func onlyOracleBlock(t *testing.T, sql string) *antlrgen.SimpleTableContext {
+func onlyOracleBlock(t *testing.T, root antlrgen.IRootContext) *antlrgen.SimpleTableContext {
 	t.Helper()
-	root := parseStatementForTest(t, sql)
-	attachStatementAST(root, sql)
 	blocks := simpleTablesOf(root)
 	if len(blocks) != 1 {
-		t.Fatalf("%q: want one block, got %d", sql, len(blocks))
+		t.Fatalf("want one oracle block, got %d", len(blocks))
 	}
 	return blocks[0]
 }
 
 func oracleFixtureKey(t *testing.T, sql string) oracleBlockKey {
 	t.Helper()
-	key, ok := oracleKeyOfBlock(onlyOracleBlock(t, sql))
+	root := parseStatementForTest(t, sql)
+	return requireOracleBlockKey(t, sql, onlyOracleBlock(t, root))
+}
+
+func requireOracleBlockKey(t *testing.T, sql string, block *antlrgen.SimpleTableContext) oracleBlockKey {
+	t.Helper()
+	key, ok := oracleKeyOfBlock(block)
 	if !ok || key.sql != sql {
 		t.Fatalf("%q: the fixture has no exact source block", sql)
 	}
@@ -131,16 +136,18 @@ func TestListOracleTapIgnoresPlannedDecoys(t *testing.T) {
 	const computed = "SELECT f AS oracle_s1, g + 1 FROM w"
 	for _, tc := range []struct {
 		name, sql, decoy, shape string
-		inner                   bool
+		inner, sameSpan         bool
 	}{
-		{"same alias", positions, "SELECT f + 1 AS oracle_p, g FROM w ORDER BY 2", "a group by position", false},
-		{"alias prefix", computed, "SELECT f AS oracle_s10 FROM w ORDER BY f + 1", "a computed item", false},
-		{"SQL suffix", computed, computed + " ORDER BY f", "a computed item", false},
-		{"identical embedded block", computed, "SELECT * FROM (" + computed + ") AS d", "a computed item", true},
+		{"same alias", positions, "SELECT f + 1 AS oracle_p, g FROM w ORDER BY 2", "a group by position", false, false},
+		{"alias prefix", computed, "SELECT f AS oracle_s10 FROM w ORDER BY f + 1", "a computed item", false, false},
+		{"SQL suffix", computed, computed + " ORDER BY f", "a computed item", false, false},
+		{"identical embedded block", computed, "SELECT * FROM (" + computed + ") AS d", "a computed item", true, false},
+		{"same span different SQL", positions, positions + " -- é", "a group by position", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			key := oracleFixtureKey(t, tc.sql)
 			decoyKey := oracleDecoyKey(t, tc.decoy, tc.inner)
+			requireOracleDecoySeparation(t, key, decoyKey, tc.sameSpan)
 			b, err := listJudge.capture(key, func() error {
 				// A late planning error does not disqualify an agreeing classification.
 				planErr := planOracleSQL(tc.sql)
@@ -165,16 +172,18 @@ func TestListOracleTapIgnoresPlannedDecoys(t *testing.T) {
 func TestSortOracleTapIgnoresPlannedDecoys(t *testing.T) {
 	const sql = "SELECT f + 1 AS tap_target_z, g FROM w ORDER BY 2"
 	for _, tc := range []struct {
-		name, decoy string
-		inner       bool
-		dir         logical.SortDir
+		name, decoy     string
+		inner, sameSpan bool
+		dir             logical.SortDir
 	}{
-		{"SQL suffix", sql + " DESC", false, logical.SortDesc},
-		{"identical embedded block", "SELECT * FROM (" + sql + ") AS d", true, logical.SortAsc},
+		{"SQL suffix", sql + " DESC", false, false, logical.SortDesc},
+		{"identical embedded block", "SELECT * FROM (" + sql + ") AS d", true, false, logical.SortAsc},
+		{"same span different SQL", sql + " -- é", false, true, logical.SortAsc},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			key := oracleFixtureKey(t, sql)
 			decoyKey := oracleDecoyKey(t, tc.decoy, tc.inner)
+			requireOracleDecoySeparation(t, key, decoyKey, tc.sameSpan)
 			b, err := sortJudge.capture(key, func() error {
 				if err := planOracleSQL(sql); err != nil {
 					t.Fatalf("target did not plan: %v", err)
@@ -209,11 +218,14 @@ func oracleDecoyKey(t *testing.T, sql string, inner bool) oracleBlockKey {
 	if len(blocks) != 2 {
 		t.Fatalf("%q: want outer and inner blocks, got %d", sql, len(blocks))
 	}
-	key, ok := oracleKeyOfBlock(blocks[1])
-	if !ok || key.sql != sql {
-		t.Fatalf("%q: no exact inner block", sql)
+	return requireOracleBlockKey(t, sql, blocks[1])
+}
+
+func requireOracleDecoySeparation(t *testing.T, target, decoy oracleBlockKey, sameSpan bool) {
+	t.Helper()
+	if target.sql == decoy.sql || (target.span == decoy.span) != sameSpan {
+		t.Fatalf("target %v and decoy %v must differ in source (same span: %t)", target, decoy, sameSpan)
 	}
-	return key
 }
 
 func requireObservedBlock(t *testing.T, block *antlrgen.SimpleTableContext, want oracleBlockKey) {
@@ -325,6 +337,44 @@ func checkTapRetryAfterPlanError[T any](t *testing.T, sql string, capture func(o
 	}
 }
 
+func TestOracleBlockTapReleasesKeyAfterCallbackAbort(t *testing.T) {
+	t.Parallel()
+	const sql = "SELECT f FROM w"
+	block := onlyOracleBlock(t, parseStatementForTest(t, sql))
+	key := requireOracleBlockKey(t, sql, block)
+	var mu sync.Mutex
+	var taps oracleBlockTaps[bool]
+	accept := func(*bool, error) error { return nil }
+
+	// Like t.Fatal, Goexit runs the cleanup without returning from the callback.
+	done := make(chan struct{})
+	returned := false
+	go func() {
+		defer close(done)
+		_, _ = captureOracleBlock(&mu, &taps, key, func() error {
+			runtime.Goexit()
+			return nil
+		}, accept)
+		returned = true
+	}()
+	<-done
+	if returned {
+		t.Fatal("capture returned instead of aborting its goroutine")
+	}
+
+	sample, err := captureOracleBlock(&mu, &taps, key, func() error {
+		mu.Lock()
+		defer mu.Unlock()
+		if slot := taps.observe(block); slot != nil {
+			*slot = true
+		}
+		return nil
+	}, accept)
+	if err != nil || sample == nil || !*sample {
+		t.Fatalf("could not capture the same key after callback abort: sample %v, error %v", sample, err)
+	}
+}
+
 func TestOracleTapsHandleAPlanErrorAfterObservation(t *testing.T) {
 	// Named duplicates are checked after bindSortKeys reports the binding.
 	const sql = "SELECT f, g FROM w ORDER BY f, f"
@@ -342,8 +392,8 @@ func TestOracleTapsHandleAPlanErrorAfterObservation(t *testing.T) {
 	}
 	for i := 0; i < 2; i++ {
 		b, err := sortJudge.capture(key, run)
-		if b != nil || !errors.Is(err, planErr) || strings.Contains(err.Error(), "oracle tap saw") {
-			t.Fatalf("attempt %d: late plan failure returned %v, %v; want planner error and no sort sample", i+1, b, err)
+		if b != nil || errors.Unwrap(err) != planErr {
+			t.Fatalf("attempt %d: late plan failure returned %v, %v; want a directly wrapped planner error and no sort sample", i+1, b, err)
 		}
 	}
 }
@@ -370,11 +420,11 @@ func TestSortOracleTapRejectsARealBindingError(t *testing.T) {
 	t.Cleanup(func() { sortObserver.Store(previous) })
 
 	const sql = "SELECT f + 1 AS x FROM w ORDER BY g"
-	key := oracleFixtureKey(t, sql)
 	root := parseStatementForTest(t, sql)
 	doc := &astDoc{kind: astStatement, text: sql}
 	parser.Attach(root.GetStart().GetInputStream(), &astState{top: root, doc: doc})
-	block := simpleTablesOf(root)[0]
+	block := onlyOracleBlock(t, root)
+	key := requireOracleBlockKey(t, sql, block)
 	cls, err := classifyBlock(block, nil)
 	if err != nil || len(cls.projItems) != 1 || cls.projItems[0].expr == nil {
 		t.Fatalf("expected a computed projection, got %v, %v", cls, err)
