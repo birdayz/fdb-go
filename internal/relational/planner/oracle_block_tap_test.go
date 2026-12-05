@@ -99,23 +99,17 @@ func captureOracleBlock[T any](mu *sync.Mutex, taps *oracleBlockTaps[T], key ora
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		if registered == nil {
-			return
-		}
-		mu.Lock()
-		if (*taps)[key] == registered {
+	// End the capture before checking the sample, even if run exits the goroutine.
+	var tap oracleBlockTap[T]
+	planErr := func() error {
+		defer func() {
+			mu.Lock()
+			tap = *registered
 			delete(*taps, key)
-		}
-		mu.Unlock()
+			mu.Unlock()
+		}()
+		return run()
 	}()
-
-	planErr := run()
-	mu.Lock()
-	tap := *registered
-	delete(*taps, key)
-	registered = nil
-	mu.Unlock()
 	if tap.hits != 1 {
 		return nil, errors.Join(fmt.Errorf("%q: oracle tap saw %d observations, want exactly 1", key.sql, tap.hits), planErr)
 	}
@@ -144,12 +138,18 @@ func TestListOracleTapIgnoresPlannedDecoys(t *testing.T) {
 		{"identical embedded block", computed, "SELECT * FROM (" + computed + ") AS d", "a computed item", true, false},
 		{"same span different SQL", positions, positions + " -- é", "a group by position", false, true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		checkOracleDecoyRegistration(t, tc.name, func(t *testing.T, tapDecoy bool) {
 			key := oracleFixtureKey(t, tc.sql)
 			decoyKey := oracleDecoyKey(t, tc.decoy, tc.inner)
 			requireOracleDecoySeparation(t, key, decoyKey, tc.sameSpan)
 			b, err := listJudge.capture(key, func() error {
 				// A late planning error does not disqualify an agreeing classification.
+				if !tapDecoy {
+					if err := planOracleSQL(tc.decoy); err != nil {
+						t.Fatalf("unregistered decoy did not plan: %v", err)
+					}
+					return planOracleSQL(tc.sql)
+				}
 				planErr := planOracleSQL(tc.sql)
 				decoy, err := listJudge.capture(decoyKey, func() error { return planOracleSQL(tc.decoy) })
 				if err != nil {
@@ -180,11 +180,17 @@ func TestSortOracleTapIgnoresPlannedDecoys(t *testing.T) {
 		{"identical embedded block", "SELECT * FROM (" + sql + ") AS d", true, false, logical.SortAsc},
 		{"same span different SQL", sql + " -- é", false, true, logical.SortAsc},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		checkOracleDecoyRegistration(t, tc.name, func(t *testing.T, tapDecoy bool) {
 			key := oracleFixtureKey(t, sql)
 			decoyKey := oracleDecoyKey(t, tc.decoy, tc.inner)
 			requireOracleDecoySeparation(t, key, decoyKey, tc.sameSpan)
 			b, err := sortJudge.capture(key, func() error {
+				if !tapDecoy {
+					if err := planOracleSQL(tc.decoy); err != nil {
+						t.Fatalf("unregistered decoy did not plan: %v", err)
+					}
+					return planOracleSQL(sql)
+				}
 				if err := planOracleSQL(sql); err != nil {
 					t.Fatalf("target did not plan: %v", err)
 				}
@@ -207,6 +213,15 @@ func TestSortOracleTapIgnoresPlannedDecoys(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Test whether an exact-key miss can steal the empty target tap, separately from
+// the control with both taps live.
+func checkOracleDecoyRegistration(t *testing.T, name string, check func(*testing.T, bool)) {
+	t.Run(name, func(t *testing.T) {
+		t.Run("unregistered decoy", func(t *testing.T) { check(t, false) })
+		t.Run("registered decoy", func(t *testing.T) { check(t, true) })
+	})
 }
 
 func oracleDecoyKey(t *testing.T, sql string, inner bool) oracleBlockKey {
@@ -338,40 +353,65 @@ func checkTapRetryAfterPlanError[T any](t *testing.T, sql string, capture func(o
 }
 
 func TestOracleBlockTapReleasesKeyAfterCallbackAbort(t *testing.T) {
-	t.Parallel()
-	const sql = "SELECT f FROM w"
-	block := onlyOracleBlock(t, parseStatementForTest(t, sql))
-	key := requireOracleBlockKey(t, sql, block)
-	var mu sync.Mutex
-	var taps oracleBlockTaps[bool]
-	accept := func(*bool, error) error { return nil }
+	const sql = "SELECT f, g FROM w ORDER BY f"
+	key := oracleFixtureKey(t, sql)
+	for _, tc := range []struct {
+		name string
+		hits int
+	}{
+		{"before observation", 0},
+		{"after observation", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Use a real planning observation without sharing the abandoned tap with the suite.
+			o := &sortOracle{shapes: map[string]int{}}
+			observe := o.observe
+			previous := sortObserver.Swap(&observe)
+			t.Cleanup(func() { sortObserver.Store(previous) })
+			plan := func() error { return planOracleSQL(sql) }
 
-	// Like t.Fatal, Goexit runs the cleanup without returning from the callback.
-	done := make(chan struct{})
-	returned := false
-	go func() {
-		defer close(done)
-		_, _ = captureOracleBlock(&mu, &taps, key, func() error {
-			runtime.Goexit()
-			return nil
-		}, accept)
-		returned = true
-	}()
-	<-done
-	if returned {
-		t.Fatal("capture returned instead of aborting its goroutine")
-	}
+			var abandoned *antlrgen.SimpleTableContext
+			returned := make(chan error, 1)
+			go func() {
+				defer close(returned)
+				_, err := o.capture(key, func() error {
+					if tc.hits == 1 {
+						if err := plan(); err != nil {
+							return err
+						}
+					}
+					o.mu.Lock()
+					tap := *o.taps[key]
+					o.mu.Unlock()
+					if tap.hits != tc.hits {
+						return fmt.Errorf("saw %d observations before abort, want %d", tap.hits, tc.hits)
+					}
+					if tap.hits == 1 {
+						abandoned = tap.sample.sq.block.ctx
+					}
+					// Like t.Fatal, Goexit runs cleanup without returning from the callback.
+					runtime.Goexit()
+					return nil
+				})
+				returned <- err
+			}()
+			if err, ok := <-returned; ok {
+				t.Fatalf("capture returned instead of aborting its goroutine: %v", err)
+			}
 
-	sample, err := captureOracleBlock(&mu, &taps, key, func() error {
-		mu.Lock()
-		defer mu.Unlock()
-		if slot := taps.observe(block); slot != nil {
-			*slot = true
-		}
-		return nil
-	}, accept)
-	if err != nil || sample == nil || !*sample {
-		t.Fatalf("could not capture the same key after callback abort: sample %v, error %v", sample, err)
+			b, err := o.capture(key, func() error { return nil })
+			if b != nil || err == nil || !strings.Contains(err.Error(), "saw 0 observations") {
+				t.Fatalf("empty capture after abort returned %v, %v; want no sample and zero hits", b, err)
+			}
+			b, err = o.capture(key, plan)
+			if b == nil || err != nil {
+				t.Fatalf("could not capture the same key after callback abort: %v, %v", b, err)
+			}
+			requireObservedBlock(t, b.sq.block.ctx, key)
+			if b.sq.block.ctx == abandoned {
+				t.Fatal("retry captured the abandoned sample instead of the new plan")
+			}
+		})
 	}
 }
 
