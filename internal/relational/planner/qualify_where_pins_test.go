@@ -29,8 +29,7 @@ var qualifyWherePinsData string
 // insertBodyOutcome builds an INSERT … SELECT's logical plan, translates its SELECT
 // body and plans it, and reports how that ended: the plan's explain and the
 // predicates of every node that filters, as the SELECT corpora pin them.
-func insertBodyOutcome(sql, key string) (code, message, shape string) {
-	text, _ := splitStatementArgs(sql)
+func insertBodyOutcome(text, key string) (code, message, shape string) {
 	md, err := harnessMetaData(projectionDDLOf(key))
 	if err != nil {
 		code, message = outcomeOf(err)
@@ -65,11 +64,12 @@ func insertBodyOutcome(sql, key string) (code, message, shape string) {
 
 // pinOutcome is projectionOutcome, with an INSERT planned through its body.
 func pinOutcome(sql, key string) (code, message, shape, pooled string) {
-	if text, _ := splitStatementArgs(sql); projectionIsInsert(text) {
-		code, message, shape = insertBodyOutcome(sql, key)
+	text, args := splitStatementArgs(sql)
+	if insert, _ := projectionIsInsert(text); insert {
+		code, message, shape = insertBodyOutcome(text, key)
 		return
 	}
-	return projectionOutcome(sql, key)
+	return projectionOutcomeForStatement(text, key, args, false)
 }
 
 func TestQualifyWithUnwalkableWhere(t *testing.T) {

@@ -98,12 +98,8 @@ func rewriteAggregateValuesInTree(v values.Value, agg *logical.LogicalAggregate)
 // by the group keys, which is precisely the [keys..., calls...] order
 // GroupByOutputColumnNames and the executor's aggregateCursor emit.
 //
-// The match is on the aggregate's IDENTITY (function plus semantic operand
-// equality), never on a rendered name. That matters because the two renderings
-// that would otherwise have to agree are produced by different code from
-// different inputs — canonicalAggName walks the RESOLVED operand Value while
-// AggregateResultColumnName renders the PARSE TEXT the builder captured — so a
-// name channel between them is a coincidence the compiler cannot check.
+// Match function and semantic operand, not names: canonicalAggName renders
+// the resolved Value, while AggregateResultColumnName uses cached operand spelling.
 //
 // The canonical-name fallback survives for the one case identity cannot serve:
 // a catalog-free or constant call that carries no resolved AggregateOperands

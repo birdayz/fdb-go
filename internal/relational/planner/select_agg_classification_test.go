@@ -5,13 +5,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"fdb.dev/internal/relational/parser"
 )
 
-// The SELECT pins record SQLSTATE and message or ordinary and pooled physical
-// explain. The historical INSERTs use the unbound logical builder to isolate
-// source-block diagnostics; their explicit target column lists are not
-// supported by physical INSERT … SELECT. TestSelectAggregatePagedContexts
-// separately pins bound physical INSERT, scalar subplans, and IN rejection.
+// Historical INSERTs use the unbound logical builder to isolate source diagnostics.
+// Their explicit target column lists are not supported by physical INSERT … SELECT.
 func TestSelectAggregateClassification(t *testing.T) {
 	t.Parallel()
 	if err := checkSelectAggregateCoverage(selectAggCases, pagedAggregateCases); err != nil {
@@ -19,7 +18,8 @@ func TestSelectAggregateClassification(t *testing.T) {
 	}
 	for _, tc := range selectAggCases {
 		name := tc.name
-		historicalInsert, err := checkHistoricalAggregateInsert(tc)
+		text, args := splitStatementArgs(tc.sql)
+		historicalInsert, err := checkHistoricalAggregateInsert(tc, text, len(args) != 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -28,7 +28,7 @@ func TestSelectAggregateClassification(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			code, message, shape, pooled := projectionOutcome(tc.sql, tc.ddl)
+			code, message, shape, pooled := projectionOutcomeForStatement(text, tc.ddl, args, historicalInsert)
 			if code != tc.code || message != tc.message {
 				t.Errorf("%s\n got  %s %q\n want %s %q", tc.sql, code, message, tc.code, tc.message)
 			}
@@ -42,12 +42,16 @@ func TestSelectAggregateClassification(t *testing.T) {
 	}
 }
 
-func checkHistoricalAggregateInsert(tc projectionCase) (bool, error) {
-	text, args := splitStatementArgs(tc.sql)
-	if !projectionIsInsert(text) {
+// Require parser.Lex to accept the fixture before deciding which path it pins.
+func checkHistoricalAggregateInsert(tc projectionCase, text string, hasArgs bool) (bool, error) {
+	insert, err := projectionIsInsert(text)
+	if err != nil {
+		return false, fmt.Errorf("cannot classify aggregate fixture %q: %w", tc.sql, err)
+	}
+	if !insert {
 		return false, nil
 	}
-	if len(args) != 0 || tc.shape != "" || tc.pooled != "" {
+	if hasArgs || tc.shape != "" || tc.pooled != "" {
 		return true, fmt.Errorf("historical logical INSERT must not claim arguments or a physical plan: %s", tc.sql)
 	}
 	return true, nil
@@ -56,9 +60,13 @@ func checkHistoricalAggregateInsert(tc projectionCase) (bool, error) {
 func TestHistoricalAggregateInsertDetection(t *testing.T) {
 	t.Parallel()
 	const body = " INTO h(id) SELECT COUNT(*) FROM w"
-	for _, prefix := range []string{"INSERT", "insert", " \n\tInSeRt"} {
+	check := func(tc projectionCase) (bool, error) {
+		text, args := splitStatementArgs(tc.sql)
+		return checkHistoricalAggregateInsert(tc, text, len(args) != 0)
+	}
+	for _, prefix := range []string{"INSERT", "insert", " \n\tInSeRt", "-- SELECT\n/* outer /* nested */ */ insert"} {
 		tc := projectionCase{sql: prefix + body, ddl: "a"}
-		if historical, err := checkHistoricalAggregateInsert(tc); !historical || err != nil {
+		if historical, err := check(tc); !historical || err != nil {
 			t.Fatalf("%q not admitted as a historical logical INSERT: %v", tc.sql, err)
 		}
 		if code, message, shape, pooled := projectionOutcome(tc.sql, tc.ddl); code != "" || message != "" || shape != "" || pooled != "" {
@@ -69,18 +77,37 @@ func TestHistoricalAggregateInsertDetection(t *testing.T) {
 			{sql: tc.sql, shape: "Insert(H, …)"},
 			{sql: tc.sql, pooled: "Insert(H, …)"},
 		} {
-			if historical, err := checkHistoricalAggregateInsert(bad); !historical || err == nil {
+			if historical, err := check(bad); !historical || err == nil {
 				t.Errorf("guard accepted a bound or physical claim: %+v", bad)
 			}
 		}
 	}
-	// Never mistake EXPLAIN INSERT for an admitted logical-only fixture.
-	explain := "EXPLAIN INSERT" + body
-	if projectionIsInsert(explain) {
-		t.Fatalf("%q took the historical INSERT path", explain)
+	explain := "/* INSERT */ EXPLAIN INSERT" + body
+	if historical, err := check(projectionCase{sql: explain}); historical || err != nil {
+		t.Fatalf("%q should stay on the physical path: %v", explain, err)
 	}
 	if code, _, shape, pooled := projectionOutcome(explain, "p"); code == "" || shape != "" || pooled != "" {
 		t.Fatalf("%q produced an unsupported plan claim: %q, %q, %q", explain, code, shape, pooled)
+	}
+
+	for _, tc := range []struct {
+		sql        string
+		lexerFault bool
+	}{
+		{"INSERT" + body + " WHERE (", false},
+		{"INSERT" + body + " /*", true},
+	} {
+		if historical, err := check(projectionCase{sql: tc.sql}); historical != !tc.lexerFault || (err != nil) != tc.lexerFault {
+			t.Errorf("%q: historical=%t, guard error=%v, lexer fault=%t", tc.sql, historical, err, tc.lexerFault)
+		}
+		_, err := parser.Parse(tc.sql)
+		wantCode, wantMessage := outcomeOf(err)
+		if wantCode != "42601" || wantMessage == "" {
+			t.Fatalf("%q is not a syntax failure: %v", tc.sql, err)
+		}
+		if code, message, shape, pooled := projectionOutcome(tc.sql, "p"); code != wantCode || message != wantMessage || shape != "" || pooled != "" {
+			t.Errorf("%q: want parser diagnostic without a plan, got %q, %q, %q, %q", tc.sql, code, message, shape, pooled)
+		}
 	}
 }
 

@@ -497,8 +497,8 @@ func (v *PlanVisitor) VisitQueryBody(body antlrgen.IQueryExpressionBodyContext) 
 //  1. FROM clause  → visitFrom     → scan/derived/join operator
 //  2. WHERE clause → visitWhere    → wrap with filter
 //  3. SELECT+GROUP BY+HAVING → visitSelectGroupBy → wrap with aggregate
-//  4. ORDER BY     → visitOrderBy  → wrap with sort (ANTLR direct)
-//  5. LIMIT/OFFSET → visitLimit    → wrap with limit (ANTLR direct)
+//  4. ORDER BY     → visitOrderBy  → wrap with sort (paired AST for key names)
+//  5. LIMIT/OFFSET → visitLimit    → wrap with limit (paired AST paging atoms)
 //  6. Projection   → visitFinalProjection + DISTINCT (ANTLR direct)
 //  7. Catalog-aware upgrades (inline) → predicate resolution, column
 //     validation, Value resolution for projections/aggregates/sort keys,

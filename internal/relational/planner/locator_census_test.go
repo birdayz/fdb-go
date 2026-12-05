@@ -13,12 +13,8 @@ import (
 	"testing/fstest"
 )
 
-// The planner reaches the AST through the locator: each of these helpers finds
-// the AST node of a parse tree node, or reads the statement's state, and so ties
-// a call site to the ANTLR tree. The locator ends when the skeleton moves onto the
-// AST, which is measured here as the number of calls per file. The table may only
-// go down: a new call fails the test, and so does a call that is gone but still in
-// the table, so that each change lowers the bound it is held to.
+// Count calls to live locator helpers per file to ratchet down the planner's ANTLR reliance.
+// Stale allowances fail alongside new calls so that each removal lowers the bound.
 var locatorHelpers = []string{
 	"walkPredicate", "walkExpression", "walkProjection", "walkSubqueryPredicate", "walkMacroBody",
 	"containsExistsAtom", "containsSubqueryAtom", "whereExistsInScalarPosition", "anyWhereExistsInScalarPosition",
@@ -59,8 +55,7 @@ var locatorCensus = map[string]map[string]int{
 	"table_function_source.go": {"walkProjection": 1},
 }
 
-// locatorCalls counts, per helper, the calls of the helpers in the Go source src:
-// a call of a function of that name, not a method, a definition or a mention.
+// locatorCalls counts direct unqualified calls, not methods, definitions or mentions.
 func locatorCalls(name, src string, helpers []string) (map[string]int, error) {
 	file, err := parser.ParseFile(token.NewFileSet(), name, src, 0)
 	if err != nil {
@@ -69,7 +64,7 @@ func locatorCalls(name, src string, helpers []string) (map[string]int, error) {
 	out := map[string]int{}
 	ast.Inspect(file, func(n ast.Node) bool {
 		if call, ok := n.(*ast.CallExpr); ok {
-			if id, ok := call.Fun.(*ast.Ident); ok && slices.Contains(helpers, id.Name) {
+			if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok && slices.Contains(helpers, id.Name) {
 				out[id.Name]++
 			}
 		}
@@ -78,8 +73,7 @@ func locatorCalls(name, src string, helpers []string) (map[string]int, error) {
 	return out, nil
 }
 
-// scanLocatorCensus excludes locator implementation files only from the
-// live-call counts. A call to a retired helper anywhere in production fails.
+// scanLocatorCensus counts retired calls even inside the locator implementation.
 func scanLocatorCensus(sources fs.FS, skipLive []string, minFiles int) (map[string]map[string]int, error) {
 	entries, err := fs.ReadDir(sources, ".")
 	if err != nil {
@@ -136,7 +130,15 @@ func censusDiff(got, want map[string]map[string]int) []string {
 		files[f] = true
 	}
 	for _, f := range slices.Sorted(maps.Keys(files)) {
-		for _, h := range allLocatorHelpers {
+		for _, h := range retiredLocatorHelpers {
+			if n := got[f][h]; n != 0 {
+				msgs = append(msgs, fmt.Sprintf("%s: retired helper %s is called %d times, want zero", f, h, n))
+			}
+			if _, listed := want[f][h]; listed {
+				msgs = append(msgs, fmt.Sprintf("%s: retired helper %s must not be in the table", f, h))
+			}
+		}
+		for _, h := range locatorHelpers {
 			g, w := got[f][h], want[f][h]
 			switch {
 			case g > w:
@@ -179,14 +181,14 @@ func arrayAggOptions() {}
 func boundValueOf() {}
 func decoys() {
 	x.arrayAggOptions()
-	x.boundValueOf()
+	(x.boundValueOf)()
 	_ = arrayAggOptions
 	_ = boundValueOf
 	walkPredicate() // A live call in an excluded file is not measured.
 }
 `
 	const other = "package p; func f() { walkPredicate() }"
-	const testOnly = "package p; func f() { arrayAggOptions(); boundValueOf() }"
+	const testOnly = "package p; func f() { arrayAggOptions(); (boundValueOf)() }"
 	const excluded = "ast_locator.go"
 	sources := fstest.MapFS{
 		excluded:    {Data: []byte(locator)},
@@ -202,16 +204,21 @@ func decoys() {
 		t.Fatalf("decoys changed the live census: %v", msgs)
 	}
 	for _, name := range []string{"arrayAggOptions", "boundValueOf"} {
-		call := "\nfunc regression() { " + name + "() }"
+		call := "\nfunc regression() { nested(" + name + "(), ((" + name + "))()) }"
 		sources[excluded] = &fstest.MapFile{Data: []byte(locator + call)}
 		sources["other.go"] = &fstest.MapFile{Data: []byte(other + call)}
 		got, err := scanLocatorCensus(sources, locatorFiles, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
-		diff := ": " + name + " is called 1 times, the table allows 0: the locator must not grow"
-		if msgs := censusDiff(got, want); !slices.Equal(msgs, []string{excluded + diff, "other.go" + diff}) {
-			t.Errorf("retired call %s: expected one report per production file, got %v", name, msgs)
+		callDiff := ": retired helper " + name + " is called 2 times, want zero"
+		if msgs := censusDiff(got, want); !slices.Equal(msgs, []string{excluded + callDiff, "other.go" + callDiff}) {
+			t.Errorf("retired calls of %s: expected two calls per production file, got %v", name, msgs)
+		}
+		allowed := map[string]map[string]int{excluded: {name: 2}, "other.go": {"walkPredicate": 1, name: 2}}
+		tableDiff := ": retired helper " + name + " must not be in the table"
+		if msgs := censusDiff(got, allowed); !slices.Equal(msgs, []string{excluded + callDiff, excluded + tableDiff, "other.go" + callDiff, "other.go" + tableDiff}) {
+			t.Errorf("table entry excused retired calls of %s: %v", name, msgs)
 		}
 	}
 }
@@ -269,8 +276,8 @@ func walkPredicate() {}
 
 func f() {
 	walkPredicate()
-	walkPredicate()
-	_ = walkExpression(walkProjection())
+	(walkPredicate)()
+	_ = walkExpression((walkProjection)())
 	x.walkPredicate()
 	g := walkPredicate
 	_ = g

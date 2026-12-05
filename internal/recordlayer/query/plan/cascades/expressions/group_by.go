@@ -78,8 +78,8 @@ type AggregateSpec struct {
 	Function AggregateFunction
 	Operand  values.Value
 	Alias    string
-	// OperandName, if supplied, is used verbatim in the result key. It may be a SQL
-	// operand spelling (including literal data) or the name of an aggregate-index field.
+	// OperandName is the verbatim operand portion of the default (unaliased) key.
+	// It may be a SQL operand spelling or an aggregate-index field name.
 	OperandName string
 	// OperandIntType carries the operand's static numeric TypeCode at plan time.
 	// The legacy field name is retained for source compatibility. SUM/AVG use
@@ -359,8 +359,8 @@ func AggregateKeyColumnName(k values.Value) string {
 	return values.ColumnNameValue(k)
 }
 
-// AggregateResultColumnName names the aggregate before projection applies an alias.
-// Without a supplied operand name, keep field qualification so SUM(t.v) and SUM(u.v) stay distinct.
+// AggregateResultColumnName returns the default name, ignoring Alias.
+// Keep field qualification in the fallback so SUM(t.v) and SUM(u.v) stay distinct.
 func AggregateResultColumnName(agg AggregateSpec) string {
 	opName := "?"
 	if agg.OperandName != "" {
@@ -370,22 +370,14 @@ func AggregateResultColumnName(agg AggregateSpec) string {
 			if c.Value == nil {
 				opName = "*"
 			} else {
-				// A constant's rendered name is not a user identifier — it is
-				// this package's own word for "a literal sat here". So it is
-				// upper-cased, and that is not the fold this file removed: the
-				// rule at the mint is "upper-case what is not a delimited
-				// identifier", and a minted placeholder is squarely on the
-				// upper side of it. The line below is the one that must not
-				// fold, because ColumnNameValue renders real field names.
+				// Upper-case the generated constant placeholder, not any authored operand spelling.
 				opName = unicode15.ToUpperString(c.Name())
 			}
 		} else {
 			opName = values.ColumnNameValue(agg.Operand)
 		}
 	}
-	// The function symbol is written upper-case as a LITERAL, so no fold is
-	// needed to make it upper — and none may be applied, because a fold here
-	// reaches the operand too.
+	// Write the function symbol in upper case without folding the operand.
 	switch agg.Function {
 	case AggCount:
 		return fmt.Sprintf("COUNT(%s)", opName)

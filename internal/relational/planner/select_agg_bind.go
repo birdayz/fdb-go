@@ -91,19 +91,26 @@ func columnNameFromCtxAST(ctx antlrgen.IExpressionContext, context string) (stri
 func parseLimitClauseAST(simpleTable *antlrgen.SimpleTableContext) (limit, offset int64, err error) {
 	limit = -1
 	clause := simpleTable.LimitClause()
-	if clause == nil {
-		return limit, 0, nil
-	}
 	s := astStateOf(simpleTable)
 	var q *ast.SelectQuery
 	if s != nil {
 		q = s.selectOf(simpleTable)
 	}
 	if q == nil {
+		// With no authored paging, block readers own the missing-block diagnostic.
+		if clause == nil {
+			return limit, 0, nil
+		}
 		expr.ReportUnlocated(expr.WalkKindBlock, simpleTable)
 		return limit, 0, errNoAST("a block")
 	}
 	lc, ok := q.Limit()
+	if clause == nil {
+		if ok {
+			return limit, 0, unpaired(simpleTable)
+		}
+		return limit, 0, nil
+	}
 	if !ok {
 		return limit, 0, unpaired(clause)
 	}
@@ -111,28 +118,29 @@ func parseLimitClauseAST(simpleTable *antlrgen.SimpleTableContext) (limit, offse
 	if limitAtom == nil {
 		return limit, 0, unpaired(clause)
 	}
-	if lc.Limit() == nil {
+	limitNode := lc.Limit()
+	if limitNode == nil || pairedExpr(s, limitAtom) != limitNode {
 		return limit, 0, unpaired(limitAtom)
 	}
 	bound := s.table()
-	v, err := resolveLimitAST(lc.Limit(), bound)
+	v, err := resolveLimitAST(limitNode, bound)
 	if err != nil {
 		return limit, 0, err
 	}
 	limit = v
 
 	// Resolve LIMIT before checking OFFSET so a malformed LIMIT still wins.
-	offsetAtom := clause.GetOffset()
+	offsetAtom, offsetNode := clause.GetOffset(), lc.Offset()
 	if offsetAtom == nil {
-		if lc.Offset() != nil {
+		if offsetNode != nil {
 			return limit, 0, unpaired(clause)
 		}
 		return limit, 0, nil
 	}
-	if lc.Offset() == nil {
+	if offsetNode == nil || pairedExpr(s, offsetAtom) != offsetNode {
 		return limit, 0, unpaired(offsetAtom)
 	}
-	offset, err = resolveLimitAST(lc.Offset(), bound)
+	offset, err = resolveLimitAST(offsetNode, bound)
 	return limit, offset, err
 }
 
