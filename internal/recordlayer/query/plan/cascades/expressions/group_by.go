@@ -78,35 +78,8 @@ type AggregateSpec struct {
 	Function AggregateFunction
 	Operand  values.Value
 	Alias    string
-	// OperandName is the canonical operand text for result-map keying (e.g.
-	// "PRICE*QTY").
-	//
-	// PRODUCER CONTRACT — it must arrive ALREADY CANONICAL, because
-	// AggregateResultColumnName carries it verbatim and repairs nothing.
-	// Canonical means the operand's TOKENS, concatenated with no whitespace
-	// BETWEEN them (but for one space where two tokens would join into a
-	// different token, ast.OperandPiecesFuse), each token upper-cased EXCEPT:
-	//
-	//   - a delimited identifier, which contributes its declared spelling,
-	//     unquoted when that reads the same bare (`"qty"` is `qty`) and with
-	//     its quotes otherwise (`"A.B"` stays `"A.B"`, apart from the
-	//     qualified `A.B`; ast.OperandDelimitedIdent);
-	//   - a STRING LITERAL, which is data rather than a name, and folding it
-	//     collides two aggregates that count different things.
-	//
-	// The earlier wording here said "whitespace already removed", which the two
-	// exception clauses directly below it contradict: inter-token whitespace is
-	// dropped, whitespace INSIDE a token is content and is kept.
-	//
-	// Nothing validates this, and the reason is worth stating rather than
-	// leaving as an omission: the canonical form is produced from an ANTLR token
-	// stream at the parse boundary (embedded.aggOperandCanonicalText and the two
-	// name mints in logical_predicate.go), and a checker here would have to
-	// re-derive that from a flat string it cannot re-tokenize — the same reason
-	// parseColRef cannot see a dot inside a delimited identifier. The guard is
-	// therefore the OUTPUT side — group_by_naming_verbatim_test.go pins that this
-	// field is published unedited, so a producer that folds shows up as a folded
-	// column name rather than as nothing.
+	// OperandName is the planner's canonical AST operand spelling for result-map keying.
+	// Preserve it verbatim: spelling inside delimited identifiers and literals is data.
 	OperandName string
 	// OperandIntType carries the operand's static numeric TypeCode at plan time.
 	// The legacy field name is retained for source compatibility. SUM/AVG use
@@ -409,15 +382,8 @@ func AggregateKeyColumnName(k values.Value) string {
 // and `SUM(u.v)` both spell `SUM(V)` and collapse in the last-wins aggregate
 // output-ordinal map (groupByOutputOrdinals). ColumnNameValue is the one
 // rendering every output-naming site must use, and it keeps them apart.
-// OperandName arrives ALREADY canonical — upper-cased except for delimited
-// identifiers, whitespace between tokens already dropped bar the separator that
-// keeps joined words apart (embedded.aggOperandCanonicalText, the sole mint).
-// It is therefore used VERBATIM here. The two repairs that used to sit at this
-// site, a space-strip and an upper-fold over the whole composed name, were the
-// reason `SUM("qty")` on a column genuinely named `qty` reported itself as
-// `SUM(QTY)` while the same row's GROUP BY key reported `qty`. A repair applied
-// to a name is a second normalization, and a second normalization is what this
-// whole family of defects is.
+// Use OperandName verbatim: the planner has rendered the AST operand with
+// delimiters, data and token boundaries preserved where they affect the name.
 func AggregateResultColumnName(agg AggregateSpec) string {
 	opName := "?"
 	if agg.OperandName != "" {

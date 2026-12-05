@@ -505,17 +505,8 @@ func qualifyShadowedSortKeys(op logical.LogicalOperator, resolver *expr.Resolver
 	return nil
 }
 
-// parseLimitClause reads the LIMIT/OFFSET values from simpleTable's clause.
-// Returns (-1, 0, nil) when absent (limit == -1 means "no LIMIT clause"; a pure
-// OFFSET still returns limit -1 with offset > 0), or a 42601 error when a
-// LIMIT/OFFSET literal is present but not a valid integer. Shared by visitLimit
-// (the live ANTLR-direct path) and extractFromSimpleTable (the selectQuery path
-// for union branches / derived tables) so a LIMIT in either position is parsed
-// identically and never silently dropped (RFC-128).
-//
-// Grammar: `LIMIT limit=limitClauseAtom (OFFSET offset=limitClauseAtom)?` —
-// both atoms are LABELED; there is no positional `LIMIT a, b` form, so the
-// two labeled accessors cover every atom.
+// parseLimitClause gives both logical builders the block's AST limit and offset.
+// An absent clause returns (-1, 0, nil); an invalid atom is an error.
 func parseLimitClause(simpleTable *antlrgen.SimpleTableContext) (limit, offset int64, err error) {
 	limit, offset, err = parseLimitClauseAST(simpleTable)
 	tapAgg(siteLimit, simpleTable, aggRead{limit: limit, offset: offset, err: err})

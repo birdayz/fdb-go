@@ -214,9 +214,6 @@ type astState struct {
 
 	mu     sync.Mutex
 	tables []*expr.Bindings // in force, innermost last
-	// offsets converts token positions to the byte offsets the tables are keyed
-	// by; it keeps a cursor, so it is used under mu.
-	offsets siteOffsets
 }
 
 // attachStatementAST gives the tree of sql, which parseStatement has just

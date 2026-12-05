@@ -27,6 +27,9 @@ var locatorHelpers = []string{
 	"bindBlock",
 }
 
+// Retired locator readers belong only to the independent test oracle.
+var allLocatorHelpers = append(slices.Clone(locatorHelpers), "arrayAggOptions", "boundValueOf")
+
 // locatorFiles define the helpers and the pairing, so their own calls are not the
 // planner's reliance on the locator.
 var locatorFiles = []string{"ast_walk.go", "ast_locator.go", "ast_block.go"}
@@ -91,7 +94,7 @@ func measureLocatorCensus(t *testing.T, skip []string) map[string]map[string]int
 			t.Fatal(err)
 		}
 		files++
-		counts, err := locatorCalls(name, string(src), locatorHelpers)
+		counts, err := locatorCalls(name, string(src), allLocatorHelpers)
 		if err != nil {
 			t.Fatalf("parse %s: %v", name, err)
 		}
@@ -116,7 +119,7 @@ func censusDiff(got, want map[string]map[string]int) []string {
 		files[f] = true
 	}
 	for _, f := range slices.Sorted(maps.Keys(files)) {
-		for _, h := range locatorHelpers {
+		for _, h := range allLocatorHelpers {
 			g, w := got[f][h], want[f][h]
 			switch {
 			case g > w:
@@ -150,7 +153,26 @@ func TestLocatorCallSitesOnlyGoDown(t *testing.T) {
 	t.Logf("locator call sites: %d files, %v", len(locatorCensus), total)
 }
 
-// Every helper the census names is a function of the planner's locator, so a
+func TestRetiredAggregateLocatorGuardDetectsEachCall(t *testing.T) {
+	t.Parallel()
+	const declarations = "package p; func arrayAggOptions() {}; func boundValueOf() {}"
+	got, err := locatorCalls("p.go", declarations, allLocatorHelpers)
+	if err != nil || len(censusDiff(map[string]map[string]int{"p.go": got}, nil)) != 0 {
+		t.Fatalf("declarations alone should not be reported: %v, %v", got, err)
+	}
+	for _, name := range []string{"arrayAggOptions", "boundValueOf"} {
+		got, err := locatorCalls("p.go", declarations+"; func f() { "+name+"() }", allLocatorHelpers)
+		if err != nil {
+			t.Fatal(err)
+		}
+		msgs := censusDiff(map[string]map[string]int{"p.go": got}, nil)
+		if len(msgs) != 1 || !strings.Contains(msgs[0], name+" is called 1 times, the table allows 0") {
+			t.Errorf("retired call %s was not detected: %v", name, msgs)
+		}
+	}
+}
+
+// Every live helper the census names is a function of the planner's locator, so a
 // rename cannot leave the census counting nothing.
 func TestLocatorHelpersAreDefined(t *testing.T) {
 	t.Parallel()

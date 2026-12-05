@@ -95,8 +95,8 @@ func splitColumnRefAST(e ast.Expr) (bare, qualifier string, qualified bool, segs
 	return splitQualifiedName(c.Name())
 }
 
-// splitQualifiedName splits the segments of a column reference the way
-// splitColumnRef and extractAwfFields do; an empty name yields zero values.
+// splitQualifiedName splits a column reference at its structural identifier
+// boundaries, not at dots inside delimited identifiers.
 func splitQualifiedName(n ast.QualifiedName) (bare, qualifier string, qualified bool, segs []string) {
 	segs = n.NormalizedParts()
 	if len(segs) == 0 {

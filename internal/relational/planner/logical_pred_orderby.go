@@ -290,7 +290,12 @@ func resolveSortKeyExprValues(sort *logical.LogicalSort, sq *selectQuery, proj *
 // validateOrderByColumns does. An ambiguous or undefined alias must fail lookup
 // before a repeated spelling can be diagnosed as a duplicate ORDER BY key.
 func validateNamedSortColumns(sq *selectQuery) error {
-	for i, current := range sq.orderBy {
+	type namedKey struct {
+		name     string
+		segments []string
+	}
+	var seen []namedKey
+	for _, current := range sq.orderBy {
 		if current.pos != 0 || current.rawExpr == nil {
 			continue
 		}
@@ -302,21 +307,13 @@ func validateNamedSortColumns(sq *selectQuery) error {
 			continue
 		}
 		_, _, _, segments := splitColumnRef(current.rawExpr)
-		for _, previous := range sq.orderBy[:i] {
-			if previous.pos != 0 || previous.rawExpr == nil {
-				continue
-			}
-			previousName, err := columnNameFromExpr(previous.rawExpr, "ORDER BY expression")
-			if internal := internalWalkError(err); internal != nil {
-				return internal
-			}
-			_, _, _, previousSegments := splitColumnRef(previous.rawExpr)
-			if err == nil && previousName == name &&
-				slices.Equal(previousSegments, segments) {
+		for _, previous := range seen {
+			if previous.name == name && slices.Equal(previous.segments, segments) {
 				return api.NewErrorf(api.ErrCodeColumnAlreadyExists,
 					"duplicate column %q in ORDER BY", name)
 			}
 		}
+		seen = append(seen, namedKey{name, segments})
 	}
 	return nil
 }

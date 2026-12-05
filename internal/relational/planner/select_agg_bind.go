@@ -67,8 +67,7 @@ func sourceAST(kind expr.WalkKind, ctx antlrgen.IExpressionContext) (ast.Expr, a
 	return e, newASTSource(toks, s.table()), nil
 }
 
-// aggOperandTextAST is aggOperandCanonicalText: the name of an aggregate's operand, with a
-// constant planned as a pool reference written as @id.
+// aggOperandTextAST renders a rewritten operand from its paired AST node.
 func aggOperandTextAST(ctx antlrgen.IExpressionContext) (string, error) {
 	e, src, err := sourceAST(expr.WalkKindBinding, ctx)
 	if err != nil {
@@ -121,9 +120,8 @@ func parseLimitClauseAST(simpleTable *antlrgen.SimpleTableContext) (limit, offse
 	return limit, offset, nil
 }
 
-// resolveLimitAST is resolveLimitAtom: one LIMIT or OFFSET operand as an integer. A
-// parameter supplies its bound integer, and an unbound one fails here, never becoming the
-// absent-limit sentinel; a literal that is not an integer is a hard 42601 syntax error.
+// resolveLimitAST rejects invalid or unbound LIMIT/OFFSET operands instead of
+// treating them as absent.
 func resolveLimitAST(e ast.Expr, bindings *expr.Bindings) (val int64, ok bool, err error) {
 	if e == nil {
 		return 0, false, nil

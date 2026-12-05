@@ -108,13 +108,8 @@ func TestAggregateResultColumnName_OperandNameDataWinsOverTheValue(t *testing.T)
 		Operand:     qualifiedOperand("T", "V"),
 		OperandName: "PRICE * QTY",
 	}
-	//
-	// The expected value INVERTED when the space-strip moved. It used to be
-	// `SUM(PRICE*QTY)`, because this authority repaired the text it was handed.
-	// The repair is gone — the operand is canonicalised once, at the mint
-	// (embedded.aggOperandCanonicalText), and arrives here without inter-token spaces — so the
-	// spaced input above now exercises the STRONGER form of the same claim: the
-	// text is not consulted, not repaired, and not re-derived. It is carried.
+	// The planner renders the AST operand before this call; even deliberately
+	// spaced input must be carried verbatim, not normalized again.
 	if got, want := expressions.AggregateResultColumnName(spec), "SUM(PRICE * QTY)"; got != want {
 		t.Fatalf("AggregateResultColumnName = %q, want %q.\n\n"+
 			"The captured parse text is the name-as-data channel (Java's "+

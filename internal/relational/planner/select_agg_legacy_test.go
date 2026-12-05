@@ -125,9 +125,8 @@ func boundValueOf(tree antlr.Tree, tok antlr.Token) (values.Value, bool) {
 	if t == nil {
 		return nil, false
 	}
-	s.mu.Lock()
-	off := s.offsets.of(tok)
-	s.mu.Unlock()
+	var offsets siteOffsets
+	off := offsets.of(tok)
 	if off < 0 {
 		return nil, false
 	}

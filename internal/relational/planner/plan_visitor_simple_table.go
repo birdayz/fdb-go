@@ -83,8 +83,7 @@ func (v *PlanVisitor) classifySimpleTable(simpleTable *antlrgen.SimpleTableConte
 	// grouping rules are applied to it — Java generates the select-where
 	// operator first (QueryVisitor.java:275) and expands the star against it
 	// (QueryVisitor.java:286) before generateGroupBy validates the expansion
-	// (LogicalOperator.java:436-439). Everything else in the classifier is
-	// still pure parse-tree work.
+	// (LogicalOperator.java:436-439).
 	// The expander is built only when the branch that consumes it can be
 	// reached at all, and even then it builds its scope LAZILY.
 	//

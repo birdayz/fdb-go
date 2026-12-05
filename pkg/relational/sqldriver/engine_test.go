@@ -147,6 +147,74 @@ func TestEngine_LifecycleAndNoGlobalCacheLeak(t *testing.T) {
 	}
 }
 
+func TestEngine_PagedAggregateInsert(t *testing.T) {
+	t.Parallel()
+	eng, err := NewEngine(EngineConfig{Domains: []string{"FRL"}}, WithDatabase(newEngineSimDB(1006)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = eng.Close() })
+	db := setupEngineSchema(t, eng, "/FRL/PAGED_AGG", "PAGED_AGG",
+		"CREATE TABLE w(id BIGINT, f BIGINT, g BIGINT, PRIMARY KEY(id)) "+
+			"CREATE TABLE paged(id BIGINT, total BIGINT, PRIMARY KEY(id)) "+
+			"CREATE TABLE unpaged(id BIGINT, total BIGINT, PRIMARY KEY(id))")
+	ctx := t.Context()
+	exec := func(stmt string, args ...any) int64 {
+		t.Helper()
+		result, err := db.ExecContext(ctx, stmt, args...)
+		if err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			t.Fatalf("%s RowsAffected: %v", stmt, err)
+		}
+		return n
+	}
+	exec("INSERT INTO w VALUES (1, 10, 4), (2, 20, 7), (3, 20, 8), (4, 30, 11)")
+
+	type row struct{ id, total int64 }
+	check := func(query string, want []row, args ...any) {
+		t.Helper()
+		rows, err := db.QueryContext(ctx, query, args...)
+		if err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		defer rows.Close()
+		var got []row
+		for rows.Next() {
+			var r row
+			if err := rows.Scan(&r.id, &r.total); err != nil {
+				t.Fatal(err)
+			}
+			got = append(got, r)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: rows = %v, want %v", query, got, want)
+		}
+	}
+
+	const source = "SELECT f AS id, SUM(g + ?) AS total FROM w GROUP BY f ORDER BY f"
+	const page = " LIMIT ? OFFSET ?"
+	if n := exec("INSERT INTO paged "+source+page, int64(3), int64(1), int64(1)); n != 1 {
+		t.Errorf("paged INSERT affected %d rows, want 1", n)
+	}
+	check("SELECT id, total FROM paged ORDER BY id", []row{{20, 21}})
+
+	// Same source without paging: dropping either the cap or offset would
+	// change the written set. Both target tables start empty.
+	if n := exec("INSERT INTO unpaged "+source, int64(3)); n != 3 {
+		t.Errorf("unpaged INSERT affected %d rows, want 3", n)
+	}
+	check("SELECT id, total FROM unpaged ORDER BY id", []row{{10, 7}, {20, 21}, {30, 14}})
+
+	check("SELECT id, (SELECT SUM(g + ?) FROM w GROUP BY f ORDER BY f"+page+") AS total FROM w WHERE id = 1",
+		[]row{{1, 21}}, int64(3), int64(1), int64(1))
+}
+
 func TestEngine_ConstructorValidationAndOwnedClose(t *testing.T) {
 	t.Parallel()
 	var ae *api.Error

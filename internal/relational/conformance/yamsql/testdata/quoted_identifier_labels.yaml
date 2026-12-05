@@ -190,17 +190,8 @@ tests:
     columns: ["x", "e"]
     rows:
       - [1, true]
-  # THE AGGREGATE LABEL WAS THE LAST AUTHORITY STILL FOLDING, and the shape
-  # that shows it is one row carrying both: the GROUP BY key reported
-  # `KeepCase` while the aggregate over the same table reported `SUM(PLAIN)`
-  # for a column named `plain`… and `SUM(KEEPCASE)` for one named `KeepCase`.
-  # Two naming authorities over one table disagreeing about what its columns
-  # are called, in a single result set.
-  #
-  # The operand segment is minted once now (aggOperandCanonicalText): every
-  # token upper-cased — which is what the old blanket fold did, and is why the
-  # unquoted twins below are unchanged — except a delimited identifier, which
-  # contributes its inner text verbatim.
+  # The planner derives operand spelling from the AST and preserves the declared
+  # case of delimited identifiers; the public output still has a positional name.
   - query: SELECT SUM("KeepCase") FROM QCASE
     columns: ["_0"]
     rows:

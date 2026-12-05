@@ -1,6 +1,7 @@
 package planner
 
 import (
+	"bytes"
 	"database/sql/driver"
 	"flag"
 	"fmt"
@@ -13,37 +14,38 @@ import (
 
 	"github.com/antlr4-go/antlr/v4"
 
+	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
 	"fdb.dev/internal/relational/ast"
 	"fdb.dev/internal/relational/parser"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/expr"
+	api "fdb.dev/internal/relational/relapi"
 )
 
-// The readers of an aggregate that the planner asks of a context of the parse tree (the
-// text of an aggregate's operand, the name an ORDER BY aggregate has, whether an expression
-// wraps an aggregate, a block's LIMIT and OFFSET) used to read the tree; they read its AST
-// now (select_agg_bind.go). The old readers are kept in the tests (select_agg_legacy_test.go
-// and the legacy functions of the aggregate extraction): every site of the planner tells
-// aggObserver of the context it reads, in every test of this package, and the oracle reads
-// the context both ways and requires the same answer.
+// The live oracle compares tapped results with the legacy parse-tree readers: LIMIT/OFFSET,
+// ORDER BY names via columnNameFromExpr, SELECT-list harvests and the ungrouped-list check
+// of their cached flag, and cached non-bare operands in aggColOperandText before its fallback.
+// Direct AST reads do not enter these counts. The standalone AST inspector tests compare
+// names, harvests and operand rendering independently; the classification and sort-slot
+// tests check planner outcomes, including HAVING/ORDER BY harvests and GROUP BY alias rewrites.
 
 // aggReaders are the readers the oracle holds to the old ones.
 type aggReaders struct {
 	limit      func(*antlrgen.SimpleTableContext) (int64, int64, error)
 	columnName func(antlrgen.IExpressionContext, string) (string, error)
-	harvest    func(antlrgen.IExpressionContext) ([]string, error)
+	harvest    func(antlrgen.IExpressionContext) ([]astAggCol, error)
 	operand    func(antlrgen.IExpressionContext) (string, error)
 }
 
 var aggPlannerReaders = aggReaders{
 	limit:      parseLimitClauseAST,
 	columnName: columnNameFromCtxAST,
-	harvest: func(ctx antlrgen.IExpressionContext) ([]string, error) {
+	harvest: func(ctx antlrgen.IExpressionContext) ([]astAggCol, error) {
 		e, src, err := sourceAST(expr.WalkKindExpression, ctx)
 		if err != nil {
 			return nil, err
 		}
-		return harvestedNames(src.harvestAggregatesAST(e)), nil
+		return src.harvestAggregatesAST(e), nil
 	},
 	operand: aggOperandTextAST,
 }
@@ -79,7 +81,7 @@ func (r aggReaders) limitDiffers(st *antlrgen.SimpleTableContext) (string, []str
 	case wl >= 0:
 		shapes = append(shapes, "limit: a limit")
 	}
-	if st.LimitClause() != nil && strings.Contains(st.LimitClause().GetText(), "?") {
+	if lc := st.LimitClause(); lc != nil && (isLimitParameter(lc.GetLimit()) || isLimitParameter(lc.GetOffset())) {
 		shapes = append(shapes, "limit: a parameter")
 	}
 	if d := sameOutcome(gerr, werr, true); d != "" {
@@ -91,31 +93,16 @@ func (r aggReaders) limitDiffers(st *antlrgen.SimpleTableContext) (string, []str
 	return "", shapes
 }
 
+func isLimitParameter(atom antlrgen.ILimitClauseAtomContext) bool {
+	return atom != nil && atom.PreparedStatementParameter() != nil
+}
+
 // nameDiffers is "" when the readers agree on the name of an expression.
 func (r aggReaders) nameDiffers(ctx antlrgen.IExpressionContext) (string, []string) {
 	const context = "ORDER BY expression"
 	want, werr := legacyColumnNameFromExpr(ctx, context)
 	got, gerr := r.columnName(ctx, context)
-	var shapes []string
-	switch {
-	case werr != nil && strings.Contains(werr.Error(), "unsupported aggregate function"):
-		shapes = append(shapes, "name: an aggregate that is not classified")
-	case werr != nil:
-		shapes = append(shapes, "name: not a column")
-	case strings.HasSuffix(want, ")"):
-		shapes = append(shapes, "name: an aggregate")
-		if strings.Contains(want, "@") {
-			shapes = append(shapes, "name: an aggregate over a pool reference")
-		}
-		if strings.Contains(want, "IGNORE NULLS") || strings.Contains(want, " LIMIT ") {
-			shapes = append(shapes, "name: an ARRAY_AGG with options")
-		}
-		if strings.Contains(want, "DISTINCT") {
-			shapes = append(shapes, "name: a DISTINCT aggregate")
-		}
-	default:
-		shapes = append(shapes, "name: a column")
-	}
+	shapes := aggNameShapes(ctx, werr)
 	// The messages name the type of the node, which is the parse tree's or the AST's.
 	if d := sameOutcome(gerr, werr, false); d != "" {
 		return d, shapes
@@ -126,21 +113,90 @@ func (r aggReaders) nameDiffers(ctx antlrgen.IExpressionContext) (string, []stri
 	return "", shapes
 }
 
-// harvestDiffers is "" when the readers agree on the aggregates an expression wraps.
-func (r aggReaders) harvestDiffers(ctx antlrgen.IExpressionContext) (string, []string) {
-	var want []string
-	for _, ac := range harvestAggregates(ctx) {
-		want = append(want, ac.outName)
+// aggNameShapes counts authored shapes, not words that may occur in names or literals.
+func aggNameShapes(ctx antlrgen.IExpressionContext, legacyErr error) []string {
+	atom := unpredicatedAtom(ctx)
+	if _, ok := atom.(*antlrgen.FullColumnNameExpressionAtomContext); ok {
+		return []string{"name: a column"}
 	}
+	fn, ok := atom.(*antlrgen.FunctionCallExpressionAtomContext)
+	if !ok {
+		return []string{"name: not a column"}
+	}
+	agg, ok := fn.FunctionCall().(*antlrgen.AggregateFunctionCallContext)
+	if !ok {
+		return []string{"name: not a column"}
+	}
+	call, ok := agg.AggregateWindowedFunction().(*antlrgen.AggregateWindowedFunctionContext)
+	if !ok {
+		return []string{"name: not a column"}
+	}
+	if legacyErr != nil {
+		return []string{"name: an aggregate that is not classified"}
+	}
+	shapes := []string{"name: an aggregate"}
+	arg := call.FunctionArg()
+	if args := call.FunctionArgs(); arg == nil && args != nil && len(args.AllFunctionArg()) > 0 {
+		arg = args.FunctionArg(0)
+	}
+	if arg != nil && hasAggPoolReference(arg.Expression()) {
+		shapes = append(shapes, "name: an aggregate over a pool reference")
+	}
+	if call.ARRAY_AGG() != nil {
+		// Only options that contribute to the output name enter this bucket.
+		if ignore, limit, err := arrayAggOptions(call); err == nil && (ignore || limit != values.ArrayAggNoLimit) {
+			shapes = append(shapes, "name: an ARRAY_AGG with options")
+		}
+	}
+	if call.DISTINCT() != nil {
+		shapes = append(shapes, "name: a DISTINCT aggregate")
+	}
+	return shapes
+}
+
+func hasAggPoolReference(ctx antlrgen.IExpressionContext) bool {
+	if ctx == nil {
+		return false
+	}
+	if s := astStateOf(ctx); s == nil || s.table() == nil {
+		return false
+	}
+	var visit func(antlr.Tree) bool
+	visit = func(tree antlr.Tree) bool {
+		switch n := tree.(type) {
+		case antlrgen.IConstantContext, *antlrgen.PreparedStatementParameterContext:
+			v, _ := boundValueOf(n, n.(antlr.ParserRuleContext).GetStart())
+			_, pooled := v.(*values.ConstantObjectValue)
+			if pooled {
+				return true
+			}
+		}
+		for i := range tree.GetChildCount() {
+			if visit(tree.GetChild(i)) {
+				return true
+			}
+		}
+		return false
+	}
+	return visit(ctx)
+}
+
+// harvestDiffers is "" when the readers agree on the extracted fields and order.
+func (r aggReaders) harvestDiffers(ctx antlrgen.IExpressionContext) (string, []string) {
+	want := harvestAggregates(ctx)
 	got, err := r.harvest(ctx)
 	shapes := []string{fmt.Sprintf("harvest: %d aggregates", min(len(want), 2))}
 	if err != nil {
 		return fmt.Sprintf("error %v", err), shapes
 	}
-	if !slices.Equal(got, want) {
-		return fmt.Sprintf("aggregates %q against %q", got, want), shapes
-	}
-	return "", shapes
+	state := astStateOf(ctx)
+	diff := harvestedFieldsDiffer(want, got, func(ctx antlr.ParserRuleContext) ast.Expr {
+		if state == nil {
+			return nil
+		}
+		return pairedExpr(state, ctx)
+	})
+	return diff, shapes
 }
 
 // operandDiffers is "" when the readers agree on the text of an aggregate's operand.
@@ -148,7 +204,7 @@ func (r aggReaders) operandDiffers(ctx antlrgen.IExpressionContext) (string, []s
 	want := aggOperandCanonicalText(ctx)
 	got, err := r.operand(ctx)
 	shapes := []string{"operand: an expression"}
-	if strings.Contains(want, "@") {
+	if hasAggPoolReference(ctx) {
 		shapes = append(shapes, "operand: a pool reference")
 	}
 	if err != nil {
@@ -163,6 +219,7 @@ func (r aggReaders) operandDiffers(ctx antlrgen.IExpressionContext) (string, []s
 type aggOracle struct {
 	mu         sync.Mutex
 	reads      int
+	injected   int
 	shapes     map[string]int
 	mismatches []string
 }
@@ -172,14 +229,6 @@ var aggJudge = &aggOracle{shapes: map[string]int{}}
 func installAggOracle() {
 	obs := aggJudge.observe
 	aggObserver.Store(&obs)
-}
-
-func harvestedNames(cols []astAggCol) []string {
-	names := make([]string, len(cols))
-	for i, c := range cols {
-		names[i] = c.outName
-	}
-	return names
 }
 
 func (o *aggOracle) observe(site aggSite, tree antlr.Tree, result aggRead) {
@@ -195,7 +244,7 @@ func (o *aggOracle) observe(site aggSite, tree antlr.Tree, result aggRead) {
 			return result.limit, result.offset, result.err
 		}
 		diff, shapes = r.limitDiffers(st)
-	default:
+	case siteColumnName, siteHarvest, siteHarvestClassification, siteOperand:
 		ctx := tree.(antlrgen.IExpressionContext)
 		text = canonicalTextOf(ctx)
 		switch site {
@@ -206,18 +255,25 @@ func (o *aggOracle) observe(site aggSite, tree antlr.Tree, result aggRead) {
 			diff = wrappedAggregateDiffers(ctx, result.wrapsAggregate)
 			shapes = []string{"harvest: tested a cached result"}
 		case siteHarvestClassification:
-			r.harvest = func(antlrgen.IExpressionContext) ([]string, error) { return harvestedNames(result.harvested), nil }
+			r.harvest = func(antlrgen.IExpressionContext) ([]astAggCol, error) { return result.harvested, result.err }
 			diff, shapes = r.harvestDiffers(ctx)
-			if diff == "" {
-				diff = harvestedFieldsDiffer(ctx, result.harvested)
-			}
 		case siteOperand:
 			r.operand = func(antlrgen.IExpressionContext) (string, error) { return result.text, result.err }
 			diff, shapes = r.operandDiffers(ctx)
 		}
+	default:
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		o.mismatches = append(o.mismatches, fmt.Sprintf("unknown aggregate oracle site %d", site))
+		return
 	}
+	injected := diff != "" && isInjectedAggPairingFault(site, tree, result.err)
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if injected {
+		o.injected++
+		return
+	}
 	o.reads++
 	for _, shape := range shapes {
 		o.shapes[shape]++
@@ -234,36 +290,34 @@ func wrappedAggregateDiffers(ctx antlrgen.IExpressionContext, got bool) string {
 	return ""
 }
 
-// harvestedFieldsDiffer checks the actual classifying read beyond names and ordering.
-func harvestedFieldsDiffer(ctx antlrgen.IExpressionContext, got []astAggCol) string {
-	want := harvestAggregates(ctx)
+// harvestedFieldsDiffer is shared by the live oracle and the standalone inspector.
+func harvestedFieldsDiffer(want []aggSelectCol, got []astAggCol, pair func(antlr.ParserRuleContext) ast.Expr) string {
 	if len(want) != len(got) {
 		return fmt.Sprintf("harvested %d calls, want %d", len(got), len(want))
 	}
-	state := astStateOf(ctx)
-	if len(want) > 0 && state == nil {
-		return "the expressions have no AST state"
-	}
 	for i, w := range want {
 		g := got[i]
-		var arg ast.Expr
-		if w.aggExpr != nil {
-			arg = pairedExpr(state, w.aggExpr)
-		}
-		if state.exprOf(w.aggCall) != g.call || w.outName != g.outName || w.aggFunc != g.funcName ||
+		if g.call == nil || pair(w.aggCall) != g.call || w.outName != g.outName || w.aggFunc != g.funcName ||
 			w.aggArg != g.argCol || w.aggOperand != g.argOperand || w.aggDistinct != g.distinct ||
 			w.aggArgQualified != g.argQualified || w.aggArgBare != g.argBare || w.aggArgQualifier != g.argQualifier ||
 			!slices.Equal(w.aggArgSegs, g.argSegs) || w.aggIgnoreNulls != g.ignoreNulls || w.aggLimit != g.limit ||
-			arg != g.argExpr || len(w.aggOrderBy) != len(g.orderBy) {
+			!sameHarvestedExpr(w.aggExpr, g.argExpr, pair) || len(w.aggOrderBy) != len(g.orderBy) {
 			return fmt.Sprintf("aggregate %d (%s): extracted fields differ", i, w.outName)
 		}
 		for j, e := range w.aggOrderBy {
-			if pairedExpr(state, e) != g.orderBy[j] {
+			if !sameHarvestedExpr(e, g.orderBy[j], pair) {
 				return fmt.Sprintf("aggregate %d (%s): ORDER BY operand %d differs", i, w.outName, j)
 			}
 		}
 	}
 	return ""
+}
+
+func sameHarvestedExpr(ctx antlrgen.IExpressionContext, got ast.Expr, pair func(antlr.ParserRuleContext) ast.Expr) bool {
+	if ctx == nil || got == nil {
+		return ctx == nil && got == nil
+	}
+	return pair(ctx) == got
 }
 
 // rootText is the text of the tree tree is in, shortened.
@@ -278,12 +332,14 @@ func rootText(tree antlr.Tree) string {
 	return text
 }
 
-// Count actual planner reads, not calls to legacy readers or standalone inspector tests.
-// Each floor leaves headroom below the whole binary's observed coverage.
-var aggOracleFloors = struct {
+type aggFloors struct {
 	reads  int
 	shapes map[string]int
-}{
+}
+
+// Count actual planner reads, not calls to legacy readers or standalone inspector tests.
+// Each floor leaves headroom below the whole binary's observed coverage.
+var aggOracleFloors = aggFloors{
 	reads: 150000,
 	shapes: map[string]int{
 		"harvest: 0 aggregates":                     15000,
@@ -310,10 +366,18 @@ var aggOracleFloors = struct {
 // assertAggOracle reports where the oracle and the readers parted, and, when the whole
 // suite ran, whether the oracle judged every kind of read.
 func assertAggOracle(w io.Writer) bool {
-	aggJudge.mu.Lock()
-	defer aggJudge.mu.Unlock()
+	var runFilter string
+	if f := flag.Lookup("test.run"); f != nil {
+		runFilter = f.Value.String()
+	}
+	return aggJudge.report(w, runFilter, aggOracleFloors)
+}
+
+func (o *aggOracle) report(w io.Writer, runFilter string, fl aggFloors) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	shown := map[string]bool{}
-	for _, m := range aggJudge.mismatches {
+	for _, m := range o.mismatches {
 		_, diff, _ := strings.Cut(m, ": ")
 		if len(shown) >= 10 || shown[diff] {
 			continue
@@ -321,24 +385,26 @@ func assertAggOracle(w io.Writer) bool {
 		shown[diff] = true
 		fmt.Fprintf(w, "aggregate oracle: %s\n", m)
 	}
-	failed := len(aggJudge.mismatches) > 0
-	if f := flag.Lookup("test.run"); f != nil && f.Value.String() != "" {
-		fmt.Fprintf(w, "aggregate oracle: population floors NOT checked (-test.run=%q narrowed the corpus); %d reads, %d mismatches\n",
-			f.Value.String(), aggJudge.reads, len(aggJudge.mismatches))
+	failed := len(o.mismatches) > 0
+	fmt.Fprintf(w, "aggregate oracle: %d reads, shapes %v, %d mismatches; %d intentional pairing faults excluded\n",
+		o.reads, o.shapes, len(o.mismatches), o.injected)
+	if runFilter != "" {
+		fmt.Fprintf(w, "aggregate oracle: population floors NOT checked (-test.run=%q narrowed the corpus)\n", runFilter)
 		return failed
 	}
-	fl := aggOracleFloors
-	if aggJudge.reads < fl.reads {
-		fmt.Fprintf(w, "aggregate oracle: %d reads, want at least %d\n", aggJudge.reads, fl.reads)
+	if o.reads == 0 {
+		fmt.Fprintln(w, "aggregate oracle: empty observation population")
+		failed = true
+	} else if o.reads < fl.reads {
+		fmt.Fprintf(w, "aggregate oracle: %d reads, want at least %d\n", o.reads, fl.reads)
 		failed = true
 	}
 	for shape, want := range fl.shapes {
-		if got := aggJudge.shapes[shape]; got < want {
+		if got := o.shapes[shape]; got < want {
 			fmt.Fprintf(w, "aggregate oracle: %d of %s, want at least %d\n", got, shape, want)
 			failed = true
 		}
 	}
-	fmt.Fprintf(w, "aggregate oracle: %d reads, shapes %v, %d mismatches\n", aggJudge.reads, aggJudge.shapes, len(aggJudge.mismatches))
 	return failed
 }
 
@@ -446,17 +512,17 @@ func TestAggOracleSeesADisagreement(t *testing.T) {
 	}
 	for name, mutate := range map[string]func(r *aggReaders){
 		"a dropped aggregate": func(r *aggReaders) {
-			r.harvest = func(c antlrgen.IExpressionContext) ([]string, error) { n, e := real.harvest(c); return n[:1], e }
+			r.harvest = func(c antlrgen.IExpressionContext) ([]astAggCol, error) { n, e := real.harvest(c); return n[:1], e }
 		},
 		"another order": func(r *aggReaders) {
-			r.harvest = func(c antlrgen.IExpressionContext) ([]string, error) {
+			r.harvest = func(c antlrgen.IExpressionContext) ([]astAggCol, error) {
 				n, e := real.harvest(c)
 				slices.Reverse(n)
 				return n, e
 			}
 		},
 		"a failure": func(r *aggReaders) {
-			r.harvest = func(antlrgen.IExpressionContext) ([]string, error) { return nil, fmt.Errorf("x") }
+			r.harvest = func(antlrgen.IExpressionContext) ([]astAggCol, error) { return nil, fmt.Errorf("x") }
 		},
 	} {
 		r := real
@@ -549,7 +615,9 @@ func TestAggOracleObservesActualHarvest(t *testing.T) {
 // none, they do not.
 func TestAggOracleComparesErrors(t *testing.T) {
 	t.Parallel()
-	a, b := fmt.Errorf("a"), fmt.Errorf("b")
+	a := api.NewError(api.ErrCodeUnsupportedOperation, "a")
+	b := api.NewError(api.ErrCodeUnsupportedOperation, "b")
+	c := api.NewError(api.ErrCodeSyntaxError, "a")
 	if sameOutcome(nil, nil, true) != "" || sameOutcome(a, a, true) != "" {
 		t.Error("equal outcomes were reported")
 	}
@@ -559,8 +627,179 @@ func TestAggOracleComparesErrors(t *testing.T) {
 	if sameOutcome(a, b, true) == "" {
 		t.Error("two messages were not told apart")
 	}
+	if sameOutcome(a, c, false) == "" {
+		t.Error("two SQLSTATEs with the same message were not told apart")
+	}
 	if sameOutcome(a, b, false) != "" {
 		t.Error("two errors of one code were told apart without the message")
+	}
+}
+
+func TestAggOracleLimitShapes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		clause string
+		args   []driver.NamedValue
+		want   []string
+	}{
+		{"", nil, nil},
+		{" LIMIT 0", nil, []string{"limit: a limit"}},
+		{" LIMIT 1.5", nil, []string{"limit: an error"}},
+		{" LIMIT ?", nil, []string{"limit: an error", "limit: a parameter"}},
+		{" LIMIT $n", []driver.NamedValue{{Name: "n", Value: int64(7)}}, []string{"limit: a limit", "limit: a parameter"}},
+		{" LIMIT 7 OFFSET ?n", []driver.NamedValue{{Name: "n", Value: int64(2)}}, []string{"limit: a limit and an offset", "limit: a parameter"}},
+	} {
+		t.Run(tc.clause, func(t *testing.T) {
+			t.Parallel()
+			st := parsedBlock(t, "SELECT '$n?' FROM w"+tc.clause)
+			if tc.args != nil {
+				release, err := bindStatementParameters(st, tc.args)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer release()
+			}
+			want := append([]string{"limit: a block"}, tc.want...)
+			if diff, got := aggPlannerReaders.limitDiffers(st); diff != "" || !slices.Equal(got, want) {
+				t.Errorf("diff=%q, LIMIT shapes %q, want %q", diff, got, want)
+			}
+		})
+	}
+}
+
+func TestAggOracleNameShapes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		order string
+		want  []string
+	}{
+		{`"DISTINCT @pool IGNORE NULLS LIMIT 5)"`, []string{"name: a column"}},
+		{"f + 1", []string{"name: not a column"}},
+		{"f IS NULL", []string{"name: not a column"}},
+		{"ABS(f)", []string{"name: not a column"}},
+		{"STDDEV(g)", []string{"name: an aggregate that is not classified"}},
+		{`ARRAY_AGG("DISTINCT @pool IGNORE NULLS LIMIT 5")`, []string{"name: an aggregate"}},
+		{"ARRAY_AGG(g ORDER BY f)", []string{"name: an aggregate"}},
+		{"ARRAY_AGG(g IGNORE NULLS)", []string{"name: an aggregate", "name: an ARRAY_AGG with options"}},
+		{"ARRAY_AGG(g LIMIT 2)", []string{"name: an aggregate", "name: an ARRAY_AGG with options"}},
+		{"COUNT(DISTINCT g)", []string{"name: an aggregate", "name: a DISTINCT aggregate"}},
+	} {
+		t.Run(tc.order, func(t *testing.T) {
+			t.Parallel()
+			ctx := orderByExpr(t, "SELECT f FROM w GROUP BY f ORDER BY "+tc.order)
+			if diff, got := aggPlannerReaders.nameDiffers(ctx); diff != "" || !slices.Equal(got, tc.want) {
+				t.Errorf("diff=%q, name shapes %q, want %q", diff, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAggOraclePoolShapes(t *testing.T) {
+	t.Parallel()
+	plain := &values.ConstantValue{Value: int64(7), Typ: values.NotNullInt}
+	ref := &values.ConstantObjectValue{ConstantID: "test"}
+	for _, tc := range []struct {
+		arg  string
+		bind values.Value
+		pool bool
+	}{
+		{"'@DISTINCT IGNORE NULLS LIMIT 5'", nil, false},
+		{`"@column" + 1`, plain, false},
+		{"$unbound", nil, false},
+		{"$ordinary", plain, false},
+		{"$pooled", ref, true},
+		{"1", ref, true},
+	} {
+		t.Run(tc.arg, func(t *testing.T) {
+			t.Parallel()
+			ctx := orderByExpr(t, "SELECT f FROM w GROUP BY f ORDER BY SUM("+tc.arg+")")
+			call, ok := firstOf[*antlrgen.AggregateWindowedFunctionContext](ctx)
+			if !ok {
+				t.Fatal("no aggregate call")
+			}
+			arg := call.FunctionArg().Expression()
+			if tc.bind != nil {
+				sites := collectContexts(arg).consts
+				if len(sites) != 1 {
+					t.Fatalf("got %d bindable sites, want 1", len(sites))
+				}
+				// These fixtures are ASCII, so the token and byte offsets coincide.
+				table := expr.NewBindings(nil, nil, nil)
+				table.Bind(expr.Binding{Offset: sites[0].GetStart().GetStart(), Value: tc.bind})
+				defer useTable(ctx, table)()
+			}
+			wantName, wantOperand := []string{"name: an aggregate"}, []string{"operand: an expression"}
+			if tc.pool {
+				wantName = append(wantName, "name: an aggregate over a pool reference")
+				wantOperand = append(wantOperand, "operand: a pool reference")
+			}
+			if diff, got := aggPlannerReaders.nameDiffers(ctx); diff != "" || !slices.Equal(got, wantName) {
+				t.Errorf("diff=%q, name shapes %q, want %q", diff, got, wantName)
+			}
+			if diff, got := aggPlannerReaders.operandDiffers(arg); diff != "" || !slices.Equal(got, wantOperand) {
+				t.Errorf("diff=%q, operand shapes %q, want %q", diff, got, wantOperand)
+			}
+		})
+	}
+}
+
+func TestAggOraclePopulation(t *testing.T) {
+	t.Parallel()
+	fl := aggFloors{reads: 2, shapes: map[string]int{"name: a column": 1}}
+	for _, tc := range []struct {
+		name     string
+		reads    int
+		columns  int
+		injected int
+		filter   string
+		want     string
+		fails    bool
+	}{
+		{name: "empty", want: "empty observation population", fails: true},
+		{name: "only injected faults", injected: 2, want: "empty observation population", fails: true},
+		{name: "too few reads", reads: 1, columns: 1, want: "1 reads, want at least 2", fails: true},
+		{name: "missing shape", reads: 2, want: "0 of name: a column, want at least 1", fails: true},
+		{name: "enough reads", reads: 2, columns: 1, want: "0 mismatches"},
+		{name: "narrowed", filter: "TestAggOraclePopulation", want: "population floors NOT checked"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			o := &aggOracle{reads: tc.reads, shapes: map[string]int{"name: a column": tc.columns}, injected: tc.injected}
+			var w bytes.Buffer
+			if failed := o.report(&w, tc.filter, fl); failed != tc.fails || !strings.Contains(w.String(), tc.want) {
+				t.Fatalf("failed=%v, report %q; want failed=%v and %q", failed, w.String(), tc.fails, tc.want)
+			}
+			if want := fmt.Sprintf("%d intentional pairing faults excluded", tc.injected); !strings.Contains(w.String(), want) {
+				t.Errorf("report %q; missing %q", w.String(), want)
+			}
+		})
+	}
+}
+
+func TestAggOracleRejectsUnknownSite(t *testing.T) {
+	t.Parallel()
+	o := &aggOracle{}
+	o.observe(aggSite(255), nil, aggRead{})
+	if o.reads != 0 || len(o.shapes) != 0 || o.injected != 0 {
+		t.Fatalf("unknown site contaminated the population: %d reads, %v shapes, %d injections", o.reads, o.shapes, o.injected)
+	}
+	var w bytes.Buffer
+	if !o.report(&w, "TestAggOracleRejectsUnknownSite", aggOracleFloors) || !strings.Contains(w.String(), "unknown aggregate oracle site 255") {
+		t.Errorf("narrowed report did not reject unknown site: %s", w.String())
+	}
+}
+
+func TestAggOracleRejectsUnregisteredPairingFault(t *testing.T) {
+	t.Parallel()
+	ctx := orderByExpr(t, "SELECT f FROM w ORDER BY f")
+	o := &aggOracle{shapes: map[string]int{}}
+	o.observe(siteColumnName, ctx, aggRead{err: errNoAST("an expression")})
+	if o.injected != 0 || o.reads != 1 || len(o.mismatches) != 1 {
+		t.Fatalf("unregistered fault observed as %d reads, %d injected faults, %v mismatches", o.reads, o.injected, o.mismatches)
+	}
+	var w bytes.Buffer
+	if !o.report(&w, "TestAggOracleRejectsUnregisteredPairingFault", aggOracleFloors) {
+		t.Errorf("narrowed report accepted an unregistered fault: %s", w.String())
 	}
 }
 

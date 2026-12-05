@@ -386,31 +386,17 @@ func (c *checker) harvests(ctx antlrgen.IExpressionContext, e ast.Expr) {
 	}
 	want := harvestAggregates(ctx)
 	got := c.ti.src.harvestAggregatesAST(e)
-	if len(want) != len(got) {
-		c.fail("harvestAggregates(%q): legacy %d aggregates, AST %d", ctx.GetText(), len(want), len(got))
+	if diff := harvestedFieldsDiffer(want, got, func(ctx antlr.ParserRuleContext) ast.Expr {
+		e, _ := c.ti.br.Expr(ctx)
+		return e
+	}); diff != "" {
+		c.fail("harvestAggregates(%q): %s", ctx.GetText(), diff)
 		return
 	}
-	for i := range want {
-		c.sameAggCol(want[i], got[i])
+	for range want {
+		c.hit("aggColFromAwf", "equal")
 	}
 	c.hit("harvestAggregates", fmt.Sprintf("%d aggregates", min(len(want), 2)))
-}
-
-func (c *checker) sameAggCol(w aggSelectCol, g astAggCol) {
-	if w.outName != g.outName || w.aggFunc != g.funcName || w.aggArg != g.argCol || w.aggOperand != g.argOperand || w.aggDistinct != g.distinct ||
-		w.aggArgQualified != g.argQualified || w.aggArgBare != g.argBare || w.aggArgQualifier != g.argQualifier ||
-		!sameStrings(w.aggArgSegs, g.argSegs) || w.aggIgnoreNulls != g.ignoreNulls || w.aggLimit != g.limit ||
-		len(w.aggOrderBy) != len(g.orderBy) {
-		c.fail("aggSelectCol %+v differs from the AST column %+v", w.outName, g.outName)
-		return
-	}
-	if !c.samePair("aggregate argument of "+w.outName, w.aggExpr, g.argExpr) {
-		return
-	}
-	for i, o := range w.aggOrderBy {
-		c.samePair("ARRAY_AGG ORDER BY of "+w.outName, o, g.orderBy[i])
-	}
-	c.hit("aggColFromAwf", "equal")
 }
 
 // awf compares extractAwfFields with its AST form for one aggregate call.

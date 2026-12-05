@@ -47,14 +47,11 @@ func (st *selectClassifier) checkAggregatesNeedGroupBy() error {
 				// column refs are inside a SUM/MAX/... call). An outExpr
 				// that references columns but contains no aggregates is a
 				// bare-column expression (e.g. `v + 1`) and violates GR1.
-				node, src, err := st.nodeOf(ac.outExpr)
+				node, _, err := st.nodeOf(ac.outExpr)
 				if err != nil {
 					return err
 				}
-				if !exprReferencesColumnAST(node) {
-					continue
-				}
-				if len(src.harvestAggregatesAST(node)) > 0 {
+				if !exprReferencesColumnAST(node) || ac.selectExprHasAggregate {
 					continue
 				}
 			}

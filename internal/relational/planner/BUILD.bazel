@@ -389,6 +389,8 @@ go_test(
         "select_agg_classification_test.go",
         "select_agg_legacy_test.go",
         "select_agg_oracle_test.go",
+        "select_agg_paged_context_test.go",
+        "select_agg_pairing_test.go",
         "select_clause_classification_cases_test.go",
         "select_clause_classification_test.go",
         "select_clause_legacy_test.go",
@@ -817,6 +819,8 @@ go_test(
         "select_agg_bind.go",
         "select_agg_legacy_test.go",
         "select_agg_oracle_test.go",
+        "select_agg_paged_context_test.go",
+        "select_agg_pairing_test.go",
     ],
     tags = ["resources:cpu:4"],
     deps = [

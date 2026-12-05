@@ -473,9 +473,7 @@ func (lb *listBinder) demoteProjColsToGroupRefs() error {
 	return nil
 }
 
-// aggColOf is aggColFromAwf for a call of the AST: the column of an aggregate call, with
-// the contexts of the parse tree that the call, its operand and ARRAY_AGG's ORDER BY
-// items span.
+// aggColOf pairs an AST call and its operands with the contexts the builder uses.
 func (lb *listBinder) aggColOf(ec *elementCtxs, c astAggCol) (aggSelectCol, error) {
 	return aggColOfCall(ec, c)
 }

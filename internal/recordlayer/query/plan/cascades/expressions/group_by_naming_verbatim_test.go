@@ -39,11 +39,8 @@ func TestAggregateResultColumnName_OperandNameIsVerbatim(t *testing.T) {
 		}
 	}
 
-	// A COMPOUND operand arrives already canonical from the sole mint
-	// (embedded.aggOperandCanonicalText): non-identifier tokens upper, delimited
-	// identifiers verbatim, whitespace already gone. This authority must not
-	// re-derive any part of that — the space-strip that used to sit here was the
-	// visible half of a repair whose other half was the fold.
+	// A compound operand arrives in the spelling produced by the AST binder.
+	// This consumer must not change its case or remove spaces.
 	if got := AggregateResultColumnName(AggregateSpec{
 		Function: AggSum, OperandName: "KeepCase*PLAIN",
 	}); got != "SUM(KeepCase*PLAIN)" {
