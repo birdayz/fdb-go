@@ -11,12 +11,8 @@ import (
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
 )
 
-// checkStackedSortsInput pins the unrewritten
-// Distinct → Sort(K1) → Sort(K2) → Sort(K3) → Scan spine, expecting hard-coded
-// ordinals and names rather than anything the fixture builder supplies. Every
-// group on the spine holds exactly one member, so no flat Sort(K1)-over-Scan
-// alternative exists yet. It returns the groups under the Distinct: K1, K2, K3
-// and the scan.
+// checkStackedSortsInput pins the unrewritten Distinct → Sort(K1..K3) → Scan spine
+// with hard-coded ordinals and names; it returns the K1, K2, K3 and scan groups.
 func checkStackedSortsInput(root *expressions.Reference) ([]*expressions.Reference, error) {
 	only := func(ref *expressions.Reference, what string) (expressions.RelationalExpression, error) {
 		members := ref.AllMembers()
@@ -80,9 +76,8 @@ func checkStackedSortsInput(root *expressions.Reference) ([]*expressions.Referen
 	return spine, nil
 }
 
-// checkStackedSortsMerged looks for the flat Sort(K1) over Scan alternative
-// directly under the Distinct. It checks exploration only: the merged key is
-// not shown to be executable (issue #1176).
+// checkStackedSortsMerged looks for the flat Sort(K1) alternative; exploration only,
+// the merged key is not shown to be executable (issue #1176).
 func checkStackedSortsMerged(root *expressions.Reference) error {
 	for _, member := range root.AllMembers() {
 		distinct, ok := member.(*expressions.LogicalDistinctExpression)
@@ -104,9 +99,8 @@ func checkStackedSortsMerged(root *expressions.Reference) error {
 	return errors.New("no Sort(K1) directly over Scan alternative under the Distinct")
 }
 
-// assertBenchmarkStackedSorts is the one-off preflight for the stacked-sorts
-// workload: pin the input, explore through the production task loop, then
-// require the merged alternative.
+// assertBenchmarkStackedSorts is the one-off preflight: pin the input, explore
+// through the production task loop, then require the merged alternative.
 func assertBenchmarkStackedSorts(tb testing.TB, rules []ExpressionRule) {
 	tb.Helper()
 	ref := benchStackedSorts(tb)
@@ -231,10 +225,8 @@ func TestExploreRewritingCheckedFailures(t *testing.T) {
 	})
 }
 
-// checkFullSimplificationInput pins the benchmark's pre-simplification tree:
-// And(And(5 = 5, NOT NOT TRUE), age >= 18, age >= 18, TRUE). It spells the
-// shape out independently of fullSimplificationFixture, so an input that is
-// already simplified cannot pass.
+// checkFullSimplificationInput pins the pre-simplification tree independently of
+// fullSimplificationFixture, so an already simplified input cannot pass.
 func checkFullSimplificationInput(pred predicates.QueryPredicate) error {
 	and, ok := pred.(*predicates.AndPredicate)
 	if !ok || len(and.SubPredicates) != 4 {
@@ -285,9 +277,7 @@ func checkFullSimplificationInput(pred predicates.QueryPredicate) error {
 	return nil
 }
 
-// fullSimplificationWant builds the expected result without any code shared
-// with fullSimplificationFixture: the nested conjunction survives and the
-// duplicate age predicate and the outer TRUE are gone.
+// fullSimplificationWant is the expected result, built without code shared with the fixture.
 func fullSimplificationWant(tb testing.TB) predicates.QueryPredicate {
 	tb.Helper()
 	_, fields := benchExactFields(tb, "age")
@@ -306,9 +296,8 @@ func fullSimplificationWant(tb testing.TB) predicates.QueryPredicate {
 	)
 }
 
-// assertFullSimplificationFixture requires input to be the pinned
-// pre-simplification tree before checking Simplify's output against the
-// independently built result.
+// assertFullSimplificationFixture pins the input tree, then checks Simplify's
+// output against the independently built result.
 func assertFullSimplificationFixture(tb testing.TB, input predicates.QueryPredicate, rules []CascadesRule) {
 	tb.Helper()
 	if err := checkFullSimplificationInput(input); err != nil {

@@ -34,14 +34,12 @@ import (
 //     same tree the loop does; that adds one call per iteration to both the
 //     before and after of any comparison, matching the shape the other
 //     planner benchmarks in this file already use.)
-//   - Per-iteration work (planner runs, memoization, GetBest) is validated
-//     INSIDE the loop, because each iteration builds a fresh Reference and a
-//     fresh single-use Planner, so no pre-loop check can speak for them. The
-//     added cost is a handful of comparisons against microsecond-scale work,
-//     and it is paid identically by every revision being compared, so it
-//     cannot manufacture or mask a delta. b.StopTimer/StartTimer is
-//     deliberately NOT used for this: the pair costs far more than the
-//     comparisons it would exclude and perturbs b.N estimation.
+//   - Planner benchmarks pin the plan shape once before the timer. Each
+//     iteration builds a fresh Reference and single-use Planner, so the loop
+//     only re-checks that planning succeeds, a handful of comparisons against
+//     microsecond-scale work. b.StopTimer/StartTimer is deliberately NOT used
+//     for this: the pair costs far more than those comparisons and perturbs
+//     b.N estimation.
 
 // benchRow is the minimal values.OrdinalRow the Value/predicate benchmarks
 // evaluate against. Production flows an ordinal-model row (structurally

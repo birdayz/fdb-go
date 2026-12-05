@@ -67,6 +67,8 @@ func plannerTestDataAccessPlan() plans.RecordQueryPlan {
 //
 // Returns (tasksRun, converged); converged=false means testTaskBound was hit
 // (a non-termination signal, same contract as Plan's ErrPlannerCapHit).
+// Other callers intentionally keep this lenient loop; only the stacked-sort
+// benchmark uses exploreRewritingChecked.
 func exploreRewriting(p *Planner, rootRef *expressions.Reference) (int, bool) {
 	if rootRef == nil {
 		return 0, true
@@ -82,10 +84,8 @@ func exploreRewriting(p *Planner, rootRef *expressions.Reference) (int, bool) {
 	return p.tasksRun, true
 }
 
-// exploreRewritingChecked runs the same REWRITING-only stack as
-// exploreRewriting through the production task loop, so a rule failure, a memo
-// admission error or hitting the task cap is returned as an error instead of
-// reading as convergence. A planner without MaxTasks gets the test backstop.
+// exploreRewritingChecked runs the REWRITING-only stack through the production
+// task loop, so rule failures, memo admission errors and the task cap return as errors.
 func exploreRewritingChecked(p *Planner, rootRef *expressions.Reference) (int, error) {
 	if rootRef == nil {
 		return 0, nil

@@ -778,11 +778,8 @@ type benchMultiEntry struct {
 	value tuple.Tuple
 }
 
-// benchMultiExpectedEntries lists the exact entries after n saves (order IDs
-// 0..n-1, price id%100+1) for prices 1 and 2: price 1 always, price 2 once
-// n >= 2, so both a first and a second bucket are pinned. Price p holds
-// 1+(n-p)/100 orders, so COUNT is that and SUM is p times it. The VALUE probe is
-// the full key (p, p-1) of the first order in the bucket.
+// benchMultiExpectedEntries lists the exact entries after n saves for prices 1
+// and 2 (order id i has price i%100+1); price p holds 1+(n-p)/100 orders.
 func benchMultiExpectedEntries(n int64) []benchMultiEntry {
 	var want []benchMultiEntry
 	for price := int64(1); price <= min(n, 2); price++ {
@@ -796,8 +793,7 @@ func benchMultiExpectedEntries(n int64) []benchMultiEntry {
 	return want
 }
 
-// checkBenchMultiEntries requires got to be exactly the expected entries for n
-// saves, in order, so a missing bucket, a wrong value or an extra entry fails.
+// checkBenchMultiEntries requires got to equal the expected entries for n saves, in order.
 func checkBenchMultiEntries(n int64, got []benchMultiEntry) error {
 	want := benchMultiExpectedEntries(n)
 	for i := 0; i < max(len(got), len(want)); i++ {
