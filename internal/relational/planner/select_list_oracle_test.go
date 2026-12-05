@@ -12,7 +12,9 @@ import (
 	"sync"
 	"testing"
 
+	"fdb.dev/internal/relational/parser"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
+	"fdb.dev/internal/relational/query/expr/exprshadow"
 )
 
 // A block's SELECT list and the clauses after it (GROUP BY, HAVING, QUALIFY, ORDER BY) are
@@ -101,6 +103,9 @@ func listDiffers(got *selectClassification, gotErr error, want *selectClassifica
 		}
 		return ""
 	}
+	if got == nil || want == nil {
+		return fmt.Sprintf("missing classification (got: %t, want: %t)", got == nil, want == nil)
+	}
 	a, b := *want, *got
 	a.block, b.block = nil, nil
 	return differsFrom(reflect.ValueOf(a), reflect.ValueOf(b))
@@ -112,7 +117,7 @@ type listOracle struct {
 	unlocated  int
 	shapes     map[string]int
 	mismatches []string
-	taps       map[string]*listRun
+	taps       oracleBlockTaps[listRun]
 }
 
 var listJudge = &listOracle{shapes: map[string]int{}}
@@ -136,14 +141,15 @@ func (o *listOracle) observe(simpleTable *antlrgen.SimpleTableContext, expandSta
 	text := canonicalTextOf(simpleTable)
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	for sub, tap := range o.taps {
-		if strings.Contains(text, sub) {
+	if tap := o.taps.match(simpleTable); tap != nil {
+		tap.hits++
+		if tap.hits == 1 {
 			// The build goes on to complete the classification it was given.
 			snap := got
 			if got != nil {
 				snap = cloneClassification(got)
 			}
-			*tap = listRun{simpleTable, snap, want, gotErr, wantErr}
+			tap.sample = listRun{simpleTable, snap, want, gotErr, wantErr}
 		}
 	}
 	o.blocks++
@@ -329,27 +335,120 @@ func assertListOracle(w io.Writer) bool {
 	return failed
 }
 
-// tappedList plans sql, whose text is unique to the caller, and returns the last block
-// of it the oracle was told of.
-func tappedList(t *testing.T, sql, contains string) listRun {
-	t.Helper()
-	var got listRun
-	listJudge.mu.Lock()
-	if listJudge.taps == nil {
-		listJudge.taps = map[string]*listRun{}
+// oracleBlockKey identifies the block's span in the full, original SQL, not
+// its rendered text or an alias that another parallel fixture might use.
+type oracleBlockKey struct {
+	sql  string
+	span cpSpan
+}
+
+func oracleKeyOfBlock(block *antlrgen.SimpleTableContext) (oracleBlockKey, bool) {
+	if block == nil {
+		return oracleBlockKey{}, false
 	}
-	listJudge.taps[contains] = &got
+	span, ok := spanOfCtx(block)
+	if !ok {
+		return oracleBlockKey{}, false
+	}
+	sql, ok := exprshadow.TextOf(block)
+	return oracleBlockKey{sql, span}, ok
+}
+
+func onlyOracleBlock(t *testing.T, sql string) *antlrgen.SimpleTableContext {
+	t.Helper()
+	root, err := parser.Parse(sql)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attachStatementAST(root, sql)
+	blocks := simpleTablesOf(root)
+	if len(blocks) != 1 {
+		t.Fatalf("%q: want one block, got %d", sql, len(blocks))
+	}
+	return blocks[0]
+}
+
+func oracleFixtureKey(t *testing.T, sql string) oracleBlockKey {
+	t.Helper()
+	key, ok := oracleKeyOfBlock(onlyOracleBlock(t, sql))
+	if !ok || key.sql != sql {
+		t.Fatalf("%q: the fixture has no exact source block", sql)
+	}
+	return key
+}
+
+type oracleBlockTap[T any] struct {
+	sample T
+	hits   int
+}
+
+// oracleBlockTaps are accessed under the owning oracle's mutex.
+type oracleBlockTaps[T any] map[oracleBlockKey]*oracleBlockTap[T]
+
+func (taps *oracleBlockTaps[T]) register(key oracleBlockKey) error {
+	if _, exists := (*taps)[key]; exists {
+		return fmt.Errorf("a tap for %q at %v is already registered", key.sql, key.span)
+	}
+	if *taps == nil {
+		*taps = make(oracleBlockTaps[T])
+	}
+	(*taps)[key] = &oracleBlockTap[T]{}
+	return nil
+}
+
+func (taps oracleBlockTaps[T]) match(block *antlrgen.SimpleTableContext) *oracleBlockTap[T] {
+	if len(taps) != 0 {
+		if key, ok := oracleKeyOfBlock(block); ok {
+			return taps[key]
+		}
+	}
+	return nil
+}
+
+func (taps oracleBlockTaps[T]) take(key oracleBlockKey) (T, error) {
+	tap := taps[key]
+	delete(taps, key)
+	if tap == nil || tap.hits != 1 {
+		var zero T
+		hits := 0
+		if tap != nil {
+			hits = tap.hits
+		}
+		return zero, fmt.Errorf("%q: oracle tap saw %d observations, want exactly 1", key.sql, hits)
+	}
+	return tap.sample, nil
+}
+
+// tappedList plans sql and returns its successful classification. Planning may
+// still fail later; a rejected classification is not a sample to mutate.
+func tappedList(t *testing.T, sql string) listRun {
+	t.Helper()
+	key := oracleFixtureKey(t, sql)
+	listJudge.mu.Lock()
+	err := listJudge.taps.register(key)
 	listJudge.mu.Unlock()
-	// A statement that classifies and then fails to plan is as good a sample.
+	if err != nil {
+		t.Fatal(err)
+	}
 	_, _ = PlanPhysicalForTestWithArgs(sql, rewriteDDL, nil, nil, nil, nil)
 	listJudge.mu.Lock()
-	delete(listJudge.taps, contains)
-	b := got
+	b, err := listJudge.taps.take(key)
 	listJudge.mu.Unlock()
-	if b.got == nil && b.gotErr == nil {
-		t.Fatalf("%s: the oracle was not told of the block", sql)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.sampleError(); err != nil {
+		t.Fatalf("%q: %v", sql, err)
 	}
 	return b
+}
+
+func (b listRun) sampleError() error {
+	if b.got == nil || b.want == nil || b.gotErr != nil || b.wantErr != nil {
+		return fmt.Errorf("need two successful classifications, got actual=%t (%v), legacy=%t (%v)",
+			b.got != nil, b.gotErr, b.want != nil, b.wantErr)
+	}
+	return nil
 }
 
 // cloneClassification is cls with its lists copied, so a mutation does not reach the
@@ -384,10 +483,10 @@ func TestListOracleSeesADisagreement(t *testing.T) {
 	t.Parallel()
 	type mutation = func(c *selectClassification)
 	cases := []struct {
-		name, sql, contains string
-		mutations           map[string]mutation
+		name, sql string
+		mutations map[string]mutation
 	}{
-		{"items", "SELECT f AS oracle_a, g + 1 FROM w", "oracle_a", map[string]mutation{
+		{"items", "SELECT f AS oracle_a, g + 1 FROM w", map[string]mutation{
 			"an alias":         func(c *selectClassification) { c.projItems[0].alias = "x" },
 			"no expression":    func(c *selectClassification) { c.projItems[1].expr = nil },
 			"another name":     func(c *selectClassification) { c.projItems[0].col.name = "G" },
@@ -399,7 +498,7 @@ func TestListOracleSeesADisagreement(t *testing.T) {
 			"a slot alias":     func(c *selectClassification) { c.selectSlots[1].alias = "y" },
 			"a slot source":    func(c *selectClassification) { c.selectSlots[1].source = c.selectSlots[0].source },
 		}},
-		{"aggregates", "SELECT f, COALESCE(SUM(g), 0) AS oracle_b, MAX(f) FROM w GROUP BY f", "oracle_b", map[string]mutation{
+		{"aggregates", "SELECT f, COALESCE(SUM(g), 0) AS oracle_b, MAX(f) FROM w GROUP BY f", map[string]mutation{
 			"another order":     func(c *selectClassification) { c.aggCols[0], c.aggCols[1] = c.aggCols[1], c.aggCols[0] },
 			"a visible hidden":  func(c *selectClassification) { col(c, isHidden).visible = true },
 			"another name":      func(c *selectClassification) { col(c, isMax).outName = "other" },
@@ -412,7 +511,7 @@ func TestListOracleSeesADisagreement(t *testing.T) {
 			"a dropped column":  func(c *selectClassification) { c.aggCols = c.aggCols[1:] },
 			"a distinct":        func(c *selectClassification) { col(c, isMax).aggDistinct = true },
 		}},
-		{"group keys", "SELECT f + 1 AS oracle_g, COUNT(*) FROM w GROUP BY f + 1 AS k, g", "oracle_g", map[string]mutation{
+		{"group keys", "SELECT f + 1 AS oracle_g, COUNT(*) FROM w GROUP BY f + 1 AS k, g", map[string]mutation{
 			"another display":   func(c *selectClassification) { c.groupBy[0].display = "x" },
 			"no expression":     func(c *selectClassification) { c.groupBy[0].expr = nil },
 			"another bare":      func(c *selectClassification) { c.groupBy[1].bare = "F" },
@@ -424,12 +523,12 @@ func TestListOracleSeesADisagreement(t *testing.T) {
 			"another alias":     func(c *selectClassification) { c.groupByAliases["K"] = 1 },
 			"no aliases":        func(c *selectClassification) { c.groupByAliases = nil },
 		}},
-		{"a GROUP BY position", "SELECT f AS oracle_p, g FROM w GROUP BY 1, 2", "oracle_p", map[string]mutation{
+		{"a GROUP BY position", "SELECT f AS oracle_p, g FROM w GROUP BY 1, 2", map[string]mutation{
 			"no element":     func(c *selectClassification) { c.groupBy[0].element = nil },
 			"another source": func(c *selectClassification) { c.groupBy[0].element = c.groupBy[1].element },
 			"another name":   func(c *selectClassification) { c.groupBy[1].display = "F" },
 		}},
-		{"sort keys", "SELECT f AS oracle_o, COUNT(*) FROM w GROUP BY f ORDER BY 1 DESC NULLS LAST, f + 1, SUM(g) * 2", "oracle_o", map[string]mutation{
+		{"sort keys", "SELECT f AS oracle_o, COUNT(*) FROM w GROUP BY f ORDER BY 1 DESC NULLS LAST, f + 1, SUM(g) * 2", map[string]mutation{
 			"another name":        func(c *selectClassification) { c.orderBy[0].colName = "x" },
 			"another position":    func(c *selectClassification) { c.orderBy[0].pos = 2 },
 			"ascending":           func(c *selectClassification) { c.orderBy[0].ascending = true },
@@ -446,7 +545,7 @@ func TestListOracleSeesADisagreement(t *testing.T) {
 				col(c, func(ac aggSelectCol) bool { return ac.aggFunc == "SUM" }).visible = true
 			},
 		}},
-		{"having", "SELECT COUNT(*) AS oracle_h FROM w GROUP BY f HAVING SUM(g) > 1 QUALIFY MAX(g) > 1", "oracle_h", map[string]mutation{
+		{"having", "SELECT COUNT(*) AS oracle_h FROM w GROUP BY f HAVING SUM(g) > 1 QUALIFY MAX(g) > 1", map[string]mutation{
 			"no having":        func(c *selectClassification) { c.havingExpr = nil },
 			"another having":   func(c *selectClassification) { c.havingExpr = c.qualifyAfterAggregate },
 			"no qualify":       func(c *selectClassification) { c.qualifyAfterAggregate = nil },
@@ -454,20 +553,20 @@ func TestListOracleSeesADisagreement(t *testing.T) {
 			"a having qualify": func(c *selectClassification) { c.havingIsQualify = true },
 			"no harvest":       func(c *selectClassification) { c.aggCols = c.aggCols[:len(c.aggCols)-1] },
 		}},
-		{"qualify", "SELECT COUNT(*) AS oracle_u FROM w GROUP BY f QUALIFY SUM(g) > 1", "oracle_u", map[string]mutation{
+		{"qualify", "SELECT COUNT(*) AS oracle_u FROM w GROUP BY f QUALIFY SUM(g) > 1", map[string]mutation{
 			"not a having qualify": func(c *selectClassification) { c.havingIsQualify = false },
 			"no having":            func(c *selectClassification) { c.havingExpr = nil },
 		}},
-		{"count star", "SELECT COUNT(*) AS oracle_c FROM w", "oracle_c", map[string]mutation{
+		{"count star", "SELECT COUNT(*) AS oracle_c FROM w", map[string]mutation{
 			"not a count star": func(c *selectClassification) { c.countStar = false },
 			"another alias":    func(c *selectClassification) { c.countStarAlias = "X" },
 			"an aggregate":     func(c *selectClassification) { c.aggCols = append(c.aggCols, aggSelectCol{outName: "x"}) },
 		}},
-		{"a qualified star", "SELECT w.* FROM w WHERE s = 'oracle_d'", "oracle_d", map[string]mutation{
+		{"a qualified star", "SELECT w.* FROM w WHERE s = 'oracle_d'", map[string]mutation{
 			"another qualifier": func(c *selectClassification) { c.projQualifier = "H" },
 			"no qualifier":      func(c *selectClassification) { c.projQualifier = "" },
 		}},
-		{"array_agg", "SELECT ARRAY_AGG(f ORDER BY g) AS oracle_e FROM w", "oracle_e", map[string]mutation{
+		{"array_agg", "SELECT ARRAY_AGG(f ORDER BY g) AS oracle_e FROM w", map[string]mutation{
 			"another limit":    func(c *selectClassification) { c.aggCols[0].aggLimit++ },
 			"ignore nulls":     func(c *selectClassification) { c.aggCols[0].aggIgnoreNulls = true },
 			"no order by":      func(c *selectClassification) { c.aggCols[0].aggOrderBy = nil },
@@ -478,7 +577,7 @@ func TestListOracleSeesADisagreement(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			run := tappedList(t, tc.sql, tc.contains)
+			run := tappedList(t, tc.sql)
 			if d := listDiffers(run.got, run.gotErr, run.want, run.wantErr); d != "" {
 				t.Fatalf("the old classification was reported as a disagreement: %s", d)
 			}
@@ -523,28 +622,138 @@ func TestListOracleComparesErrors(t *testing.T) {
 // of the shape, and in none of another.
 func TestListShapes(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ sql, contains, shape string }{
-		{"SELECT f AS oracle_s1, g + 1 FROM w", "oracle_s1", "a computed item"},
-		{"SELECT f, SUM(g) + 1 AS oracle_s2 FROM w GROUP BY f", "oracle_s2", "a wrapped aggregate"},
-		{"SELECT f, COUNT(*) AS oracle_s3 FROM w GROUP BY f", "oracle_s3", "a group column"},
-		{"SELECT COUNT(DISTINCT f) AS oracle_s4 FROM w", "oracle_s4", "a DISTINCT aggregate"},
-		{"SELECT w.*, f AS oracle_s5 FROM w", "oracle_s5", "an expanded star slot"},
-		{"SELECT f + 1 AS oracle_s6 FROM w GROUP BY f + 1 AS k", "oracle_s6", "a group by alias"},
-		{"SELECT f AS oracle_s7 FROM w GROUP BY 1", "oracle_s7", "a group by position"},
-		{"SELECT f + 1 AS oracle_s8, COUNT(*) FROM w GROUP BY f + 1", "oracle_s8", "a group by expression"},
-		{"SELECT f AS oracle_s9 FROM w ORDER BY 1 DESC NULLS FIRST", "oracle_s9", "an order by position"},
-		{"SELECT f AS oracle_s10 FROM w ORDER BY f + 1", "oracle_s10", "an order by expression"},
-		{"SELECT f AS oracle_s11 FROM w GROUP BY f ORDER BY SUM(g) * 2", "oracle_s11", "an order by wrapper"},
-		{"SELECT f AS oracle_s12 FROM w GROUP BY f QUALIFY SUM(g) > 1", "oracle_s12", "a having qualify"},
-		{"SELECT f AS oracle_s13 FROM w GROUP BY f HAVING SUM(g) > 1 QUALIFY MAX(g) > 1", "oracle_s13", "a having and qualify"},
-		{"SELECT f AS oracle_s14 FROM w ORDER BY f DESC NULLS LAST", "oracle_s14", "a NULLS order by"},
+	for _, tc := range []struct{ sql, shape string }{
+		{"SELECT f AS oracle_s1, g + 1 FROM w", "a computed item"},
+		{"SELECT f, SUM(g) + 1 AS oracle_s2 FROM w GROUP BY f", "a wrapped aggregate"},
+		{"SELECT f, COUNT(*) AS oracle_s3 FROM w GROUP BY f", "a group column"},
+		{"SELECT COUNT(DISTINCT f) AS oracle_s4 FROM w", "a DISTINCT aggregate"},
+		{"SELECT w.*, f AS oracle_s5 FROM w", "an expanded star slot"},
+		{"SELECT f + 1 AS oracle_s6 FROM w GROUP BY f + 1 AS k", "a group by alias"},
+		{"SELECT f AS oracle_s7 FROM w GROUP BY 1", "a group by position"},
+		{"SELECT f + 1 AS oracle_s8, COUNT(*) FROM w GROUP BY f + 1", "a group by expression"},
+		{"SELECT f AS oracle_s9 FROM w ORDER BY 1 DESC NULLS FIRST", "an order by position"},
+		{"SELECT f AS oracle_s10 FROM w ORDER BY f + 1", "an order by expression"},
+		{"SELECT f AS oracle_s11 FROM w GROUP BY f ORDER BY SUM(g) * 2", "an order by wrapper"},
+		{"SELECT f AS oracle_s12 FROM w GROUP BY f QUALIFY SUM(g) > 1", "a having qualify"},
+		{"SELECT f AS oracle_s13 FROM w GROUP BY f HAVING SUM(g) > 1 QUALIFY MAX(g) > 1", "a having and qualify"},
+		{"SELECT f AS oracle_s14 FROM w ORDER BY f DESC NULLS LAST", "a NULLS order by"},
 	} {
-		run := tappedList(t, tc.sql, tc.contains)
+		run := tappedList(t, tc.sql)
 		if !listShapes(run.want, run.wantErr)[tc.shape] {
 			t.Errorf("%s: the shape %q was not found", tc.sql, tc.shape)
 		}
 		if listShapes(&selectClassification{}, nil)[tc.shape] {
 			t.Errorf("an empty classification has the shape %q", tc.shape)
+		}
+	}
+}
+
+// Observe the decoy last so a substring tap deterministically returns it.
+func TestListOracleTapSelectsExactBlock(t *testing.T) {
+	t.Parallel()
+	const positions = "SELECT f AS oracle_p, g FROM w GROUP BY 1, 2"
+	const computed = "SELECT f AS oracle_s1, g + 1 FROM w"
+	for _, tc := range []struct{ name, target, decoy, shape string }{
+		{"same alias", positions, "SELECT f + 1 AS oracle_p, g FROM w ORDER BY 2", "a group by position"},
+		{"alias prefix", computed, "SELECT f AS oracle_s10 FROM w ORDER BY f + 1", "a computed item"},
+		{"SQL prefix", computed, computed + " ORDER BY f", "a computed item"},
+		{"same block text and span, different source", positions, positions + " -- é", "a group by position"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			o := &listOracle{shapes: map[string]int{}}
+			key := oracleFixtureKey(t, tc.target)
+			if err := o.taps.register(key); err != nil {
+				t.Fatal(err)
+			}
+			classify := func(sql string) *antlrgen.SimpleTableContext {
+				t.Helper()
+				block := onlyOracleBlock(t, sql)
+				if cls, err := o.observe(block, nil, func(expand starExpander) (*selectClassification, error) {
+					return classifyBlock(block, expand)
+				}); cls == nil || err != nil {
+					t.Fatalf("%q failed to classify: %v", sql, err)
+				}
+				return block
+			}
+			target := classify(tc.target)
+			classify(tc.decoy)
+			if o.blocks != 2 || o.unlocated != 0 || len(o.mismatches) != 0 {
+				t.Fatalf("expected two agreeing classifications, got %d blocks, %d unlocated, %v mismatches", o.blocks, o.unlocated, o.mismatches)
+			}
+			got, err := o.taps.take(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.simpleTable != target {
+				t.Errorf("tap captured %q instead of %q", canonicalTextOf(got.simpleTable), tc.target)
+			}
+			if err := got.sampleError(); err != nil {
+				t.Fatal(err)
+			}
+			if !listShapes(got.got, got.gotErr)[tc.shape] {
+				t.Errorf("tap is missing the target's %q shape", tc.shape)
+			}
+		})
+	}
+}
+
+func TestOracleBlockTapRequiresOneObservationOfTheExactSpan(t *testing.T) {
+	t.Parallel()
+	const sql = "SELECT f FROM w UNION ALL SELECT f FROM w"
+	root, err := parser.Parse(sql)
+	if err != nil {
+		t.Fatal(err)
+	}
+	blocks := simpleTablesOf(root)
+	if len(blocks) != 2 || canonicalTextOf(blocks[0]) != canonicalTextOf(blocks[1]) {
+		t.Fatalf("want two blocks with identical text, got %d blocks", len(blocks))
+	}
+	key, ok := oracleKeyOfBlock(blocks[0])
+	if !ok || key.sql != sql {
+		t.Fatal("first block has no exact source")
+	}
+	var taps oracleBlockTaps[int]
+	if err := taps.register(key); err != nil {
+		t.Fatal(err)
+	}
+	if err := taps.register(key); err == nil {
+		t.Error("duplicate registration was accepted")
+	}
+	if taps.match(blocks[1]) != nil {
+		t.Error("matched the wrong block of the same statement")
+	}
+	if _, err := taps.take(key); err == nil {
+		t.Error("a tap with no observations was accepted")
+	}
+	if err := taps.register(key); err != nil {
+		t.Fatal(err)
+	}
+	tap := taps.match(blocks[0])
+	if tap == nil {
+		t.Fatal("did not match the registered block")
+	}
+	tap.hits = 2
+	if _, err := taps.take(key); err == nil {
+		t.Error("a tap with two observations was accepted")
+	}
+}
+
+func TestListOracleTapRejectsFailedSamples(t *testing.T) {
+	t.Parallel()
+	cls := &selectClassification{}
+	fault := fmt.Errorf("classification failed")
+	for _, tc := range []struct {
+		name string
+		run  listRun
+	}{
+		{"absent actual", listRun{want: cls}},
+		{"absent legacy", listRun{got: cls}},
+		{"actual error", listRun{got: cls, want: cls, gotErr: fault}},
+		{"legacy error", listRun{got: cls, want: cls, wantErr: fault}},
+	} {
+		if err := tc.run.sampleError(); err == nil {
+			t.Errorf("sample with %s was accepted", tc.name)
 		}
 	}
 }

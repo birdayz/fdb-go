@@ -154,7 +154,7 @@ type sortOracle struct {
 	keys       int
 	shapes     map[string]int
 	mismatches []string
-	taps       map[string]*sortBinding
+	taps       oracleBlockTaps[sortBinding]
 }
 
 var sortJudge = &sortOracle{shapes: map[string]int{}}
@@ -201,9 +201,12 @@ func (o *sortOracle) observe(b sortBinding) {
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	for sub, tap := range o.taps {
-		if strings.Contains(text, sub) {
-			*tap = b
+	if b.sq.block != nil {
+		if tap := o.taps.match(b.sq.block.ctx); tap != nil {
+			tap.hits++
+			if tap.hits == 1 {
+				tap.sample = b
+			}
 		}
 	}
 	o.blocks++
@@ -296,26 +299,28 @@ func assertSortOracle(w io.Writer) bool {
 	return failed
 }
 
-// tapped plans sql, whose text is unique to the caller, and returns the binding of its
-// sort keys as the oracle was told of it.
+// tapped plans sql and returns the binding of the exact source block's sort keys.
 func tapped(t *testing.T, sql string) sortBinding {
 	t.Helper()
-	var got sortBinding
+	key := oracleFixtureKey(t, sql)
 	sortJudge.mu.Lock()
-	if sortJudge.taps == nil {
-		sortJudge.taps = map[string]*sortBinding{}
-	}
-	sortJudge.taps[sql] = &got
+	err := sortJudge.taps.register(key)
 	sortJudge.mu.Unlock()
-	if _, err := PlanPhysicalForTestWithArgs(sql, rewriteDDL, nil, nil, nil, nil); err != nil {
-		t.Fatalf("%s: %v", sql, err)
+	if err != nil {
+		t.Fatal(err)
 	}
+	_, planErr := PlanPhysicalForTestWithArgs(sql, rewriteDDL, nil, nil, nil, nil)
 	sortJudge.mu.Lock()
-	delete(sortJudge.taps, sql)
-	b := got
+	b, err := sortJudge.taps.take(key)
 	sortJudge.mu.Unlock()
-	if b.sort == nil {
-		t.Fatalf("%s: the oracle was not told of the binding", sql)
+	if planErr != nil {
+		t.Fatalf("%s: %v", sql, planErr)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b.sort == nil || b.err != nil {
+		t.Fatalf("%s: missing successful sort binding: %v", sql, b.err)
 	}
 	return b
 }
