@@ -23,11 +23,13 @@ func TestInsertSelectRejectsAnUnpairedOffset(t *testing.T) {
 	const pairingMessage = "the planner has no AST node: its parse tree and the AST disagree on the text"
 	for _, tc := range []struct {
 		name, target, code, message string
+		reuseLimitAsOffset          bool
 	}{
 		{name: "paired", target: "dst"},
-		{"unpaired", "dst", "XX000", pairingMessage},
-		{"column list precedes body", "dst(id, total)", "0AF00", "setting column ordering for insert with select is not supported"},
-		{"missing target precedes column list and body", "missing_dst(id, total)", "42F01", "Unknown table MISSING_DST"},
+		{name: "unpaired", target: "dst", code: "XX000", message: pairingMessage},
+		{name: "wrong OFFSET parameter", target: "dst", code: "XX000", message: pairingMessage, reuseLimitAsOffset: true},
+		{name: "column list precedes body", target: "dst(id, total)", code: "0AF00", message: "setting column ordering for insert with select is not supported"},
+		{name: "missing target precedes column list and body", target: "missing_dst(id, total)", code: "42F01", message: "Unknown table MISSING_DST"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			sql, args := splitStatementArgs("INSERT INTO " + tc.target + " " + pagedAggregateSource + aggregatePaging + "|3,2,1")
@@ -56,7 +58,17 @@ func TestInsertSelectRejectsAnUnpairedOffset(t *testing.T) {
 				if !ok || page.Limit() == nil || page.Offset() == nil {
 					t.Fatal("the INSERT source LIMIT/OFFSET was not paired before injection")
 				}
-				limit := ast.NewLimitClause(ast.LimitClauseParams{Limit: page.Limit(), Span: page.Pos()})
+				params := ast.LimitClauseParams{Limit: page.Limit(), Span: page.Pos()}
+				if tc.reuseLimitAsOffset {
+					limitParam, limitOK := page.Limit().(*ast.ParamExpr)
+					offsetParam, offsetOK := page.Offset().(*ast.ParamExpr)
+					if !limitOK || !offsetOK || limitParam.Pos().Start.Offset == offsetParam.Pos().Start.Offset {
+						t.Fatal("expected distinct LIMIT/OFFSET parameters before injection")
+					}
+					// Leave the span index intact: a wrong-slot lookup would bind OFFSET to 2.
+					params.Offset = limitParam
+				}
+				limit := ast.NewLimitClause(params)
 				doc.queries[span] = selectWithPaging(q, &limit)
 				registerAggPairingFault(t, siteLimit, st, fault)
 				wantOffset, readCode, readMessage = 0, "XX000", pairingMessage

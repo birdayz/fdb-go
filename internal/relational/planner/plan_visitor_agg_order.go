@@ -497,7 +497,7 @@ func qualifyShadowedSortKeys(op logical.LogicalOperator, resolver *expr.Resolver
 }
 
 // parseLimitClause gives both logical builders the block's AST limit and offset.
-// An absent clause returns (-1, 0, nil); an invalid atom is an error.
+// No paging returns (-1, 0, nil); a clause present on only one side fails pairing.
 func parseLimitClause(simpleTable *antlrgen.SimpleTableContext) (limit, offset int64, err error) {
 	limit, offset, err = parseLimitClauseAST(simpleTable)
 	tapAgg(siteLimit, simpleTable, aggRead{limit: limit, offset: offset, err: err})

@@ -203,13 +203,8 @@ func (t *cascadesTranslator) buildAggregateSpecs(a *logical.LogicalAggregate, ba
 }
 
 func (t *cascadesTranslator) aggregateSpecForCall(a *logical.LogicalAggregate, i int, bake gatheredSeedBake, aggInputFields []values.Field) (expressions.AggregateSpec, bool) {
-	// STRUCTURED aggregate info only (RFC-180 F-1): the builders capture
-	// function/operand/star/distinct from the parse tree in
-	// LogicalAggregate.Calls — the sole representation since F-3. SQL
-	// text is never re-parsed here — the deleted splitter mangled nested
-	// arithmetic ("(AMOUNT+10)*2" split on the inner '+') into
-	// unresolvable operands that accumulated to NULL and silently
-	// dropped HAVING groups.
+	// Pass the classified call's operand spelling through to the result key.
+	// Re-parsing it here would lose structure in nested arithmetic.
 	call := a.Calls[i]
 	fn, fnOK := aggregateFunctionByName(call.Func)
 	if !fnOK {
@@ -413,9 +408,8 @@ func aggregateOperandIntType(operand values.Value, _ []values.Field) values.Type
 	return values.TypeCodeUnknown
 }
 
-// aggregateFunctionByName maps the parse-tree-captured aggregate function
-// name (logical.AggregateCall.Func) to its typed AggregateFunction. Unknown
-// names decline (same surface as the retired text parser).
+// aggregateFunctionByName maps a logical aggregate call's name to its typed function.
+// Unknown functions decline translation.
 func aggregateFunctionByName(name string) (expressions.AggregateFunction, bool) {
 	switch name {
 	case "COUNT":
