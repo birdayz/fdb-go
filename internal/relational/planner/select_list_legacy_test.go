@@ -25,7 +25,7 @@ func legacyClassifyBlock(simpleTable *antlrgen.SimpleTableContext, expandStar st
 			return nil, err
 		}
 	}
-	return st.classifyClauses(simpleTable)
+	return st.legacyClassifyClauses(simpleTable)
 }
 
 func legacySelectOutputSlots(simpleTable *antlrgen.SimpleTableContext, expandStar starExpander) []selectOutputSlot {

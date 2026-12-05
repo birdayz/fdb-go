@@ -473,6 +473,12 @@ func (lb *listBinder) demoteProjColsToGroupRefs() error {
 // the contexts of the parse tree that the call, its operand and ARRAY_AGG's ORDER BY
 // items span.
 func (lb *listBinder) aggColOf(ec *elementCtxs, c astAggCol) (aggSelectCol, error) {
+	return aggColOfCall(ec, c)
+}
+
+// aggColOfCall is the column of an aggregate call of the AST, with the contexts of the
+// parse tree that the call, its operand and ARRAY_AGG's ORDER BY items span.
+func aggColOfCall(ec *elementCtxs, c astAggCol) (aggSelectCol, error) {
 	call := ec.awf[c.call]
 	if call == nil {
 		return aggSelectCol{}, unpaired(c.call)
@@ -511,19 +517,26 @@ func (lb *listBinder) ctxsOf(e *antlrgen.SelectExpressionElementContext) *elemen
 	if c, ok := lb.ctxs[e]; ok {
 		return c
 	}
-	c := &elementCtxs{expr: map[ast.Expr]antlrgen.IExpressionContext{}, awf: map[ast.Expr]*antlrgen.AggregateWindowedFunctionContext{}}
+	c := ctxsOfTree(lb.state, e.Expression())
 	lb.ctxs[e] = c
+	return c
+}
+
+// ctxsOfTree is the contexts of the parse tree root, of the statement state, by the node
+// of the AST each spans.
+func ctxsOfTree(state *astState, root antlr.Tree) *elementCtxs {
+	c := &elementCtxs{expr: map[ast.Expr]antlrgen.IExpressionContext{}, awf: map[ast.Expr]*antlrgen.AggregateWindowedFunctionContext{}}
 	var visit func(t antlr.Tree)
 	visit = func(t antlr.Tree) {
 		switch x := t.(type) {
 		case antlrgen.IExpressionContext:
-			if n := lb.state.exprOf(x); n != nil {
+			if n := state.exprOf(x); n != nil {
 				if _, dup := c.expr[n]; !dup {
 					c.expr[n] = x
 				}
 			}
 		case *antlrgen.AggregateWindowedFunctionContext:
-			if n := lb.state.exprOf(x); n != nil {
+			if n := state.exprOf(x); n != nil {
 				if _, dup := c.awf[n]; !dup {
 					c.awf[n] = x
 				}
@@ -533,6 +546,6 @@ func (lb *listBinder) ctxsOf(e *antlrgen.SelectExpressionElementContext) *elemen
 			visit(t.GetChild(i))
 		}
 	}
-	visit(e.Expression())
+	visit(root)
 	return c
 }

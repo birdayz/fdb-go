@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 
+	"fdb.dev/internal/relational/ast"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/internal/unicode15"
@@ -83,6 +84,21 @@ func resolveSelectListPosition(clause string, expr antlrgen.IExpressionContext, 
 	if !positional {
 		return "", 0, false, nil
 	}
+	return selectListPositionName(clause, n, slots, aggCols, countStar)
+}
+
+// resolveSelectListPositionAST is resolveSelectListPosition for an expression of the AST.
+func resolveSelectListPositionAST(clause string, e ast.Expr, slots []selectOutputSlot, aggCols []aggSelectCol, countStar bool) (string, int, bool, error) {
+	n, positional := selectListPositionAST(e)
+	if !positional {
+		return "", 0, false, nil
+	}
+	return selectListPositionName(clause, n, slots, aggCols, countStar)
+}
+
+// selectListPositionName is the output name at position n of the list, or the error of a
+// position past its end.
+func selectListPositionName(clause string, n int64, slots []selectOutputSlot, aggCols []aggSelectCol, countStar bool) (string, int, bool, error) {
 	listLen := len(slots)
 	orderedAggCols := aggregateColumnsInSelectOrder(aggCols)
 	if listLen == 0 {

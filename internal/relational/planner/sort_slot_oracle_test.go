@@ -154,7 +154,7 @@ type sortOracle struct {
 	keys       int
 	shapes     map[string]int
 	mismatches []string
-	taps       map[string]*sortBinding
+	taps       oracleBlockTaps[sortBinding]
 }
 
 var sortJudge = &sortOracle{shapes: map[string]int{}}
@@ -201,9 +201,9 @@ func (o *sortOracle) observe(b sortBinding) {
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	for sub, tap := range o.taps {
-		if strings.Contains(text, sub) {
-			*tap = b
+	if b.sq.block != nil {
+		if sample := o.taps.observe(b.sq.block.ctx); sample != nil {
+			*sample = b
 		}
 	}
 	o.blocks++
@@ -296,28 +296,23 @@ func assertSortOracle(w io.Writer) bool {
 	return failed
 }
 
-// tapped plans sql, whose text is unique to the caller, and returns the binding of its
-// sort keys as the oracle was told of it.
+// tapped plans sql and returns the binding of the exact source block's sort keys.
 func tapped(t *testing.T, sql string) sortBinding {
 	t.Helper()
-	var got sortBinding
-	sortJudge.mu.Lock()
-	if sortJudge.taps == nil {
-		sortJudge.taps = map[string]*sortBinding{}
+	b, err := sortJudge.capture(oracleFixtureKey(t, sql), func() error { return planOracleSQL(sql) })
+	if err != nil {
+		t.Fatal(err)
 	}
-	sortJudge.taps[sql] = &got
-	sortJudge.mu.Unlock()
-	if _, err := PlanPhysicalForTestWithArgs(sql, rewriteDDL, nil, nil, nil, nil); err != nil {
-		t.Fatalf("%s: %v", sql, err)
-	}
-	sortJudge.mu.Lock()
-	delete(sortJudge.taps, sql)
-	b := got
-	sortJudge.mu.Unlock()
-	if b.sort == nil {
-		t.Fatalf("%s: the oracle was not told of the binding", sql)
-	}
-	return b
+	return *b
+}
+
+func (o *sortOracle) capture(key oracleBlockKey, run func() error) (*sortBinding, error) {
+	return captureOracleBlock(&o.mu, &o.taps, key, run, func(b *sortBinding, planErr error) error {
+		if b.err != nil {
+			return fmt.Errorf("sort binding failed: %w", b.err)
+		}
+		return planErr
+	})
 }
 
 // The oracle is no vacuous comparison: a key bound to another slot, to none, to another
@@ -375,8 +370,7 @@ func TestSortOracleSeesADisagreement(t *testing.T) {
 	}
 }
 
-// The binding by identity is the only reader of the observer: the oracle is the tests', so
-// it is never stored, swapped or read anywhere else.
+// In production, the identity binding may load the observer; only tests may install it.
 func TestOnlyTheSortKeyBindingReadsTheSortObserver(t *testing.T) {
 	t.Parallel()
 	entries, err := fs.ReadDir(plannerSources, ".")

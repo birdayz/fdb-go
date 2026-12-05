@@ -108,13 +108,17 @@ func (st *selectClassifier) classifyClauses(simpleTable *antlrgen.SimpleTableCon
 		cls.rewriteGroupByAliases()
 	}
 
-	if err := cls.checkAggregatesNeedGroupBy(); err != nil {
+	if err := st.checkAggregatesNeedGroupBy(); err != nil {
 		return nil, err
 	}
 
 	cls.applyHavingAndQualify(simpleTable)
-	st.redirectGroupColsToGroupByExprs()
-	cls.routeOutExprsToGroupKeys()
+	if err := st.redirectGroupColsToGroupByExprs(); err != nil {
+		return nil, err
+	}
+	if err := st.routeOutExprsToGroupKeys(); err != nil {
+		return nil, err
+	}
 	cls.demoteCountStarForGroupBy()
 
 	if err := st.harvestHavingOrderByAggregates(); err != nil {
@@ -141,6 +145,9 @@ type selectClassifier struct {
 	// bucket is `v/10 AS bucket`).
 	selectItemsSnapshot []projItem
 	cls                 *selectClassification
+	// sources are the texts of the statements the clauses' expressions are in, as the AST
+	// inspectors read them.
+	sources map[*astState]astSource
 }
 
 // namedSelectSlots returns slots when each one's output name is known, or nil
