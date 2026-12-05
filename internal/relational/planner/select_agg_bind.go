@@ -20,11 +20,8 @@ import (
 	api "fdb.dev/internal/relational/relapi"
 )
 
-// The planner's readers of an aggregate call and of a block's LIMIT, for the sites that hold
-// a context of the parse tree and not the AST node the binder classified from: the text of an
-// aggregate's operand, the name an ORDER BY aggregate has, whether an expression wraps an
-// aggregate call, and a block's LIMIT and OFFSET. Each locates the AST node its context
-// spans, so a context with no node is the planner's own defect and fails the plan (errNoAST).
+// The remaining aggregate-name and LIMIT readers bridge from a planner context to its AST.
+// The binder itself already computes operand text and harvests calls from its AST nodes.
 
 // aggSite names a reader whose answer the tests hold to the old parse-tree reader's.
 type aggSite uint8
@@ -34,15 +31,25 @@ const (
 	siteColumnName
 	siteHarvest
 	siteOperand
+	siteHarvestClassification
 )
 
-// aggObserver, when set, is handed the context each reader of an aggregate reads, so that a
-// test can hold the answer to an oracle. It is nil in production.
-var aggObserver atomic.Pointer[func(aggSite, antlr.Tree)]
+// aggRead carries the result of the observed site; the oracle never has to repeat a read
+// to find out what the planner used. Only the fields for that site are set.
+type aggRead struct {
+	limit, offset  int64
+	text           string
+	wrapsAggregate bool
+	harvested      []astAggCol
+	err            error
+}
 
-func tapAgg(site aggSite, ctx antlr.Tree) {
+// aggObserver is nil in production. It lets a test compare the result to the old reader.
+var aggObserver atomic.Pointer[func(aggSite, antlr.Tree, aggRead)]
+
+func tapAgg(site aggSite, ctx antlr.Tree, result aggRead) {
 	if obs := aggObserver.Load(); obs != nil {
-		(*obs)(site, ctx)
+		(*obs)(site, ctx, result)
 	}
 }
 
@@ -80,16 +87,6 @@ func columnNameFromCtxAST(ctx antlrgen.IExpressionContext, context string) (stri
 	return src.columnNameFromExprAST(e, context)
 }
 
-// harvestedAggregatesAST is harvestAggregates: one column per distinct aggregate of the
-// expression's own query scope.
-func harvestedAggregatesAST(ctx antlrgen.IExpressionContext) ([]astAggCol, error) {
-	e, src, err := sourceAST(expr.WalkKindExpression, ctx)
-	if err != nil {
-		return nil, err
-	}
-	return src.harvestAggregatesAST(e), nil
-}
-
 // parseLimitClauseAST is parseLimitClause: the LIMIT and OFFSET of the block, -1 and 0 when
 // it has none.
 func parseLimitClauseAST(simpleTable *antlrgen.SimpleTableContext) (limit, offset int64, err error) {
@@ -110,17 +107,13 @@ func parseLimitClauseAST(simpleTable *antlrgen.SimpleTableContext) (limit, offse
 	if !ok {
 		return limit, 0, unpaired(simpleTable.LimitClause())
 	}
-	toks := s.doc.tokensOf()
-	if toks == nil {
-		return limit, 0, errNoAST("the tokens of a block")
-	}
-	src := newASTSource(toks, s.table())
-	if v, ok, e := src.resolveLimitAST(lc.Limit()); e != nil {
+	bound := s.table()
+	if v, ok, e := resolveLimitAST(lc.Limit(), bound); e != nil {
 		return limit, offset, e
 	} else if ok {
 		limit = v
 	}
-	if v, ok, e := src.resolveLimitAST(lc.Offset()); e != nil {
+	if v, ok, e := resolveLimitAST(lc.Offset(), bound); e != nil {
 		return limit, offset, e
 	} else if ok {
 		offset = v
@@ -131,12 +124,12 @@ func parseLimitClauseAST(simpleTable *antlrgen.SimpleTableContext) (limit, offse
 // resolveLimitAST is resolveLimitAtom: one LIMIT or OFFSET operand as an integer. A
 // parameter supplies its bound integer, and an unbound one fails here, never becoming the
 // absent-limit sentinel; a literal that is not an integer is a hard 42601 syntax error.
-func (s astSource) resolveLimitAST(e ast.Expr) (val int64, ok bool, err error) {
+func resolveLimitAST(e ast.Expr, bindings *expr.Bindings) (val int64, ok bool, err error) {
 	if e == nil {
 		return 0, false, nil
 	}
 	if p, isParam := e.(*ast.ParamExpr); isParam {
-		bound, found := s.bound.BoundValue(p.Pos().Start.Offset)
+		bound, found := bindings.BoundValue(p.Pos().Start.Offset)
 		if !found {
 			return 0, false, api.NewError(api.ErrCodeUnsupportedQuery, "a query with a planning-time unresolved LIMIT/OFFSET is not supported")
 		}
@@ -148,7 +141,11 @@ func (s astSource) resolveLimitAST(e ast.Expr) (val int64, ok bool, err error) {
 		}
 		return 0, false, api.NewError(api.ErrCodeSyntaxError, "LIMIT/OFFSET parameter must be a non-negative integer")
 	}
-	text := s.canonicalText(e)
+	lit, ok := e.(*ast.LiteralExpr)
+	if !ok {
+		return 0, false, unpaired(e)
+	}
+	text := lit.NumText()
 	v, perr := strconv.ParseInt(text, 10, 64)
 	if perr != nil {
 		return 0, false, api.NewErrorf(api.ErrCodeSyntaxError,

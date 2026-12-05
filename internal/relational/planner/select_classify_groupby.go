@@ -8,6 +8,7 @@
 package planner
 
 import (
+	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/relapi"
 	"fdb.dev/internal/unicode15"
 )
@@ -164,7 +165,7 @@ func (st *selectClassifier) expandMixedStarsForGroupBy() error {
 
 // rewriteGroupByAliases rewrites references to GROUP BY aliases in aggCols
 // and ORDER BY to the underlying group keys.
-func (cls *selectClassification) rewriteGroupByAliases() {
+func (cls *selectClassification) rewriteGroupByAliases(operandText func(antlrgen.IExpressionContext) (string, error)) error {
 	// Java alignment (groupby-tests.yamsql): `SELECT x FROM t GROUP
 	// BY col1 AS x` — the alias becomes a usable SELECT-list
 	// reference. Rewrite each grouping reference that names a GROUP BY
@@ -172,8 +173,11 @@ func (cls *selectClassification) rewriteGroupByAliases() {
 	// the alias itself as the output column name. Computed keys retain
 	// their expression tree, just as Java's ephemeral grouping expressions
 	// resolve to the underlying Value rather than a synthetic column.
-	cls.rewriteAggColsForGroupByAliases()
+	if err := cls.rewriteAggColsForGroupByAliases(operandText); err != nil {
+		return err
+	}
 	cls.rewriteOrderByForGroupByAliases()
+	return nil
 }
 
 // aliasResolves maps a GROUP BY alias to its underlying key —
@@ -188,7 +192,7 @@ func (cls *selectClassification) groupByAliasKey(name string) (key groupKeyRef, 
 	return cls.groupBy[idx], name, true
 }
 
-func (cls *selectClassification) rewriteAggColsForGroupByAliases() {
+func (cls *selectClassification) rewriteAggColsForGroupByAliases(operandText func(antlrgen.IExpressionContext) (string, error)) error {
 	// Grouped outputs have already been classified and retain their original
 	// SELECT names. Rebase execution coordinates without inserting a SELECT
 	// alias or replacing the inherited name.
@@ -226,8 +230,13 @@ func (cls *selectClassification) rewriteAggColsForGroupByAliases() {
 			if key, _, ok := cls.groupByAliasKey(ac.aggArg); ok {
 				ac.aggArg = key.display
 				if key.expr != nil {
+					text, err := operandText(key.expr)
+					if err != nil {
+						return err
+					}
 					ac.aggArg = ""
 					ac.aggExpr = key.expr
+					ac.aggOperand = text
 				}
 				ac.aggArgBare = key.bare
 				ac.aggArgQualifier = key.qualifier
@@ -236,6 +245,7 @@ func (cls *selectClassification) rewriteAggColsForGroupByAliases() {
 			}
 		}
 	}
+	return nil
 }
 
 func (cls *selectClassification) rewriteOrderByForGroupByAliases() {

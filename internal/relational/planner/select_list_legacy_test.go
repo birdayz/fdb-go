@@ -45,7 +45,7 @@ func legacySelectOutputSlots(simpleTable *antlrgen.SimpleTableContext, expandSta
 			}
 		case *antlrgen.SelectExpressionElementContext:
 			slot.alias = functions.SelectOutputAlias(e)
-			name, err := columnNameFromExpr(e.Expression(), "SELECT expression")
+			name, err := legacyColumnNameFromExpr(e.Expression(), "SELECT expression")
 			if err != nil {
 				name = canonicalTextOf(e.Expression())
 			}
@@ -132,6 +132,7 @@ func (st *selectClassifier) legacyClassifySelectExpression(e *antlrgen.SelectExp
 				"unsupported nested aggregate(s)")
 		}
 		ac := aggSelectCol{outName: alias, outputAliased: functions.SelectOutputAlias(e) != "", selectOrdinal: selectOrdinal, aggFunc: fn, aggCall: selectElementAwf(e), aggArg: argCol, aggExpr: argExpr, aggDistinct: isDistinct, aggArgQualified: argQual, aggArgBare: argBare, aggArgQualifier: argQualifier, aggArgSegs: argSegs, visible: true}
+		ac.aggOperand = aggOperandCanonicalText(argExpr)
 		if fn == "ARRAY_AGG" {
 			ac.aggIgnoreNulls, ac.aggLimit, ac.aggOrderBy = selectElementArrayAggOptions(e)
 		}
@@ -204,7 +205,7 @@ func (st *selectClassifier) legacyClassifyNonAggregateSelectElement(e *antlrgen.
 				st.aggCols = append(st.aggCols, h)
 				existingNames[h.outName] = struct{}{}
 			}
-			st.aggCols = append(st.aggCols, aggSelectCol{outName: outName, selectOrdinal: selectOrdinal, outExpr: expr, outputAliased: alias != "", visible: true})
+			st.aggCols = append(st.aggCols, aggSelectCol{outName: outName, selectOrdinal: selectOrdinal, outExpr: expr, selectExprHasAggregate: true, outputAliased: alias != "", visible: true})
 		case expr != nil && !exprReferencesColumn(expr):
 			st.aggCols = append(st.aggCols, aggSelectCol{outName: outName, selectOrdinal: selectOrdinal, outExpr: expr, outputAliased: alias != "", visible: true})
 		case expr != nil:
@@ -278,11 +279,12 @@ func (st *selectClassifier) legacyPromoteWrappedAggregates() {
 				outName = item.col.name
 			}
 			promoted = append(promoted, aggSelectCol{
-				outName:       outName,
-				selectOrdinal: item.col.selectOrdinal,
-				outExpr:       item.expr,
-				outputAliased: item.alias != "",
-				visible:       true,
+				outName:                outName,
+				selectOrdinal:          item.col.selectOrdinal,
+				outExpr:                item.expr,
+				selectExprHasAggregate: true,
+				outputAliased:          item.alias != "",
+				visible:                true,
 			})
 		}
 		if len(promoted) > 0 {
@@ -423,7 +425,7 @@ func containsNestedAggregateInSelectElement(e *antlrgen.SelectExpressionElementC
 // selectExprToColumnName extracts a plain column name and optional alias from a
 // SelectExpressionElementContext. Returns (colName, alias, error).
 func selectExprToColumnName(e *antlrgen.SelectExpressionElementContext) (string, string, error) {
-	colName, err := columnNameFromExpr(e.Expression(), "SELECT expression")
+	colName, err := legacyColumnNameFromExpr(e.Expression(), "SELECT expression")
 	if err != nil {
 		return "", "", err
 	}
@@ -444,7 +446,7 @@ func legacyExtractFromSimpleTable(simpleTable *antlrgen.SimpleTableContext) (*se
 		return nil, err
 	}
 	sq := selectQueryFromClassification(cls, fs)
-	if sq.limit, sq.offset, err = parseLimitClause(simpleTable); err != nil {
+	if sq.limit, sq.offset, err = legacyParseLimitClause(simpleTable); err != nil {
 		return nil, err
 	}
 	return sq, nil

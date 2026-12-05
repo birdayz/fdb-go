@@ -105,7 +105,9 @@ func (st *selectClassifier) classifyClauses(simpleTable *antlrgen.SimpleTableCon
 	}
 
 	if len(cls.groupByAliases) > 0 {
-		cls.rewriteGroupByAliases()
+		if err := cls.rewriteGroupByAliases(aggOperandTextAST); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := st.checkAggregatesNeedGroupBy(); err != nil {

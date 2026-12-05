@@ -7,7 +7,6 @@ import (
 
 	"github.com/antlr4-go/antlr/v4"
 
-	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
 	"fdb.dev/internal/relational/ast"
 	"fdb.dev/internal/relational/ast/parse"
 	"fdb.dev/internal/relational/parser"
@@ -399,29 +398,6 @@ func useTable(tree antlr.Tree, t *expr.Bindings) (release func()) {
 		return s.use(t)
 	}
 	return func() {}
-}
-
-// boundValueOf returns the value bound at tok, a token of the tree the statement
-// binds: the innermost table in force finds it by the token's byte offset.
-func boundValueOf(tree antlr.Tree, tok antlr.Token) (values.Value, bool) {
-	s := astStateOfTree(tree)
-	if s == nil {
-		// A tree with no state cannot be bound to anything: reported, and read as
-		// unbound as before.
-		expr.ReportUnlocated(expr.WalkKindBinding, tree)
-		return nil, false
-	}
-	t := s.table()
-	if t == nil {
-		return nil, false
-	}
-	s.mu.Lock()
-	off := s.offsets.of(tok)
-	s.mu.Unlock()
-	if off < 0 {
-		return nil, false
-	}
-	return t.BoundValue(int(off))
 }
 
 // tableInForce is the innermost bindings table in force for the statement tree

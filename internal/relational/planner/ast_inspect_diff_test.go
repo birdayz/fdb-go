@@ -253,10 +253,10 @@ func (c *checker) exprShape(ctx antlrgen.IExpressionContext, e ast.Expr) {
 			c.hit("splitColumnRef", "three or more segments")
 		}
 	}
-	wn, werr := columnNameFromExpr(ctx, "SELECT expression")
+	wn, werr := legacyColumnNameFromExpr(ctx, "SELECT expression")
 	gn, gerr := c.ti.src.columnNameFromExprAST(e, "SELECT expression")
 	if wn != gn || errShape(werr) != errShape(gerr) {
-		c.fail("columnNameFromExpr(%q): legacy (%q, %s), AST (%q, %s)", ctx.GetText(), wn, errShape(werr), gn, errShape(gerr))
+		c.fail("legacyColumnNameFromExpr(%q): legacy (%q, %s), AST (%q, %s)", ctx.GetText(), wn, errShape(werr), gn, errShape(gerr))
 	} else {
 		c.hit("columnNameFromExpr", errShape(werr))
 	}
@@ -397,7 +397,7 @@ func (c *checker) harvests(ctx antlrgen.IExpressionContext, e ast.Expr) {
 }
 
 func (c *checker) sameAggCol(w aggSelectCol, g astAggCol) {
-	if w.outName != g.outName || w.aggFunc != g.funcName || w.aggArg != g.argCol || w.aggDistinct != g.distinct ||
+	if w.outName != g.outName || w.aggFunc != g.funcName || w.aggArg != g.argCol || w.aggOperand != g.argOperand || w.aggDistinct != g.distinct ||
 		w.aggArgQualified != g.argQualified || w.aggArgBare != g.argBare || w.aggArgQualifier != g.argQualifier ||
 		!sameStrings(w.aggArgSegs, g.argSegs) || w.aggIgnoreNulls != g.ignoreNulls || w.aggLimit != g.limit ||
 		len(w.aggOrderBy) != len(g.orderBy) {

@@ -15,6 +15,7 @@ type awfFields struct {
 	argCol       string
 	argDisplay   string // argCol as the display name writes it
 	argExpr      ast.Expr
+	argOperand   string // expression text before any ARRAY_AGG option suffixes
 	outName      string
 	distinct     bool
 	argQualified bool
@@ -49,7 +50,8 @@ func (s astSource) extractAwfFieldsAST(f *ast.FuncCallExpr) (awfFields, bool) {
 	}
 	display := out.argDisplay
 	if display == "" && out.argExpr != nil {
-		display = s.operandText(out.argExpr)
+		out.argOperand = s.operandText(out.argExpr)
+		display = out.argOperand
 	}
 	if out.funcName == "ARRAY_AGG" {
 		// Distinct options are distinct aggregates, so they name apart.

@@ -12,7 +12,6 @@ import (
 
 	"fdb.dev/internal/relational/functions"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
-	"fdb.dev/internal/relational/relapi"
 	"github.com/antlr4-go/antlr/v4"
 )
 
@@ -85,50 +84,9 @@ func splitColumnRef(expr antlrgen.IExpressionContext) (bare, qualifier string, q
 // "COUNT(*)") from an IExpressionContext.
 // context is used in error messages (e.g. "SELECT expression", "ORDER BY expression").
 func columnNameFromExpr(expr antlrgen.IExpressionContext, context string) (string, error) {
-	tapAgg(siteColumnName, expr)
-	pred, ok := expr.(*antlrgen.PredicatedExpressionContext)
-	if !ok {
-		return "", api.NewErrorf(api.ErrCodeUnsupportedOperation,
-			"%s must be a column name, got %T", context, expr)
-	}
-	// `b IS TRUE`, `x IN (...)`, `s LIKE 'a%'`, `n BETWEEN 1 AND 10` all
-	// parse as PredicatedExpression with both an atom AND a predicate.
-	// These are NOT plain column references — the predicate transforms
-	// the value. Force callers to take the expression-evaluation path
-	// instead of treating it as a bare column lookup.
-	if pred.Predicate() != nil {
-		return "", api.NewErrorf(api.ErrCodeUnsupportedOperation,
-			"%s contains a predicate, not a plain column", context)
-	}
-	switch a := pred.ExpressionAtom().(type) {
-	case *antlrgen.FullColumnNameExpressionAtomContext:
-		return functions.FullIdToName(a.FullColumnName().FullId()), nil
-	case *antlrgen.FunctionCallExpressionAtomContext:
-		// Aggregate function in ORDER BY / HAVING — reuse extractAwfFields
-		// so the canonical output name matches what aggCols registration
-		// produces (column-ref args fold via FullIdToName; bare-expression
-		// args use GetText). Without sharing the helper the two sides
-		// drift on case-folding and the colIdx lookup misses on shapes
-		// like `ORDER BY SUM(v)`.
-		agg, aggok := a.FunctionCall().(*antlrgen.AggregateFunctionCallContext)
-		if !aggok {
-			return "", api.NewErrorf(api.ErrCodeUnsupportedOperation,
-				"%s: unsupported function call %T", context, a.FunctionCall())
-		}
-		awf, awfok := agg.AggregateWindowedFunction().(*antlrgen.AggregateWindowedFunctionContext)
-		if !awfok {
-			return "", api.NewErrorf(api.ErrCodeUnsupportedOperation,
-				"%s: unsupported aggregate %T", context, agg.AggregateWindowedFunction())
-		}
-		_, _, _, outName, _, _, _, _, _, ok := extractAwfFields(awf)
-		if !ok {
-			return "", api.NewErrorf(api.ErrCodeUnsupportedOperation, "%s: unsupported aggregate function", context)
-		}
-		return outName, nil
-	default:
-		return "", api.NewErrorf(api.ErrCodeUnsupportedOperation,
-			"%s must be a column name, got expression atom %T", context, pred.ExpressionAtom())
-	}
+	name, err := columnNameFromCtxAST(expr, context)
+	tapAgg(siteColumnName, expr, aggRead{text: name, err: err})
+	return name, err
 }
 
 // exprReferencesColumn reports whether the expression tree contains any
@@ -157,69 +115,4 @@ func exprReferencesColumn(expr antlrgen.IExpressionContext) bool {
 	}
 	visit(expr)
 	return found
-}
-
-// harvestAggregates walks an expression tree looking for aggregate function
-// calls (COUNT/SUM/MIN/MAX/AVG). Returns a synthesized aggSelectCol per
-// distinct aggregate found, with outName matching the HAVING resolver's
-// reconstructed lookup name ("COUNT(*)", "SUM(v)", "AVG(price)", etc.).
-// Used to back HAVING-only aggregates so the aggregate pipeline runs even
-// when the SELECT list contains only plain columns.
-func harvestAggregates(expr antlrgen.IExpressionContext) []aggSelectCol {
-	if expr == nil {
-		return nil
-	}
-	var out []aggSelectCol
-	seen := make(map[string]struct{})
-	visit := func(antlr.Tree) {}
-	visit = func(n antlr.Tree) {
-		if n == nil {
-			return
-		}
-		// Stop at every NESTED QUERY SCOPE: an aggregate syntactically inside a
-		// subquery belongs to THAT subquery's query block, not the enclosing
-		// SELECT (same scoping Java's SemanticAnalyzer applies — an aggregate
-		// binds to its innermost query scope). A subquery in an expression is
-		// carried by a `query` node (scalar `(SELECT …)` and EXISTS both wrap
-		// one) or, when there is no `query` wrapper, by a bare
-		// `queryExpressionBody` (an IN subquery: `x IN (SELECT COUNT(*) FROM e)`
-		// → InPredicate → InList → queryExpressionBody). `queryExpressionBody`
-		// is an ALTERNATIVE-LABELLED rule, so the concrete node is
-		// *QueryTermDefaultContext / *SetQueryContext (which EMBED
-		// QueryExpressionBodyContext and implement IQueryExpressionBodyContext) —
-		// never a bare *QueryExpressionBodyContext — so match the INTERFACE, not
-		// that concrete type. Guarding the nested query node (not per-atom types)
-		// is the complete boundary and cannot be out-enumerated by a new subquery
-		// atom. Without it the nested aggregate leaks into the OUTER query's
-		// aggregate set — mis-promoting the outer slot (dropping it from
-		// projItems) or wrongly classifying the outer query as an aggregate
-		// (spurious 42803 on its non-grouped columns). Guarding *QueryContext
-		// (not only the body) also truncates a subquery's own `ctes?` — a WITH
-		// aggregate belongs to the CTE, not the enclosing SELECT. A real outer
-		// aggregate that merely CONTAINS a subquery (`HAVING COUNT(*) IN (…)`) is
-		// harvested normally — it lives OUTSIDE the subquery's query node, which
-		// the pre-order walk reaches first.
-		switch n.(type) {
-		case *antlrgen.QueryContext, antlrgen.IQueryExpressionBodyContext:
-			return
-		}
-		if awf, ok := n.(*antlrgen.AggregateWindowedFunctionContext); ok {
-			ac, ok := aggColFromAwf(awf)
-			if ok {
-				if _, dup := seen[ac.outName]; !dup {
-					seen[ac.outName] = struct{}{}
-					out = append(out, ac)
-				}
-			}
-			// Do not recurse into the aggregate's argument — nested
-			// aggregates aren't valid SQL and the outer evaluator
-			// will reject them with a clearer error anyway.
-			return
-		}
-		for i := 0; i < n.GetChildCount(); i++ {
-			visit(n.GetChild(i))
-		}
-	}
-	visit(expr)
-	return out
 }

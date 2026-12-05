@@ -165,6 +165,7 @@ func (st *selectClassifier) routeOutExprsToGroupKeys() error {
 			for _, gn := range cls.groupBy {
 				if gn.expr != nil && outExprText == gn.display {
 					cls.aggCols[ai].outExpr = nil
+					cls.aggCols[ai].selectExprHasAggregate = false
 					cls.aggCols[ai].groupCol = gn.display
 					cls.aggCols[ai].groupColBare = gn.display
 					break

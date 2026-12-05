@@ -8,7 +8,6 @@ package planner
 
 import (
 	"errors"
-	"strconv"
 	"strings"
 
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
@@ -216,10 +215,10 @@ func groupKeysEquivalent(a, b logical.GroupKey) bool {
 // resolution. aggCols is the aggregate classification from
 // classifySelectElements, used as a fallback when the SELECT list
 // was reclassified (projItems nil, aggCols non-nil).
-func (v *PlanVisitor) visitOrderBy(op logical.LogicalOperator, simpleTable *antlrgen.SimpleTableContext, selectSlots []selectOutputSlot, aggCols []aggSelectCol, stripPrefix string, groupBy []string, groupByAliases map[string]int, postSortStrip []postSortStripSlot) logical.LogicalOperator {
+func (v *PlanVisitor) visitOrderBy(op logical.LogicalOperator, simpleTable *antlrgen.SimpleTableContext, selectSlots []selectOutputSlot, aggCols []aggSelectCol, stripPrefix string, groupBy []string, groupByAliases map[string]int, postSortStrip []postSortStripSlot) (logical.LogicalOperator, error) {
 	orderByCtx := simpleTable.OrderByClause()
 	if orderByCtx == nil {
-		return op
+		return op, nil
 	}
 	sc := orderBySortContext{
 		selectSlots:    selectSlots,
@@ -232,7 +231,7 @@ func (v *PlanVisitor) visitOrderBy(op logical.LogicalOperator, simpleTable *antl
 
 	obExprs := orderByCtx.AllOrderByExpression()
 	if len(obExprs) == 0 {
-		return op
+		return op, nil
 	}
 
 	// Preserve every key: duplicate-name validation follows semantic resolution,
@@ -240,7 +239,10 @@ func (v *PlanVisitor) visitOrderBy(op logical.LogicalOperator, simpleTable *antl
 	keys := make([]logical.SortKey, 0, len(obExprs))
 
 	for _, obExpr := range obExprs {
-		key, ok := sc.sortKey(obExpr)
+		key, ok, err := sc.sortKey(obExpr)
+		if err != nil {
+			return nil, err
+		}
 		if !ok {
 			break
 		}
@@ -248,9 +250,9 @@ func (v *PlanVisitor) visitOrderBy(op logical.LogicalOperator, simpleTable *antl
 	}
 
 	if len(keys) == 0 {
-		return op
+		return op, nil
 	}
-	return logical.NewSort(op, keys)
+	return logical.NewSort(op, keys), nil
 }
 
 // orderBySortContext carries the SELECT-list and aggregate state ORDER BY keys
@@ -287,7 +289,7 @@ func (c orderBySortContext) resolveGroupByAlias(name string) (string, bool) {
 
 // sortKey builds the sort key of one ORDER BY item; ok is false when the
 // positional resolution failed and the keys built so far are all there is.
-func (c orderBySortContext) sortKey(obExpr antlrgen.IOrderByExpressionContext) (logical.SortKey, bool) {
+func (c orderBySortContext) sortKey(obExpr antlrgen.IOrderByExpressionContext) (logical.SortKey, bool, error) {
 	ascending := true
 	var nullsFirst *bool
 	if oc := obExpr.OrderClause(); oc != nil {
@@ -315,20 +317,23 @@ func (c orderBySortContext) sortKey(obExpr antlrgen.IOrderByExpressionContext) (
 		// Error during positional resolution — this was already
 		// validated by classifySelectElements, so this shouldn't
 		// happen. Build what we have so far.
-		return logical.SortKey{}, false
+		return logical.SortKey{}, false, nil
 	}
 	if isPos {
-		return c.positionalSortKey(posName, pos, dir, nf), true
+		return c.positionalSortKey(posName, pos, dir, nf), true, nil
 	}
 
 	// Prefer plain column / aggregate lookup.
 	colName, nameErr := columnNameFromExpr(obExpr.Expression(), "ORDER BY expression")
 	if nameErr == nil {
-		return c.columnSortKey(obExpr, colName, dir, nf), true
+		return c.columnSortKey(obExpr, colName, dir, nf), true, nil
+	}
+	if internal := internalWalkError(nameErr); internal != nil {
+		return logical.SortKey{}, false, internal
 	}
 	// Expression ORDER BY — use canonical text to get
 	// proper spacing (GetText concatenates without whitespace).
-	return logical.SortKey{Expr: canonicalTextOf(obExpr.Expression()), Dir: dir, NullsFirst: nf}, true
+	return logical.SortKey{Expr: canonicalTextOf(obExpr.Expression()), Dir: dir, NullsFirst: nf}, true, nil
 }
 
 func (c orderBySortContext) positionalSortKey(posName string, pos int, dir logical.SortDir, nf bool) logical.SortKey {
@@ -500,40 +505,6 @@ func qualifyShadowedSortKeys(op logical.LogicalOperator, resolver *expr.Resolver
 	return nil
 }
 
-// resolveLimitAtom resolves one LIMIT/OFFSET atom to an integer. A
-// decimalLiteral that is not a valid integer (`0.0`, `0L`) is a hard 42601
-// syntax error: the grammar accepts any decimalLiteral here, but a
-// non-integer one is invalid and must be REJECTED, never silently dropped
-// (the old code left the no-limit / zero-offset sentinel, so `LIMIT 0.0`
-// returned ALL rows instead of none). A bound driver parameter supplies its
-// integer; an unbound one fails here, never becoming the absent-limit/zero-offset
-// sentinel on another builder path.
-func resolveLimitAtom(atom antlrgen.ILimitClauseAtomContext) (val int64, ok bool, err error) {
-	if atom == nil {
-		return 0, false, nil
-	}
-	if pp, isParam := atom.PreparedStatementParameter().(*antlrgen.PreparedStatementParameterContext); isParam && pp != nil {
-		if bound, ok := boundValueOf(pp, pp.GetStart()); ok {
-			if c, isConst := bound.(*values.ConstantValue); isConst {
-				// A LIMIT literal is unsigned; a negative binding must not
-				// reach the no-limit sentinel.
-				if n, isInt := c.Value.(int64); isInt && n >= 0 {
-					return n, true, nil
-				}
-			}
-			return 0, false, api.NewError(api.ErrCodeSyntaxError, "LIMIT/OFFSET parameter must be a non-negative integer")
-		}
-		return 0, false, api.NewError(api.ErrCodeUnsupportedQuery, "a query with a planning-time unresolved LIMIT/OFFSET is not supported")
-	}
-	text := atom.GetText()
-	v, perr := strconv.ParseInt(text, 10, 64)
-	if perr != nil {
-		return 0, false, api.NewErrorf(api.ErrCodeSyntaxError,
-			"LIMIT/OFFSET value must be an integer literal, got %q", text)
-	}
-	return v, true, nil
-}
-
 // parseLimitClause reads the LIMIT/OFFSET values from simpleTable's clause.
 // Returns (-1, 0, nil) when absent (limit == -1 means "no LIMIT clause"; a pure
 // OFFSET still returns limit -1 with offset > 0), or a 42601 error when a
@@ -546,26 +517,12 @@ func resolveLimitAtom(atom antlrgen.ILimitClauseAtomContext) (val int64, ok bool
 // both atoms are LABELED; there is no positional `LIMIT a, b` form, so the
 // two labeled accessors cover every atom.
 func parseLimitClause(simpleTable *antlrgen.SimpleTableContext) (limit, offset int64, err error) {
-	tapAgg(siteLimit, simpleTable)
-	limit = -1
-	limitClauseCtx := simpleTable.LimitClause()
-	if limitClauseCtx == nil {
-		return limit, offset, nil
-	}
-	if v, ok, e := resolveLimitAtom(limitClauseCtx.GetLimit()); e != nil {
-		return limit, offset, e
-	} else if ok {
-		limit = v
-	}
-	if v, ok, e := resolveLimitAtom(limitClauseCtx.GetOffset()); e != nil {
-		return limit, offset, e
-	} else if ok {
-		offset = v
-	}
-	return limit, offset, nil
+	limit, offset, err = parseLimitClauseAST(simpleTable)
+	tapAgg(siteLimit, simpleTable, aggRead{limit: limit, offset: offset, err: err})
+	return limit, offset, err
 }
 
-// visitLimit checks the ANTLR parse tree for a LIMIT clause. Go
+// visitLimit applies the LIMIT and OFFSET classified from the block's AST. Go
 // extension: LIMIT/OFFSET are supported (most-requested feature).
 // Builds a LogicalLimit node; the Cascades translator turns it into a
 // RecordQueryLimitPlan operator applied at its pipeline position (RFC-128).

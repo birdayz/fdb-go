@@ -8,8 +8,6 @@ import (
 	"sort"
 	"strings"
 
-	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
-	"fdb.dev/internal/relational/ast"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/query/logical"
 	"fdb.dev/internal/unicode15"
@@ -261,86 +259,6 @@ func buildAggregateOutputSlots(keys []logical.GroupKey, aggCols []aggSelectCol, 
 	return slots
 }
 
-// aggOperandCanonicalText renders an aggregate's non-bare-column argument into
-// the operand segment of that aggregate's public output-column name
-// (`SUM(<here>)`). It is the SOLE mint for that segment.
-//
-// It exists because canonicalTextOf is the wrong tool for a NAME. That helper
-// returns the raw source slice, which carries the user's spelling — quotes,
-// case and whitespace — and the two repairs applied downstream then destroyed
-// the one part of the spelling that is load-bearing. `SUM("qty" * "price")`
-// against a table whose columns really are named `qty` and `price` labelled the
-// column `SUM("QTY"*"PRICE")`: quotes around names that contain none, and the
-// case of both columns folded away. The same query's GROUP BY key labelled
-// `qty`, verbatim, in the same row — two naming authorities over one table
-// disagreeing about what its columns are called.
-//
-// So the operand is rendered ONCE, here, at the parse boundary. Every token is
-// upper-cased — which is exactly what the downstream fold did, and is why an
-// unquoted operand's label does not move — EXCEPT a delimited identifier, which
-// contributes its inner text verbatim and without its quotes, because that text
-// IS the name. Whitespace is dropped, matching the space-strip this replaces.
-//
-// Both properties matter and only together: upper-casing alone would keep the
-// quotes, and stripping the quotes alone would still fold `"qty"` to `QTY`.
-//
-// Adjacent tokens that would read as one token once joined get a space between
-// them (ast.OperandPiecesFuse): `a IS NULL` is `A IS NULL`, not the text of a
-// column named `aisnull`, and the name is how a HAVING/ORDER BY aggregate finds
-// the SELECT aggregate it repeats.
-func aggOperandCanonicalText(ctx antlr.Tree) string {
-	if ctx == nil {
-		return ""
-	}
-	var b strings.Builder
-	write := func(s string) {
-		if ast.OperandPiecesFuse(b.String(), s) {
-			b.WriteByte(' ')
-		}
-		b.WriteString(s)
-	}
-	var walk func(t antlr.Tree)
-	walk = func(t antlr.Tree) {
-		// A literal planned as a pool reference names it, so a reused plan's
-		// operand text matches fresh planning of another value.
-		switch n := t.(type) {
-		case antlrgen.IConstantContext, *antlrgen.PreparedStatementParameterContext:
-			if bound, ok := boundValueOf(n, n.(antlr.ParserRuleContext).GetStart()); ok {
-				if ref, isRef := bound.(*values.ConstantObjectValue); isRef {
-					write("@" + ref.ConstantID)
-					return
-				}
-			}
-		}
-		if tn, ok := t.(antlr.TerminalNode); ok {
-			sym := tn.GetSymbol()
-			if sym == nil || sym.GetTokenType() == antlr.TokenEOF {
-				return
-			}
-			switch sym.GetTokenType() {
-			case antlrgen.RelationalParserDOUBLE_QUOTE_ID:
-				write(ast.OperandDelimitedIdent(sym.GetText()))
-				return
-			}
-			// Only a keyword, punctuation or unquoted identifier folds — the
-			// plan-cache text's rule. A literal (string, B64, hex, number) is
-			// DATA: the executor keys aggregate slots by this name, so
-			// `COUNT(CASE WHEN s='x' …)` and `… s='X' …` must stay distinct.
-			if foldsInCacheText(sym.GetTokenType()) {
-				write(unicode15.ToUpperString(sym.GetText()))
-			} else {
-				write(sym.GetText())
-			}
-			return
-		}
-		for i := 0; i < t.GetChildCount(); i++ {
-			walk(t.GetChild(i))
-		}
-	}
-	walk(ctx)
-	return b.String()
-}
-
 // canonicalTextOf renders an antlr context as source text. When
 // possible (ctx is a ParserRuleContext with resolvable token
 // positions), returns the ORIGINAL source text with whitespace
@@ -349,7 +267,7 @@ func aggOperandCanonicalText(ctx antlr.Tree) string {
 // the context doesn't expose its token range.
 //
 // NOT for anything that becomes a user-visible NAME — see
-// aggOperandCanonicalText for why the raw slice is the wrong input to a label.
+// astSource.operandText for the per-token rendering used for labels.
 //
 // Until Phase 4.0 ports real QueryPredicates this is the surface
 // LogicalFilter.PredicateText etc. carry into the Explain tree.

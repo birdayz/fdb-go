@@ -1,6 +1,7 @@
 package planner
 
 import (
+	"database/sql/driver"
 	"flag"
 	"fmt"
 	"io"
@@ -12,8 +13,10 @@ import (
 
 	"github.com/antlr4-go/antlr/v4"
 
+	"fdb.dev/internal/relational/ast"
 	"fdb.dev/internal/relational/parser"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
+	"fdb.dev/internal/relational/query/expr"
 )
 
 // The readers of an aggregate that the planner asks of a context of the parse tree (the
@@ -36,12 +39,11 @@ var aggPlannerReaders = aggReaders{
 	limit:      parseLimitClauseAST,
 	columnName: columnNameFromCtxAST,
 	harvest: func(ctx antlrgen.IExpressionContext) ([]string, error) {
-		cols, err := harvestedAggregatesAST(ctx)
-		names := make([]string, len(cols))
-		for i, c := range cols {
-			names[i] = c.outName
+		e, src, err := sourceAST(expr.WalkKindExpression, ctx)
+		if err != nil {
+			return nil, err
 		}
-		return names, err
+		return harvestedNames(src.harvestAggregatesAST(e)), nil
 	},
 	operand: aggOperandTextAST,
 }
@@ -83,7 +85,7 @@ func (r aggReaders) limitDiffers(st *antlrgen.SimpleTableContext) (string, []str
 	if d := sameOutcome(gerr, werr, true); d != "" {
 		return d, shapes
 	}
-	if werr == nil && (gl != wl || goff != wo) {
+	if gl != wl || goff != wo {
 		return fmt.Sprintf("limit %d offset %d against %d, %d", gl, goff, wl, wo), shapes
 	}
 	return "", shapes
@@ -161,7 +163,6 @@ func (r aggReaders) operandDiffers(ctx antlrgen.IExpressionContext) (string, []s
 type aggOracle struct {
 	mu         sync.Mutex
 	reads      int
-	unlocated  int
 	shapes     map[string]int
 	mismatches []string
 }
@@ -173,69 +174,96 @@ func installAggOracle() {
 	aggObserver.Store(&obs)
 }
 
-func (o *aggOracle) observe(site aggSite, tree antlr.Tree) {
+func harvestedNames(cols []astAggCol) []string {
+	names := make([]string, len(cols))
+	for i, c := range cols {
+		names[i] = c.outName
+	}
+	return names
+}
+
+func (o *aggOracle) observe(site aggSite, tree antlr.Tree, result aggRead) {
 	var diff string
 	var shapes []string
 	var text string
-	var err error
+	var r aggReaders
 	switch site {
 	case siteLimit:
-		st, _ := tree.(*antlrgen.SimpleTableContext)
-		if st == nil {
-			return
-		}
+		st := tree.(*antlrgen.SimpleTableContext)
 		text = canonicalTextOf(st.LimitClause())
-		diff, shapes = aggPlannerReaders.limitDiffers(st)
-		_, _, err = aggPlannerReaders.limit(st)
-	default:
-		ctx, _ := tree.(antlrgen.IExpressionContext)
-		if ctx == nil {
-			return
+		r.limit = func(*antlrgen.SimpleTableContext) (int64, int64, error) {
+			return result.limit, result.offset, result.err
 		}
+		diff, shapes = r.limitDiffers(st)
+	default:
+		ctx := tree.(antlrgen.IExpressionContext)
 		text = canonicalTextOf(ctx)
 		switch site {
 		case siteColumnName:
-			diff, shapes = aggPlannerReaders.nameDiffers(ctx)
-			_, err = aggPlannerReaders.columnName(ctx, "ORDER BY expression")
+			r.columnName = func(antlrgen.IExpressionContext, string) (string, error) { return result.text, result.err }
+			diff, shapes = r.nameDiffers(ctx)
 		case siteHarvest:
-			diff, shapes = aggPlannerReaders.harvestDiffers(ctx)
-			_, err = aggPlannerReaders.harvest(ctx)
+			diff = wrappedAggregateDiffers(ctx, result.wrapsAggregate)
+			shapes = []string{"harvest: tested a cached result"}
+		case siteHarvestClassification:
+			r.harvest = func(antlrgen.IExpressionContext) ([]string, error) { return harvestedNames(result.harvested), nil }
+			diff, shapes = r.harvestDiffers(ctx)
+			if diff == "" {
+				diff = harvestedFieldsDiffer(ctx, result.harvested)
+			}
 		case siteOperand:
-			diff, shapes = aggPlannerReaders.operandDiffers(ctx)
-			_, err = aggPlannerReaders.operand(ctx)
+			r.operand = func(antlrgen.IExpressionContext) (string, error) { return result.text, result.err }
+			diff, shapes = r.operandDiffers(ctx)
 		}
 	}
-	// A context the AST has no node of, or whose node is another statement's, is the planner's
-	// own defect, which the AST reader reports or reads wrongly and the old one did not need
-	// the AST to find.
-	unlocated := diff != "" && (internalWalkError(err) != nil || foreignAST(tree))
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	o.reads++
 	for _, shape := range shapes {
 		o.shapes[shape]++
 	}
-	switch {
-	case unlocated:
-		o.unlocated++
-	case diff != "":
+	if diff != "" {
 		o.mismatches = append(o.mismatches, fmt.Sprintf("%s: %s (in %s)", text, diff, rootText(tree)))
 	}
 }
 
-// foreignAST reports whether the AST node of an expression context spans other text than the
-// context: the tree was given another statement's AST.
-func foreignAST(tree antlr.Tree) bool {
-	ctx, ok := tree.(antlrgen.IExpressionContext)
-	if !ok {
-		return false
+func wrappedAggregateDiffers(ctx antlrgen.IExpressionContext, got bool) string {
+	if want := len(harvestAggregates(ctx)) > 0; got != want {
+		return fmt.Sprintf("wraps an aggregate: got %v, want %v", got, want)
 	}
-	s, e, err := locate(ctx)
-	if err != nil {
-		return false
+	return ""
+}
+
+// harvestedFieldsDiffer checks the actual classifying read beyond names and ordering.
+func harvestedFieldsDiffer(ctx antlrgen.IExpressionContext, got []astAggCol) string {
+	want := harvestAggregates(ctx)
+	if len(want) != len(got) {
+		return fmt.Sprintf("harvested %d calls, want %d", len(got), len(want))
 	}
-	toks := s.doc.tokensOf()
-	return toks != nil && newASTSource(toks, nil).canonicalText(e) != canonicalTextOf(ctx)
+	state := astStateOf(ctx)
+	if len(want) > 0 && state == nil {
+		return "the expressions have no AST state"
+	}
+	for i, w := range want {
+		g := got[i]
+		var arg ast.Expr
+		if w.aggExpr != nil {
+			arg = pairedExpr(state, w.aggExpr)
+		}
+		if state.exprOf(w.aggCall) != g.call || w.outName != g.outName || w.aggFunc != g.funcName ||
+			w.aggArg != g.argCol || w.aggOperand != g.argOperand || w.aggDistinct != g.distinct ||
+			w.aggArgQualified != g.argQualified || w.aggArgBare != g.argBare || w.aggArgQualifier != g.argQualifier ||
+			!slices.Equal(w.aggArgSegs, g.argSegs) || w.aggIgnoreNulls != g.ignoreNulls || w.aggLimit != g.limit ||
+			arg != g.argExpr || len(w.aggOrderBy) != len(g.orderBy) {
+			return fmt.Sprintf("aggregate %d (%s): extracted fields differ", i, w.outName)
+		}
+		for j, e := range w.aggOrderBy {
+			if pairedExpr(state, e) != g.orderBy[j] {
+				return fmt.Sprintf("aggregate %d (%s): ORDER BY operand %d differs", i, w.outName, j)
+			}
+		}
+	}
+	return ""
 }
 
 // rootText is the text of the tree tree is in, shortened.
@@ -250,37 +278,34 @@ func rootText(tree antlr.Tree) string {
 	return text
 }
 
-// aggOracleFloors are the populations the whole binary's run must reach: a count of zero
-// would be an oracle that judged nothing.
+// Count actual planner reads, not calls to legacy readers or standalone inspector tests.
+// Each floor leaves headroom below the whole binary's observed coverage.
 var aggOracleFloors = struct {
 	reads  int
 	shapes map[string]int
 }{
-	reads: 380000,
+	reads: 150000,
 	shapes: map[string]int{
-		"harvest: 0 aggregates":                     1330,
-		"harvest: 1 aggregates":                     1730,
-		"harvest: 2 aggregates":                     165,
+		"harvest: 0 aggregates":                     15000,
+		"harvest: 1 aggregates":                     1470,
+		"harvest: 2 aggregates":                     235,
+		"harvest: tested a cached result":           3200,
 		"limit: a block":                            105000,
 		"limit: a limit":                            2900,
 		"limit: a limit and an offset":              600,
 		"limit: a parameter":                        820,
 		"limit: an error":                           550,
-		"name: a DISTINCT aggregate":                740,
-		"name: a column":                            162000,
-		"name: an ARRAY_AGG with options":           535,
-		"name: an aggregate":                        31600,
-		"name: an aggregate over a pool reference":  1220,
-		"name: an aggregate that is not classified": 280,
-		"name: not a column":                        73000,
+		"name: a DISTINCT aggregate":                80,
+		"name: a column":                            9300,
+		"name: an ARRAY_AGG with options":           110,
+		"name: an aggregate":                        5400,
+		"name: an aggregate over a pool reference":  470,
+		"name: an aggregate that is not classified": 55,
+		"name: not a column":                        3000,
 		"operand: a pool reference":                 1250,
 		"operand: an expression":                    5500,
 	},
 }
-
-// aggOracleUnlocatedFixtures is the number of reads of trees whose AST was made not to be
-// theirs, which the tests plan to see the plan fail closed.
-const aggOracleUnlocatedFixtures = 60
 
 // assertAggOracle reports where the oracle and the readers parted, and, when the whole
 // suite ran, whether the oracle judged every kind of read.
@@ -302,10 +327,6 @@ func assertAggOracle(w io.Writer) bool {
 			f.Value.String(), aggJudge.reads, len(aggJudge.mismatches))
 		return failed
 	}
-	if aggJudge.unlocated > aggOracleUnlocatedFixtures {
-		fmt.Fprintf(w, "aggregate oracle: %d reads with no AST, want at most %d\n", aggJudge.unlocated, aggOracleUnlocatedFixtures)
-		failed = true
-	}
 	fl := aggOracleFloors
 	if aggJudge.reads < fl.reads {
 		fmt.Fprintf(w, "aggregate oracle: %d reads, want at least %d\n", aggJudge.reads, fl.reads)
@@ -317,7 +338,7 @@ func assertAggOracle(w io.Writer) bool {
 			failed = true
 		}
 	}
-	fmt.Fprintf(w, "aggregate oracle: %d reads, %d with no AST, shapes %v, %d mismatches\n", aggJudge.reads, aggJudge.unlocated, aggJudge.shapes, len(aggJudge.mismatches))
+	fmt.Fprintf(w, "aggregate oracle: %d reads, shapes %v, %d mismatches\n", aggJudge.reads, aggJudge.shapes, len(aggJudge.mismatches))
 	return failed
 }
 
@@ -466,6 +487,61 @@ func TestAggOracleSeesADisagreement(t *testing.T) {
 		if d, _ := r.operandDiffers(operand); d == "" {
 			t.Errorf("%s was not reported", name)
 		}
+	}
+}
+
+// Both binding sites must use byte offsets, including after non-ASCII text, and a bad
+// OFFSET cannot discard the already-resolved LIMIT in the reader's answer.
+func TestAggregateLimitReadsBoundAtoms(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		offset   any
+		want     int64
+		wantCode string
+	}{
+		{"nonnegative", int64(2), 2, ""},
+		{"negative", int64(-1), 0, "42601"},
+		{"not an integer", "2", 0, "42601"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			st := parsedBlock(t, "SELECT 'café' FROM w LIMIT ? OFFSET ?")
+			release, err := bindStatementParameters(st, []driver.NamedValue{{Ordinal: 1, Value: int64(7)}, {Ordinal: 2, Value: tc.offset}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer release()
+			lim, off, err := parseLimitClause(st)
+			if code, _ := outcomeOf(err); lim != 7 || off != tc.want || code != tc.wantCode {
+				t.Errorf("LIMIT/OFFSET = (%d, %d, %s), want (7, %d, %s)", lim, off, code, tc.want, tc.wantCode)
+			}
+		})
+	}
+}
+
+func TestAggOracleObservesActualHarvest(t *testing.T) {
+	t.Parallel()
+	ctx := orderByExpr(t, "SELECT f FROM w GROUP BY f ORDER BY COUNT(*) + ARRAY_AGG(g IGNORE NULLS ORDER BY f LIMIT 2)")
+	e, src, err := sourceAST(expr.WalkKindExpression, ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := src.harvestAggregatesAST(e)
+	if len(got) != 2 || !got[1].ignoreNulls || got[1].limit != 2 || len(got[1].orderBy) != 1 {
+		t.Fatalf("harvest did not exercise the ARRAY_AGG options: %+v", got)
+	}
+	o := &aggOracle{shapes: map[string]int{}}
+	o.observe(siteHarvestClassification, ctx, aggRead{harvested: got})
+	o.observe(siteHarvest, ctx, aggRead{wrapsAggregate: true})
+	if len(o.mismatches) != 0 {
+		t.Fatalf("the real read was reported: %v", o.mismatches)
+	}
+	got[1].ignoreNulls = false
+	o.observe(siteHarvestClassification, ctx, aggRead{harvested: got})
+	o.observe(siteHarvest, ctx, aggRead{wrapsAggregate: false})
+	if len(o.mismatches) != 2 {
+		t.Errorf("mutations to harvested options and the cached decision: %v", o.mismatches)
 	}
 }
 

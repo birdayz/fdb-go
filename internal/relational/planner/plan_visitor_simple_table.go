@@ -171,7 +171,10 @@ func (v *PlanVisitor) visitSimpleTableClauses(op logical.LogicalOperator, simple
 	// simpleTable.OrderByClause() and resolves positional references
 	// against the SELECT column list.
 	hasAggregate := cls.countStar || len(cls.aggCols) > 0
-	op = v.visitOrderBy(op, simpleTable, selectSlots, cls.aggCols, stripPrefix, groupKeyRefDisplays(cls.groupBy), cls.groupByAliases, cls.postSortStrip)
+	op, err = v.visitOrderBy(op, simpleTable, selectSlots, cls.aggCols, stripPrefix, groupKeyRefDisplays(cls.groupBy), cls.groupByAliases, cls.postSortStrip)
+	if err != nil {
+		return nil, err
+	}
 
 	// Post-sort strip projection: when hasSortOnly is true in the
 	// aggregate path, the visible-only projection is deferred past
@@ -188,7 +191,7 @@ func (v *PlanVisitor) visitSimpleTableClauses(op logical.LogicalOperator, simple
 		op = logical.NewDistinct(op)
 	}
 
-	// Step 6: LIMIT/OFFSET → wrap with limit directly from ANTLR. The LIMIT
+	// Step 6: LIMIT/OFFSET → wrap with the block's AST limit. The LIMIT
 	// is the OUTERMOST operator so it applies LAST — after the final
 	// projection AND DISTINCT — matching SQL semantics (FROM→WHERE→GROUP BY→
 	// HAVING→SELECT/DISTINCT→ORDER BY→LIMIT). RFC-128: with the LIMIT now a

@@ -295,6 +295,9 @@ func validateNamedSortColumns(sq *selectQuery) error {
 			continue
 		}
 		name, err := columnNameFromExpr(current.rawExpr, "ORDER BY expression")
+		if internal := internalWalkError(err); internal != nil {
+			return internal
+		}
 		if err != nil {
 			continue
 		}
@@ -304,6 +307,9 @@ func validateNamedSortColumns(sq *selectQuery) error {
 				continue
 			}
 			previousName, err := columnNameFromExpr(previous.rawExpr, "ORDER BY expression")
+			if internal := internalWalkError(err); internal != nil {
+				return internal
+			}
 			_, _, _, previousSegments := splitColumnRef(previous.rawExpr)
 			if err == nil && previousName == name &&
 				slices.Equal(previousSegments, segments) {

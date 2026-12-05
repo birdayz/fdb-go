@@ -21,8 +21,7 @@ import (
 var locatorHelpers = []string{
 	"walkPredicate", "walkExpression", "walkProjection", "walkSubqueryPredicate", "walkMacroBody",
 	"containsExistsAtom", "containsSubqueryAtom", "whereExistsInScalarPosition", "anyWhereExistsInScalarPosition",
-	"rejectWindowedAggregate", "rejectArrayAggOrderBy", "arrayAggOptions",
-	"boundValueOf", "tableInForce", "useTable",
+	"rejectWindowedAggregate", "rejectArrayAggOrderBy", "tableInForce", "useTable",
 	// The pairing of a block's clauses with its AST's: it is deleted when the
 	// binder builds the planner's lists itself.
 	"bindBlock",
@@ -35,25 +34,22 @@ var locatorFiles = []string{"ast_walk.go", "ast_locator.go", "ast_block.go"}
 // locatorCensus is the calls of each helper in each production file of the
 // planner outside locatorFiles.
 var locatorCensus = map[string]map[string]int{
-	"block_upgrades.go":            {"bindBlock": 1},
-	"bound_query.go":               {"rejectArrayAggOrderBy": 1, "rejectWindowedAggregate": 1},
-	"cascades_gen_dml.go":          {"anyWhereExistsInScalarPosition": 1, "rejectArrayAggOrderBy": 1, "rejectWindowedAggregate": 1, "whereExistsInScalarPosition": 2},
-	"cascades_gen_select.go":       {"rejectArrayAggOrderBy": 1, "rejectWindowedAggregate": 1},
-	"inline_values.go":             {"walkProjection": 1},
-	"insert_cascades.go":           {"walkExpression": 1, "walkProjection": 2},
-	"logical_builder_aggregate.go": {"boundValueOf": 1},
-	"logical_pred_dml.go":          {"containsExistsAtom": 1, "containsSubqueryAtom": 1, "walkExpression": 1, "walkSubqueryPredicate": 1},
-	"logical_pred_where.go":        {"walkPredicate": 1},
-	"macro_function.go":            {"walkMacroBody": 1, "walkProjection": 1},
-	"param_binding.go":             {"useTable": 1},
-	"plan_harness.go":              {"rejectArrayAggOrderBy": 1, "rejectWindowedAggregate": 1},
-	"plan_harness_dml.go":          {"rejectArrayAggOrderBy": 1, "rejectWindowedAggregate": 1},
-	"plan_visitor_agg_order.go":    {"boundValueOf": 1},
-	"query_bindings.go":            {"tableInForce": 1, "useTable": 1},
-	"select_agg_extract.go":        {"arrayAggOptions": 2},
-	"subquery_clause.go":           {"walkPredicate": 1},
-	"system_tables.go":             {"walkPredicate": 1},
-	"table_function_source.go":     {"walkProjection": 1},
+	"block_upgrades.go":        {"bindBlock": 1},
+	"bound_query.go":           {"rejectArrayAggOrderBy": 1, "rejectWindowedAggregate": 1},
+	"cascades_gen_dml.go":      {"anyWhereExistsInScalarPosition": 1, "rejectArrayAggOrderBy": 1, "rejectWindowedAggregate": 1, "whereExistsInScalarPosition": 2},
+	"cascades_gen_select.go":   {"rejectArrayAggOrderBy": 1, "rejectWindowedAggregate": 1},
+	"inline_values.go":         {"walkProjection": 1},
+	"insert_cascades.go":       {"walkExpression": 1, "walkProjection": 2},
+	"logical_pred_dml.go":      {"containsExistsAtom": 1, "containsSubqueryAtom": 1, "walkExpression": 1, "walkSubqueryPredicate": 1},
+	"logical_pred_where.go":    {"walkPredicate": 1},
+	"macro_function.go":        {"walkMacroBody": 1, "walkProjection": 1},
+	"param_binding.go":         {"useTable": 1},
+	"plan_harness.go":          {"rejectArrayAggOrderBy": 1, "rejectWindowedAggregate": 1},
+	"plan_harness_dml.go":      {"rejectArrayAggOrderBy": 1, "rejectWindowedAggregate": 1},
+	"query_bindings.go":        {"tableInForce": 1, "useTable": 1},
+	"subquery_clause.go":       {"walkPredicate": 1},
+	"system_tables.go":         {"walkPredicate": 1},
+	"table_function_source.go": {"walkProjection": 1},
 }
 
 // locatorCalls counts, per helper, the calls of the helpers in the Go source src:
