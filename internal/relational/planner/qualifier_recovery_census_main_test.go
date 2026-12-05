@@ -50,6 +50,7 @@ func TestMain(m *testing.M) {
 	installStarOracle()
 	installSortOracle()
 	installListOracle()
+	installAggOracle()
 	code := m.Run()
 	querycensus.SetLegIdentityCensusEnabled(false)
 
@@ -66,6 +67,9 @@ func TestMain(m *testing.M) {
 		code = 1
 	}
 	if assertListOracle(os.Stderr) && code == 0 {
+		code = 1
+	}
+	if assertAggOracle(os.Stderr) && code == 0 {
 		code = 1
 	}
 	code = plannerShadowLane.Finish(code)

@@ -111,10 +111,8 @@ func (t *Tokens) within(span Span) []Token {
 type TokenStyle uint8
 
 const (
-	// StyleOperand is aggOperandCanonicalText: tokens are concatenated without
-	// whitespace (but for the one space OperandPiecesFuse asks for), a
-	// TokenFold token is upper-cased, a TokenQuotedIdent is rendered by
-	// OperandDelimitedIdent, and every other token is kept verbatim.
+	// StyleOperand renders a canonical aggregate operand: fold keywords and
+	// bare identifiers, preserve literal data, and avoid fusing adjacent tokens.
 	StyleOperand TokenStyle = iota + 1
 	// StyleCache is the plan-cache text (planCacheText and the binding program):
 	// tokens are joined by one space, a TokenFold token is upper-cased and every

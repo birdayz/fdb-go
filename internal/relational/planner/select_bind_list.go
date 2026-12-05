@@ -348,7 +348,9 @@ func (lb *listBinder) classifyNonAggregateSelectElement(e *antlrgen.SelectExpres
 		st.aggCols = append(st.aggCols, aggSelectCol{outName: outName, selectOrdinal: selectOrdinal, groupCol: colName, outputInheritedName: gcBare, groupColBare: gcBare, groupColQualifier: gcQual, groupColQualified: gcQualified, groupColSegs: gcSegs, outputAliased: alias != "", visible: true})
 		return nil
 	}
-	if harvested := lb.src.harvestAggregatesAST(node); len(harvested) > 0 {
+	harvested := lb.src.harvestAggregatesAST(node)
+	tapAgg(siteHarvestClassification, expr, aggRead{harvested: harvested})
+	if len(harvested) > 0 {
 		// SELECT SUM(a), SUM(b)+1: SUM(a) is already in aggCols, SUM(b) is novel and is
 		// added as non-visible so the rowMap has it for outExpr. Dedup by outName.
 		existingNames := make(map[string]struct{}, len(st.aggCols))
@@ -368,7 +370,7 @@ func (lb *listBinder) classifyNonAggregateSelectElement(e *antlrgen.SelectExpres
 			existingNames[h.outName] = struct{}{}
 		}
 	}
-	st.aggCols = append(st.aggCols, aggSelectCol{outName: outName, selectOrdinal: selectOrdinal, outExpr: expr, outputAliased: alias != "", visible: true})
+	st.aggCols = append(st.aggCols, aggSelectCol{outName: outName, selectOrdinal: selectOrdinal, outExpr: expr, selectExprHasAggregate: len(harvested) > 0, outputAliased: alias != "", visible: true})
 	return nil
 }
 
@@ -395,6 +397,7 @@ func (lb *listBinder) promoteWrappedAggregates() error {
 		var harvested []astAggCol
 		if item.expr != nil {
 			harvested = lb.src.harvestAggregatesAST(ln.node)
+			tapAgg(siteHarvestClassification, item.expr, aggRead{harvested: harvested})
 		}
 		if len(harvested) == 0 {
 			newItems = append(newItems, item)
@@ -418,11 +421,12 @@ func (lb *listBinder) promoteWrappedAggregates() error {
 			outName = item.col.name
 		}
 		promoted = append(promoted, aggSelectCol{
-			outName:       outName,
-			selectOrdinal: item.col.selectOrdinal,
-			outExpr:       item.expr,
-			outputAliased: item.alias != "",
-			visible:       true,
+			outName:                outName,
+			selectOrdinal:          item.col.selectOrdinal,
+			outExpr:                item.expr,
+			selectExprHasAggregate: true,
+			outputAliased:          item.alias != "",
+			visible:                true,
 		})
 	}
 	if len(promoted) > 0 {
@@ -469,9 +473,7 @@ func (lb *listBinder) demoteProjColsToGroupRefs() error {
 	return nil
 }
 
-// aggColOf is aggColFromAwf for a call of the AST: the column of an aggregate call, with
-// the contexts of the parse tree that the call, its operand and ARRAY_AGG's ORDER BY
-// items span.
+// aggColOf pairs an AST call and its operands with the contexts the builder uses.
 func (lb *listBinder) aggColOf(ec *elementCtxs, c astAggCol) (aggSelectCol, error) {
 	return aggColOfCall(ec, c)
 }
@@ -490,6 +492,7 @@ func aggColOfCall(ec *elementCtxs, c astAggCol) (aggSelectCol, error) {
 		aggLimit:        c.limit,
 		aggFunc:         c.funcName,
 		aggArg:          c.argCol,
+		aggOperand:      c.argOperand,
 		aggDistinct:     c.distinct,
 		aggArgQualified: c.argQualified,
 		aggArgBare:      c.argBare,

@@ -22,26 +22,8 @@ import (
 
 // Parse-tree → selectQuery extraction.
 //
-// extractFromSimpleTable is the main entrypoint: an ANTLR
-// SimpleTableContext walks out into a selectQuery describing every
-// piece the executor needs (projection columns + aliases + computed
-// expressions, FROM table / derived query, JOIN clauses, WHERE /
-// HAVING predicates, GROUP BY keys + expressions, ORDER BY clauses
-// including expression ORDER BY, LIMIT / OFFSET, DISTINCT, the
-// count-star fast path, and aggregate columns — both bare in the
-// SELECT list and harvested out of HAVING / ORDER BY).
-//
-// Supporting types + helpers live here too:
-//   selectQuery / joinClause / orderByClause / aggSelectCol
-//   extractSelectParts / extractFromQueryTerm
-//   checkCountStar / extractAggFunc / extractAwfFields
-//   columnNameFromExpr / selectExprToColumnName
-//   exprReferencesColumn / harvestAggregates
-//   aggColFromAwf / extractJoinClause / orderByLess
-//
-// Destined for internal/relational/query/visitors/ per RFC 021
-// Phase 1c. Phase 2 Cascades subsumes this into Logical* expression
-// builders.
+// extractFromSimpleTable combines the binder's SELECT, clause and aggregate
+// classification with the block's sources and filters for the logical builder.
 
 // groupKeyRef is one GROUP BY key as the parse tree stated it. A bare column
 // carries bare/qualifier segments (qualification is FullId SEGMENT COUNT,

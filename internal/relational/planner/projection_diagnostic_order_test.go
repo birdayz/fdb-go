@@ -1,11 +1,12 @@
 package planner
 
 import (
+	"database/sql/driver"
 	"fmt"
-	"strings"
 	"testing"
 
 	"fdb.dev/internal/relational/parser"
+	antlrgen "fdb.dev/internal/relational/parser/gen"
 )
 
 // The values of a block's select list are walked in more than one place: by the
@@ -33,8 +34,18 @@ type projectionCase struct {
 	shape, pooled  string
 }
 
+// projectionAggregateIndexDDL serves grouped aggregates over W from indexes.
+const projectionAggregateIndexDDL = projectionDDL +
+	" CREATE INDEX w_cnt_by_f AS SELECT COUNT(*) FROM w GROUP BY f" +
+	" CREATE INDEX w_sum_g_by_f AS SELECT SUM(g) FROM w GROUP BY f" +
+	" CREATE INDEX w_cnt_g_by_f AS SELECT COUNT(g) FROM w GROUP BY f" +
+	" CREATE INDEX w_max_g_by_f AS SELECT MAX(g) FROM w GROUP BY f" +
+	" CREATE INDEX w_min_g_by_f AS SELECT MIN(g) FROM w GROUP BY f"
+
 func projectionDDLOf(key string) string {
 	switch key {
+	case "a":
+		return projectionAggregateIndexDDL
 	case "s":
 		return groupingStructDDL
 	case "v":
@@ -43,12 +54,25 @@ func projectionDDLOf(key string) string {
 	return projectionDDL
 }
 
-// projectionOutcome plans sql against the schema key names and reports how it
-// ended. The pooled plan is reported only where it is not the plan.
+// projectionIsInsert checks the first token of lexable SQL, skipping comments.
+// Later parser errors are allowed, but a lexer diagnostic prevents classification.
+func projectionIsInsert(text string) (bool, error) {
+	tokens, err := parser.Lex(text)
+	return err == nil && len(tokens) != 0 && tokens[0].GetTokenType() == antlrgen.RelationalLexerINSERT, err
+}
+
 func projectionOutcome(sql, key string) (code, message, shape, pooled string) {
-	ddl := projectionDDLOf(key)
 	text, args := splitStatementArgs(sql)
-	if strings.HasPrefix(strings.ToUpper(text), "INSERT") {
+	// Let the planner report the first SQL diagnostic, not just the first lexer error.
+	insert, _ := projectionIsInsert(text)
+	return projectionOutcomeForStatement(text, key, args, insert)
+}
+
+// The historical INSERT path is logical only and does not bind args.
+// The pooled plan is reported only when it differs from the ordinary plan.
+func projectionOutcomeForStatement(text, key string, args []driver.NamedValue, insert bool) (code, message, shape, pooled string) {
+	ddl := projectionDDLOf(key)
+	if insert {
 		md, err := harnessMetaData(ddl)
 		if err != nil {
 			code, message = outcomeOf(err)

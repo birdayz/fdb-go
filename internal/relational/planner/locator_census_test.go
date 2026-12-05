@@ -10,23 +10,25 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
-// The planner reaches the AST through the locator: each of these helpers finds
-// the AST node of a parse tree node, or reads the statement's state, and so ties
-// a call site to the ANTLR tree. The locator ends when the skeleton moves onto the
-// AST, which is measured here as the number of calls per file. The table may only
-// go down: a new call fails the test, and so does a call that is gone but still in
-// the table, so that each change lowers the bound it is held to.
+// Count calls to live locator helpers per file to ratchet down the planner's ANTLR reliance.
+// Stale allowances fail alongside new calls so that each removal lowers the bound.
 var locatorHelpers = []string{
 	"walkPredicate", "walkExpression", "walkProjection", "walkSubqueryPredicate", "walkMacroBody",
 	"containsExistsAtom", "containsSubqueryAtom", "whereExistsInScalarPosition", "anyWhereExistsInScalarPosition",
-	"rejectWindowedAggregate", "rejectArrayAggOrderBy", "arrayAggOptions",
-	"boundValueOf", "tableInForce", "useTable",
+	"rejectWindowedAggregate", "rejectArrayAggOrderBy", "tableInForce", "useTable",
 	// The pairing of a block's clauses with its AST's: it is deleted when the
 	// binder builds the planner's lists itself.
 	"bindBlock",
 }
+
+// Retired locator readers belong only to the independent test oracle.
+var (
+	retiredLocatorHelpers = []string{"arrayAggOptions", "boundValueOf"}
+	allLocatorHelpers     = append(slices.Clone(locatorHelpers), retiredLocatorHelpers...)
+)
 
 // locatorFiles define the helpers and the pairing, so their own calls are not the
 // planner's reliance on the locator.
@@ -35,29 +37,25 @@ var locatorFiles = []string{"ast_walk.go", "ast_locator.go", "ast_block.go"}
 // locatorCensus is the calls of each helper in each production file of the
 // planner outside locatorFiles.
 var locatorCensus = map[string]map[string]int{
-	"block_upgrades.go":            {"bindBlock": 1},
-	"bound_query.go":               {"rejectArrayAggOrderBy": 1, "rejectWindowedAggregate": 1},
-	"cascades_gen_dml.go":          {"anyWhereExistsInScalarPosition": 1, "rejectArrayAggOrderBy": 1, "rejectWindowedAggregate": 1, "whereExistsInScalarPosition": 2},
-	"cascades_gen_select.go":       {"rejectArrayAggOrderBy": 1, "rejectWindowedAggregate": 1},
-	"inline_values.go":             {"walkProjection": 1},
-	"insert_cascades.go":           {"walkExpression": 1, "walkProjection": 2},
-	"logical_builder_aggregate.go": {"boundValueOf": 1},
-	"logical_pred_dml.go":          {"containsExistsAtom": 1, "containsSubqueryAtom": 1, "walkExpression": 1, "walkSubqueryPredicate": 1},
-	"logical_pred_where.go":        {"walkPredicate": 1},
-	"macro_function.go":            {"walkMacroBody": 1, "walkProjection": 1},
-	"param_binding.go":             {"useTable": 1},
-	"plan_harness.go":              {"rejectArrayAggOrderBy": 1, "rejectWindowedAggregate": 1},
-	"plan_harness_dml.go":          {"rejectArrayAggOrderBy": 1, "rejectWindowedAggregate": 1},
-	"plan_visitor_agg_order.go":    {"boundValueOf": 1},
-	"query_bindings.go":            {"tableInForce": 1, "useTable": 1},
-	"select_agg_extract.go":        {"arrayAggOptions": 2},
-	"subquery_clause.go":           {"walkPredicate": 1},
-	"system_tables.go":             {"walkPredicate": 1},
-	"table_function_source.go":     {"walkProjection": 1},
+	"block_upgrades.go":        {"bindBlock": 1},
+	"bound_query.go":           {"rejectArrayAggOrderBy": 1, "rejectWindowedAggregate": 1},
+	"cascades_gen_dml.go":      {"anyWhereExistsInScalarPosition": 1, "rejectArrayAggOrderBy": 1, "rejectWindowedAggregate": 1, "whereExistsInScalarPosition": 2},
+	"cascades_gen_select.go":   {"rejectArrayAggOrderBy": 1, "rejectWindowedAggregate": 1},
+	"inline_values.go":         {"walkProjection": 1},
+	"insert_cascades.go":       {"walkExpression": 1, "walkProjection": 2},
+	"logical_pred_dml.go":      {"containsExistsAtom": 1, "containsSubqueryAtom": 1, "walkExpression": 1, "walkSubqueryPredicate": 1},
+	"logical_pred_where.go":    {"walkPredicate": 1},
+	"macro_function.go":        {"walkMacroBody": 1, "walkProjection": 1},
+	"param_binding.go":         {"useTable": 1},
+	"plan_harness.go":          {"rejectArrayAggOrderBy": 1, "rejectWindowedAggregate": 1},
+	"plan_harness_dml.go":      {"rejectArrayAggOrderBy": 1, "rejectWindowedAggregate": 1},
+	"query_bindings.go":        {"tableInForce": 1, "useTable": 1},
+	"subquery_clause.go":       {"walkPredicate": 1},
+	"system_tables.go":         {"walkPredicate": 1},
+	"table_function_source.go": {"walkProjection": 1},
 }
 
-// locatorCalls counts, per helper, the calls of the helpers in the Go source src:
-// a call of a function of that name, not a method, a definition or a mention.
+// locatorCalls counts direct unqualified calls, not methods, definitions or mentions.
 func locatorCalls(name, src string, helpers []string) (map[string]int, error) {
 	file, err := parser.ParseFile(token.NewFileSet(), name, src, 0)
 	if err != nil {
@@ -66,7 +64,7 @@ func locatorCalls(name, src string, helpers []string) (map[string]int, error) {
 	out := map[string]int{}
 	ast.Inspect(file, func(n ast.Node) bool {
 		if call, ok := n.(*ast.CallExpr); ok {
-			if id, ok := call.Fun.(*ast.Ident); ok && slices.Contains(helpers, id.Name) {
+			if id, ok := ast.Unparen(call.Fun).(*ast.Ident); ok && slices.Contains(helpers, id.Name) {
 				out[id.Name]++
 			}
 		}
@@ -75,36 +73,48 @@ func locatorCalls(name, src string, helpers []string) (map[string]int, error) {
 	return out, nil
 }
 
-// measureLocatorCensus counts the helpers' calls in every production file of
-// the planner.
-func measureLocatorCensus(t *testing.T, skip []string) map[string]map[string]int {
-	t.Helper()
-	entries, err := fs.ReadDir(plannerSources, ".")
+// scanLocatorCensus counts retired calls even inside the locator implementation.
+func scanLocatorCensus(sources fs.FS, skipLive []string, minFiles int) (map[string]map[string]int, error) {
+	entries, err := fs.ReadDir(sources, ".")
 	if err != nil {
-		t.Fatalf("read planner sources: %v", err)
+		return nil, fmt.Errorf("read planner sources: %w", err)
 	}
 	got := map[string]map[string]int{}
-	files := 0
+	liveFiles := 0
 	for _, e := range entries {
 		name := e.Name()
-		if strings.HasSuffix(name, "_test.go") || slices.Contains(skip, name) {
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		src, err := fs.ReadFile(plannerSources, name)
+		src, err := fs.ReadFile(sources, name)
 		if err != nil {
-			t.Fatal(err)
+			return nil, err
 		}
-		files++
-		counts, err := locatorCalls(name, string(src), locatorHelpers)
+		helpers := allLocatorHelpers
+		if slices.Contains(skipLive, name) {
+			helpers = retiredLocatorHelpers
+		} else {
+			liveFiles++
+		}
+		counts, err := locatorCalls(name, string(src), helpers)
 		if err != nil {
-			t.Fatalf("parse %s: %v", name, err)
+			return nil, fmt.Errorf("parse %s: %w", name, err)
 		}
 		if len(counts) > 0 {
 			got[name] = counts
 		}
 	}
-	if files < 100 {
-		t.Fatalf("scanned %d production files, want the whole planner package", files)
+	if liveFiles < minFiles {
+		return nil, fmt.Errorf("scanned %d production files for live calls, want at least %d", liveFiles, minFiles)
+	}
+	return got, nil
+}
+
+func measureLocatorCensus(t *testing.T, skipLive []string) map[string]map[string]int {
+	t.Helper()
+	got, err := scanLocatorCensus(plannerSources, skipLive, 100)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return got
 }
@@ -120,6 +130,14 @@ func censusDiff(got, want map[string]map[string]int) []string {
 		files[f] = true
 	}
 	for _, f := range slices.Sorted(maps.Keys(files)) {
+		for _, h := range retiredLocatorHelpers {
+			if n := got[f][h]; n != 0 {
+				msgs = append(msgs, fmt.Sprintf("%s: retired helper %s is called %d times, want zero", f, h, n))
+			}
+			if _, listed := want[f][h]; listed {
+				msgs = append(msgs, fmt.Sprintf("%s: retired helper %s must not be in the table", f, h))
+			}
+		}
 		for _, h := range locatorHelpers {
 			g, w := got[f][h], want[f][h]
 			switch {
@@ -154,7 +172,67 @@ func TestLocatorCallSitesOnlyGoDown(t *testing.T) {
 	t.Logf("locator call sites: %d files, %v", len(locatorCensus), total)
 }
 
-// Every helper the census names is a function of the planner's locator, so a
+func TestRetiredAggregateLocatorGuardDetectsEachCall(t *testing.T) {
+	t.Parallel()
+	const locator = `package p
+
+// Merely mentioning boundValueOf() or arrayAggOptions() is not a call.
+func arrayAggOptions() {}
+func boundValueOf() {}
+func decoys() {
+	x.arrayAggOptions()
+	(x.boundValueOf)()
+	_ = arrayAggOptions
+	_ = boundValueOf
+	walkPredicate() // A live call in an excluded file is not measured.
+}
+`
+	const other = "package p; func f() { walkPredicate() }"
+	const testOnly = "package p; func f() { arrayAggOptions(); (boundValueOf)() }"
+	const excluded = "ast_locator.go"
+	sources := fstest.MapFS{
+		excluded:    {Data: []byte(locator)},
+		"other.go":  {Data: []byte(other)},
+		"p_test.go": {Data: []byte(testOnly)},
+	}
+	want := map[string]map[string]int{"other.go": {"walkPredicate": 1}}
+	got, err := scanLocatorCensus(sources, locatorFiles, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msgs := censusDiff(got, want); len(msgs) != 0 {
+		t.Fatalf("decoys changed the live census: %v", msgs)
+	}
+	for _, name := range []string{"arrayAggOptions", "boundValueOf"} {
+		call := "\nfunc regression() { nested(" + name + "(), ((" + name + "))()) }"
+		sources[excluded] = &fstest.MapFile{Data: []byte(locator + call)}
+		sources["other.go"] = &fstest.MapFile{Data: []byte(other + call)}
+		got, err := scanLocatorCensus(sources, locatorFiles, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		callDiff := ": retired helper " + name + " is called 2 times, want zero"
+		if msgs := censusDiff(got, want); !slices.Equal(msgs, []string{excluded + callDiff, "other.go" + callDiff}) {
+			t.Errorf("retired calls of %s: expected two calls per production file, got %v", name, msgs)
+		}
+		allowed := map[string]map[string]int{excluded: {name: 2}, "other.go": {"walkPredicate": 1, name: 2}}
+		tableDiff := ": retired helper " + name + " must not be in the table"
+		if msgs := censusDiff(got, allowed); !slices.Equal(msgs, []string{excluded + callDiff, excluded + tableDiff, "other.go" + callDiff, "other.go" + tableDiff}) {
+			t.Errorf("table entry excused retired calls of %s: %v", name, msgs)
+		}
+	}
+}
+
+func TestLocatorCensusRejectsAnEmptyProductionPopulation(t *testing.T) {
+	t.Parallel()
+	sources := fstest.MapFS{"p_test.go": {Data: []byte("package p; func f() { walkPredicate(); boundValueOf() }")}}
+	got, err := scanLocatorCensus(sources, locatorFiles, 1)
+	if got != nil || err == nil || !strings.Contains(err.Error(), "scanned 0 production files") {
+		t.Errorf("empty production census: got %v, error %v", got, err)
+	}
+}
+
+// Every live helper the census names is a function of the planner's locator, so a
 // rename cannot leave the census counting nothing.
 func TestLocatorHelpersAreDefined(t *testing.T) {
 	t.Parallel()
@@ -198,8 +276,8 @@ func walkPredicate() {}
 
 func f() {
 	walkPredicate()
-	walkPredicate()
-	_ = walkExpression(walkProjection())
+	(walkPredicate)()
+	_ = walkExpression((walkProjection)())
 	x.walkPredicate()
 	g := walkPredicate
 	_ = g

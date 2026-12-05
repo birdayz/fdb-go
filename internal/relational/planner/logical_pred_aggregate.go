@@ -121,7 +121,8 @@ func aggregateNativeOutputName(agg *logical.LogicalAggregate, ordinal int) strin
 func aggColOperandText(ac aggSelectCol) string {
 	arg := ac.aggArg
 	if arg == "" && ac.aggExpr != nil {
-		arg = aggOperandCanonicalText(ac.aggExpr)
+		arg = ac.aggOperand
+		tapAgg(siteOperand, ac.aggExpr, aggRead{text: arg})
 	}
 	if arg == "" {
 		arg = "*"

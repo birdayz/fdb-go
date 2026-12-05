@@ -490,25 +490,8 @@ func (v *PlanVisitor) VisitQueryBody(body antlrgen.IQueryExpressionBodyContext) 
 	return nil, nil
 }
 
-// VisitSimpleTable is the main SELECT visitor. It walks the ANTLR tree
-// incrementally, building the LogicalOperator tree step by step in the
-// same order as Java's QueryVisitor.visitSimpleTable:
-//
-//  1. FROM clause  → visitFrom     → scan/derived/join operator
-//  2. WHERE clause → visitWhere    → wrap with filter
-//  3. SELECT+GROUP BY+HAVING → visitSelectGroupBy → wrap with aggregate
-//  4. ORDER BY     → visitOrderBy  → wrap with sort (ANTLR direct)
-//  5. LIMIT/OFFSET → visitLimit    → wrap with limit (ANTLR direct)
-//  6. Projection   → visitFinalProjection + DISTINCT (ANTLR direct)
-//  7. Catalog-aware upgrades (inline) → predicate resolution, column
-//     validation, Value resolution for projections/aggregates/sort keys,
-//     qualified star expansion, EXISTS/scalar subquery planning.
-//
-// Aggregate classification delegates to classifySelectElements which
-// returns a selectClassification. When metadata is available, the
-// classification is bridged to a selectQuery for the upgrade functions
-// that consume it — the operator tree itself is built directly by the
-// visit methods.
+// VisitSimpleTable plans one SELECT block. visitSimpleTableClauses wraps the
+// final projection and DISTINCT with LIMIT/OFFSET so paging applies last.
 func (v *PlanVisitor) VisitSimpleTable(termCtx *antlrgen.QueryTermDefaultContext) (logical.LogicalOperator, error) {
 	if termCtx == nil {
 		return nil, nil

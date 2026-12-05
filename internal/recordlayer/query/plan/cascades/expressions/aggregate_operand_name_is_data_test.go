@@ -1,8 +1,7 @@
 package expressions_test
 
-// The aggregate output-column name derives from DATA (AggregateSpec.OperandName,
-// the parse text captured once at the sole production mint), never from a
-// re-read of the operand Value's leaf `.Field` (RFC-197 item 5, `contract:`).
+// AggregateSpec.OperandName carries the default output key's operand spelling,
+// independent of the operand Value's leaf field (RFC-197 item 5).
 //
 // WHY THIS DIMENSION WAS UNPROBED. The retired `case *values.FieldValue: opName =
 // v.Field` arm was a SECOND copy of the Value→name rendering rule, and it agreed
@@ -29,14 +28,8 @@ package expressions_test
 // spelling has no upstream contract behind it at all, which is exactly why it
 // must not be allowed to DECIDE anything.
 //
-// NEGATIVE RESULT, pinned below and load-bearing for the classification: no SQL
-// query reaches the Value-derived fallback at all today. The sole production mint
-// (cascades_translator.go) always sets OperandName from the captured parse text,
-// measured as zero empty-OperandName mints and zero fallback entries across all
-// of ./pkg/relational/... including the real-FDB sqldriver suite. The collapse
-// was therefore latent, not shipped — and it is reachable the moment any producer
-// builds a spec without parse text, which is precisely what the unit corpus
-// already does.
+// SQL translation carries the spelling from AST classification; index rollup supplies
+// its index field name. The cases below also exercise specs with no supplied name.
 
 import (
 	"testing"
@@ -108,13 +101,8 @@ func TestAggregateResultColumnName_OperandNameDataWinsOverTheValue(t *testing.T)
 		Operand:     qualifiedOperand("T", "V"),
 		OperandName: "PRICE * QTY",
 	}
-	//
-	// The expected value INVERTED when the space-strip moved. It used to be
-	// `SUM(PRICE*QTY)`, because this authority repaired the text it was handed.
-	// The repair is gone — the operand is canonicalised once, at the mint
-	// (embedded.aggOperandCanonicalText), and arrives here without inter-token spaces — so the
-	// spaced input above now exercises the STRONGER form of the same claim: the
-	// text is not consulted, not repaired, and not re-derived. It is carried.
+	// The planner renders the AST operand before this call; even deliberately
+	// spaced input must be carried verbatim, not normalized again.
 	if got, want := expressions.AggregateResultColumnName(spec), "SUM(PRICE * QTY)"; got != want {
 		t.Fatalf("AggregateResultColumnName = %q, want %q.\n\n"+
 			"The captured parse text is the name-as-data channel (Java's "+

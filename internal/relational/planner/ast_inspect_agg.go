@@ -9,12 +9,13 @@ import (
 	"fdb.dev/internal/relational/query/expr"
 )
 
-// awfFields is what extractAwfFields returns for an aggregate call, as a struct.
+// awfFields is the function and operand classification of an aggregate call.
 type awfFields struct {
 	funcName     string
 	argCol       string
 	argDisplay   string // argCol as the display name writes it
 	argExpr      ast.Expr
+	argOperand   string // expression text before any ARRAY_AGG option suffixes
 	outName      string
 	distinct     bool
 	argQualified bool
@@ -23,13 +24,8 @@ type awfFields struct {
 	argSegs      []string
 }
 
-// extractAwfFieldsAST is extractAwfFields for an AST aggregate call: the
-// function name, the argument (a bare column reference or an expression), the
-// DISTINCT flag and the default output name. It reports false for an aggregate
-// the legacy extraction does not classify (BIT_AND, STDDEV, GROUP_CONCAT, ...).
-//
-// Only a column reference alone is a bare column: SUM(a IS NULL) is an
-// expression over A, named and folded apart from SUM(a).
+// extractAwfFieldsAST classifies a supported aggregate call. Only a column
+// reference alone is bare: SUM(a IS NULL) has an expression operand.
 func (s astSource) extractAwfFieldsAST(f *ast.FuncCallExpr) (awfFields, bool) {
 	var out awfFields
 	if f.Kind() != ast.FuncAggregate {
@@ -49,7 +45,8 @@ func (s astSource) extractAwfFieldsAST(f *ast.FuncCallExpr) (awfFields, bool) {
 	}
 	display := out.argDisplay
 	if display == "" && out.argExpr != nil {
-		display = s.operandText(out.argExpr)
+		out.argOperand = s.operandText(out.argExpr)
+		display = out.argOperand
 	}
 	if out.funcName == "ARRAY_AGG" {
 		// Distinct options are distinct aggregates, so they name apart.
@@ -89,8 +86,7 @@ func (o *awfFields) resolveArg(args []ast.FuncArg) {
 	o.argExpr = arg
 }
 
-// astAggCol is the AST form of aggColFromAwf's aggSelectCol: the extracted
-// fields and ARRAY_AGG's options and in-call ORDER BY expressions.
+// astAggCol holds the call, its extracted fields and its ARRAY_AGG options.
 type astAggCol struct {
 	call *ast.FuncCallExpr
 	awfFields
@@ -99,9 +95,8 @@ type astAggCol struct {
 	orderBy     []ast.Expr
 }
 
-// arrayAggCallPartsAST is arrayAggCallParts: ARRAY_AGG's IGNORE NULLS flag, its
-// LIMIT and its in-call ORDER BY expressions. An invalid LIMIT reads as the
-// zero options, as the legacy code discards that error.
+// arrayAggCallPartsAST reads ARRAY_AGG options. The statement validator
+// reports an invalid LIMIT; classification keeps the zero options.
 func arrayAggCallPartsAST(f *ast.FuncCallExpr) (ignore bool, limit int, orderBy []ast.Expr) {
 	ignore, limit, _ = expr.ArrayAggOptionsAST(f)
 	for _, item := range f.OrderBy() {
@@ -110,7 +105,7 @@ func arrayAggCallPartsAST(f *ast.FuncCallExpr) (ignore bool, limit int, orderBy 
 	return ignore, limit, orderBy
 }
 
-// aggColFromCallAST is aggColFromAwf.
+// aggColFromCallAST builds the classifier's entry for an aggregate call.
 func (s astSource) aggColFromCallAST(f *ast.FuncCallExpr) (astAggCol, bool) {
 	fields, ok := s.extractAwfFieldsAST(f)
 	if !ok {
@@ -196,7 +191,7 @@ func hasNestedAggregateAST(n ast.Node) bool {
 }
 
 // selectItemHasNestedAggregateAST is containsNestedAggregateInSelectElement for
-// an aggregate element: argExpr is extractAwfFields' expression argument, and a
+// an aggregate element: argExpr is its classified expression argument, and a
 // bare-column or star argument is checked through the call's argument list.
 func selectItemHasNestedAggregateAST(item *ast.SelectExpr, argExpr ast.Expr) bool {
 	if argExpr != nil {

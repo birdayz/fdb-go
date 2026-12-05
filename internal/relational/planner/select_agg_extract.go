@@ -8,14 +8,8 @@
 package planner
 
 import (
-	"strconv"
-	"strings"
-
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
-	"fdb.dev/internal/relational/ast"
-	"fdb.dev/internal/relational/functions"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
-	"github.com/antlr4-go/antlr/v4"
 )
 
 // aggSelectCol describes one column in a GROUP BY aggregate SELECT list.
@@ -67,7 +61,10 @@ type aggSelectCol struct {
 	// node of the call is found by, whatever the column's argument was rewritten to
 	// (a GROUP BY alias becomes the key's expression). nil for a column no call of
 	// the statement made (the COUNT(*) a GROUP BY demotes).
-	aggCall     *antlrgen.AggregateWindowedFunctionContext
+	aggCall *antlrgen.AggregateWindowedFunctionContext
+	// aggOperand is the name of aggExpr in the aggregate's output name (SUM(<here>)), with a
+	// constant planned as a pool reference written as @id. Empty when aggExpr is nil.
+	aggOperand  string
 	aggDistinct bool // true when COUNT(DISTINCT col)
 	// aggArgQualified/aggArgBare: parse-tree qualification and LAST SEGMENT
 	// of the bare-column arg (FullId) — never a dot scan of the rendered
@@ -92,6 +89,9 @@ type aggSelectCol struct {
 	// aggFunc / groupCol are empty and the row's value comes from evaluating
 	// outExpr rather than reading an aggregator slot.
 	outExpr antlrgen.IExpressionContext
+	// selectExprHasAggregate records whether the authored SELECT expression wraps an
+	// aggregate of this block. It excludes hidden ORDER BY outputs and nested queries.
+	selectExprHasAggregate bool
 }
 
 // unpredicatedAtom is the expression atom of e when e is that atom alone. A
@@ -103,220 +103,4 @@ func unpredicatedAtom(e antlrgen.IExpressionContext) antlrgen.IExpressionAtomCon
 		return nil
 	}
 	return pred.ExpressionAtom()
-}
-
-func arrayAggCallParts(awf *antlrgen.AggregateWindowedFunctionContext) (bool, int, []antlrgen.IExpressionContext) {
-	ignore, limit, _ := arrayAggOptions(awf)
-	var orderBy []antlrgen.IExpressionContext
-	if ob, ok := awf.OrderByClause().(*antlrgen.OrderByClauseContext); ok && ob != nil {
-		for _, item := range ob.AllOrderByExpression() {
-			orderBy = append(orderBy, item.Expression())
-		}
-	}
-	return ignore, limit, orderBy
-}
-
-// extractAwfFields classifies an AggregateWindowedFunction into the pieces
-// every caller needs: the function name, the argument (bare column vs
-// arbitrary expression), the DISTINCT flag, and the default output name
-// used by both the SELECT-list alias path and the HAVING resolver's
-// lookup name. Shared by extractAggFunc (SELECT-list aggregates) and
-// aggColFromAwf (HAVING-harvested aggregates). Returns false when the
-// AWF doesn't match any of the five supported aggregates.
-//
-// DISTINCT aggregates (`COUNT(DISTINCT col)`, `SUM(DISTINCT col)`,
-// `MIN(DISTINCT col)`, `MAX(DISTINCT col)`, `AVG(DISTINCT col)`) are
-// intentionally rejected via the parser path's distinct flag (caller
-// raises ErrCodeUnsupportedOperation before any execution). Java refuses
-// every aggregate with DISTINCT ("aggregator DISTINCT is not supported",
-// 0AF00, ExpressionVisitor); Go matches by surfacing distinct=true to
-// callers, which then reject.
-func extractAwfFields(awf *antlrgen.AggregateWindowedFunctionContext) (funcName, argCol string, argExpr antlrgen.IExpressionContext, outName string, distinct, argQualified bool, argBare, argQualifier string, argSegs []string, ok bool) {
-	distinct = awf.DISTINCT() != nil
-	var argDisplay string
-	resolveArg := func(fa antlrgen.IFunctionArgContext) {
-		if fa == nil {
-			return
-		}
-		expr := fa.Expression()
-		// Only a column reference alone is a bare column: a predicated one
-		// (`a IS NULL`) is an expression over it.
-		if col, ok := unpredicatedAtom(expr).(*antlrgen.FullColumnNameExpressionAtomContext); ok {
-			fid := col.FullColumnName().FullId()
-			argCol = functions.FullIdToName(fid)
-			argDisplay = aggOperandColumnText(fid.AllUid())
-			// Qualification and segments are PARSE-TREE truth, never a
-			// dot scan of the rendered name — a delimited identifier
-			// containing a literal dot ("a.b") is ONE unqualified
-			// segment.
-			uids := fid.AllUid()
-			argQualified = len(uids) > 1
-			argBare = functions.NormalizeIdentifier(uids[len(uids)-1].GetText())
-			// EVERY segment is carried, not just the leading ones joined:
-			// an aggregate over a struct descent (`COUNT(a.n.sk)`) needs the
-			// boundaries, and the joined form asks for a source "A.N".
-			argSegs = make([]string, len(uids))
-			for qi, u := range uids {
-				argSegs[qi] = functions.NormalizeIdentifier(u.GetText())
-			}
-			if argQualified {
-				argQualifier = strings.Join(argSegs[:len(uids)-1], ".")
-			}
-			return
-		}
-		argExpr = expr
-	}
-	switch {
-	case awf.COUNT() != nil && awf.STAR() != nil:
-		funcName = "COUNT"
-	case awf.COUNT() != nil:
-		funcName = "COUNT"
-		if awf.FunctionArg() != nil {
-			resolveArg(awf.FunctionArg())
-		} else if awf.FunctionArgs() != nil && len(awf.FunctionArgs().AllFunctionArg()) > 0 {
-			// COUNT(DISTINCT col|expr) — FunctionArgs variant
-			resolveArg(awf.FunctionArgs().AllFunctionArg()[0])
-		}
-	case awf.SUM() != nil:
-		funcName = "SUM"
-		resolveArg(awf.FunctionArg())
-	case awf.MIN() != nil:
-		funcName = "MIN"
-		resolveArg(awf.FunctionArg())
-	case awf.MAX() != nil:
-		funcName = "MAX"
-		resolveArg(awf.FunctionArg())
-	case awf.AVG() != nil:
-		funcName = "AVG"
-		resolveArg(awf.FunctionArg())
-	case awf.MAX_EVER() != nil:
-		// MAX_EVER / MIN_EVER are index-only aggregates (Java's monotone
-		// extremum family): the grammar admits them beside AVG/MAX/MIN/SUM
-		// (RelationalParser.g4 aggregateWindowedFunction) and the AS-SELECT
-		// index generator consumes them (RFC-202 S3). As QUERY aggregates the
-		// translator declines them typed (aggregateFunctionByName), matching
-		// Java where an extremum query is only ever served by its index.
-		funcName = "MAX_EVER"
-		resolveArg(awf.FunctionArg())
-	case awf.MIN_EVER() != nil:
-		funcName = "MIN_EVER"
-		resolveArg(awf.FunctionArg())
-	case awf.BITMAP_CONSTRUCT_AGG() != nil:
-		// Own grammar alternative: BITMAP_CONSTRUCT_AGG '(' functionArg ')'
-		// — no ALL/DISTINCT aggregator. Index-only, like the extremum family.
-		funcName = "BITMAP_CONSTRUCT_AGG"
-		resolveArg(awf.FunctionArg())
-	case awf.ARRAY_AGG() != nil:
-		funcName = "ARRAY_AGG"
-		resolveArg(awf.FunctionArg())
-	default:
-		return "", "", nil, "", false, false, "", "", nil, false
-	}
-	display := argDisplay
-	if display == "" && argExpr != nil {
-		display = aggOperandCanonicalText(argExpr)
-	}
-	if funcName == "ARRAY_AGG" {
-		// Distinct options are distinct aggregates, so they name apart.
-		if ignore, limit, err := arrayAggOptions(awf); err == nil {
-			if ignore {
-				display += " IGNORE NULLS"
-			}
-			if limit != values.ArrayAggNoLimit {
-				display += " LIMIT " + strconv.Itoa(limit)
-			}
-		}
-	}
-	switch {
-	case display == "":
-		outName = funcName + "(*)"
-	case distinct:
-		outName = funcName + "(DISTINCT " + display + ")"
-	default:
-		outName = funcName + "(" + display + ")"
-	}
-	return funcName, argCol, argExpr, outName, distinct, argQualified, argBare, argQualifier, argSegs, true
-}
-
-// aggColFromAwf reconstructs an aggSelectCol from an AggregateWindowedFunction
-// context via the shared extractAwfFields helper. Output name matches the
-// HAVING resolver's lookup name and the SELECT-list default alias
-// ("COUNT(*)", "SUM(v)"). Returns false for unknown aggregate shapes.
-func aggColFromAwf(awf *antlrgen.AggregateWindowedFunctionContext) (aggSelectCol, bool) {
-	fn, argCol, argExpr, outName, isDistinct, argQual, argBare, argQualifier, argSegs, ok := extractAwfFields(awf)
-	if !ok {
-		return aggSelectCol{}, false
-	}
-	var ignore bool
-	var limit int
-	var orderBy []antlrgen.IExpressionContext
-	if fn == "ARRAY_AGG" {
-		ignore, limit, orderBy = arrayAggCallParts(awf)
-	}
-	return aggSelectCol{
-		aggCall:         awf,
-		aggOrderBy:      orderBy,
-		outName:         outName,
-		aggIgnoreNulls:  ignore,
-		aggLimit:        limit,
-		aggFunc:         fn,
-		aggArg:          argCol,
-		aggExpr:         argExpr,
-		aggDistinct:     isDistinct,
-		aggArgQualified: argQual,
-		aggArgBare:      argBare,
-		aggArgQualifier: argQualifier,
-		aggArgSegs:      argSegs,
-	}, true
-}
-
-func hasNestedAggregateInTree(tree antlr.Tree) bool {
-	if tree == nil {
-		return false
-	}
-	if agg, ok := tree.(*antlrgen.AggregateFunctionCallContext); ok {
-		for i := 0; i < agg.GetChildCount(); i++ {
-			if containsNestedAggregate(agg.GetChild(i)) {
-				return true
-			}
-		}
-		return false
-	}
-	for i := 0; i < tree.GetChildCount(); i++ {
-		if hasNestedAggregateInTree(tree.GetChild(i)) {
-			return true
-		}
-	}
-	return false
-}
-
-func containsNestedAggregate(tree antlr.Tree) bool {
-	if tree == nil {
-		return false
-	}
-	if _, ok := tree.(*antlrgen.AggregateFunctionCallContext); ok {
-		return true
-	}
-	for i := 0; i < tree.GetChildCount(); i++ {
-		if containsNestedAggregate(tree.GetChild(i)) {
-			return true
-		}
-	}
-	return false
-}
-
-// aggOperandColumnText is a bare column operand's name in the aggregate's
-// display name: its segments rendered as aggOperandCanonicalText renders them,
-// so a delimited segment that does not read the same bare keeps its quotes and
-// COUNT("A.B") is not COUNT(a.b).
-func aggOperandColumnText(uids []antlrgen.IUidContext) string {
-	parts := make([]string, len(uids))
-	for i, u := range uids {
-		if text := u.GetText(); strings.HasPrefix(text, `"`) {
-			parts[i] = ast.OperandDelimitedIdent(text)
-		} else {
-			parts[i] = functions.NormalizeIdentifier(text)
-		}
-	}
-	return strings.Join(parts, ".")
 }

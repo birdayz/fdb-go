@@ -78,35 +78,8 @@ type AggregateSpec struct {
 	Function AggregateFunction
 	Operand  values.Value
 	Alias    string
-	// OperandName is the canonical operand text for result-map keying (e.g.
-	// "PRICE*QTY").
-	//
-	// PRODUCER CONTRACT — it must arrive ALREADY CANONICAL, because
-	// AggregateResultColumnName carries it verbatim and repairs nothing.
-	// Canonical means the operand's TOKENS, concatenated with no whitespace
-	// BETWEEN them (but for one space where two tokens would join into a
-	// different token, ast.OperandPiecesFuse), each token upper-cased EXCEPT:
-	//
-	//   - a delimited identifier, which contributes its declared spelling,
-	//     unquoted when that reads the same bare (`"qty"` is `qty`) and with
-	//     its quotes otherwise (`"A.B"` stays `"A.B"`, apart from the
-	//     qualified `A.B`; ast.OperandDelimitedIdent);
-	//   - a STRING LITERAL, which is data rather than a name, and folding it
-	//     collides two aggregates that count different things.
-	//
-	// The earlier wording here said "whitespace already removed", which the two
-	// exception clauses directly below it contradict: inter-token whitespace is
-	// dropped, whitespace INSIDE a token is content and is kept.
-	//
-	// Nothing validates this, and the reason is worth stating rather than
-	// leaving as an omission: the canonical form is produced from an ANTLR token
-	// stream at the parse boundary (embedded.aggOperandCanonicalText and the two
-	// name mints in logical_predicate.go), and a checker here would have to
-	// re-derive that from a flat string it cannot re-tokenize — the same reason
-	// parseColRef cannot see a dot inside a delimited identifier. The guard is
-	// therefore the OUTPUT side — group_by_naming_verbatim_test.go pins that this
-	// field is published unedited, so a producer that folds shows up as a folded
-	// column name rather than as nothing.
+	// OperandName is the verbatim operand portion of the default (unaliased) key.
+	// It may be a SQL operand spelling or an aggregate-index field name.
 	OperandName string
 	// OperandIntType carries the operand's static numeric TypeCode at plan time.
 	// The legacy field name is retained for source compatibility. SUM/AVG use
@@ -386,38 +359,8 @@ func AggregateKeyColumnName(k values.Value) string {
 	return values.ColumnNameValue(k)
 }
 
-// AggregateResultColumnName is the canonical output-column name for one aggregate
-// (function + operand), IGNORING any alias: the SELECT list references this
-// canonical text and the projection above applies the alias. THE single naming
-// authority for an aggregate column (same rationale as AggregateKeyColumnName).
-//
-// The operand's text comes from OperandName — the parse text captured once, at
-// the sole production mint (cascades_translator.go), and carried on the spec as
-// DATA. That is the shape Java uses for every name it keeps: Column.of stores an
-// Optional<String> on the Field at construction (Column.java:81-82,
-// Type.java:2908-2910) and every downstream read is a getter
-// (Type.java:2750-2763), never a re-derivation from the Value. Where Java keeps
-// no name it keeps NONE — an unaliased aggregate is Column.unnamedOf
-// (GroupByExpression.java:754) and surfaces as the positional `_0`
-// (Type.java:2645-2651), so the rendered `COUNT(X)` spelling below is a Go-only
-// display convention with no upstream contract behind it.
-//
-// A Value-derived fallback is therefore deliberately NOT a `.Field` read. Reading
-// the leaf name off a FieldValue is a SECOND copy of the Value→name rendering
-// rule, and it disagrees with the authority (ColumnNameValue) on exactly the
-// shape that matters: a qualified operand `t.v` renders bare `V`, so `SUM(t.v)`
-// and `SUM(u.v)` both spell `SUM(V)` and collapse in the last-wins aggregate
-// output-ordinal map (groupByOutputOrdinals). ColumnNameValue is the one
-// rendering every output-naming site must use, and it keeps them apart.
-// OperandName arrives ALREADY canonical — upper-cased except for delimited
-// identifiers, whitespace between tokens already dropped bar the separator that
-// keeps joined words apart (embedded.aggOperandCanonicalText, the sole mint).
-// It is therefore used VERBATIM here. The two repairs that used to sit at this
-// site, a space-strip and an upper-fold over the whole composed name, were the
-// reason `SUM("qty")` on a column genuinely named `qty` reported itself as
-// `SUM(QTY)` while the same row's GROUP BY key reported `qty`. A repair applied
-// to a name is a second normalization, and a second normalization is what this
-// whole family of defects is.
+// AggregateResultColumnName returns the default name, ignoring Alias.
+// Keep field qualification in the fallback so SUM(t.v) and SUM(u.v) stay distinct.
 func AggregateResultColumnName(agg AggregateSpec) string {
 	opName := "?"
 	if agg.OperandName != "" {
@@ -427,22 +370,14 @@ func AggregateResultColumnName(agg AggregateSpec) string {
 			if c.Value == nil {
 				opName = "*"
 			} else {
-				// A constant's rendered name is not a user identifier — it is
-				// this package's own word for "a literal sat here". So it is
-				// upper-cased, and that is not the fold this file removed: the
-				// rule at the mint is "upper-case what is not a delimited
-				// identifier", and a minted placeholder is squarely on the
-				// upper side of it. The line below is the one that must not
-				// fold, because ColumnNameValue renders real field names.
+				// Upper-case the generated constant placeholder, not any authored operand spelling.
 				opName = unicode15.ToUpperString(c.Name())
 			}
 		} else {
 			opName = values.ColumnNameValue(agg.Operand)
 		}
 	}
-	// The function symbol is written upper-case as a LITERAL, so no fold is
-	// needed to make it upper — and none may be applied, because a fold here
-	// reaches the operand too.
+	// Write the function symbol in upper case without folding the operand.
 	switch agg.Function {
 	case AggCount:
 		return fmt.Sprintf("COUNT(%s)", opName)

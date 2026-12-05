@@ -71,7 +71,11 @@ func (st *selectClassifier) legacyClassifyClauses(simpleTable *antlrgen.SimpleTa
 	}
 
 	if len(cls.groupByAliases) > 0 {
-		cls.rewriteGroupByAliases()
+		if err := cls.rewriteGroupByAliases(func(ctx antlrgen.IExpressionContext) (string, error) {
+			return aggOperandCanonicalText(ctx), nil
+		}); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := cls.legacyCheckAggregatesNeedGroupBy(); err != nil {
@@ -142,7 +146,7 @@ func (st *selectClassifier) legacyParseOrderByItem(obExpr antlrgen.IOrderByExpre
 	// Prefer plain column / aggregate lookup (works in all sort paths,
 	// including the proto single-table path). Fall back to storing the
 	// expression for CTE / JOIN sort keys like `ORDER BY a + b`.
-	colName, nameErr := columnNameFromExpr(obExpr.Expression(), "ORDER BY expression")
+	colName, nameErr := legacyColumnNameFromExpr(obExpr.Expression(), "ORDER BY expression")
 	if nameErr == nil {
 		kb, kq, kqf, ksegs := splitColumnRef(obExpr.Expression())
 		cls.orderBy = append(cls.orderBy, orderByClause{colName: colName, ascending: ascending, nullsFirst: nullsFirst, rawExpr: obExpr.Expression(), bareRef: exprIsBareColumnRef(obExpr.Expression()), bare: kb, qualifier: kq, qualified: kqf, segs: ksegs})
@@ -217,7 +221,7 @@ func (st *selectClassifier) legacyGroupByPositionKey(posName string, position in
 		selectedExpr := selected.Expression()
 		if len(harvestAggregates(selectedExpr)) == 0 {
 			if bare, qualifier, qualified, segs := splitColumnRef(selectedExpr); bare != "" {
-				name, err := columnNameFromExpr(selectedExpr, "GROUP BY expression")
+				name, err := legacyColumnNameFromExpr(selectedExpr, "GROUP BY expression")
 				if err != nil {
 					return groupKeyRef{}, err
 				}
@@ -234,7 +238,7 @@ func (st *selectClassifier) legacyGroupByPositionKey(posName string, position in
 // legacyAppendGroupByKey appends the key of a non-positional GROUP BY item.
 func (st *selectClassifier) legacyAppendGroupByKey(item antlrgen.IGroupByItemContext) {
 	cls := st.cls
-	colName, nameErr := columnNameFromExpr(item.Expression(), "GROUP BY expression")
+	colName, nameErr := legacyColumnNameFromExpr(item.Expression(), "GROUP BY expression")
 	if nameErr == nil {
 		// Postgres / MySQL: GROUP BY may reference a SELECT-list
 		// alias (e.g. `SELECT v/10 AS bucket FROM t GROUP BY
@@ -410,6 +414,7 @@ func (cls *selectClassification) legacyRouteOutExprsToGroupKeys() {
 			for _, gn := range cls.groupBy {
 				if gn.expr != nil && outExprText == gn.display {
 					cls.aggCols[ai].outExpr = nil
+					cls.aggCols[ai].selectExprHasAggregate = false
 					cls.aggCols[ai].groupCol = gn.display
 					cls.aggCols[ai].groupColBare = gn.display
 					break

@@ -31,9 +31,8 @@ func (s astSource) canonicalText(n ast.Node) string {
 	return s.toks.SourceText(n.Pos())
 }
 
-// operandText is aggOperandCanonicalText: the per-token rendering of n that
-// names an aggregate operand, with a constant planned as a pool reference
-// written as @id.
+// operandText names an aggregate operand from its AST tokens, writing each
+// constant planned as a pool reference as @id.
 func (s astSource) operandText(n ast.Node) string {
 	if n == nil {
 		return ""

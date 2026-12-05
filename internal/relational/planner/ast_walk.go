@@ -336,18 +336,3 @@ func rejectArrayAggOrderBy(tree antlr.Tree) error {
 	}
 	return expr.RejectArrayAggOrderByAST(n)
 }
-
-// arrayAggOptions reads ARRAY_AGG's null treatment (default RESPECT) and
-// in-call LIMIT, a literal in [0, Integer.MAX_VALUE].
-func arrayAggOptions(awf *antlrgen.AggregateWindowedFunctionContext) (ignoreNulls bool, limit int, err error) {
-	limit = values.ArrayAggNoLimit
-	if nt, ok := awf.NullTreatmentClause().(*antlrgen.NullTreatmentClauseContext); ok && nt != nil {
-		ignoreNulls = nt.IGNORE() != nil
-	}
-	if lc, ok := awf.AggregateLimitClause().(*antlrgen.AggregateLimitClauseContext); ok && lc != nil {
-		if limit, err = expr.ArrayAggLimit(lc.GetLimit().GetText()); err != nil {
-			return false, 0, err
-		}
-	}
-	return ignoreNulls, limit, nil
-}

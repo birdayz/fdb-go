@@ -13,12 +13,8 @@ import (
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 )
 
-// classifySelectElements walks the SELECT, GROUP BY, HAVING, ORDER BY,
-// and LIMIT clauses of a SimpleTableContext and returns a
-// selectClassification. This is the pure parse-tree classification
-// logic extracted from extractFromSimpleTable — it does NOT parse the
-// FROM clause. Both extractFromSimpleTable (proto path) and
-// PlanVisitor.VisitSimpleTable (Cascades path) delegate here.
+// classifySelectElements classifies the SELECT list and the grouping, HAVING,
+// QUALIFY and ordering clauses from the paired AST. Callers handle FROM and LIMIT.
 func classifySelectElements(simpleTable *antlrgen.SimpleTableContext, expandStar starExpander) (*selectClassification, error) {
 	if obs := listObserver.Load(); obs != nil {
 		return (*obs)(simpleTable, expandStar, func(expand starExpander) (*selectClassification, error) {
@@ -78,17 +74,7 @@ func (st *selectClassifier) classifyClauses(simpleTable *antlrgen.SimpleTableCon
 		}
 	}
 
-	// Go extension: LIMIT / OFFSET accepted (most-requested feature).
-	// Java's fdb-relational 4.11.1.0 rejects them. Go applies them via a
-	// uniform RecordQueryLimitPlan operator at the LIMIT's pipeline position
-	// (RFC-128) — not post-execution.
-
-	// Parse GROUP BY clause. Bare column references go through the
-	// columnNameFromExpr fast path (used by the proto-scan field-descriptor
-	// and the map-row name lookup); positional references `GROUP BY N`
-	// resolve to the Nth SELECT-list output name; anything else is
-	// captured as an IExpressionContext evaluated per row at aggregation
-	// time.
+	// Positional GROUP BY keys depend on the classified SELECT slots.
 	groupByCtx := simpleTable.GroupByClause()
 	if groupByCtx != nil {
 		if err := st.parseGroupBy(groupByCtx); err != nil {
@@ -105,7 +91,9 @@ func (st *selectClassifier) classifyClauses(simpleTable *antlrgen.SimpleTableCon
 	}
 
 	if len(cls.groupByAliases) > 0 {
-		cls.rewriteGroupByAliases()
+		if err := cls.rewriteGroupByAliases(aggOperandTextAST); err != nil {
+			return nil, err
+		}
 	}
 
 	if err := st.checkAggregatesNeedGroupBy(); err != nil {

@@ -76,16 +76,8 @@ tests:
   - query: SELECT grp, SUM(v) FROM t GROUP BY grp HAVING SUM(v) = 30
     rows:
       - ['a', 30]
-  # HAVING-only aggregate — the HAVING predicate references SUM(v) but
-  # the SELECT list has only the grouping column. Pre-swingshift-38 the
-  # parser only harvested aggregates from the SELECT list, so aggCols
-  # stayed empty, the aggregate pipeline never ran, and GROUP BY was
-  # silently ignored (every row fell through). Now extractFromSimpleTable
-  # walks the HAVING expression via harvestAggregates, synthesizes
-  # aggSelectCol entries with .hidden=true for each referenced aggregate,
-  # and reclassifies the projCols as group-by references. Hidden entries
-  # participate in accumulation and HAVING evaluation but are stripped
-  # from the projected output so the query still returns one column.
+  # The binder harvests SUM(v) from HAVING's AST, even though the SELECT list
+  # only exposes the grouping column. The accumulator stays hidden.
   - query: SELECT grp FROM t GROUP BY grp HAVING SUM(v) > 0 ORDER BY grp
     rows:
       - ['a']

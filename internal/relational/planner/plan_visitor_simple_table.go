@@ -52,9 +52,13 @@ func (v *PlanVisitor) visitSimpleTableBodyUnfolded(simpleTable *antlrgen.SimpleT
 		cteScopes: v.cteScopes, cteOnScopes: v.cteOnScopes, cteProducers: v.cteProducers,
 		bindings: v.bindings, unknownFn: unknownFn,
 	}
-	// The LIMIT parsed once already, by visitLimit, without a fault.
-	limit, offset, _ := parseLimitClause(simpleTable)
 	if stars.before != nil {
+		// Reuse the validated outer limit; a limit under a derived source
+		// does not belong to this block.
+		limit, offset := int64(-1), int64(0)
+		if applied, ok := op.(*logical.LogicalLimit); ok && simpleTable.LimitClause() != nil {
+			limit, offset = applied.Limit, applied.Offset
+		}
 		stars.observe(op, cls, v.md, v.templateName, singleSourceQueryBlockCTEScopes(sq, v.cteScopes, v.cteOnScopes), limit, offset)
 	}
 	return buildBlockUpgrades(op, sq, stars, env)
@@ -83,8 +87,7 @@ func (v *PlanVisitor) classifySimpleTable(simpleTable *antlrgen.SimpleTableConte
 	// grouping rules are applied to it — Java generates the select-where
 	// operator first (QueryVisitor.java:275) and expands the star against it
 	// (QueryVisitor.java:286) before generateGroupBy validates the expansion
-	// (LogicalOperator.java:436-439). Everything else in the classifier is
-	// still pure parse-tree work.
+	// (LogicalOperator.java:436-439).
 	// The expander is built only when the branch that consumes it can be
 	// reached at all, and even then it builds its scope LAZILY.
 	//
@@ -167,11 +170,12 @@ func (v *PlanVisitor) visitSimpleTableClauses(op logical.LogicalOperator, simple
 	// Positional consumers share the classifier's expanded visible slots.
 	selectSlots := namedSelectSlots(cls.selectSlots)
 
-	// Step 4: ORDER BY → wrap with sort directly from ANTLR. Reads
-	// simpleTable.OrderByClause() and resolves positional references
-	// against the SELECT column list.
+	// Step 4: Build the sort from the authored ORDER BY and the visible SELECT slots.
 	hasAggregate := cls.countStar || len(cls.aggCols) > 0
-	op = v.visitOrderBy(op, simpleTable, selectSlots, cls.aggCols, stripPrefix, groupKeyRefDisplays(cls.groupBy), cls.groupByAliases, cls.postSortStrip)
+	op, err = v.visitOrderBy(op, simpleTable, selectSlots, cls.aggCols, stripPrefix, groupKeyRefDisplays(cls.groupBy), cls.groupByAliases, cls.postSortStrip)
+	if err != nil {
+		return nil, err
+	}
 
 	// Post-sort strip projection: when hasSortOnly is true in the
 	// aggregate path, the visible-only projection is deferred past
@@ -188,7 +192,7 @@ func (v *PlanVisitor) visitSimpleTableClauses(op logical.LogicalOperator, simple
 		op = logical.NewDistinct(op)
 	}
 
-	// Step 6: LIMIT/OFFSET → wrap with limit directly from ANTLR. The LIMIT
+	// Step 6: LIMIT/OFFSET → wrap with the block's AST limit. The LIMIT
 	// is the OUTERMOST operator so it applies LAST — after the final
 	// projection AND DISTINCT — matching SQL semantics (FROM→WHERE→GROUP BY→
 	// HAVING→SELECT/DISTINCT→ORDER BY→LIMIT). RFC-128: with the LIMIT now a
