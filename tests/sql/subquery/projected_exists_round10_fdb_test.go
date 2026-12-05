@@ -298,7 +298,7 @@ func TestFDB_ProjectedExistsRound10(t *testing.T) {
 	// Bare-column variant of the same collision: `ORDER BY id` (the SELECT-list
 	// alias) must order by the OUTPUT alias `id` (= col1) per SQL alias-precedence
 	// — col1 ascending = 97,98,99. This proves the alias path (k.Value set by
-	// upgradeSortKeyValues) is UNCHANGED: a bare alias key still resolves to the
+	// bindSortKeys) is UNCHANGED: a bare alias key still resolves to the
 	// output column, only a QUALIFIED source key (`t1.id`) is distinguished.
 	t.Run("p2b_bare_alias_orderby_is_output_column", func(t *testing.T) {
 		got := queryCol1Seq(t, "SELECT col1 AS id, EXISTS (SELECT 1 FROM t2 WHERE t2.t1_id = t1.id) AS e FROM t1 ORDER BY id")

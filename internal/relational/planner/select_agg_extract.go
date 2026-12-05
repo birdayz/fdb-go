@@ -105,37 +105,6 @@ func unpredicatedAtom(e antlrgen.IExpressionContext) antlrgen.IExpressionAtomCon
 	return pred.ExpressionAtom()
 }
 
-// selectElementAwf is the aggregate call a SELECT element consists of, or nil
-// when the element is anything else, SUM(a) IS NULL and COUNT(*) IN (0) included.
-func selectElementAwf(e *antlrgen.SelectExpressionElementContext) *antlrgen.AggregateWindowedFunctionContext {
-	fc, ok := unpredicatedAtom(e.Expression()).(*antlrgen.FunctionCallExpressionAtomContext)
-	if !ok {
-		return nil
-	}
-	agg, ok := fc.FunctionCall().(*antlrgen.AggregateFunctionCallContext)
-	if !ok {
-		return nil
-	}
-	awf, _ := agg.AggregateWindowedFunction().(*antlrgen.AggregateWindowedFunctionContext)
-	return awf
-}
-
-// checkCountStar returns true if e is a bare COUNT(*) expression.
-func checkCountStar(e *antlrgen.SelectExpressionElementContext) bool {
-	awf := selectElementAwf(e)
-	return awf != nil && awf.COUNT() != nil && awf.STAR() != nil
-}
-
-// selectElementArrayAggOptions reads ARRAY_AGG's options and in-call ORDER BY
-// items off a SELECT element extractAggFunc accepted.
-func selectElementArrayAggOptions(e *antlrgen.SelectExpressionElementContext) (bool, int, []antlrgen.IExpressionContext) {
-	awf := selectElementAwf(e)
-	if awf == nil {
-		return false, values.ArrayAggNoLimit, nil
-	}
-	return arrayAggCallParts(awf)
-}
-
 func arrayAggCallParts(awf *antlrgen.AggregateWindowedFunctionContext) (bool, int, []antlrgen.IExpressionContext) {
 	ignore, limit, _ := arrayAggOptions(awf)
 	var orderBy []antlrgen.IExpressionContext
@@ -145,35 +114,6 @@ func arrayAggCallParts(awf *antlrgen.AggregateWindowedFunctionContext) (bool, in
 		}
 	}
 	return ignore, limit, orderBy
-}
-
-// extractAggFunc attempts to parse an aggregate function (COUNT/SUM/MIN/MAX/AVG)
-// from a SelectExpressionElementContext. Returns (funcName, argColName, argExpr, alias, distinct, ok).
-// funcName is upper-case.
-// argColName is non-empty when the argument is a bare column reference (enables the
-// proto-path FD fast path). argExpr is non-nil when the argument is an arbitrary
-// expression (e.g. SUM(qty*price)) — mutually exclusive with argColName.
-// Both are empty/nil for COUNT(*).
-//
-// Shares the AggregateWindowedFunction → (funcName, argCol, argExpr, outName)
-// extraction with aggColFromAwf via extractAwfFields; this wrapper adds the
-// SELECT-list element unwrap + the alias-from-AS overlay.
-func extractAggFunc(e *antlrgen.SelectExpressionElementContext) (funcName, argCol string, argExpr antlrgen.IExpressionContext, alias string, distinct, argQualified bool, argBare, argQualifier string, argSegs []string, ok bool) {
-	awf := selectElementAwf(e)
-	if awf == nil {
-		return "", "", nil, "", false, false, "", "", nil, false
-	}
-	fn, arg, aExpr, outName, isDistinct, argQual, argBare, argQualifier, argSegs, fieldsOk := extractAwfFields(awf)
-	if !fieldsOk {
-		return "", "", nil, "", false, false, "", "", nil, false
-	}
-	// SELECT-list-only overlay: an explicit `AS alias` on the SELECT element
-	// wins over the reconstructed default ("SUM(v)") as the output column
-	// name.
-	if alias := functions.SelectOutputAlias(e); alias != "" {
-		outName = alias
-	}
-	return fn, arg, aExpr, outName, isDistinct, argQual, argBare, argQualifier, argSegs, true
 }
 
 // extractAwfFields classifies an AggregateWindowedFunction into the pieces
@@ -328,27 +268,6 @@ func aggColFromAwf(awf *antlrgen.AggregateWindowedFunctionContext) (aggSelectCol
 		aggArgQualifier: argQualifier,
 		aggArgSegs:      argSegs,
 	}, true
-}
-
-func containsNestedAggregateInSelectElement(e *antlrgen.SelectExpressionElementContext, argExpr antlrgen.IExpressionContext) bool {
-	if argExpr != nil {
-		return containsNestedAggregate(argExpr)
-	}
-	awf := selectElementAwf(e)
-	if awf == nil {
-		return false
-	}
-	if fa := awf.FunctionArgs(); fa != nil {
-		for _, arg := range fa.AllFunctionArg() {
-			if containsNestedAggregate(arg) {
-				return true
-			}
-		}
-	}
-	if fa := awf.FunctionArg(); fa != nil {
-		return containsNestedAggregate(fa)
-	}
-	return false
 }
 
 func hasNestedAggregateInTree(tree antlr.Tree) bool {

@@ -47,7 +47,7 @@ func upgradeProjectionAndSortValues(env blockEnv, op logical.LogicalOperator, sq
 	}
 
 	// (15) Upgrade sort key values.
-	if err := upgradeSortKeyValues(op, sq, env.md, env.templateName, queryCTEScopes); err != nil {
+	if err := bindSortKeys(op, sq, env.md, env.templateName, queryCTEScopes); err != nil {
 		return nil, err
 	}
 

@@ -120,7 +120,7 @@ func TestProjectionItemThatDoesNotPairFailsClosed(t *testing.T) {
 	t.Run("no AST", func(t *testing.T) {
 		t.Parallel()
 		root := parseWithoutAST(t, sql, "SELECT 1")
-		sq, err := extractFromSimpleTable(simpleTablesOf(root)[0])
+		sq, err := legacyExtractFromSimpleTable(simpleTablesOf(root)[0])
 		if err != nil {
 			t.Fatal(err)
 		}

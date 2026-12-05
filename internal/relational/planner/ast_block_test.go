@@ -521,7 +521,7 @@ func TestUnlocatedBlockFailsClosed(t *testing.T) {
 			t.Parallel()
 			root := parseWithoutAST(t, sql, tc.astText)
 			block := simpleTablesOf(root)[0]
-			sq, err := extractFromSimpleTable(block)
+			sq, err := legacyExtractFromSimpleTable(block)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -540,6 +540,9 @@ func TestUnlocatedBlockFailsClosed(t *testing.T) {
 			if _, err := sq.block.get(); err == nil {
 				t.Error("the block located on a second ask")
 			}
+			// The list is classified from the AST too, which this block has none of.
+			_, listErr := extractFromSimpleTable(block)
+			requireNoAST(t, "the classification", listErr)
 		})
 	}
 	t.Run("no tokens", func(t *testing.T) {
@@ -550,40 +553,20 @@ func TestUnlocatedBlockFailsClosed(t *testing.T) {
 			t.Errorf("a context with no tokens located: %v", err)
 		}
 	})
-	t.Run("nothing to bind", func(t *testing.T) {
+	t.Run("every block asks for its select list", func(t *testing.T) {
 		t.Parallel()
 		md := buildTestMetaData(t)
-		plan := func(sql string) (*antlrgen.SimpleTableContext, *selectQuery, error) {
+		// The select list is classified from the AST, so a block with nothing else to bind
+		// asks for it too: a plan over an AST with no block at the span fails, and tells the
+		// harness.
+		for _, sql := range []string{"SELECT order_id FROM Order", "SELECT order_id FROM Order GROUP BY order_id"} {
 			root := parseWithoutAST(t, sql, "SELECT 1")
 			block := simpleTablesOf(root)[0]
-			sq, err := extractFromSimpleTable(block)
-			if err != nil {
-				t.Fatal(err)
+			_, err := NewPlanVisitor(md).VisitQuery(root.Statements().AllStatement()[0].SelectStatement().Query())
+			requireNoAST(t, sql, err)
+			if exprshadow.Enabled() && exprshadow.UnlocatedSeen(block) == 0 {
+				t.Errorf("%s: the plan did not ask for the block's AST", sql)
 			}
-			_, err = NewPlanVisitor(md).VisitQuery(root.Statements().AllStatement()[0].SelectStatement().Query())
-			return block, sq, err
-		}
-		// The AST has no block at the span, so a plan that asked for it would fail
-		// and tell the harness. This one asks for nothing.
-		block, sq, err := plan("SELECT order_id FROM Order")
-		if needsBinding(sq) {
-			t.Fatal("a block with no ON, GROUP BY, aggregate or HAVING needs binding")
-		}
-		if err != nil {
-			t.Errorf("a block with nothing to bind asked for its AST: %v", err)
-		}
-		if exprshadow.Enabled() && exprshadow.UnlocatedSeen(block) != 0 {
-			t.Errorf("the plan of a block with nothing to bind reported it unlocated %d times", exprshadow.UnlocatedSeen(block))
-		}
-		// The control: with a GROUP BY, the same plan over the same AST asks for the
-		// block, so the pass above is the planner not asking.
-		block, sq, err = plan("SELECT order_id FROM Order GROUP BY order_id")
-		if !needsBinding(sq) {
-			t.Fatal("the control needs no binding")
-		}
-		requireNoAST(t, "control", err)
-		if exprshadow.Enabled() && exprshadow.UnlocatedSeen(block) == 0 {
-			t.Error("the plan of a block with a GROUP BY did not ask for its AST")
 		}
 	})
 	t.Run("no classification", func(t *testing.T) {
@@ -704,11 +687,11 @@ func TestBlockPairsSynthesizedTrees(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		root, err := parser.Parse("SELECT a, b FROM t")
+		root, err := parser.Parse("UPDATE t SET c = 1 RETURNING a, b + 1")
 		if err != nil {
 			t.Fatal(err)
 		}
-		elements := simpleTablesOf(root)[0].SelectElements()
+		elements := returningSelectElements(root.Statements().AllStatement()[0].DmlStatement())
 		if err := graftSelectElements(q, elements); err != nil {
 			t.Fatal(err)
 		}

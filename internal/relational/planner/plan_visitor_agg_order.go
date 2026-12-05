@@ -41,6 +41,7 @@ func (v *PlanVisitor) visitSelectGroupBy(op logical.LogicalOperator, cls *select
 	if fs != nil && fs.tableAlias != "" && len(fs.joins) == 0 {
 		aliasPrefix = unicode15.ToUpperString(fs.tableAlias) + "."
 	}
+	cls.outputStrip = sortStrip{derived: stripPrefix, alias: aliasPrefix}
 
 	strip := func(s string) string {
 		upper := unicode15.ToUpperString(s)
@@ -350,7 +351,7 @@ func (c orderBySortContext) positionalSortKey(posName string, pos int, dir logic
 	// and may collide with a same-named SOURCE column. Rebase to
 	// the item's UNDERLYING text (selectSlots) as the no-catalog
 	// fallback. Pos is pure INFORMATION (the ordinal into THIS
-	// select's list): upgradeSortKeyValues resolves it into the
+	// select's list): bindSortKeys resolves it into the
 	// OUTER projection's typed item Value (clearing Pos), and the
 	// translator bakes a surviving Pos only into a select-list-
 	// carrying input (aggregate reshaping projection or union).
@@ -413,7 +414,7 @@ func (c orderBySortContext) columnSortKey(obExpr antlrgen.IOrderByExpressionCont
 // qualified `v.v` key. The projection reads `v.v` (P2) but the sort read
 // the clobbered bare key, so the rows came back in the WRONG ORDER (P2a,
 // silent-wrong). Only a key whose Value is still UNSET (a bare column, not an
-// alias/computed/raw-expr key already resolved by upgradeSortKeyValues) and that
+// alias/computed/raw-expr key already resolved by bindSortKeys) and that
 // resolves to a Shadowing source is rewritten; everything else is untouched, so
 // an explicitly-qualified `u.v` sort key and non-unnest queries are unaffected.
 // Reuses ResolveColumnShadowingQualified — the same helper the projection path
@@ -424,7 +425,7 @@ func (c orderBySortContext) columnSortKey(obExpr antlrgen.IOrderByExpressionCont
 // sits ABOVE the aggregate, so the group-key sort key must read the aggregate's
 // EXPOSED group-key column (the bare name `V`), NOT the FROM-scope-qualified
 // `V.V`. That post-aggregate resolution is handled UPSTREAM in
-// upgradeSortKeyValues (step 15): when the group key resolves to a lateral-unnest
+// bindSortKeys (step 15): when the group key resolves to a lateral-unnest
 // FieldValue it sets the sort key's Value to the aggregate OUTPUT column name
 // (aggregateGroupKeyOutputName → the bare field), so the key arrives here already
 // carrying a Value and is skipped by the `Value != nil` guard below. This

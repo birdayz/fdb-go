@@ -2392,7 +2392,8 @@ fast and full lanes plus Java/FDB acceptance pass. Then move to WS-F.
   source text, so a string literal that differs only in case matched: `SELECT CASE WHEN s='pq'
   THEN 1 ELSE 0 END, COUNT(*) FROM t GROUP BY CASE WHEN s='pq' THEN 1 ELSE 0 END ORDER BY CASE
   WHEN s='PQ' THEN 1 ELSE 0 END` planned and sorted by the `'pq'` key. Fixed: the sort key's
-  maps (`groupKeyOrdinalsByDisplay`, `sortKeyOutputIndex`) and the three `EqualFold` compares
+  maps (`groupKeyOrdinalsByDisplay`, `sortKeyOutputIndex`, since replaced by the binding by node
+  identity, `bindSortKeyIdentities`, `sort_binding.go`) and the three `EqualFold` compares
   now use `exprIdentityText` (`logical_expr_identity.go`), the operand rendering that folds
   keywords and unquoted identifiers and keeps literals. The fold was reachable through the two maps
   (the headline query and four variants) and through `findOrderByForKey`'s first pass (`:527`,
@@ -2426,11 +2427,14 @@ fast and full lanes plus Java/FDB acceptance pass. Then move to WS-F.
   Java pulls the item up by value (`QueryVisitor.java:311`), which replaces each matching
   sub-value; it cannot plan a computed key here, so the live answer is 0AF00 and the target
   behavior needs a plain-column or indexed shape to compare. Bind by resolved value, not text.
-- [ ] **Medium (from reading the code, not yet reproduced):** an ORDER BY expression is matched to
-  a GROUP BY key by token text (`exprIdentityText`, `internal/relational/planner/logical_expr_identity.go`),
-  so two unnamed `?` markers are one identity whatever is bound: `SELECT COUNT(*) FROM t GROUP BY
-  CASE WHEN s = ? THEN 1 ELSE 0 END ORDER BY CASE WHEN s = ? THEN 1 ELSE 0 END` with ('pq', 'PQ')
-  should sort by the 'pq' key, the silent wrong order the literal fix removed. Reproduce it end to
+- [ ] **Medium (reproduced for a select item, not yet for a group key):** an ORDER BY expression is
+  matched to a select item or a GROUP BY key by token text (`exprIdentityText`,
+  `internal/relational/planner/logical_expr_identity.go`, over the nodes' source text since P3F.6-6),
+  so two unnamed `?` markers are one identity whatever is bound. `SELECT f * ?, g FROM t ORDER BY
+  f * ?` with (1, -1) sorts by `f * 1`, not `f * -1`; `TestFDB_OrderByTwoUnnamedParametersAreOneIdentity`
+  pins the current rows and `orderby_slot_binding_test.go` the plans. The group-key case,
+  `SELECT COUNT(*) FROM t GROUP BY CASE WHEN s = ? THEN 1 ELSE 0 END ORDER BY CASE WHEN s = ? THEN
+  1 ELSE 0 END` with ('pq', 'PQ'), should sort by the 'pq' key, the silent wrong order the literal fix removed. Reproduce it end to
   end, then replace the text identity with the structural comparison Java uses
   (`OrderByExpression.pullUp`: the group key's `gk.Value` against the resolved sort Value, as
   `groupKeysPullUpEqual` does).

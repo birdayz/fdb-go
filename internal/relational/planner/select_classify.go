@@ -8,6 +8,8 @@
 package planner
 
 import (
+	"sync/atomic"
+
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 )
 
@@ -18,24 +20,40 @@ import (
 // FROM clause. Both extractFromSimpleTable (proto path) and
 // PlanVisitor.VisitSimpleTable (Cascades path) delegate here.
 func classifySelectElements(simpleTable *antlrgen.SimpleTableContext, expandStar starExpander) (*selectClassification, error) {
-	if expandStar == nil && simpleTable.FromClause() == nil {
-		expandStar = func(qualifier string) ([]projCol, bool) {
-			return []projCol{}, qualifier == ""
-		}
+	if obs := listObserver.Load(); obs != nil {
+		return (*obs)(simpleTable, expandStar, func(expand starExpander) (*selectClassification, error) {
+			return classifyBlock(simpleTable, expand)
+		})
 	}
-	// Parse SELECT list: either *, a list of column name expressions, COUNT(*), or
-	// a GROUP BY aggregate list (mix of group-by columns + aggregate functions).
-	selElems := simpleTable.SelectElements()
-	st := &selectClassifier{expandStar: expandStar}
-	st.slots = selectOutputSlots(simpleTable, expandStar)
-	if selElems != nil {
-		if err := st.classifySelectList(); err != nil {
-			return nil, err
-		}
-	}
+	return classifyBlock(simpleTable, expandStar)
+}
 
+// listObserver, when set, is handed every classification of a block and the means to make
+// it, so that a test can hold the result to an oracle. It is nil in production.
+var listObserver atomic.Pointer[func(*antlrgen.SimpleTableContext, starExpander, func(starExpander) (*selectClassification, error)) (*selectClassification, error)]
+
+// noFromStarExpander is the expansion of a block with no FROM: a bare star is empty.
+func noFromStarExpander(qualifier string) ([]projCol, bool) {
+	return []projCol{}, qualifier == ""
+}
+
+func classifyBlock(simpleTable *antlrgen.SimpleTableContext, expandStar starExpander) (*selectClassification, error) {
+	if expandStar == nil && simpleTable.FromClause() == nil {
+		expandStar = noFromStarExpander
+	}
+	// The SELECT list: either *, a list of column name expressions, COUNT(*), or a GROUP
+	// BY aggregate list (mix of group-by columns + aggregate functions).
+	st := &selectClassifier{expandStar: expandStar, block: newBlockRef(simpleTable)}
+	if err := st.bindSelectList(simpleTable); err != nil {
+		return nil, err
+	}
+	return st.classifyClauses(simpleTable)
+}
+
+// classifyClauses classifies the clauses after the SELECT list, which st has classified.
+func (st *selectClassifier) classifyClauses(simpleTable *antlrgen.SimpleTableContext) (*selectClassification, error) {
 	cls := &selectClassification{
-		block:          newBlockRef(simpleTable),
+		block:          st.block,
 		selectSlots:    st.slots,
 		projItems:      st.projItems,
 		projQualifier:  st.projQualifier,
@@ -109,6 +127,7 @@ func classifySelectElements(simpleTable *antlrgen.SimpleTableContext, expandStar
 // selectClassifier holds the mutable state classifySelectElements threads
 // through its stages.
 type selectClassifier struct {
+	block          *blockRef
 	expandStar     starExpander
 	slots          []selectOutputSlot
 	projItems      []projItem

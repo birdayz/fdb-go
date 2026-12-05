@@ -1,35 +1,88 @@
-// Portions derived from FoundationDB Record Layer (QueryVisitor.java,
-// LogicalOperator.java, SemanticAnalyzer.java, ExpressionVisitor.java,
-// and others),
-// Copyright 2021-2025 Apple Inc. and the FoundationDB project authors
-// Copyright 2021-2026 Apple Inc. and the FoundationDB project authors
-// Licensed under the Apache License, Version 2.0; translated to Go and modified.
-
 package planner
 
 import (
+	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
 	"fdb.dev/internal/relational/functions"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
 	"fdb.dev/internal/relational/relapi"
 )
 
-// classifySelectList classifies every SELECT element into projItems / aggCols,
+// The SELECT list was classified from the parse tree by the functions below. They are
+// kept as they were, as the oracle of the binder's classification (select_list_oracle_test.go):
+// the whole binary's every block is classified both ways and the two classifications are
+// held to be the same, field by field.
+
+// legacyClassifyBlock is classifyBlock with the list classified from the parse tree.
+func legacyClassifyBlock(simpleTable *antlrgen.SimpleTableContext, expandStar starExpander) (*selectClassification, error) {
+	if expandStar == nil && simpleTable.FromClause() == nil {
+		expandStar = noFromStarExpander
+	}
+	selElems := simpleTable.SelectElements()
+	st := &selectClassifier{expandStar: expandStar, block: newBlockRef(simpleTable)}
+	st.slots = legacySelectOutputSlots(simpleTable, expandStar)
+	if selElems != nil {
+		if err := st.legacyClassifySelectList(); err != nil {
+			return nil, err
+		}
+	}
+	return st.classifyClauses(simpleTable)
+}
+
+func legacySelectOutputSlots(simpleTable *antlrgen.SimpleTableContext, expandStar starExpander) []selectOutputSlot {
+	var slots []selectOutputSlot
+	if simpleTable.SelectElements() == nil {
+		return slots
+	}
+	for _, element := range simpleTable.SelectElements().AllSelectElement() {
+		slot := selectOutputSlot{element: element, source: element}
+		qualifier, star := "", false
+		switch e := element.(type) {
+		case *antlrgen.SelectStarElementContext:
+			star = true
+		case *antlrgen.SelectQualifierStarElementContext:
+			if e.Uid() != nil {
+				qualifier, star = functions.NormalizeIdentifier(e.Uid().GetText()), true
+			}
+		case *antlrgen.SelectExpressionElementContext:
+			slot.alias = functions.SelectOutputAlias(e)
+			name, err := columnNameFromExpr(e.Expression(), "SELECT expression")
+			if err != nil {
+				name = canonicalTextOf(e.Expression())
+			}
+			slot.name = name
+		}
+		if star && expandStar != nil {
+			if columns, ok := expandStar(qualifier); ok {
+				for _, col := range columns {
+					slots = append(slots, selectOutputSlot{column: &col, name: col.name, alias: col.bare, source: element})
+				}
+				continue
+			}
+		}
+		// Parse-only callers without exact source attributes retain their star
+		// placeholder. They cannot validate its positional width.
+		slots = append(slots, slot)
+	}
+	return slots
+}
+
+// legacyClassifySelectList classifies every SELECT element into projItems / aggCols,
 // promotes aggregate-wrapping expressions, snapshots the alias arrays and
 // demotes plain columns that sit beside aggregates.
-func (st *selectClassifier) classifySelectList() error {
+func (st *selectClassifier) legacyClassifySelectList() error {
 	for selectIdx, slot := range st.slots {
-		if err := st.classifySlot(slot, selectIdx); err != nil {
+		if err := st.legacyClassifySlot(slot, selectIdx); err != nil {
 			return err
 		}
 	}
-	st.promoteWrappedAggregates()
+	st.legacyPromoteWrappedAggregates()
 	// Snapshot the original SELECT list before any reclassification clears it.
 	st.selectItemsSnapshot = append([]projItem(nil), st.projItems...)
-	return st.demoteProjColsToGroupRefs()
+	return st.legacyDemoteProjColsToGroupRefs()
 }
 
-// classifySlot classifies one SELECT output slot.
-func (st *selectClassifier) classifySlot(slot selectOutputSlot, selectIdx int) error {
+// legacyClassifySlot classifies one SELECT output slot.
+func (st *selectClassifier) legacyClassifySlot(slot selectOutputSlot, selectIdx int) error {
 	selectOrdinal := selectIdx + 1
 	if slot.column != nil {
 		col := *slot.column
@@ -59,7 +112,7 @@ func (st *selectClassifier) classifySlot(slot selectOutputSlot, selectIdx int) e
 			st.projItems = append(st.projItems, starItem(projCol{selectOrdinal: selectOrdinal}, qual)) // sentinel; actual names resolved at execution
 		}
 	case *antlrgen.SelectExpressionElementContext:
-		return st.classifySelectExpression(e, selectOrdinal)
+		return st.legacyClassifySelectExpression(e, selectOrdinal)
 	default:
 		return api.NewErrorf(api.ErrCodeUnsupportedOperation,
 			"unsupported SELECT element type %T", slot.element)
@@ -67,9 +120,9 @@ func (st *selectClassifier) classifySlot(slot selectOutputSlot, selectIdx int) e
 	return nil
 }
 
-// classifySelectExpression classifies a SELECT expression element as
+// legacyClassifySelectExpression classifies a SELECT expression element as
 // COUNT(*), an aggregate, a computed expression or a plain column.
-func (st *selectClassifier) classifySelectExpression(e *antlrgen.SelectExpressionElementContext, selectOrdinal int) error {
+func (st *selectClassifier) legacyClassifySelectExpression(e *antlrgen.SelectExpressionElementContext, selectOrdinal int) error {
 	if checkCountStar(e) && len(st.slots) == 1 {
 		st.countStar = true
 		st.countStarAlias = functions.SelectOutputAlias(e)
@@ -106,14 +159,14 @@ func (st *selectClassifier) classifySelectExpression(e *antlrgen.SelectExpressio
 			}
 			expr = e.Expression()
 		}
-		st.classifyNonAggregateSelectElement(e, selectOrdinal, colName, alias, expr)
+		st.legacyClassifyNonAggregateSelectElement(e, selectOrdinal, colName, alias, expr)
 	}
 	return nil
 }
 
-// classifyNonAggregateSelectElement routes a non-aggregate SELECT expression
+// legacyClassifyNonAggregateSelectElement routes a non-aggregate SELECT expression
 // either into aggCols (mixed aggregate query) or into projItems.
-func (st *selectClassifier) classifyNonAggregateSelectElement(e *antlrgen.SelectExpressionElementContext, selectOrdinal int, colName, alias string, expr antlrgen.IExpressionContext) {
+func (st *selectClassifier) legacyClassifyNonAggregateSelectElement(e *antlrgen.SelectExpressionElementContext, selectOrdinal int, colName, alias string, expr antlrgen.IExpressionContext) {
 	if len(st.aggCols) > 0 {
 		// Mixed aggregate query. Three classifications for
 		// the trailing SELECT element based on what the
@@ -194,7 +247,7 @@ func (st *selectClassifier) classifyNonAggregateSelectElement(e *antlrgen.Select
 // drop the item from projItems. Has to happen before the plain-col
 // reclassification below so those slots aren't treated as
 // group-by references.
-func (st *selectClassifier) promoteWrappedAggregates() {
+func (st *selectClassifier) legacyPromoteWrappedAggregates() {
 	if len(st.projItems) > 0 {
 		var newItems []projItem
 		var promoted []aggSelectCol
@@ -239,7 +292,7 @@ func (st *selectClassifier) promoteWrappedAggregates() {
 	}
 }
 
-func (st *selectClassifier) demoteProjColsToGroupRefs() error {
+func (st *selectClassifier) legacyDemoteProjColsToGroupRefs() error {
 	// If we found aggregate functions mixed with plain columns, the plain cols
 	// that were added to projItems before the first aggregate need to be re-
 	// classified. Bare columns become group-by references; expressions with
@@ -284,4 +337,115 @@ func (st *selectClassifier) demoteProjColsToGroupRefs() error {
 		st.projItems = nil
 	}
 	return nil
+}
+
+// selectElementAwf is the aggregate call a SELECT element consists of, or nil
+// when the element is anything else, SUM(a) IS NULL and COUNT(*) IN (0) included.
+func selectElementAwf(e *antlrgen.SelectExpressionElementContext) *antlrgen.AggregateWindowedFunctionContext {
+	fc, ok := unpredicatedAtom(e.Expression()).(*antlrgen.FunctionCallExpressionAtomContext)
+	if !ok {
+		return nil
+	}
+	agg, ok := fc.FunctionCall().(*antlrgen.AggregateFunctionCallContext)
+	if !ok {
+		return nil
+	}
+	awf, _ := agg.AggregateWindowedFunction().(*antlrgen.AggregateWindowedFunctionContext)
+	return awf
+}
+
+// checkCountStar returns true if e is a bare COUNT(*) expression.
+func checkCountStar(e *antlrgen.SelectExpressionElementContext) bool {
+	awf := selectElementAwf(e)
+	return awf != nil && awf.COUNT() != nil && awf.STAR() != nil
+}
+
+// selectElementArrayAggOptions reads ARRAY_AGG's options and in-call ORDER BY
+// items off a SELECT element extractAggFunc accepted.
+func selectElementArrayAggOptions(e *antlrgen.SelectExpressionElementContext) (bool, int, []antlrgen.IExpressionContext) {
+	awf := selectElementAwf(e)
+	if awf == nil {
+		return false, values.ArrayAggNoLimit, nil
+	}
+	return arrayAggCallParts(awf)
+}
+
+// extractAggFunc attempts to parse an aggregate function (COUNT/SUM/MIN/MAX/AVG)
+// from a SelectExpressionElementContext. Returns (funcName, argColName, argExpr, alias, distinct, ok).
+// funcName is upper-case.
+// argColName is non-empty when the argument is a bare column reference (enables the
+// proto-path FD fast path). argExpr is non-nil when the argument is an arbitrary
+// expression (e.g. SUM(qty*price)) — mutually exclusive with argColName.
+// Both are empty/nil for COUNT(*).
+//
+// Shares the AggregateWindowedFunction → (funcName, argCol, argExpr, outName)
+// extraction with aggColFromAwf via extractAwfFields; this wrapper adds the
+// SELECT-list element unwrap + the alias-from-AS overlay.
+func extractAggFunc(e *antlrgen.SelectExpressionElementContext) (funcName, argCol string, argExpr antlrgen.IExpressionContext, alias string, distinct, argQualified bool, argBare, argQualifier string, argSegs []string, ok bool) {
+	awf := selectElementAwf(e)
+	if awf == nil {
+		return "", "", nil, "", false, false, "", "", nil, false
+	}
+	fn, arg, aExpr, outName, isDistinct, argQual, argBare, argQualifier, argSegs, fieldsOk := extractAwfFields(awf)
+	if !fieldsOk {
+		return "", "", nil, "", false, false, "", "", nil, false
+	}
+	// SELECT-list-only overlay: an explicit `AS alias` on the SELECT element
+	// wins over the reconstructed default ("SUM(v)") as the output column
+	// name.
+	if alias := functions.SelectOutputAlias(e); alias != "" {
+		outName = alias
+	}
+	return fn, arg, aExpr, outName, isDistinct, argQual, argBare, argQualifier, argSegs, true
+}
+
+func containsNestedAggregateInSelectElement(e *antlrgen.SelectExpressionElementContext, argExpr antlrgen.IExpressionContext) bool {
+	if argExpr != nil {
+		return containsNestedAggregate(argExpr)
+	}
+	awf := selectElementAwf(e)
+	if awf == nil {
+		return false
+	}
+	if fa := awf.FunctionArgs(); fa != nil {
+		for _, arg := range fa.AllFunctionArg() {
+			if containsNestedAggregate(arg) {
+				return true
+			}
+		}
+	}
+	if fa := awf.FunctionArg(); fa != nil {
+		return containsNestedAggregate(fa)
+	}
+	return false
+}
+
+// selectExprToColumnName extracts a plain column name and optional alias from a
+// SelectExpressionElementContext. Returns (colName, alias, error).
+func selectExprToColumnName(e *antlrgen.SelectExpressionElementContext) (string, string, error) {
+	colName, err := columnNameFromExpr(e.Expression(), "SELECT expression")
+	if err != nil {
+		return "", "", err
+	}
+	alias := functions.SelectOutputAlias(e)
+	return colName, alias, nil
+}
+
+// legacyExtractFromSimpleTable is extractFromSimpleTable with the list classified from the
+// parse tree, which locates no AST: a block that has none, which classification of the list
+// from the AST refuses, can still be built for a test of what the clauses do with it.
+func legacyExtractFromSimpleTable(simpleTable *antlrgen.SimpleTableContext) (*selectQuery, error) {
+	fs, err := parseFromSource(simpleTable)
+	if err != nil {
+		return nil, err
+	}
+	cls, err := legacyClassifyBlock(simpleTable, nil)
+	if err != nil {
+		return nil, err
+	}
+	sq := selectQueryFromClassification(cls, fs)
+	if sq.limit, sq.offset, err = parseLimitClause(simpleTable); err != nil {
+		return nil, err
+	}
+	return sq, nil
 }

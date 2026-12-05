@@ -416,7 +416,7 @@ func (t *cascadesTranslator) projectedExistsCleanup(p *logical.LogicalProject, e
 // fields are the folded projection's output fields. A sort key that references a
 // SELECT-list alias whose value is a COMPUTED expression — most importantly the
 // projected ExistsValue for `ORDER BY has_t2 DESC` — arrives with k.Value set to
-// the raw expression (upgradeSortKeyValues copies proj.ProjectedValues[idx]). If
+// the raw expression (bindSortKeys copies proj.ProjectedValues[idx]). If
 // that raw value were re-applied here, it would be evaluated ABOVE the FlatMap,
 // where the existential binding is dead — the EXISTS sort key would be false for
 // every row and the order would be wrong. pullUpSortKeyValue rewrites such a key
@@ -440,7 +440,7 @@ func (t *cascadesTranslator) applySortOverRef(s *logical.LogicalSort, ref *expre
 		// directly (see translateSort's twin; a resolved typed Value wins
 		// for the same reason as there), stating the layout it indexes.
 		//
-		// UNREACHABLE over the 2481-query corpus: upgradeSortKeyValues resolves
+		// UNREACHABLE over the 2481-query corpus: bindSortKeys resolves
 		// a positional key into k.Value upstream, so k.Value is non-nil by the
 		// time a positional key arrives here. That resolution is what makes this
 		// arm dead; relaxing it re-arms the arm.
@@ -470,7 +470,7 @@ func (t *cascadesTranslator) applySortOverRef(s *logical.LogicalSort, ref *expre
 // output record (Java's OrderByExpression.pullUp against the select's result
 // value). The fold re-applies the ORDER BY ON TOP of the folded projection, so a
 // sort key must resolve to the OUTPUT field that produced it — exactly the
-// correspondence the normal ORDER BY path (upgradeSortKeyValues) establishes
+// correspondence the normal ORDER BY path (bindSortKeys) establishes
 // when it resolves a SELECT-list alias to its projected Value.
 //
 // The resolution is, in priority order:
@@ -479,7 +479,7 @@ func (t *cascadesTranslator) applySortOverRef(s *logical.LogicalSort, ref *expre
 //     semantically equals one of the projected output fields' Values → it is the
 //     pull-up of a SELECT-list alias (or the computed EXISTS boolean), so it is
 //     replaced by a FieldValue over THAT output column's name. This is the same
-//     match the normal ORDER BY alias path performs: `upgradeSortKeyValues` set
+//     match the normal ORDER BY alias path performs: `bindSortKeys` set
 //     the key's Value to the exact projected Value (pointer identity), so an
 //     alias key — even one rewritten to a flat FieldValue over the underlying
 //     column (`col1 AS id, id AS x ORDER BY x` rewrites `x`→FieldValue{ID} =
@@ -511,7 +511,7 @@ func (t *cascadesTranslator) applySortOverRef(s *logical.LogicalSort, ref *expre
 func pullUpSortKeyValue(k logical.SortKey, v values.Value, fields []values.RecordConstructorField, src sortSource, outputQOV values.Value) values.Value {
 	// (1) Output-field-value match on the key's RAW value — runs for EVERY key
 	// shape, mirroring the normal ORDER BY alias resolution. Handles SELECT-list
-	// aliases (incl. the computed EXISTS boolean) whose Value upgradeSortKeyValues
+	// aliases (incl. the computed EXISTS boolean) whose Value bindSortKeys
 	// set to the projected Value.
 	if pulled, ok := pullUpToOutputField(v, fields, outputQOV); ok {
 		return pulled
@@ -537,7 +537,7 @@ func pullUpSortKeyValue(k logical.SortKey, v values.Value, fields []values.Recor
 // projection's OUTPUT column whose Value the key semantically equals — Java's
 // OrderByExpression.pullUp onto the lower select's getResultValue(). This is the
 // shared key↔output-field correspondence: a SELECT-list alias key (whose Value
-// upgradeSortKeyValues set to the exact projected Value) pulls up to the output
+// bindSortKeys set to the exact projected Value) pulls up to the output
 // field it IS, not to a same-named column. Returns (rewritten, true) on a match,
 // (nil, false) otherwise.
 //
@@ -551,7 +551,7 @@ func pullUpSortKeyValue(k logical.SortKey, v values.Value, fields []values.Recor
 //
 // POINTER IDENTITY is preferred over structural semantic equality: when two
 // output fields share a semantically-equal value (`id AS a, id AS b ORDER BY
-// b`), `upgradeSortKeyValues` copied the EXACT projected Value pointer into the
+// b`), `bindSortKeys` copied the EXACT projected Value pointer into the
 // sort key, so the pointer-identical field is the one the key actually names
 // (`b`). A single semantic-equality pass alone would return the first equal
 // field (`a`) — harmless for the sort result (the values are equal so the order
