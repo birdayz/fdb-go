@@ -78,8 +78,8 @@ type AggregateSpec struct {
 	Function AggregateFunction
 	Operand  values.Value
 	Alias    string
-	// OperandName is the planner's canonical AST operand spelling for result-map keying.
-	// Preserve it verbatim: spelling inside delimited identifiers and literals is data.
+	// OperandName, if supplied, is used verbatim in the result key. It may be a SQL
+	// operand spelling (including literal data) or the name of an aggregate-index field.
 	OperandName string
 	// OperandIntType carries the operand's static numeric TypeCode at plan time.
 	// The legacy field name is retained for source compatibility. SUM/AVG use
@@ -359,31 +359,8 @@ func AggregateKeyColumnName(k values.Value) string {
 	return values.ColumnNameValue(k)
 }
 
-// AggregateResultColumnName is the canonical output-column name for one aggregate
-// (function + operand), IGNORING any alias: the SELECT list references this
-// canonical text and the projection above applies the alias. THE single naming
-// authority for an aggregate column (same rationale as AggregateKeyColumnName).
-//
-// The operand's text comes from OperandName — the parse text captured once, at
-// the sole production mint (cascades_translator.go), and carried on the spec as
-// DATA. That is the shape Java uses for every name it keeps: Column.of stores an
-// Optional<String> on the Field at construction (Column.java:81-82,
-// Type.java:2908-2910) and every downstream read is a getter
-// (Type.java:2750-2763), never a re-derivation from the Value. Where Java keeps
-// no name it keeps NONE — an unaliased aggregate is Column.unnamedOf
-// (GroupByExpression.java:754) and surfaces as the positional `_0`
-// (Type.java:2645-2651), so the rendered `COUNT(X)` spelling below is a Go-only
-// display convention with no upstream contract behind it.
-//
-// A Value-derived fallback is therefore deliberately NOT a `.Field` read. Reading
-// the leaf name off a FieldValue is a SECOND copy of the Value→name rendering
-// rule, and it disagrees with the authority (ColumnNameValue) on exactly the
-// shape that matters: a qualified operand `t.v` renders bare `V`, so `SUM(t.v)`
-// and `SUM(u.v)` both spell `SUM(V)` and collapse in the last-wins aggregate
-// output-ordinal map (groupByOutputOrdinals). ColumnNameValue is the one
-// rendering every output-naming site must use, and it keeps them apart.
-// Use OperandName verbatim: the planner has rendered the AST operand with
-// delimiters, data and token boundaries preserved where they affect the name.
+// AggregateResultColumnName names the aggregate before projection applies an alias.
+// Without a supplied operand name, keep field qualification so SUM(t.v) and SUM(u.v) stay distinct.
 func AggregateResultColumnName(agg AggregateSpec) string {
 	opName := "?"
 	if agg.OperandName != "" {

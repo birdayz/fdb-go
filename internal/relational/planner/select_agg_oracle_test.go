@@ -340,16 +340,16 @@ type aggFloors struct {
 // Count actual planner reads, not calls to legacy readers or standalone inspector tests.
 // Each floor leaves headroom below the whole binary's observed coverage.
 var aggOracleFloors = aggFloors{
-	reads: 150000,
+	reads: 104204,
 	shapes: map[string]int{
 		"harvest: 0 aggregates":                     15000,
 		"harvest: 1 aggregates":                     1470,
 		"harvest: 2 aggregates":                     235,
 		"harvest: tested a cached result":           3200,
-		"limit: a block":                            105000,
-		"limit: a limit":                            2900,
-		"limit: a limit and an offset":              600,
-		"limit: a parameter":                        820,
+		"limit: a block":                            60128,
+		"limit: a limit":                            1578,
+		"limit: a limit and an offset":              328,
+		"limit: a parameter":                        474,
 		"limit: an error":                           550,
 		"name: a DISTINCT aggregate":                80,
 		"name: a column":                            9300,
@@ -747,16 +747,14 @@ func TestAggOraclePopulation(t *testing.T) {
 	t.Parallel()
 	fl := aggFloors{reads: 2, shapes: map[string]int{"name: a column": 1}}
 	for _, tc := range []struct {
-		name     string
-		reads    int
-		columns  int
-		injected int
-		filter   string
-		want     string
-		fails    bool
+		name    string
+		reads   int
+		columns int
+		filter  string
+		want    string
+		fails   bool
 	}{
 		{name: "empty", want: "empty observation population", fails: true},
-		{name: "only injected faults", injected: 2, want: "empty observation population", fails: true},
 		{name: "too few reads", reads: 1, columns: 1, want: "1 reads, want at least 2", fails: true},
 		{name: "missing shape", reads: 2, want: "0 of name: a column, want at least 1", fails: true},
 		{name: "enough reads", reads: 2, columns: 1, want: "0 mismatches"},
@@ -764,13 +762,10 @@ func TestAggOraclePopulation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			o := &aggOracle{reads: tc.reads, shapes: map[string]int{"name: a column": tc.columns}, injected: tc.injected}
+			o := &aggOracle{reads: tc.reads, shapes: map[string]int{"name: a column": tc.columns}}
 			var w bytes.Buffer
 			if failed := o.report(&w, tc.filter, fl); failed != tc.fails || !strings.Contains(w.String(), tc.want) {
 				t.Fatalf("failed=%v, report %q; want failed=%v and %q", failed, w.String(), tc.fails, tc.want)
-			}
-			if want := fmt.Sprintf("%d intentional pairing faults excluded", tc.injected); !strings.Contains(w.String(), want) {
-				t.Errorf("report %q; missing %q", w.String(), want)
 			}
 		})
 	}
@@ -786,6 +781,34 @@ func TestAggOracleRejectsUnknownSite(t *testing.T) {
 	var w bytes.Buffer
 	if !o.report(&w, "TestAggOracleRejectsUnknownSite", aggOracleFloors) || !strings.Contains(w.String(), "unknown aggregate oracle site 255") {
 		t.Errorf("narrowed report did not reject unknown site: %s", w.String())
+	}
+}
+
+func TestAggOracleExcludesAnObservedPairingFault(t *testing.T) {
+	t.Parallel()
+	_, st, doc := privateAggBlock(t, "SELECT 1 LIMIT 5 OFFSET 2")
+	if limit, offset, err := parseLimitClauseAST(st); err != nil || limit != 5 || offset != 2 {
+		t.Fatalf("paired LIMIT/OFFSET: got (%d, %d, %v), want (5, 2, nil)", limit, offset, err)
+	}
+	span, ok := spanOfCtx(st)
+	if !ok || doc.queries[span] == nil {
+		t.Fatal("the SELECT block was not paired before injection")
+	}
+	delete(doc.queries, span)
+	registerAggPairingFault(t, siteLimit, st, st)
+	limit, offset, err := parseLimitClauseAST(st)
+	requireNoAST(t, "observed LIMIT without a paired block", err)
+
+	o := &aggOracle{shapes: map[string]int{}}
+	o.observe(siteLimit, st, aggRead{limit: limit, offset: offset, err: err})
+	if o.injected != 1 || o.reads != 0 || len(o.shapes) != 0 || len(o.mismatches) != 0 {
+		t.Fatalf("injected fault observed as %d exclusions, %d reads, %v shapes, %v mismatches", o.injected, o.reads, o.shapes, o.mismatches)
+	}
+	var w bytes.Buffer
+	fl := aggFloors{reads: 1, shapes: map[string]int{"limit: a block": 1}}
+	if !o.report(&w, "", fl) || !strings.Contains(w.String(), "empty observation population") ||
+		!strings.Contains(w.String(), "1 intentional pairing faults excluded") {
+		t.Errorf("only an injected fault must leave the population empty: %s", w.String())
 	}
 }
 

@@ -41,14 +41,8 @@ func probePlan(t *testing.T, tmpl *metadata.RecordLayerSchemaTemplate, sql strin
 	return NewPlanVisitor(tmpl.Underlying()).VisitQuery(sel.Query())
 }
 
-// TestIndexDDLProbe_ExtremumAggregateRecognized pins the S3 routing
-// precondition in its POSITIVE form: the plan visitor's aggregate
-// classification (extractAwfFields) recognizes MIN_EVER / MAX_EVER, the call
-// lands in LogicalAggregate.Calls with a source-resolved operand, and the
-// aggregate AS-SELECT form therefore routes through the generator's aggregate
-// arm (the legacy parse-tree arm is deleted). If this stops holding, extremum
-// index DDL silently loses its structured route — the generator would see an
-// unclassifiable select element and every extremum index declaration fails.
+// MIN_EVER and MAX_EVER must reach the aggregate DDL generator with a resolved
+// operand; an unrecognized SELECT element cannot define an extremum index.
 func TestIndexDDLProbe_ExtremumAggregateRecognized(t *testing.T) {
 	t.Parallel()
 	tmpl := probeTemplate(t)

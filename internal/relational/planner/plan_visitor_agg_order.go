@@ -204,17 +204,8 @@ func groupKeysEquivalent(a, b logical.GroupKey) bool {
 	return false
 }
 
-// visitOrderBy builds the LogicalSort operator by reading ORDER BY
-// expressions directly from the ANTLR parse tree. Handles positional
-// references (ORDER BY 1), plain column names, aggregate function
-// references, expression ORDER BY, direction (ASC/DESC), NULLS
-// FIRST/LAST, and duplicate detection.
-//
-// selectSlots are the pre-aggregate-classification visible slots
-// of the SELECT list (nil when it holds an unexpanded star), used for positional reference
-// resolution. aggCols is the aggregate classification from
-// classifySelectElements, used as a fallback when the SELECT list
-// was reclassified (projItems nil, aggCols non-nil).
+// visitOrderBy reads the authored sort items in order. Positions refer to SELECT slots;
+// non-positional keys use the paired AST for column and aggregate names.
 func (v *PlanVisitor) visitOrderBy(op logical.LogicalOperator, simpleTable *antlrgen.SimpleTableContext, selectSlots []selectOutputSlot, aggCols []aggSelectCol, stripPrefix string, groupBy []string, groupByAliases map[string]int, postSortStrip []postSortStripSlot) (logical.LogicalOperator, error) {
 	orderByCtx := simpleTable.OrderByClause()
 	if orderByCtx == nil {

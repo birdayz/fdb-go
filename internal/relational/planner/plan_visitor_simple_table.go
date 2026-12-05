@@ -52,9 +52,13 @@ func (v *PlanVisitor) visitSimpleTableBodyUnfolded(simpleTable *antlrgen.SimpleT
 		cteScopes: v.cteScopes, cteOnScopes: v.cteOnScopes, cteProducers: v.cteProducers,
 		bindings: v.bindings, unknownFn: unknownFn,
 	}
-	// The LIMIT parsed once already, by visitLimit, without a fault.
-	limit, offset, _ := parseLimitClause(simpleTable)
 	if stars.before != nil {
+		// Reuse the validated outer limit; a limit under a derived source
+		// does not belong to this block.
+		limit, offset := int64(-1), int64(0)
+		if applied, ok := op.(*logical.LogicalLimit); ok && simpleTable.LimitClause() != nil {
+			limit, offset = applied.Limit, applied.Offset
+		}
 		stars.observe(op, cls, v.md, v.templateName, singleSourceQueryBlockCTEScopes(sq, v.cteScopes, v.cteOnScopes), limit, offset)
 	}
 	return buildBlockUpgrades(op, sq, stars, env)
@@ -166,9 +170,7 @@ func (v *PlanVisitor) visitSimpleTableClauses(op logical.LogicalOperator, simple
 	// Positional consumers share the classifier's expanded visible slots.
 	selectSlots := namedSelectSlots(cls.selectSlots)
 
-	// Step 4: ORDER BY → wrap with sort directly from ANTLR. Reads
-	// simpleTable.OrderByClause() and resolves positional references
-	// against the SELECT column list.
+	// Step 4: Build the sort from the authored ORDER BY and the visible SELECT slots.
 	hasAggregate := cls.countStar || len(cls.aggCols) > 0
 	op, err = v.visitOrderBy(op, simpleTable, selectSlots, cls.aggCols, stripPrefix, groupKeyRefDisplays(cls.groupBy), cls.groupByAliases, cls.postSortStrip)
 	if err != nil {

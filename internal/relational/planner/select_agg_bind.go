@@ -90,7 +90,8 @@ func columnNameFromCtxAST(ctx antlrgen.IExpressionContext, context string) (stri
 // it has none.
 func parseLimitClauseAST(simpleTable *antlrgen.SimpleTableContext) (limit, offset int64, err error) {
 	limit = -1
-	if simpleTable.LimitClause() == nil {
+	clause := simpleTable.LimitClause()
+	if clause == nil {
 		return limit, 0, nil
 	}
 	s := astStateOf(simpleTable)
@@ -104,50 +105,62 @@ func parseLimitClauseAST(simpleTable *antlrgen.SimpleTableContext) (limit, offse
 	}
 	lc, ok := q.Limit()
 	if !ok {
-		return limit, 0, unpaired(simpleTable.LimitClause())
+		return limit, 0, unpaired(clause)
+	}
+	limitAtom := clause.GetLimit()
+	if limitAtom == nil {
+		return limit, 0, unpaired(clause)
+	}
+	if lc.Limit() == nil {
+		return limit, 0, unpaired(limitAtom)
 	}
 	bound := s.table()
-	if v, ok, e := resolveLimitAST(lc.Limit(), bound); e != nil {
-		return limit, offset, e
-	} else if ok {
-		limit = v
+	v, err := resolveLimitAST(lc.Limit(), bound)
+	if err != nil {
+		return limit, 0, err
 	}
-	if v, ok, e := resolveLimitAST(lc.Offset(), bound); e != nil {
-		return limit, offset, e
-	} else if ok {
-		offset = v
+	limit = v
+
+	// Resolve LIMIT before checking OFFSET so a malformed LIMIT still wins.
+	offsetAtom := clause.GetOffset()
+	if offsetAtom == nil {
+		if lc.Offset() != nil {
+			return limit, 0, unpaired(clause)
+		}
+		return limit, 0, nil
 	}
-	return limit, offset, nil
+	if lc.Offset() == nil {
+		return limit, 0, unpaired(offsetAtom)
+	}
+	offset, err = resolveLimitAST(lc.Offset(), bound)
+	return limit, offset, err
 }
 
 // resolveLimitAST rejects invalid or unbound LIMIT/OFFSET operands instead of
 // treating them as absent.
-func resolveLimitAST(e ast.Expr, bindings *expr.Bindings) (val int64, ok bool, err error) {
-	if e == nil {
-		return 0, false, nil
-	}
+func resolveLimitAST(e ast.Expr, bindings *expr.Bindings) (int64, error) {
 	if p, isParam := e.(*ast.ParamExpr); isParam {
 		bound, found := bindings.BoundValue(p.Pos().Start.Offset)
 		if !found {
-			return 0, false, api.NewError(api.ErrCodeUnsupportedQuery, "a query with a planning-time unresolved LIMIT/OFFSET is not supported")
+			return 0, api.NewError(api.ErrCodeUnsupportedQuery, "a query with a planning-time unresolved LIMIT/OFFSET is not supported")
 		}
 		if c, isConst := bound.(*values.ConstantValue); isConst {
 			// A LIMIT literal is unsigned; a negative binding must not reach the no-limit sentinel.
 			if n, isInt := c.Value.(int64); isInt && n >= 0 {
-				return n, true, nil
+				return n, nil
 			}
 		}
-		return 0, false, api.NewError(api.ErrCodeSyntaxError, "LIMIT/OFFSET parameter must be a non-negative integer")
+		return 0, api.NewError(api.ErrCodeSyntaxError, "LIMIT/OFFSET parameter must be a non-negative integer")
 	}
 	lit, ok := e.(*ast.LiteralExpr)
 	if !ok {
-		return 0, false, unpaired(e)
+		return 0, unpaired(e)
 	}
 	text := lit.NumText()
 	v, perr := strconv.ParseInt(text, 10, 64)
 	if perr != nil {
-		return 0, false, api.NewErrorf(api.ErrCodeSyntaxError,
+		return 0, api.NewErrorf(api.ErrCodeSyntaxError,
 			"LIMIT/OFFSET value must be an integer literal, got %q", text)
 	}
-	return v, true, nil
+	return v, nil
 }

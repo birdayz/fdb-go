@@ -97,8 +97,8 @@ func harvestLocalBareColumnRefsOutsideSubqueriesAST(e ast.Expr, isOuter func(ast
 	return bares
 }
 
-// harvestAggregatesAST returns one column per distinct aggregate in e's own
-// query scope, without descending into aggregate arguments.
+// harvestAggregatesAST keeps the first call for each aggregate output name, in source order.
+// Nested queries own their calls, and aggregate arguments are not visited.
 func (s astSource) harvestAggregatesAST(e ast.Expr) []astAggCol {
 	var out []astAggCol
 	seen := map[string]struct{}{}

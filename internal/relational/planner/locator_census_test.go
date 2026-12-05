@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 // The planner reaches the AST through the locator: each of these helpers finds
@@ -28,7 +29,10 @@ var locatorHelpers = []string{
 }
 
 // Retired locator readers belong only to the independent test oracle.
-var allLocatorHelpers = append(slices.Clone(locatorHelpers), "arrayAggOptions", "boundValueOf")
+var (
+	retiredLocatorHelpers = []string{"arrayAggOptions", "boundValueOf"}
+	allLocatorHelpers     = append(slices.Clone(locatorHelpers), retiredLocatorHelpers...)
+)
 
 // locatorFiles define the helpers and the pairing, so their own calls are not the
 // planner's reliance on the locator.
@@ -74,36 +78,49 @@ func locatorCalls(name, src string, helpers []string) (map[string]int, error) {
 	return out, nil
 }
 
-// measureLocatorCensus counts the helpers' calls in every production file of
-// the planner.
-func measureLocatorCensus(t *testing.T, skip []string) map[string]map[string]int {
-	t.Helper()
-	entries, err := fs.ReadDir(plannerSources, ".")
+// scanLocatorCensus excludes locator implementation files only from the
+// live-call counts. A call to a retired helper anywhere in production fails.
+func scanLocatorCensus(sources fs.FS, skipLive []string, minFiles int) (map[string]map[string]int, error) {
+	entries, err := fs.ReadDir(sources, ".")
 	if err != nil {
-		t.Fatalf("read planner sources: %v", err)
+		return nil, fmt.Errorf("read planner sources: %w", err)
 	}
 	got := map[string]map[string]int{}
-	files := 0
+	liveFiles := 0
 	for _, e := range entries {
 		name := e.Name()
-		if strings.HasSuffix(name, "_test.go") || slices.Contains(skip, name) {
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		src, err := fs.ReadFile(plannerSources, name)
+		src, err := fs.ReadFile(sources, name)
 		if err != nil {
-			t.Fatal(err)
+			return nil, err
 		}
-		files++
-		counts, err := locatorCalls(name, string(src), allLocatorHelpers)
+		helpers := allLocatorHelpers
+		if slices.Contains(skipLive, name) {
+			helpers = retiredLocatorHelpers
+		} else {
+			liveFiles++
+		}
+		counts, err := locatorCalls(name, string(src), helpers)
 		if err != nil {
-			t.Fatalf("parse %s: %v", name, err)
+			return nil, fmt.Errorf("parse %s: %w", name, err)
 		}
 		if len(counts) > 0 {
 			got[name] = counts
 		}
 	}
-	if files < 100 {
-		t.Fatalf("scanned %d production files, want the whole planner package", files)
+	if liveFiles < minFiles {
+		return nil, fmt.Errorf("scanned %d production files for live calls, want at least %d", liveFiles, minFiles)
+	}
+	return got, nil
+}
+
+func measureLocatorCensus(t *testing.T, skipLive []string) map[string]map[string]int {
+	t.Helper()
+	got, err := scanLocatorCensus(plannerSources, skipLive, 100)
+	if err != nil {
+		t.Fatal(err)
 	}
 	return got
 }
@@ -155,20 +172,56 @@ func TestLocatorCallSitesOnlyGoDown(t *testing.T) {
 
 func TestRetiredAggregateLocatorGuardDetectsEachCall(t *testing.T) {
 	t.Parallel()
-	const declarations = "package p; func arrayAggOptions() {}; func boundValueOf() {}"
-	got, err := locatorCalls("p.go", declarations, allLocatorHelpers)
-	if err != nil || len(censusDiff(map[string]map[string]int{"p.go": got}, nil)) != 0 {
-		t.Fatalf("declarations alone should not be reported: %v, %v", got, err)
+	const locator = `package p
+
+// Merely mentioning boundValueOf() or arrayAggOptions() is not a call.
+func arrayAggOptions() {}
+func boundValueOf() {}
+func decoys() {
+	x.arrayAggOptions()
+	x.boundValueOf()
+	_ = arrayAggOptions
+	_ = boundValueOf
+	walkPredicate() // A live call in an excluded file is not measured.
+}
+`
+	const other = "package p; func f() { walkPredicate() }"
+	const testOnly = "package p; func f() { arrayAggOptions(); boundValueOf() }"
+	const excluded = "ast_locator.go"
+	sources := fstest.MapFS{
+		excluded:    {Data: []byte(locator)},
+		"other.go":  {Data: []byte(other)},
+		"p_test.go": {Data: []byte(testOnly)},
+	}
+	want := map[string]map[string]int{"other.go": {"walkPredicate": 1}}
+	got, err := scanLocatorCensus(sources, locatorFiles, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msgs := censusDiff(got, want); len(msgs) != 0 {
+		t.Fatalf("decoys changed the live census: %v", msgs)
 	}
 	for _, name := range []string{"arrayAggOptions", "boundValueOf"} {
-		got, err := locatorCalls("p.go", declarations+"; func f() { "+name+"() }", allLocatorHelpers)
+		call := "\nfunc regression() { " + name + "() }"
+		sources[excluded] = &fstest.MapFile{Data: []byte(locator + call)}
+		sources["other.go"] = &fstest.MapFile{Data: []byte(other + call)}
+		got, err := scanLocatorCensus(sources, locatorFiles, 1)
 		if err != nil {
 			t.Fatal(err)
 		}
-		msgs := censusDiff(map[string]map[string]int{"p.go": got}, nil)
-		if len(msgs) != 1 || !strings.Contains(msgs[0], name+" is called 1 times, the table allows 0") {
-			t.Errorf("retired call %s was not detected: %v", name, msgs)
+		diff := ": " + name + " is called 1 times, the table allows 0: the locator must not grow"
+		if msgs := censusDiff(got, want); !slices.Equal(msgs, []string{excluded + diff, "other.go" + diff}) {
+			t.Errorf("retired call %s: expected one report per production file, got %v", name, msgs)
 		}
+	}
+}
+
+func TestLocatorCensusRejectsAnEmptyProductionPopulation(t *testing.T) {
+	t.Parallel()
+	sources := fstest.MapFS{"p_test.go": {Data: []byte("package p; func f() { walkPredicate(); boundValueOf() }")}}
+	got, err := scanLocatorCensus(sources, locatorFiles, 1)
+	if got != nil || err == nil || !strings.Contains(err.Error(), "scanned 0 production files") {
+		t.Errorf("empty production census: got %v, error %v", got, err)
 	}
 }
 

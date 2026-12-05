@@ -65,7 +65,7 @@ func insertBodyOutcome(sql, key string) (code, message, shape string) {
 
 // pinOutcome is projectionOutcome, with an INSERT planned through its body.
 func pinOutcome(sql, key string) (code, message, shape, pooled string) {
-	if text, _ := splitStatementArgs(sql); strings.HasPrefix(strings.ToUpper(text), "INSERT") {
+	if text, _ := splitStatementArgs(sql); projectionIsInsert(text) {
 		code, message, shape = insertBodyOutcome(sql, key)
 		return
 	}

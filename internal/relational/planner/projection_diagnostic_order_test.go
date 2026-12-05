@@ -2,10 +2,10 @@ package planner
 
 import (
 	"fmt"
-	"strings"
 	"testing"
 
 	"fdb.dev/internal/relational/parser"
+	antlrgen "fdb.dev/internal/relational/parser/gen"
 )
 
 // The values of a block's select list are walked in more than one place: by the
@@ -53,12 +53,20 @@ func projectionDDLOf(key string) string {
 	return projectionDDL
 }
 
+// projectionIsInsert recognizes a top-level INSERT token, even in a fixture
+// with a syntax fault later in the statement. EXPLAIN is not an INSERT fixture.
+func projectionIsInsert(text string) bool {
+	tokens, err := parser.Lex(text)
+	return err == nil && len(tokens) != 0 && tokens[0].GetTokenType() == antlrgen.RelationalLexerINSERT
+}
+
 // projectionOutcome plans sql against the schema key names and reports how it
-// ended. The pooled plan is reported only where it is not the plan.
+// ended. The historical INSERT path is logical only and does not bind args.
+// The pooled plan is reported only where it is not the plan.
 func projectionOutcome(sql, key string) (code, message, shape, pooled string) {
 	ddl := projectionDDLOf(key)
 	text, args := splitStatementArgs(sql)
-	if strings.HasPrefix(strings.ToUpper(text), "INSERT") {
+	if projectionIsInsert(text) {
 		md, err := harnessMetaData(ddl)
 		if err != nil {
 			code, message = outcomeOf(err)

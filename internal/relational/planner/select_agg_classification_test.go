@@ -19,11 +19,12 @@ func TestSelectAggregateClassification(t *testing.T) {
 	}
 	for _, tc := range selectAggCases {
 		name := tc.name
-		if strings.HasPrefix(tc.sql, "INSERT ") {
+		historicalInsert, err := checkHistoricalAggregateInsert(tc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if historicalInsert {
 			name = "historical_unbound_logical/" + name
-			if _, args := splitStatementArgs(tc.sql); len(args) != 0 || tc.shape != "" || tc.pooled != "" {
-				t.Fatalf("historical logical INSERT must not claim arguments or a physical plan: %s", tc.sql)
-			}
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -38,6 +39,48 @@ func TestSelectAggregateClassification(t *testing.T) {
 				t.Errorf("%s\n pooled %q\n want   %q", tc.sql, pooled, tc.pooled)
 			}
 		})
+	}
+}
+
+func checkHistoricalAggregateInsert(tc projectionCase) (bool, error) {
+	text, args := splitStatementArgs(tc.sql)
+	if !projectionIsInsert(text) {
+		return false, nil
+	}
+	if len(args) != 0 || tc.shape != "" || tc.pooled != "" {
+		return true, fmt.Errorf("historical logical INSERT must not claim arguments or a physical plan: %s", tc.sql)
+	}
+	return true, nil
+}
+
+func TestHistoricalAggregateInsertDetection(t *testing.T) {
+	t.Parallel()
+	const body = " INTO h(id) SELECT COUNT(*) FROM w"
+	for _, prefix := range []string{"INSERT", "insert", " \n\tInSeRt"} {
+		tc := projectionCase{sql: prefix + body, ddl: "a"}
+		if historical, err := checkHistoricalAggregateInsert(tc); !historical || err != nil {
+			t.Fatalf("%q not admitted as a historical logical INSERT: %v", tc.sql, err)
+		}
+		if code, message, shape, pooled := projectionOutcome(tc.sql, tc.ddl); code != "" || message != "" || shape != "" || pooled != "" {
+			t.Fatalf("%q did not take the successful logical-only path: %q, %q, %q, %q", tc.sql, code, message, shape, pooled)
+		}
+		for _, bad := range []projectionCase{
+			{sql: prefix + " INTO h(id) SELECT COUNT(*) FROM w LIMIT ?|3"},
+			{sql: tc.sql, shape: "Insert(H, …)"},
+			{sql: tc.sql, pooled: "Insert(H, …)"},
+		} {
+			if historical, err := checkHistoricalAggregateInsert(bad); !historical || err == nil {
+				t.Errorf("guard accepted a bound or physical claim: %+v", bad)
+			}
+		}
+	}
+	// Never mistake EXPLAIN INSERT for an admitted logical-only fixture.
+	explain := "EXPLAIN INSERT" + body
+	if projectionIsInsert(explain) {
+		t.Fatalf("%q took the historical INSERT path", explain)
+	}
+	if code, _, shape, pooled := projectionOutcome(explain, "p"); code == "" || shape != "" || pooled != "" {
+		t.Fatalf("%q produced an unsupported plan claim: %q, %q, %q", explain, code, shape, pooled)
 	}
 }
 

@@ -301,6 +301,9 @@ measurement rather than a missing path:
 &…aggCols  (header take)        -> 0   control: &…aggCols[i] element takes      -> 4
 ```
 
+The following describes the implementation at the time of this RFC. The planner now records
+operand spelling from the AST at classification; the old parse-tree renderer lives in tests.
+
 **So the table validates itself where it is consumed.** `logicalAggregateCalls` returns
 `callToAggCol []int` and the length of the slice it walked; both are carried on the
 `LogicalAggregate` beside `AggregateOperands`, which is already lowering state of exactly this kind

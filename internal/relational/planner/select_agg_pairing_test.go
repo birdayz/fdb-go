@@ -236,3 +236,289 @@ func TestAggregateLimitVisitorRejectsAClauseWithoutAPair(t *testing.T) {
 		}
 	})
 }
+
+func TestAggregateLimitPairedForms(t *testing.T) {
+	t.Parallel()
+	md := buildTestMetaData(t)
+	for _, tc := range []struct {
+		clause string
+		offset int64
+	}{
+		{"LIMIT 5", 0},
+		{"LIMIT 5 OFFSET 2", 2},
+	} {
+		t.Run(tc.clause, func(t *testing.T) {
+			query, _, _ := privateAggBlock(t, "SELECT order_id FROM Order "+tc.clause)
+			op, err := NewPlanVisitor(md).VisitQuery(query)
+			limit, ok := op.(*logical.LogicalLimit)
+			if err != nil || !ok || limit.Limit != 5 || limit.Offset != tc.offset {
+				t.Fatalf("paired limit did not reach the full plan: %v, %v", op, err)
+			}
+		})
+	}
+	if _, err := parser.Parse("SELECT order_id FROM Order LIMIT 2, 5"); err == nil {
+		t.Fatal("the unsupported comma form was parsed")
+	} else if code, _ := outcomeOf(err); code != "42601" {
+		t.Fatalf("the unsupported comma form returned %v, want 42601", err)
+	}
+}
+
+// injectAggregateLimitAtoms replaces only the clause, keeping the block and SELECT-list spans intact.
+func injectAggregateLimitAtoms(t *testing.T, st *antlrgen.SimpleTableContext, doc *astDoc, mutate func(*ast.LimitClauseParams)) {
+	t.Helper()
+	span, ok := spanOfCtx(st)
+	q, isSelect := doc.queries[span].(*ast.SelectQuery)
+	if !ok || !isSelect {
+		t.Fatal("the SELECT block was not paired before injection")
+	}
+	clause, ok := q.Limit()
+	if !ok || clause.Limit() == nil || (clause.Offset() == nil) != (st.LimitClause().GetOffset() == nil) {
+		t.Fatal("the LIMIT atoms were not fully paired before injection")
+	}
+	params := ast.LimitClauseParams{Limit: clause.Limit(), Offset: clause.Offset(), Span: clause.Pos()}
+	mutate(&params)
+	limit := ast.NewLimitClause(params)
+	doc.queries[span] = ast.NewSelectQuery(ast.SelectQueryParams{Items: q.Items(), From: q.From(), Span: q.Pos(), Limit: &limit})
+	cls, err := classifyBlock(st, nil)
+	if err != nil || len(cls.selectSlots) != 1 {
+		t.Fatalf("the SELECT list must still classify: %v, %v", cls, err)
+	}
+}
+
+func TestAggregateLimitAtomPairingFailsClosed(t *testing.T) {
+	t.Parallel()
+	md := buildTestMetaData(t)
+	for _, tc := range []struct {
+		name, clause string
+		mutate       func(antlrgen.ILimitClauseContext, *ast.LimitClauseParams)
+		site         func(antlrgen.ILimitClauseContext) antlr.Tree
+		wantLimit    int64
+	}{
+		{
+			"missing LIMIT atom", "LIMIT 5 OFFSET 2",
+			func(_ antlrgen.ILimitClauseContext, p *ast.LimitClauseParams) { p.Limit = nil },
+			func(c antlrgen.ILimitClauseContext) antlr.Tree { return c.GetLimit() },
+			-1,
+		},
+		{
+			"missing required parse-tree LIMIT atom", "LIMIT 5",
+			func(c antlrgen.ILimitClauseContext, _ *ast.LimitClauseParams) { c.SetLimit(nil) },
+			func(c antlrgen.ILimitClauseContext) antlr.Tree { return c },
+			-1,
+		},
+		{
+			"missing OFFSET atom", "LIMIT 5 OFFSET 2",
+			func(_ antlrgen.ILimitClauseContext, p *ast.LimitClauseParams) { p.Offset = nil },
+			func(c antlrgen.ILimitClauseContext) antlr.Tree { return c.GetOffset() },
+			5,
+		},
+		{
+			"unexpected OFFSET atom", "LIMIT 5",
+			func(_ antlrgen.ILimitClauseContext, p *ast.LimitClauseParams) { p.Offset = p.Limit },
+			func(c antlrgen.ILimitClauseContext) antlr.Tree { return c },
+			5,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			query, st, doc := privateAggBlock(t, "SELECT order_id FROM Order "+tc.clause)
+			injectAggregateLimitAtoms(t, st, doc, func(p *ast.LimitClauseParams) { tc.mutate(st.LimitClause(), p) })
+			reported := tc.site(st.LimitClause())
+			registerAggPairingFault(t, siteLimit, st, reported)
+			limit, offset, err := parseLimitClause(st)
+			requireNoAST(t, "reader with an unpaired atom", err)
+			if limit != tc.wantLimit || offset != 0 {
+				t.Errorf("the reader resolved the wrong atoms before failing: (%d, %d)", limit, offset)
+			}
+			op, err := NewPlanVisitor(md).VisitQuery(query)
+			requireNoAST(t, "SELECT build with an unpaired atom", err)
+			if op != nil {
+				t.Error("an unpaired LIMIT/OFFSET reached the plan")
+			}
+			if exprshadow.Enabled() && exprshadow.UnlocatedSeen(reported) != 2 {
+				t.Errorf("the reader and SELECT build must both report the faulty site, got %d reports", exprshadow.UnlocatedSeen(reported))
+			}
+		})
+	}
+}
+
+func TestAggregateInvalidLimitWinsOverUnpairedOffset(t *testing.T) {
+	t.Parallel()
+	query, st, doc := privateAggBlock(t, "SELECT order_id FROM Order LIMIT 0.5 OFFSET 2")
+	injectAggregateLimitAtoms(t, st, doc, func(p *ast.LimitClauseParams) { p.Offset = nil })
+	const message = "LIMIT/OFFSET value must be an integer literal, got \"0.5\""
+	limit, offset, err := parseLimitClause(st)
+	if code, got := outcomeOf(err); code != "42601" || got != message || limit != -1 || offset != 0 {
+		t.Errorf("the invalid LIMIT must win: (%d, %d), %s %q", limit, offset, code, got)
+	}
+	op, err := NewPlanVisitor(buildTestMetaData(t)).VisitQuery(query)
+	if code, got := outcomeOf(err); code != "42601" || got != message || op != nil {
+		t.Errorf("the invalid LIMIT must win in the full plan: %v, %s %q", op, code, got)
+	}
+}
+
+func TestAggregateLimitReadOnceWithOrWithoutStarWitness(t *testing.T) {
+	// Keep this test serial: the planner's two observers are package-wide.
+	md := buildTestMetaData(t)
+	for _, tc := range []struct {
+		name          string
+		observeStar   bool
+		wantWitnesses int
+	}{
+		{"witness disabled", false, 0},
+		{"witness active", true, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			query, st, _ := privateAggBlock(t, "SELECT * FROM Order LIMIT 5 OFFSET 2")
+			oldAgg, oldStar := aggObserver.Load(), starObserver.Load()
+			t.Cleanup(func() {
+				aggObserver.Store(oldAgg)
+				starObserver.Store(oldStar)
+			})
+			reads, witnesses := 0, 0
+			read := func(site aggSite, tree antlr.Tree, result aggRead) {
+				if site == siteLimit && tree == st {
+					reads++
+				}
+				if oldAgg != nil {
+					(*oldAgg)(site, tree, result)
+				}
+			}
+			aggObserver.Store(&read)
+			starObserver.Store(nil)
+			if tc.observeStar {
+				witness := func(x starExpansion) {
+					if x.before.block != nil && x.before.block.ctx == st {
+						witnesses++
+						if x.before.limit != 5 || x.before.offset != 2 {
+							t.Errorf("star witness got LIMIT/OFFSET (%d, %d), want (5, 2)", x.before.limit, x.before.offset)
+						}
+					}
+					if oldStar != nil {
+						(*oldStar)(x)
+					}
+				}
+				starObserver.Store(&witness)
+			}
+			op, err := NewPlanVisitor(md).VisitQuery(query)
+			if limit, ok := op.(*logical.LogicalLimit); err != nil || !ok || limit.Limit != 5 || limit.Offset != 2 {
+				t.Fatalf("the SELECT build lost LIMIT/OFFSET: %v, %v", op, err)
+			}
+			if reads != 1 || witnesses != tc.wantWitnesses {
+				t.Errorf("got %d reads and %d witnesses, want 1 read and %d witnesses", reads, witnesses, tc.wantWitnesses)
+			}
+		})
+	}
+}
+
+func aggregateUnionRightBlock(t *testing.T, q antlrgen.IQueryContext) *antlrgen.SimpleTableContext {
+	t.Helper()
+	set, ok := q.QueryExpressionBody().(*antlrgen.SetQueryContext)
+	if !ok {
+		t.Fatal("expected a set query")
+	}
+	term, ok := set.GetRight().(*antlrgen.QueryTermDefaultContext)
+	if !ok {
+		t.Fatal("expected a simple right leg")
+	}
+	right, ok := term.QueryTerm().(*antlrgen.SimpleTableContext)
+	if !ok || right.LimitClause() == nil || right.LimitClause().GetOffset() == nil {
+		t.Fatal("expected the right leg to own the authored LIMIT/OFFSET")
+	}
+	return right
+}
+
+func TestAggregateLiftedUnionRejectsAnUnpairedOffset(t *testing.T) {
+	// Keep this test serial: the aggregate observer is shared with the whole-binary oracle.
+	const sql = "SELECT id FROM t UNION ALL SELECT id FROM t LIMIT 5 OFFSET 2"
+	_, md := newLoggingGenerator(t, orderByExactMetadataDDL, &captureLogger{})
+	q, _, doc := privateAggBlock(t, sql)
+	right := aggregateUnionRightBlock(t, q)
+	op, err := NewPlanVisitor(md).VisitQuery(q)
+	limit, ok := op.(*logical.LogicalLimit)
+	if err != nil || !ok || limit.Limit != 5 || limit.Offset != 2 {
+		t.Fatalf("paired UNION must lift LIMIT 5 OFFSET 2, got %v, %v", op, err)
+	}
+	union, ok := limit.Input.(*logical.LogicalUnion)
+	if !ok || len(union.Inputs) != 2 {
+		t.Fatalf("paired pagination must cover both UNION legs, got %v", limit.Input)
+	}
+	if _, ok := union.Inputs[1].(*logical.LogicalLimit); ok {
+		t.Fatal("paired pagination must not also cap the right leg")
+	}
+	for _, paired := range []struct {
+		name string
+		read func() (*selectQuery, error)
+	}{
+		{"classifySelectBlock", func() (*selectQuery, error) { return NewPlanVisitor(md).classifySelectBlock(right) }},
+		{"extractFromSimpleTableWithStar", func() (*selectQuery, error) { return extractFromSimpleTableWithStar(right, nil) }},
+	} {
+		sq, err := paired.read()
+		if err != nil || sq == nil || sq.limit != 5 || sq.offset != 2 {
+			t.Fatalf("%s did not retain paired LIMIT/OFFSET: %v, %v", paired.name, sq, err)
+		}
+	}
+
+	injectAggregateLimitAtoms(t, right, doc, func(p *ast.LimitClauseParams) { p.Offset = nil })
+	fault := right.LimitClause().GetOffset()
+	registerAggPairingFault(t, siteLimit, right, fault)
+	original := aggObserver.Load()
+	var reads []aggRead
+	observe := func(site aggSite, tree antlr.Tree, result aggRead) {
+		if original != nil {
+			(*original)(site, tree, result)
+		}
+		if site == siteLimit && tree == right {
+			reads = append(reads, result)
+		}
+	}
+	aggObserver.Store(&observe)
+	t.Cleanup(func() { aggObserver.Store(original) })
+	for _, consumer := range []struct {
+		name  string
+		build func() (bool, error)
+	}{
+		{"classifySelectBlock", func() (bool, error) {
+			sq, err := NewPlanVisitor(md).classifySelectBlock(right)
+			return sq != nil, err
+		}},
+		{"extractFromSimpleTableWithStar", func() (bool, error) {
+			sq, err := extractFromSimpleTableWithStar(right, nil)
+			return sq != nil, err
+		}},
+		{"lifted UNION build", func() (bool, error) {
+			op, err := NewPlanVisitor(md).VisitQuery(q)
+			return op != nil, err
+		}},
+	} {
+		t.Run(consumer.name, func(t *testing.T) {
+			reads = reads[:0]
+			before := exprshadow.UnlocatedSeen(fault)
+			built, err := consumer.build()
+			requireNoAST(t, consumer.name, err)
+			if len(reads) != 1 {
+				t.Fatalf("the right LIMIT reader must run exactly once, got %d reads", len(reads))
+			}
+			read := reads[0]
+			if built || err != read.err || read.limit != 5 || read.offset != 0 {
+				t.Errorf("consumer must forward the right reader's error after resolving only LIMIT: built=%t, err=%v, read=%+v", built, err, read)
+			}
+			if reported := exprshadow.UnlocatedSeen(fault) - before; exprshadow.Enabled() && reported != 1 {
+				t.Errorf("right OFFSET missing AST reported %d times, want one", reported)
+			}
+		})
+	}
+}
+
+func TestAggregateLiftedUnionChecksLimitBeforeUnpairedOffset(t *testing.T) {
+	t.Parallel()
+	const sql = "SELECT id FROM t UNION ALL SELECT id FROM t LIMIT 0.5 OFFSET 2"
+	_, md := newLoggingGenerator(t, orderByExactMetadataDDL, &captureLogger{})
+	q, _, doc := privateAggBlock(t, sql)
+	right := aggregateUnionRightBlock(t, q)
+	injectAggregateLimitAtoms(t, right, doc, func(p *ast.LimitClauseParams) { p.Offset = nil })
+	op, err := NewPlanVisitor(md).VisitQuery(q)
+	const message = "LIMIT/OFFSET value must be an integer literal, got \"0.5\""
+	if code, got := outcomeOf(err); op != nil || code != "42601" || got != message {
+		t.Errorf("the UNION's invalid LIMIT must win: plan=%v, err=%s %q", op, code, got)
+	}
+}

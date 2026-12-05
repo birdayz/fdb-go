@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"fdb.dev/internal/relational/sqltest/testkit"
 )
@@ -263,6 +264,63 @@ func TestFDB_GroupByInsertSelect_CountStar(t *testing.T) {
 			t.Fatalf("cnt = %v, want [1 2]", got)
 		}
 	})
+}
+
+func TestFDB_GroupByInsertSelect_BoundPage(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+	defer cancel()
+
+	const dbPath = "/FRL/GBINS_BOUND_PAGE"
+	setup := testkit.OpenDB(t, dbPath)
+	testkit.MustExecCtx(t, setup, ctx, "CREATE DATABASE "+dbPath)
+	testkit.MustExecCtx(t, setup, ctx, "CREATE SCHEMA TEMPLATE gbins_bound_page "+
+		"CREATE TABLE w(id BIGINT, f BIGINT, g BIGINT, PRIMARY KEY(id)) "+
+		"CREATE TABLE paged(id BIGINT, total BIGINT, PRIMARY KEY(id)) "+
+		"CREATE TABLE unpaged(id BIGINT, total BIGINT, PRIMARY KEY(id))")
+	testkit.MustExecCtx(t, setup, ctx, "CREATE SCHEMA "+dbPath+"/main WITH TEMPLATE gbins_bound_page")
+	db, err := sql.Open("fdbsql", "fdbsql://"+dbPath+"?cluster_file="+testkit.ClusterFile()+"&schema=MAIN")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	testkit.MustExecCtx(t, db, ctx, "INSERT INTO w VALUES (1, 10, 4), (2, 20, 7), (3, 20, 8), (4, 30, 11)")
+
+	exec := func(want int64, stmt string, args ...any) {
+		t.Helper()
+		result, err := db.ExecContext(ctx, stmt, args...)
+		if err != nil {
+			t.Fatalf("%s: %v", stmt, err)
+		}
+		if got, err := result.RowsAffected(); err != nil || got != want {
+			t.Errorf("%s: RowsAffected = %d, %v; want %d", stmt, got, err, want)
+		}
+	}
+	check := func(query string, want []string, args ...any) {
+		t.Helper()
+		rows, err := db.QueryContext(ctx, query, args...)
+		if err != nil {
+			t.Fatalf("%s: %v", query, err)
+		}
+		defer rows.Close()
+		got := testkit.ScanRowStrings(t, rows)
+		if !testkit.EqualStrings(got, want) {
+			t.Fatalf("%s: rows = %v, want %v", query, got, want)
+		}
+		t.Logf("%s: %v", query, got)
+	}
+
+	const source = "SELECT f AS id, SUM(g + ?) AS total FROM w GROUP BY f ORDER BY f"
+	const page = " LIMIT ? OFFSET ?"
+	exec(1, "INSERT INTO paged "+source+page, int64(3), int64(1), int64(1))
+	check("SELECT id, total FROM paged ORDER BY id", []string{"20|21"})
+
+	// A separate empty target shows the written set changes if paging is lost.
+	exec(3, "INSERT INTO unpaged "+source, int64(3))
+	check("SELECT id, total FROM unpaged ORDER BY id", []string{"10|7", "20|21", "30|14"})
+
+	check("SELECT id, (SELECT SUM(g + ?) FROM w GROUP BY f ORDER BY f"+page+") AS total FROM w WHERE id = 1",
+		[]string{"1|21"}, int64(3), int64(1), int64(1))
 }
 
 // TestFDB_GroupByInsertSelect_Determinism runs the core case repeatedly — a
