@@ -12,9 +12,7 @@ import (
 	"sync"
 	"testing"
 
-	"fdb.dev/internal/relational/parser"
 	antlrgen "fdb.dev/internal/relational/parser/gen"
-	"fdb.dev/internal/relational/query/expr/exprshadow"
 )
 
 // A block's SELECT list and the clauses after it (GROUP BY, HAVING, QUALIFY, ORDER BY) are
@@ -118,6 +116,7 @@ type listOracle struct {
 	shapes     map[string]int
 	mismatches []string
 	taps       oracleBlockTaps[listRun]
+	legacy     func(*antlrgen.SimpleTableContext, starExpander) (*selectClassification, error)
 }
 
 var listJudge = &listOracle{shapes: map[string]int{}}
@@ -130,31 +129,35 @@ func installListOracle() {
 func (o *listOracle) observe(simpleTable *antlrgen.SimpleTableContext, expandStar starExpander, next func(starExpander) (*selectClassification, error)) (*selectClassification, error) {
 	var log expansionLog
 	got, gotErr := next(log.record(expandStar))
-	want, wantErr := legacyClassifyBlock(simpleTable, log.replay(expandStar))
+	classifyLegacy := o.legacy
+	if classifyLegacy == nil {
+		classifyLegacy = legacyClassifyBlock
+	}
+	want, wantErr := classifyLegacy(simpleTable, log.replay(expandStar))
+	missing := (got == nil && gotErr == nil) || (want == nil && wantErr == nil)
 	diff := listDiffers(got, gotErr, want, wantErr)
 	if diff == "" {
 		diff = log.unreplayed()
 	}
 	// A block the AST has no node of is the planner's own defect, which the classification of
 	// the list reports and the old one did not need the AST to find.
-	unlocated := diff != "" && wantErr == nil && internalWalkError(gotErr) != nil
+	unlocated := !missing && diff != "" && wantErr == nil && internalWalkError(gotErr) != nil
 	text := canonicalTextOf(simpleTable)
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if tap := o.taps.match(simpleTable); tap != nil {
-		tap.hits++
-		if tap.hits == 1 {
-			// The build goes on to complete the classification it was given.
-			snap := got
-			if got != nil {
-				snap = cloneClassification(got)
-			}
-			tap.sample = listRun{simpleTable, snap, want, gotErr, wantErr}
+	if sample := o.taps.observe(simpleTable); sample != nil {
+		// The build goes on to complete the classification it was given.
+		snap := got
+		if got != nil {
+			snap = cloneClassification(got)
 		}
+		*sample = listRun{simpleTable, snap, want, gotErr, wantErr}
 	}
 	o.blocks++
-	for shape := range listShapes(want, wantErr) {
-		o.shapes[shape]++
+	if !missing {
+		for shape := range listShapes(want, wantErr) {
+			o.shapes[shape]++
+		}
 	}
 	switch {
 	case unlocated:
@@ -335,120 +338,30 @@ func assertListOracle(w io.Writer) bool {
 	return failed
 }
 
-// oracleBlockKey identifies the block's span in the full, original SQL, not
-// its rendered text or an alias that another parallel fixture might use.
-type oracleBlockKey struct {
-	sql  string
-	span cpSpan
-}
-
-func oracleKeyOfBlock(block *antlrgen.SimpleTableContext) (oracleBlockKey, bool) {
-	if block == nil {
-		return oracleBlockKey{}, false
-	}
-	span, ok := spanOfCtx(block)
-	if !ok {
-		return oracleBlockKey{}, false
-	}
-	sql, ok := exprshadow.TextOf(block)
-	return oracleBlockKey{sql, span}, ok
-}
-
-func onlyOracleBlock(t *testing.T, sql string) *antlrgen.SimpleTableContext {
-	t.Helper()
-	root, err := parser.Parse(sql)
-	if err != nil {
-		t.Fatal(err)
-	}
-	attachStatementAST(root, sql)
-	blocks := simpleTablesOf(root)
-	if len(blocks) != 1 {
-		t.Fatalf("%q: want one block, got %d", sql, len(blocks))
-	}
-	return blocks[0]
-}
-
-func oracleFixtureKey(t *testing.T, sql string) oracleBlockKey {
-	t.Helper()
-	key, ok := oracleKeyOfBlock(onlyOracleBlock(t, sql))
-	if !ok || key.sql != sql {
-		t.Fatalf("%q: the fixture has no exact source block", sql)
-	}
-	return key
-}
-
-type oracleBlockTap[T any] struct {
-	sample T
-	hits   int
-}
-
-// oracleBlockTaps are accessed under the owning oracle's mutex.
-type oracleBlockTaps[T any] map[oracleBlockKey]*oracleBlockTap[T]
-
-func (taps *oracleBlockTaps[T]) register(key oracleBlockKey) error {
-	if _, exists := (*taps)[key]; exists {
-		return fmt.Errorf("a tap for %q at %v is already registered", key.sql, key.span)
-	}
-	if *taps == nil {
-		*taps = make(oracleBlockTaps[T])
-	}
-	(*taps)[key] = &oracleBlockTap[T]{}
-	return nil
-}
-
-func (taps oracleBlockTaps[T]) match(block *antlrgen.SimpleTableContext) *oracleBlockTap[T] {
-	if len(taps) != 0 {
-		if key, ok := oracleKeyOfBlock(block); ok {
-			return taps[key]
-		}
-	}
-	return nil
-}
-
-func (taps oracleBlockTaps[T]) take(key oracleBlockKey) (T, error) {
-	tap := taps[key]
-	delete(taps, key)
-	if tap == nil || tap.hits != 1 {
-		var zero T
-		hits := 0
-		if tap != nil {
-			hits = tap.hits
-		}
-		return zero, fmt.Errorf("%q: oracle tap saw %d observations, want exactly 1", key.sql, hits)
-	}
-	return tap.sample, nil
-}
-
 // tappedList plans sql and returns its successful classification. Planning may
 // still fail later; a rejected classification is not a sample to mutate.
 func tappedList(t *testing.T, sql string) listRun {
 	t.Helper()
-	key := oracleFixtureKey(t, sql)
-	listJudge.mu.Lock()
-	err := listJudge.taps.register(key)
-	listJudge.mu.Unlock()
+	b, err := listJudge.capture(oracleFixtureKey(t, sql), func() error { return planOracleSQL(sql) })
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = PlanPhysicalForTestWithArgs(sql, rewriteDDL, nil, nil, nil, nil)
-	listJudge.mu.Lock()
-	b, err := listJudge.taps.take(key)
-	listJudge.mu.Unlock()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := b.sampleError(); err != nil {
-		t.Fatalf("%q: %v", sql, err)
-	}
-	return b
+	return *b
 }
 
-func (b listRun) sampleError() error {
-	if b.got == nil || b.want == nil || b.gotErr != nil || b.wantErr != nil {
-		return fmt.Errorf("need two successful classifications, got actual=%t (%v), legacy=%t (%v)",
-			b.got != nil, b.gotErr, b.want != nil, b.wantErr)
-	}
-	return nil
+func (o *listOracle) capture(key oracleBlockKey, run func() error) (*listRun, error) {
+	return captureOracleBlock(&o.mu, &o.taps, key, run, func(b *listRun, _ error) error {
+		if b.gotErr != nil {
+			return fmt.Errorf("actual list classification failed: %w", b.gotErr)
+		}
+		if b.wantErr != nil {
+			return fmt.Errorf("legacy list classification failed: %w", b.wantErr)
+		}
+		if b.got == nil || b.want == nil {
+			return fmt.Errorf("missing successful list classification: actual=%t, legacy=%t", b.got != nil, b.want != nil)
+		}
+		return nil
+	})
 }
 
 // cloneClassification is cls with its lists copied, so a mutation does not reach the
@@ -644,116 +557,6 @@ func TestListShapes(t *testing.T) {
 		}
 		if listShapes(&selectClassification{}, nil)[tc.shape] {
 			t.Errorf("an empty classification has the shape %q", tc.shape)
-		}
-	}
-}
-
-// Observe the decoy last so a substring tap deterministically returns it.
-func TestListOracleTapSelectsExactBlock(t *testing.T) {
-	t.Parallel()
-	const positions = "SELECT f AS oracle_p, g FROM w GROUP BY 1, 2"
-	const computed = "SELECT f AS oracle_s1, g + 1 FROM w"
-	for _, tc := range []struct{ name, target, decoy, shape string }{
-		{"same alias", positions, "SELECT f + 1 AS oracle_p, g FROM w ORDER BY 2", "a group by position"},
-		{"alias prefix", computed, "SELECT f AS oracle_s10 FROM w ORDER BY f + 1", "a computed item"},
-		{"SQL prefix", computed, computed + " ORDER BY f", "a computed item"},
-		{"same block text and span, different source", positions, positions + " -- é", "a group by position"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			o := &listOracle{shapes: map[string]int{}}
-			key := oracleFixtureKey(t, tc.target)
-			if err := o.taps.register(key); err != nil {
-				t.Fatal(err)
-			}
-			classify := func(sql string) *antlrgen.SimpleTableContext {
-				t.Helper()
-				block := onlyOracleBlock(t, sql)
-				if cls, err := o.observe(block, nil, func(expand starExpander) (*selectClassification, error) {
-					return classifyBlock(block, expand)
-				}); cls == nil || err != nil {
-					t.Fatalf("%q failed to classify: %v", sql, err)
-				}
-				return block
-			}
-			target := classify(tc.target)
-			classify(tc.decoy)
-			if o.blocks != 2 || o.unlocated != 0 || len(o.mismatches) != 0 {
-				t.Fatalf("expected two agreeing classifications, got %d blocks, %d unlocated, %v mismatches", o.blocks, o.unlocated, o.mismatches)
-			}
-			got, err := o.taps.take(key)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got.simpleTable != target {
-				t.Errorf("tap captured %q instead of %q", canonicalTextOf(got.simpleTable), tc.target)
-			}
-			if err := got.sampleError(); err != nil {
-				t.Fatal(err)
-			}
-			if !listShapes(got.got, got.gotErr)[tc.shape] {
-				t.Errorf("tap is missing the target's %q shape", tc.shape)
-			}
-		})
-	}
-}
-
-func TestOracleBlockTapRequiresOneObservationOfTheExactSpan(t *testing.T) {
-	t.Parallel()
-	const sql = "SELECT f FROM w UNION ALL SELECT f FROM w"
-	root, err := parser.Parse(sql)
-	if err != nil {
-		t.Fatal(err)
-	}
-	blocks := simpleTablesOf(root)
-	if len(blocks) != 2 || canonicalTextOf(blocks[0]) != canonicalTextOf(blocks[1]) {
-		t.Fatalf("want two blocks with identical text, got %d blocks", len(blocks))
-	}
-	key, ok := oracleKeyOfBlock(blocks[0])
-	if !ok || key.sql != sql {
-		t.Fatal("first block has no exact source")
-	}
-	var taps oracleBlockTaps[int]
-	if err := taps.register(key); err != nil {
-		t.Fatal(err)
-	}
-	if err := taps.register(key); err == nil {
-		t.Error("duplicate registration was accepted")
-	}
-	if taps.match(blocks[1]) != nil {
-		t.Error("matched the wrong block of the same statement")
-	}
-	if _, err := taps.take(key); err == nil {
-		t.Error("a tap with no observations was accepted")
-	}
-	if err := taps.register(key); err != nil {
-		t.Fatal(err)
-	}
-	tap := taps.match(blocks[0])
-	if tap == nil {
-		t.Fatal("did not match the registered block")
-	}
-	tap.hits = 2
-	if _, err := taps.take(key); err == nil {
-		t.Error("a tap with two observations was accepted")
-	}
-}
-
-func TestListOracleTapRejectsFailedSamples(t *testing.T) {
-	t.Parallel()
-	cls := &selectClassification{}
-	fault := fmt.Errorf("classification failed")
-	for _, tc := range []struct {
-		name string
-		run  listRun
-	}{
-		{"absent actual", listRun{want: cls}},
-		{"absent legacy", listRun{got: cls}},
-		{"actual error", listRun{got: cls, want: cls, gotErr: fault}},
-		{"legacy error", listRun{got: cls, want: cls, wantErr: fault}},
-	} {
-		if err := tc.run.sampleError(); err == nil {
-			t.Errorf("sample with %s was accepted", tc.name)
 		}
 	}
 }

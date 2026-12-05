@@ -202,11 +202,8 @@ func (o *sortOracle) observe(b sortBinding) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if b.sq.block != nil {
-		if tap := o.taps.match(b.sq.block.ctx); tap != nil {
-			tap.hits++
-			if tap.hits == 1 {
-				tap.sample = b
-			}
+		if sample := o.taps.observe(b.sq.block.ctx); sample != nil {
+			*sample = b
 		}
 	}
 	o.blocks++
@@ -302,27 +299,20 @@ func assertSortOracle(w io.Writer) bool {
 // tapped plans sql and returns the binding of the exact source block's sort keys.
 func tapped(t *testing.T, sql string) sortBinding {
 	t.Helper()
-	key := oracleFixtureKey(t, sql)
-	sortJudge.mu.Lock()
-	err := sortJudge.taps.register(key)
-	sortJudge.mu.Unlock()
+	b, err := sortJudge.capture(oracleFixtureKey(t, sql), func() error { return planOracleSQL(sql) })
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, planErr := PlanPhysicalForTestWithArgs(sql, rewriteDDL, nil, nil, nil, nil)
-	sortJudge.mu.Lock()
-	b, err := sortJudge.taps.take(key)
-	sortJudge.mu.Unlock()
-	if planErr != nil {
-		t.Fatalf("%s: %v", sql, planErr)
-	}
-	if err != nil {
-		t.Fatal(err)
-	}
-	if b.sort == nil || b.err != nil {
-		t.Fatalf("%s: missing successful sort binding: %v", sql, b.err)
-	}
-	return b
+	return *b
+}
+
+func (o *sortOracle) capture(key oracleBlockKey, run func() error) (*sortBinding, error) {
+	return captureOracleBlock(&o.mu, &o.taps, key, run, func(b *sortBinding, planErr error) error {
+		if b.err != nil {
+			return fmt.Errorf("sort binding failed: %w", b.err)
+		}
+		return planErr
+	})
 }
 
 // The oracle is no vacuous comparison: a key bound to another slot, to none, to another
