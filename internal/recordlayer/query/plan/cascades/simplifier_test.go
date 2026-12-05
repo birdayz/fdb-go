@@ -342,8 +342,7 @@ func TestSimplify_CrossRuleCooperation(t *testing.T) {
 // that set-based PredicateEquals cannot distinguish by itself.
 func TestSimplify_FullPipeline(t *testing.T) {
 	t.Parallel()
-	build, want := fullSimplificationFixture(t)
-	assertSimplificationTree(t, mustSimplify(t, build(), ConstantFoldingRules()), want)
+	assertFullSimplificationFixture(t, fullSimplificationFixture(t)(), ConstantFoldingRules())
 }
 
 // IS NULL / IS NOT NULL fold at plan time when the LHS is a known

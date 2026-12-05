@@ -753,48 +753,158 @@ func BenchmarkSaveRecordWithMultipleIndexes(b *testing.B) {
 			if err != nil {
 				return nil, err
 			}
-			// Start at one so even the single-iteration calibration writes a nonzero SUM.
-			return store.SaveRecord(benchOrder(int64(i), int32(i%benchMultiPrices+1)))
+			return store.SaveRecord(benchMultiOrder(i))
 		})
 		if err != nil {
 			b.Fatalf("iteration %d: %v", i, err)
 		}
 	}
-	verifyOrders(b, md, ss, 0, int64(b.N), true)
-	verifyBenchMultiIndexes(b, md, ss)
+	verifyOrders(b, md, ss, 0, int64(b.N), true) // stops the timer
+	if err := verifyBenchMultiIndexes(ctx, md, ss, int64(b.N)); err != nil {
+		b.Fatalf("verify indexes: %v", err)
+	}
 }
 
-// verifyBenchMultiIndexes checks a representative bucket after the timer stops.
-func verifyBenchMultiIndexes(b *testing.B, md *RecordMetaData, ss subspace.Subspace) {
-	b.Helper()
-	price := int64(min(b.N, 2)) // Prefer price 2 so COUNT and SUM differ.
-	count := 1 + (int64(b.N)-price)/benchMultiPrices
-	ctx := context.Background()
-	if _, err := sharedDB.Run(ctx, func(rtx *FDBRecordContext) (any, error) {
+// benchMultiOrder is the i-th record of the multiple-index benchmark. Prices
+// start at one so even the single-iteration calibration writes a nonzero SUM.
+func benchMultiOrder(i int) *demopb.Order {
+	return benchOrder(int64(i), int32(i%benchMultiPrices+1))
+}
+
+// benchMultiEntry is one expected or observed index entry.
+type benchMultiEntry struct {
+	index string
+	key   tuple.Tuple
+	value tuple.Tuple
+}
+
+// benchMultiExpectedEntries lists the exact entries after n saves (order IDs
+// 0..n-1, price id%100+1) for prices 1 and 2: price 1 always, price 2 once
+// n >= 2, so both a first and a second bucket are pinned. Price p holds
+// 1+(n-p)/100 orders, so COUNT is that and SUM is p times it. The VALUE probe is
+// the full key (p, p-1) of the first order in the bucket.
+func benchMultiExpectedEntries(n int64) []benchMultiEntry {
+	var want []benchMultiEntry
+	for price := int64(1); price <= min(n, 2); price++ {
+		count := 1 + (n-price)/benchMultiPrices
+		want = append(want,
+			benchMultiEntry{benchMultiPriceIndex, tuple.Tuple{price, price - 1}, nil},
+			benchMultiEntry{benchMultiCountIndex, tuple.Tuple{price}, tuple.Tuple{count}},
+			benchMultiEntry{benchMultiSumIndex, tuple.Tuple{price}, tuple.Tuple{price * count}},
+		)
+	}
+	return want
+}
+
+// checkBenchMultiEntries requires got to be exactly the expected entries for n
+// saves, in order, so a missing bucket, a wrong value or an extra entry fails.
+func checkBenchMultiEntries(n int64, got []benchMultiEntry) error {
+	want := benchMultiExpectedEntries(n)
+	for i := 0; i < max(len(got), len(want)); i++ {
+		switch {
+		case i >= len(got):
+			return fmt.Errorf("n=%d: missing %s %v => %v", n, want[i].index, want[i].key, want[i].value)
+		case i >= len(want):
+			return fmt.Errorf("n=%d: unexpected %s %v => %v", n, got[i].index, got[i].key, got[i].value)
+		case got[i].index != want[i].index || !slices.Equal(got[i].key, want[i].key) || !slices.Equal(got[i].value, want[i].value):
+			return fmt.Errorf("n=%d: got %s %v => %v; want %s %v => %v", n,
+				got[i].index, got[i].key, got[i].value, want[i].index, want[i].key, want[i].value)
+		}
+	}
+	return nil
+}
+
+// verifyBenchMultiIndexes point-reads the expected entries in one transaction
+// after the timer stops. Each read is capped at two rows, so an unexpected
+// extra entry under a probed key is observed and fails the check.
+func verifyBenchMultiIndexes(ctx context.Context, md *RecordMetaData, ss subspace.Subspace, n int64) error {
+	props := ForwardScan()
+	props.ExecuteProperties.ReturnedRowLimit = 2
+	_, err := sharedDB.Run(ctx, func(rtx *FDBRecordContext) (any, error) {
 		store, err := NewStoreBuilder().SetContext(rtx).SetMetaDataProvider(md).SetSubspace(ss).Open()
 		if err != nil {
 			return nil, err
 		}
-		for _, want := range []struct {
-			index string
-			key   tuple.Tuple
-			value tuple.Tuple
-		}{
-			{benchMultiPriceIndex, tuple.Tuple{price, price - 1}, nil},
-			{benchMultiCountIndex, tuple.Tuple{price}, tuple.Tuple{count}},
-			{benchMultiSumIndex, tuple.Tuple{price}, tuple.Tuple{price * count}},
-		} {
-			entries, err := AsList(ctx, store.ScanIndex(md.GetIndex(want.index), TupleRangeAllOf(want.key), nil, ForwardScan()))
+		var got []benchMultiEntry
+		for _, probe := range benchMultiExpectedEntries(n) {
+			entries, err := AsList(ctx, store.ScanIndex(md.GetIndex(probe.index), TupleRangeAllOf(probe.key), nil, props))
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("%s %v: %w", probe.index, probe.key, err)
 			}
-			if len(entries) != 1 || !slices.Equal(entries[0].Key, want.key) || !slices.Equal(entries[0].Value, want.value) {
-				return nil, fmt.Errorf("%s: got %v; want %v => %v", want.index, entries, want.key, want.value)
+			for _, e := range entries {
+				got = append(got, benchMultiEntry{probe.index, e.Key, e.Value})
 			}
 		}
-		return nil, nil
-	}); err != nil {
-		b.Fatalf("verify indexes: %v", err)
+		return nil, checkBenchMultiEntries(n, got)
+	})
+	return err
+}
+
+func TestBenchmarkMultiIndexExpectedEntries(t *testing.T) {
+	t.Parallel()
+	// Written out by hand from the workload (order id i has price i%100+1), not
+	// from benchMultiExpectedEntries. Rows: price 1 count/sum, price 2 count/sum.
+	for _, tc := range []struct {
+		n                          int64
+		count1, sum1, count2, sum2 int64 // count2 == 0: no price-2 bucket yet
+	}{
+		{1, 1, 1, 0, 0},
+		{2, 1, 1, 1, 2},
+		{100, 1, 1, 1, 2},
+		{101, 2, 2, 1, 2}, // order 100 joins price 1
+		{102, 2, 2, 2, 4}, // order 101 joins price 2
+		{203, 3, 3, 3, 6}, // orders 0,100,200 and 1,101,201
+	} {
+		want := []benchMultiEntry{
+			{benchMultiPriceIndex, tuple.Tuple{int64(1), int64(0)}, nil},
+			{benchMultiCountIndex, tuple.Tuple{int64(1)}, tuple.Tuple{tc.count1}},
+			{benchMultiSumIndex, tuple.Tuple{int64(1)}, tuple.Tuple{tc.sum1}},
+		}
+		if tc.count2 != 0 {
+			want = append(want,
+				benchMultiEntry{benchMultiPriceIndex, tuple.Tuple{int64(2), int64(1)}, nil},
+				benchMultiEntry{benchMultiCountIndex, tuple.Tuple{int64(2)}, tuple.Tuple{tc.count2}},
+				benchMultiEntry{benchMultiSumIndex, tuple.Tuple{int64(2)}, tuple.Tuple{tc.sum2}},
+			)
+		}
+		got := benchMultiExpectedEntries(tc.n)
+		if len(got) != len(want) {
+			t.Fatalf("n=%d: %d entries %v; want %d %v", tc.n, len(got), got, len(want), want)
+		}
+		if err := checkBenchMultiEntries(tc.n, want); err != nil {
+			t.Errorf("hand-written entries rejected: %v", err)
+		}
+		if tc.sum1 == 0 {
+			t.Errorf("n=%d: price-1 SUM must be nonzero", tc.n)
+		}
+	}
+}
+
+// A fixture that keeps only one price bucket must fail the check once a second
+// bucket exists, and a lost bucket must not be masked by the surviving one.
+func TestBenchmarkMultiIndexReadbackRejectsOneBucket(t *testing.T) {
+	t.Parallel()
+	for _, n := range []int64{2, 101, 203} {
+		full := benchMultiExpectedEntries(n)
+		if err := checkBenchMultiEntries(n, full); err != nil {
+			t.Fatalf("n=%d: complete entries rejected: %v", n, err)
+		}
+		if err := checkBenchMultiEntries(n, full[:3]); err == nil { // price 1 only
+			t.Errorf("n=%d: price-1-only entries accepted", n)
+		}
+		if err := checkBenchMultiEntries(n, full[3:]); err == nil { // price 2 only
+			t.Errorf("n=%d: price-2-only entries accepted", n)
+		}
+		noSum := append(slices.Clone(full[:2]), full[3:]...) // price-1 SUM lost
+		if err := checkBenchMultiEntries(n, noSum); err == nil {
+			t.Errorf("n=%d: missing price-1 SUM accepted", n)
+		}
+	}
+	if err := checkBenchMultiEntries(1, benchMultiExpectedEntries(1)); err != nil {
+		t.Errorf("n=1: %v", err)
+	}
+	if err := checkBenchMultiEntries(1, nil); err == nil {
+		t.Error("n=1: empty readback accepted")
 	}
 }
 

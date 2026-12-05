@@ -71,6 +71,35 @@ func exploreRewriting(p *Planner, rootRef *expressions.Reference) (int, bool) {
 	if rootRef == nil {
 		return 0, true
 	}
+	pushRewritingTasks(p, rootRef)
+	for len(p.stack) > 0 {
+		if p.tasksRun >= testTaskBound(p) {
+			return p.tasksRun, false
+		}
+		p.pop().Run(plannerTestContext(), p)
+		p.tasksRun++
+	}
+	return p.tasksRun, true
+}
+
+// exploreRewritingChecked runs the same REWRITING-only stack as
+// exploreRewriting through the production task loop, so a rule failure, a memo
+// admission error or hitting the task cap is returned as an error instead of
+// reading as convergence. A planner without MaxTasks gets the test backstop.
+func exploreRewritingChecked(p *Planner, rootRef *expressions.Reference) (int, error) {
+	if rootRef == nil {
+		return 0, nil
+	}
+	pushRewritingTasks(p, rootRef)
+	if p.MaxTasks <= 0 {
+		p.MaxTasks = testTaskBound(p)
+		defer func() { p.MaxTasks = 0 }()
+	}
+	err := p.runTaskLoop(plannerTestContext())
+	return p.tasksRun, err
+}
+
+func pushRewritingTasks(p *Planner, rootRef *expressions.Reference) {
 	if p.memo == nil {
 		p.memo = NewMemo(rootRef)
 	}
@@ -84,14 +113,6 @@ func exploreRewriting(p *Planner, rootRef *expressions.Reference) (int, bool) {
 	// PLANNING: OptimizeGroup deepest (fires last), ExploreGroup on top.
 	p.push(&OptimizeGroupTask{Phase: PhaseRewriting, Ref: rootRef})
 	p.push(&ExploreGroupTask{Phase: PhaseRewriting, Ref: rootRef})
-	for len(p.stack) > 0 {
-		if p.tasksRun >= testTaskBound(p) {
-			return p.tasksRun, false
-		}
-		p.pop().Run(plannerTestContext(), p)
-		p.tasksRun++
-	}
-	return p.tasksRun, true
 }
 
 func TestPlanner_NilRefIsNoOp(t *testing.T) {

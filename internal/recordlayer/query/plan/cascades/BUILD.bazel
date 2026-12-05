@@ -292,6 +292,8 @@ go_test(
         "alias_map_storage_test.go",
         "alias_map_test.go",
         "asymmetric_union_planning_test.go",
+        "benchmark_exploration_fixture_test.go",
+        "benchmark_physical_fixture_test.go",
         "benchmark_test.go",
         "block_select_fixture_test.go",
         "cardinality_clamp_rfc195_test.go",
@@ -1285,6 +1287,8 @@ go_test(
         "rule_eliminate_null_on_empty_nil_rebuild_test.go",
         "cost_model_hash_sort_alias_test.go",
         "primary_vs_index_under_sort_test.go",
+        "benchmark_exploration_fixture_test.go",
+        "benchmark_physical_fixture_test.go",
     ],
     tags = ["resources:cpu:2"],
     deps = [
