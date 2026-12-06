@@ -67,10 +67,39 @@ func plannerTestDataAccessPlan() plans.RecordQueryPlan {
 //
 // Returns (tasksRun, converged); converged=false means testTaskBound was hit
 // (a non-termination signal, same contract as Plan's ErrPlannerCapHit).
+// Other callers intentionally keep this lenient loop; only the stacked-sort
+// benchmark uses exploreRewritingChecked.
 func exploreRewriting(p *Planner, rootRef *expressions.Reference) (int, bool) {
 	if rootRef == nil {
 		return 0, true
 	}
+	pushRewritingTasks(p, rootRef)
+	for len(p.stack) > 0 {
+		if p.tasksRun >= testTaskBound(p) {
+			return p.tasksRun, false
+		}
+		p.pop().Run(plannerTestContext(), p)
+		p.tasksRun++
+	}
+	return p.tasksRun, true
+}
+
+// exploreRewritingChecked runs the REWRITING-only stack through the production
+// task loop, so rule failures, memo admission errors and the task cap return as errors.
+func exploreRewritingChecked(p *Planner, rootRef *expressions.Reference) (int, error) {
+	if rootRef == nil {
+		return 0, nil
+	}
+	pushRewritingTasks(p, rootRef)
+	if p.MaxTasks <= 0 {
+		p.MaxTasks = testTaskBound(p)
+		defer func() { p.MaxTasks = 0 }()
+	}
+	err := p.runTaskLoop(plannerTestContext())
+	return p.tasksRun, err
+}
+
+func pushRewritingTasks(p *Planner, rootRef *expressions.Reference) {
 	if p.memo == nil {
 		p.memo = NewMemo(rootRef)
 	}
@@ -84,14 +113,6 @@ func exploreRewriting(p *Planner, rootRef *expressions.Reference) (int, bool) {
 	// PLANNING: OptimizeGroup deepest (fires last), ExploreGroup on top.
 	p.push(&OptimizeGroupTask{Phase: PhaseRewriting, Ref: rootRef})
 	p.push(&ExploreGroupTask{Phase: PhaseRewriting, Ref: rootRef})
-	for len(p.stack) > 0 {
-		if p.tasksRun >= testTaskBound(p) {
-			return p.tasksRun, false
-		}
-		p.pop().Run(plannerTestContext(), p)
-		p.tasksRun++
-	}
-	return p.tasksRun, true
 }
 
 func TestPlanner_NilRefIsNoOp(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"fdb.dev/internal/recordlayer/query/plan/cascades/predicates"
 	"fdb.dev/internal/recordlayer/query/plan/cascades/properties"
 	"fdb.dev/internal/recordlayer/query/plan/cascades/values"
+	"fdb.dev/internal/recordlayer/query/plan/plans"
 )
 
 // Micro-benchmarks for the cascades planner primitives. These aren't
@@ -33,14 +34,12 @@ import (
 //     same tree the loop does; that adds one call per iteration to both the
 //     before and after of any comparison, matching the shape the other
 //     planner benchmarks in this file already use.)
-//   - Per-iteration work (planner runs, memoization, GetBest) is validated
-//     INSIDE the loop, because each iteration builds a fresh Reference and a
-//     fresh single-use Planner, so no pre-loop check can speak for them. The
-//     added cost is a handful of comparisons against microsecond-scale work,
-//     and it is paid identically by every revision being compared, so it
-//     cannot manufacture or mask a delta. b.StopTimer/StartTimer is
-//     deliberately NOT used for this: the pair costs far more than the
-//     comparisons it would exclude and perturbs b.N estimation.
+//   - Planner benchmarks pin the plan shape once before the timer. Each
+//     iteration builds a fresh Reference and single-use Planner, so the loop
+//     only re-checks that planning succeeds, a handful of comparisons against
+//     microsecond-scale work. b.StopTimer/StartTimer is deliberately NOT used
+//     for this: the pair costs far more than those comparisons and perturbs
+//     b.N estimation.
 
 // benchRow is the minimal values.OrdinalRow the Value/predicate benchmarks
 // evaluate against. Production flows an ordinal-model row (structurally
@@ -102,6 +101,12 @@ func benchResolved(tb testing.TB, root values.Value, ordinal int) values.Value {
 	tb.Helper()
 	resolved, err := values.ResolveFieldOrdinals(root, []int{ordinal})
 	return mustConstruct(tb, resolved, err)
+}
+
+func benchFlowed(tb testing.TB, q expressions.Quantifier) values.Value {
+	tb.Helper()
+	root, err := q.RequireFlowedObjectValue()
+	return mustConstruct(tb, root, err)
 }
 
 func BenchmarkConstantValue_Evaluate(b *testing.B) {
@@ -257,39 +262,36 @@ func BenchmarkAllOf_BindMatches(b *testing.B) {
 	}
 }
 
-// Fixed-point Simplify driver over ConstantFoldingRules (Java's
-// ConstantFoldingRuleSet). Same shape as TestSimplify_FullPipeline so
-// regressions show up against a known capstone.
-func BenchmarkSimplify_FullPipeline(b *testing.B) {
-	b.ReportAllocs()
-	_, fields := benchExactFields(b, "age")
+func fullSimplificationFixture(tb testing.TB) func() predicates.QueryPredicate {
+	tb.Helper()
+	_, fields := benchExactFields(tb, "age")
 	agePred := predicates.NewComparisonPredicate(
 		fields[0],
 		predicates.Comparison{Type: predicates.ComparisonGreaterThanEq, Operand: values.LiteralValue(int64(18))},
 	)
-	// Build fresh each iter — Simplify sees a pristine tree, not a
-	// memoised folded one.
-	build := func() predicates.QueryPredicate {
+	inner := func() predicates.QueryPredicate {
 		return predicates.NewAnd(
-			predicates.NewAnd(
-				predicates.NewComparisonPredicate(
-					&values.ConstantValue{Value: int64(5), Typ: values.NullableLong},
-					predicates.Comparison{Type: predicates.ComparisonEquals, Operand: values.LiteralValue(int64(5))},
-				),
-				predicates.NewNot(predicates.NewNot(predicates.NewConstantPredicate(predicates.TriTrue))),
+			predicates.NewComparisonPredicate(
+				&values.ConstantValue{Value: int64(5), Typ: values.NullableLong},
+				predicates.Comparison{Type: predicates.ComparisonEquals, Operand: values.LiteralValue(int64(5))},
 			),
-			agePred,
-			agePred,
-			predicates.NewConstantPredicate(predicates.TriTrue),
+			predicates.NewNot(predicates.NewNot(predicates.NewConstantPredicate(predicates.TriTrue))),
 		)
 	}
-	rules := ConstantFoldingRules()
-	// The whole tree must collapse to `agePred` (same expectation as
-	// TestSimplify_FullPipeline). A rule set that stops firing would leave the
-	// full tree standing and time a cheap no-op as if it were the pipeline.
-	if got := mustSimplify(b, build(), rules); got != predicates.QueryPredicate(agePred) {
-		b.Fatalf("Simplify = %T %s; want agePred", got, got.Explain())
+	// Absorption removes the duplicate, and constant folding removes the outer
+	// TRUE. Neither rule flattens or folds the nested conjunction.
+	return func() predicates.QueryPredicate {
+		return predicates.NewAnd(inner(), agePred, agePred, predicates.NewConstantPredicate(predicates.TriTrue))
 	}
+}
+
+// Fixed-point Simplify driver over ConstantFoldingRules (Java's
+// ConstantFoldingRuleSet). The fixture is shared with TestSimplify_FullPipeline.
+func BenchmarkSimplify_FullPipeline(b *testing.B) {
+	b.ReportAllocs()
+	build := fullSimplificationFixture(b)
+	rules := ConstantFoldingRules()
+	assertFullSimplificationFixture(b, build(), rules)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		_ = mustSimplify(b, build(), rules)
@@ -462,40 +464,34 @@ func BenchmarkExpressionMatcher_BindMatch(b *testing.B) {
 	}
 }
 
+func benchStackedSorts(tb testing.TB) *expressions.Reference {
+	return benchSortStack(tb, 0, 1, 2)
+}
+
+// benchSortStack builds Distinct → Sort(ordinals[0]) → Sort(ordinals[1]) → … →
+// Scan(Order), each sort keyed on its own ForEach quantifier.
+func benchSortStack(tb testing.TB, ordinals ...int) *expressions.Reference {
+	tb.Helper()
+	scan := mustFullUnorderedScan(tb, []string{"Order"}, benchRowType("K1", "K2", "K3"))
+	q := expressions.ForEachQuantifier(expressions.InitialOf(scan))
+	for i := len(ordinals) - 1; i >= 0; i-- {
+		keys := []expressions.SortKey{{Value: benchResolved(tb, benchFlowed(tb, q), ordinals[i])}}
+		sort, err := expressions.NewLogicalSortExpression(keys, q)
+		q = expressions.ForEachQuantifier(expressions.InitialOf(mustConstruct(tb, sort, err)))
+	}
+	distinct, err := expressions.NewLogicalDistinctExpression(q)
+	return expressions.InitialOf(mustConstruct(tb, distinct, err))
+}
+
 // BenchmarkOptimise_StackedSorts exercises SortMergeRule on:
 //
 //	Distinct → Sort(k1) → Sort(k2) → Sort(k3) → Scan(Order)
 func BenchmarkOptimise_StackedSorts(b *testing.B) {
-	build := func() *expressions.Reference {
-		scan := mustFullUnorderedScan(b, []string{"Order"}, benchRowType("K1", "K2", "K3"))
-		scanQ := expressions.ForEachQuantifier(expressions.InitialOf(scan))
-		root := scan.GetResultValue()
-		k3 := []expressions.SortKey{{Value: benchResolved(b, root, 2)}}
-		s3Value, err := expressions.NewLogicalSortExpression(k3, scanQ)
-		s3 := mustConstruct(b, s3Value, err)
-		s3Q := expressions.ForEachQuantifier(expressions.InitialOf(s3))
-		k2 := []expressions.SortKey{{Value: benchResolved(b, root, 1)}}
-		s2Value, err := expressions.NewLogicalSortExpression(k2, s3Q)
-		s2 := mustConstruct(b, s2Value, err)
-		s2Q := expressions.ForEachQuantifier(expressions.InitialOf(s2))
-		k1 := []expressions.SortKey{{Value: benchResolved(b, root, 0)}}
-		s1Value, err := expressions.NewLogicalSortExpression(k1, s2Q)
-		s1 := mustConstruct(b, s1Value, err)
-		s1Q := expressions.ForEachQuantifier(expressions.InitialOf(s1))
-		dValue, err := expressions.NewLogicalDistinctExpression(s1Q)
-		d := mustConstruct(b, dValue, err)
-		return expressions.InitialOf(d)
-	}
 	rules := DefaultExpressionRules()
+	assertBenchmarkStackedSorts(b, rules)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		ref := build()
-		p := NewPlanner(rules, nil)
-		// converged=false means the run hit MaxTasks: the sample would then
-		// measure cap-clamped work, not the rewrite chain this claims to pin.
-		if tasks, converged := exploreRewriting(p, ref); !converged || tasks == 0 {
-			b.Fatalf("exploreRewriting: tasks=%d converged=%v; want tasks>0 and convergence", tasks, converged)
-		}
+		mustExploreBenchmarkStackedSorts(b, rules, benchStackedSorts(b))
 	}
 }
 
@@ -577,38 +573,27 @@ func BenchmarkPlanner_RealisticTree(b *testing.B) {
 	}
 }
 
-// BenchmarkPlanner_FullPlan exercises Plan() on the same shape —
-// EXPLORE + ExtractBestPlan. Captures the OPTIMIZE-phase overhead
-// on top of EXPLORE.
+func benchFullPlan(tb testing.TB) *expressions.Reference {
+	tb.Helper()
+	scan := mustFullUnorderedScan(tb, []string{"Order"}, benchRowType("ID"))
+	scanQ := expressions.ForEachQuantifier(expressions.InitialOf(scan))
+	innerD, err := expressions.NewLogicalDistinctExpression(scanQ)
+	innerDQ := expressions.ForEachQuantifier(expressions.InitialOf(mustConstruct(tb, innerD, err)))
+	pT := predicates.NewConstantPredicate(predicates.TriTrue)
+	filter, err := expressions.NewLogicalFilterExpression([]predicates.QueryPredicate{pT}, innerDQ)
+	return expressions.InitialOf(mustConstruct(tb, filter, err))
+}
+
+// BenchmarkPlanner_FullPlan plans and extracts a physical Order access path
+// from the logical input Filter(TRUE) → Distinct → Scan(Order).
 func BenchmarkPlanner_FullPlan(b *testing.B) {
-	build := func() *expressions.Reference {
-		scan := mustFullUnorderedScan(b, []string{"Order"}, benchRowType("ID"))
-		scanQ := expressions.ForEachQuantifier(expressions.InitialOf(scan))
-		innerDValue, err := expressions.NewLogicalDistinctExpression(scanQ)
-		innerD := mustConstruct(b, innerDValue, err)
-		innerDQ := expressions.ForEachQuantifier(expressions.InitialOf(innerD))
-		pT := predicates.NewConstantPredicate(predicates.TriTrue)
-		fValue, err := expressions.NewLogicalFilterExpression([]predicates.QueryPredicate{pT}, innerDQ)
-		f := mustConstruct(b, fValue, err)
-		return expressions.InitialOf(f)
-	}
+	fixture := newBenchmarkPhysicalFixture(b, benchmarkFullPlan)
 	rules := DefaultExpressionRules()
+	fixture.verify(b, rules)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		ref := build()
-		p := NewPlanner(rules, nil)
-		// Planning that FAILS is instant, so an unchecked Plan turns a
-		// correctness regression into a headline speedup.
-		best, tasks, err := p.Plan(ref)
-		if err != nil {
-			b.Fatalf("Plan: %v", err)
-		}
-		if best == nil {
-			b.Fatal("Plan returned no expression")
-		}
-		if tasks == 0 {
-			b.Fatal("Plan ran zero tasks")
-		}
+		ref := fixture.build()
+		mustPlanPhysical(b, fullBenchmarkPlanner(rules, fixture.ctx), ref)
 	}
 }
 
@@ -698,165 +683,149 @@ func BenchmarkPlanner_ExploreWithMemo(b *testing.B) {
 	}
 }
 
-func BenchmarkPlanner_PlanWithIndexCandidates(b *testing.B) {
-	a1 := values.UniqueCorrelationIdentifier()
-	a2 := values.UniqueCorrelationIdentifier()
-	rowType := benchRowType("A", "B")
-	cand := newKnownDistinctValueIndexCandidate(
-		"T$a_b",
-		[]string{"T"},
-		[]string{"A", "B"},
-		[]values.CorrelationIdentifier{a1, a2},
-		rowType,
-		false,
-		nil,
-	)
-	ctx := &indexTestPlanContext{candidates: []MatchCandidate{cand}}
-	rules := DefaultExpressionRules()
+func benchIndexContext(indexName string, rowType values.Type, columns ...string) PlanContext {
+	aliases := make([]values.CorrelationIdentifier, len(columns))
+	for i := range aliases {
+		aliases[i] = values.UniqueCorrelationIdentifier()
+	}
+	cand := newKnownDistinctValueIndexCandidate(indexName, []string{"T"}, columns, aliases, rowType, false, nil)
+	return &indexTestPlanContext{candidates: []MatchCandidate{cand}}
+}
 
+func fullBenchmarkPlanner(rules []ExpressionRule, ctx PlanContext) *Planner {
+	return NewPlanner(rules, ctx).
+		WithPlanningExpressionRules(BatchAExpressionRules()).
+		WithImplementationRules(DefaultImplementationRules())
+}
+
+func benchPlanWithIndexCandidates(tb testing.TB, rowType values.Type) *expressions.Reference {
+	tb.Helper()
+	scan := mustFullUnorderedScan(tb, []string{"T"}, rowType)
+	q := expressions.ForEachQuantifier(expressions.InitialOf(scan))
+	row := benchFlowed(tb, q)
+	filter, err := expressions.NewLogicalFilterExpression(
+		[]predicates.QueryPredicate{
+			predicates.NewComparisonPredicate(
+				benchResolved(tb, row, 0),
+				predicates.NewLiteralComparison(predicates.ComparisonEquals, int64(1)),
+			),
+			predicates.NewComparisonPredicate(
+				benchResolved(tb, row, 1),
+				predicates.NewLiteralComparison(predicates.ComparisonGreaterThan, int64(10)),
+			),
+		},
+		q,
+	)
+	filterQ := expressions.ForEachQuantifier(expressions.InitialOf(mustConstruct(tb, filter, err)))
+	sort, err := expressions.NewLogicalSortExpression(
+		[]expressions.SortKey{{Value: benchResolved(tb, benchFlowed(tb, filterQ), 1)}},
+		filterQ,
+	)
+	// Project both key columns explicitly so planning can prove that the
+	// result can be produced from index entries without fetching base rows.
+	sortQ := expressions.ForEachQuantifier(expressions.InitialOf(mustConstruct(tb, sort, err)))
+	output := benchFlowed(tb, sortQ)
+	selectExpr, err := expressions.NewSelectExpression(values.NewRecordConstructorValue(
+		values.RecordConstructorField{Name: "A", Value: benchResolved(tb, output, 0)},
+		values.RecordConstructorField{Name: "B", Value: benchResolved(tb, output, 1)},
+	), []expressions.Quantifier{sortQ}, nil)
+	return expressions.InitialOf(mustConstruct(tb, selectExpr, err))
+}
+
+const benchABIndex = "T$a_b"
+
+func BenchmarkPlanner_PlanWithIndexCandidates(b *testing.B) {
+	fixture := newBenchmarkPhysicalFixture(b, benchmarkIndexBounds)
+	rules := DefaultExpressionRules()
+	fixture.verify(b, rules)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		scan := mustFullUnorderedScan(b, []string{"T"}, rowType)
-		scanRef := expressions.InitialOf(scan)
-		q := expressions.ForEachQuantifier(scanRef)
-		root := scan.GetResultValue()
-		filterValue, err := expressions.NewLogicalFilterExpression(
-			[]predicates.QueryPredicate{
-				predicates.NewComparisonPredicate(
-					benchResolved(b, root, 0),
-					predicates.NewLiteralComparison(predicates.ComparisonEquals, int64(1)),
-				),
-				predicates.NewComparisonPredicate(
-					benchResolved(b, root, 1),
-					predicates.NewLiteralComparison(predicates.ComparisonGreaterThan, int64(10)),
-				),
-			},
+		ref := fixture.build()
+		mustPlanPhysical(b, fullBenchmarkPlanner(rules, fixture.ctx), ref)
+	}
+}
+
+func benchPlanAggregation(tb testing.TB, rowType values.Type, sorted bool) *expressions.Reference {
+	tb.Helper()
+	scan := mustFullUnorderedScan(tb, []string{"T"}, rowType)
+	q := expressions.ForEachQuantifier(expressions.InitialOf(scan))
+	if sorted {
+		sort, err := expressions.NewLogicalSortExpression(
+			[]expressions.SortKey{{Value: benchResolved(tb, benchFlowed(tb, q), 0)}},
 			q,
 		)
-		filter := mustConstruct(b, filterValue, err)
-		filterRef := expressions.InitialOf(filter)
-		filterQ := expressions.ForEachQuantifier(filterRef)
-		sortValue, err := expressions.NewLogicalSortExpression(
-			[]expressions.SortKey{{Value: benchResolved(b, root, 1)}},
-			filterQ,
-		)
-		sort := mustConstruct(b, sortValue, err)
-		ref := expressions.InitialOf(sort)
-
-		p := NewPlanner(rules, ctx).
-			WithPlanningExpressionRules(BatchAExpressionRules()).
-			WithImplementationRules(DefaultImplementationRules())
-		mustPlanPhysical(b, p, ref)
+		q = expressions.ForEachQuantifier(expressions.InitialOf(mustConstruct(tb, sort, err)))
 	}
+	row := benchFlowed(tb, q)
+	gb, err := expressions.NewGroupByExpression(
+		[]values.Value{benchResolved(tb, row, 0)},
+		[]expressions.AggregateSpec{
+			{Function: expressions.AggCount, Operand: benchResolved(tb, row, 1), OperandName: "ID"},
+		},
+		q,
+	)
+	return expressions.InitialOf(mustConstruct(tb, gb, err))
 }
 
 func BenchmarkPlanner_PlanAggregation(b *testing.B) {
-	a1 := values.UniqueCorrelationIdentifier()
-	rowType := benchRowType("REGION", "ID")
-	cand := newKnownDistinctValueIndexCandidate(
-		"T$region",
-		[]string{"T"},
-		[]string{"region"},
-		[]values.CorrelationIdentifier{a1},
-		rowType,
-		false,
-		nil,
-	)
-	ctx := &indexTestPlanContext{candidates: []MatchCandidate{cand}}
+	fixture := newBenchmarkPhysicalFixture(b, benchmarkSortedAggregation)
 	rules := DefaultExpressionRules()
-
+	fixture.verify(b, rules)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		scan := mustFullUnorderedScan(b, []string{"T"}, rowType)
-		scanRef := expressions.InitialOf(scan)
-		scanQ := expressions.ForEachQuantifier(scanRef)
-		root := scan.GetResultValue()
-		sortValue, err := expressions.NewLogicalSortExpression(
-			[]expressions.SortKey{{Value: benchResolved(b, root, 0)}},
-			scanQ,
-		)
-		sort := mustConstruct(b, sortValue, err)
-		sortRef := expressions.InitialOf(sort)
-		sortQ := expressions.ForEachQuantifier(sortRef)
-		gbValue, err := expressions.NewGroupByExpression(
-			[]values.Value{benchResolved(b, root, 0)},
-			[]expressions.AggregateSpec{
-				{Function: expressions.AggCount, Operand: benchResolved(b, root, 1), OperandName: "ID"},
-			},
-			sortQ,
-		)
-		gb := mustConstruct(b, gbValue, err)
-		ref := expressions.InitialOf(gb)
-
-		p := NewPlanner(rules, ctx).
-			WithPlanningExpressionRules(BatchAExpressionRules()).
-			WithImplementationRules(DefaultImplementationRules())
-		mustPlanPhysical(b, p, ref)
+		ref := fixture.build()
+		mustPlanPhysical(b, fullBenchmarkPlanner(rules, fixture.ctx), ref)
 	}
 }
+
+const benchRegionIDIndex = "T$region_id"
 
 func BenchmarkPlanner_PlanAggregationFromIndex(b *testing.B) {
-	a1 := values.UniqueCorrelationIdentifier()
-	rowType := benchRowType("REGION", "ID")
-	cand := newKnownDistinctValueIndexCandidate(
-		"T$region",
-		[]string{"T"},
-		[]string{"region"},
-		[]values.CorrelationIdentifier{a1},
-		rowType,
-		false,
-		nil,
-	)
-	ctx := &indexTestPlanContext{candidates: []MatchCandidate{cand}}
+	fixture := newBenchmarkPhysicalFixture(b, benchmarkIndexAggregation)
 	rules := DefaultExpressionRules()
-
+	fixture.verify(b, rules)
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		scan := mustFullUnorderedScan(b, []string{"T"}, rowType)
-		scanRef := expressions.InitialOf(scan)
-		scanQ := expressions.ForEachQuantifier(scanRef)
-		root := scan.GetResultValue()
-		gbValue, err := expressions.NewGroupByExpression(
-			[]values.Value{benchResolved(b, root, 0)},
-			[]expressions.AggregateSpec{
-				{Function: expressions.AggCount, Operand: benchResolved(b, root, 1), OperandName: "ID"},
-			},
-			scanQ,
-		)
-		gb := mustConstruct(b, gbValue, err)
-		ref := expressions.InitialOf(gb)
-
-		p := NewPlanner(rules, ctx).
-			WithPlanningExpressionRules(BatchAExpressionRules()).
-			WithImplementationRules(DefaultImplementationRules())
-		mustPlanPhysical(b, p, ref)
+		ref := fixture.build()
+		mustPlanPhysical(b, fullBenchmarkPlanner(rules, fixture.ctx), ref)
 	}
 }
 
-// mustPlanPhysical runs one full planning pass and fails the benchmark unless
-// it produced a PHYSICAL plan. Plan can also return a logical expression with a
-// nil error — no implementation rule realized the tree — which costs strictly
-// less than real planning, so checking only the error would still let an
-// implementation-rule regression register as a speedup.
-//
-// Called inside the timed loop on purpose: each iteration builds a fresh
-// Reference and a fresh single-use Planner, so nothing outside the loop can
-// vouch for them. It costs one type check and two comparisons against a
-// microsecond-scale planning run, and every revision under comparison pays it
-// identically, so it cannot fabricate or hide a delta.
-func mustPlanPhysical(b *testing.B, p *Planner, ref *expressions.Reference) {
-	b.Helper()
+// mustPlanPhysical checks each fresh planning pass. A successful call with no
+// physical result would make the benchmark measure failed planning as a speedup.
+func mustPlanPhysical(tb testing.TB, p *Planner, ref *expressions.Reference) plans.RecordQueryPlan {
+	tb.Helper()
 	best, tasks, err := p.Plan(ref)
 	if err != nil {
-		b.Fatalf("Plan: %v", err)
-	}
-	if best == nil {
-		b.Fatal("Plan returned no expression")
+		tb.Fatalf("Plan: %v", err)
 	}
 	if tasks == 0 {
-		b.Fatal("Plan ran zero tasks")
+		tb.Fatal("Plan ran zero tasks")
 	}
-	if !isPhysical(best) {
-		b.Fatalf("Plan returned a non-physical best expression %T — no implementation rule realized the tree", best)
+	physical, ok := best.(physicalPlanExpression)
+	if !ok || physical.GetRecordQueryPlan() == nil {
+		tb.Fatalf("Plan returned %T; want a physical plan", best)
 	}
+	return physical.GetRecordQueryPlan()
+}
+
+// Run the benchmark fixtures once, without any timing assertions.
+func TestBenchmarkPlannerFixtures(t *testing.T) {
+	t.Parallel()
+	rules := DefaultExpressionRules()
+	t.Run("stacked sorts", func(t *testing.T) {
+		assertBenchmarkStackedSorts(t, rules)
+	})
+	t.Run("full plan", func(t *testing.T) {
+		newBenchmarkPhysicalFixture(t, benchmarkFullPlan).verify(t, rules)
+	})
+	t.Run("index bounds", func(t *testing.T) {
+		newBenchmarkPhysicalFixture(t, benchmarkIndexBounds).verify(t, rules)
+	})
+	t.Run("aggregation", func(t *testing.T) {
+		newBenchmarkPhysicalFixture(t, benchmarkSortedAggregation).verify(t, rules)
+	})
+	t.Run("index aggregation", func(t *testing.T) {
+		newBenchmarkPhysicalFixture(t, benchmarkIndexAggregation).verify(t, rules)
+	})
 }
